@@ -4,6 +4,12 @@ import * as os from "os";
 import * as path from "path";
 import * as ConfigManager from "../Core/ConfigManager";
 import { AdminDoctorResult } from "../Core/ApiClient";
+import type {
+  InstallationHealthAnswer,
+  InstallationHealthCheck,
+  InstallationHealthFinding,
+  InstallationHealthLevel,
+} from "Common/Types/InstallationHealth/InstallationHealth";
 
 const mockExecuteApiRequest: jest.Mock = jest.fn();
 const mockGetServerVersion: jest.Mock = jest.fn();
@@ -34,6 +40,87 @@ const CONFIG_FILE: string = path.join(
   "config.json",
 );
 const SERVICE_UUID: string = "11111111-2222-4333-8444-555555555555";
+
+// The server's findings, as GET /api/admin/health/doctor answers them.
+const POSTGRES_DOWN: InstallationHealthFinding = {
+  id: "postgres",
+  level: "fix" as InstallationHealthLevel,
+  title: "PostgreSQL",
+  words:
+    "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+  fix: "Check that PostgreSQL is running, and read its log for the reason.",
+  values: {},
+  adminPath: "/admin/health/postgres",
+  guidePath: null,
+  sentence:
+    "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+  fixSentence:
+    "Check that PostgreSQL is running, and read its log for the reason.",
+};
+
+const UPDATE_AVAILABLE: InstallationHealthFinding = {
+  id: "update-available",
+  level: "warn" as InstallationHealthLevel,
+  title: "Version",
+  words: "This server runs OneUptime {{current}}. {{latest}} is out.",
+  fix: "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
+  values: { current: "14.0.100", latest: "14.0.108" },
+  adminPath: null,
+  guidePath: "/docs/installation/upgrading",
+  sentence: "This server runs OneUptime 14.0.100. 14.0.108 is out.",
+  fixSentence:
+    "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
+};
+
+// What the server answers when its checks found these findings (InstallationHealthAnswer).
+function doctorAnswered(
+  findings: Array<InstallationHealthFinding>,
+  more: Partial<InstallationHealthAnswer> = {},
+): AdminDoctorResult {
+  const answer: InstallationHealthAnswer = {
+    findings: findings,
+    checked: [
+      "postgres",
+      "clickhouse",
+      "valkey",
+      "migrations",
+    ] as Array<InstallationHealthCheck>,
+    unchecked: [],
+    version: {
+      current: "14.0.100",
+      latest: "14.0.108",
+      isUpdateAvailable: true,
+      isUpdateCheckDisabled: false,
+    },
+    products: null,
+    addressProof: null,
+    checkedAt: "2026-12-04T10:00:00.000Z",
+    ...more,
+  };
+
+  return { status: "ok", statusCode: 200, data: answer };
+}
+
+interface DoctorJsonFinding {
+  id: string;
+  level: string;
+  title: string;
+  sentence: string;
+  fix: string | null;
+  link: string | null;
+}
+
+interface DoctorJson {
+  ok: boolean;
+  cliVersion: string;
+  checks: Array<{
+    name: string;
+    status: string;
+    detail: string;
+    findings?: Array<DoctorJsonFinding>;
+    unchecked?: Array<{ check: string; title: string; sentence: string }>;
+  }>;
+}
 
 describe("OperatorCommands", () => {
   let consoleLogSpy: jest.SpyInstance;
@@ -122,21 +209,13 @@ describe("OperatorCommands", () => {
       mockExecuteApiRequest.mockResolvedValueOnce({
         data: [{ _id: "proj-1", name: "Core Platform" }],
       });
-      mockGetAdminDoctorHealth.mockResolvedValueOnce({
-        status: "ok",
-        statusCode: 200,
-        data: { status: "healthy" },
-      } as AdminDoctorResult);
+      mockGetAdminDoctorHealth.mockResolvedValueOnce(doctorAnswered([]));
 
       const program: Command = createProgram();
       await program.parseAsync(["node", "test", "doctor", "--json"]);
 
       expect(exitSpy).not.toHaveBeenCalled();
-      const output: {
-        ok: boolean;
-        cliVersion: string;
-        checks: Array<{ name: string; status: string; detail: string }>;
-      } = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+      const output: DoctorJson = JSON.parse(consoleLogSpy.mock.calls[0][0]);
 
       expect(output.ok).toBe(true);
       expect(output.cliVersion).toBe(cliVersion);
@@ -145,6 +224,185 @@ describe("OperatorCommands", () => {
           return check.status === "pass";
         }),
       ).toBe(true);
+      expect(
+        output.checks.find((check: { name: string }): boolean => {
+          return check.name === "server-health";
+        }),
+      ).toEqual({
+        name: "server-health",
+        status: "pass",
+        detail: "The server found nothing wrong in its 4 checks.",
+        findings: [],
+        unchecked: [],
+      });
+    });
+
+    describe("server-health: what the server's own checks found (#12810)", () => {
+      beforeEach(() => {
+        process.env["ONEUPTIME_API_KEY"] = "sk-master-key-0123456789";
+        process.env["ONEUPTIME_URL"] = "https://oneuptime.example.com/";
+        mockGetServerVersion.mockResolvedValueOnce(readCliVersion());
+        mockExecuteApiRequest.mockResolvedValueOnce({
+          data: [{ _id: "proj-1", name: "Core Platform" }],
+        });
+      });
+
+      const serverHealthOf: (output: DoctorJson) => DoctorJson["checks"][0] = (
+        output: DoctorJson,
+      ): DoctorJson["checks"][0] => {
+        const check: DoctorJson["checks"][0] | undefined = output.checks.find(
+          (entry: { name: string }): boolean => {
+            return entry.name === "server-health";
+          },
+        );
+
+        if (!check) {
+          throw new Error("no server-health check");
+        }
+
+        return check;
+      };
+
+      it("fails, lists the finding with its id and fix in --json, and exits 1 when a finding is to fix", async () => {
+        mockGetAdminDoctorHealth.mockResolvedValueOnce(
+          doctorAnswered([POSTGRES_DOWN, UPDATE_AVAILABLE]),
+        );
+
+        const program: Command = createProgram();
+        await program.parseAsync(["node", "test", "doctor", "--json"]);
+
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        const output: DoctorJson = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+
+        expect(output.ok).toBe(false);
+        expect(serverHealthOf(output)).toEqual({
+          name: "server-health",
+          status: "fail",
+          detail: "The server reports 1 finding to fix and 1 worth a look.",
+          findings: [
+            {
+              id: "postgres",
+              level: "fix",
+              title: "PostgreSQL",
+              sentence:
+                "PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+              fix: "Check that PostgreSQL is running, and read its log for the reason.",
+              link: "https://oneuptime.example.com/admin/health/postgres",
+            },
+            {
+              id: "update-available",
+              level: "warn",
+              title: "Version",
+              sentence: "This server runs OneUptime 14.0.100. 14.0.108 is out.",
+              fix: "Back up, then update: npm run update on Docker Compose, helm upgrade on Kubernetes.",
+              link: "https://oneuptime.com/docs/installation/upgrading",
+            },
+          ],
+          unchecked: [],
+        });
+      });
+
+      it("prints each finding and its fix under server-health", async () => {
+        mockGetAdminDoctorHealth.mockResolvedValueOnce(
+          doctorAnswered([POSTGRES_DOWN]),
+        );
+
+        const program: Command = createProgram();
+        await program.parseAsync(["node", "test", "doctor"]);
+
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        const printed: Array<string> = consoleLogSpy.mock.calls.map(
+          (call: Array<unknown>): string => {
+            return String(call[0]);
+          },
+        );
+        const at: number = printed.indexOf(
+          "[FAIL] server-health: The server reports 1 finding to fix.",
+        );
+
+        expect(at).not.toBe(-1);
+        expect(printed.slice(at + 1, at + 3)).toEqual([
+          "    To fix: PostgreSQL: PostgreSQL does not answer, so OneUptime cannot read or save anything.",
+          "      Fix: Check that PostgreSQL is running, and read its log for the reason. https://oneuptime.example.com/admin/health/postgres",
+        ]);
+      });
+
+      it("warns without failing when a finding is only worth a look", async () => {
+        mockGetAdminDoctorHealth.mockResolvedValueOnce(
+          doctorAnswered([UPDATE_AVAILABLE]),
+        );
+
+        const program: Command = createProgram();
+        await program.parseAsync(["node", "test", "doctor", "--json"]);
+
+        expect(exitSpy).not.toHaveBeenCalled();
+        const output: DoctorJson = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+
+        expect(output.ok).toBe(true);
+        expect(serverHealthOf(output).status).toBe("warn");
+        expect(serverHealthOf(output).detail).toBe(
+          "The server reports 1 finding worth a look.",
+        );
+      });
+
+      it("warns, rather than passing, when a check of the server's could not run", async () => {
+        mockGetAdminDoctorHealth.mockResolvedValueOnce(
+          doctorAnswered([], {
+            checked: ["postgres", "valkey"] as Array<InstallationHealthCheck>,
+            unchecked: [
+              {
+                check: "clickhouse-disk" as InstallationHealthCheck,
+                title: "ClickHouse disk",
+                words:
+                  "Could not be checked, as {{datastore}} does not answer.",
+                values: { datastore: "ClickHouse" },
+                sentence:
+                  "Could not be checked, as ClickHouse does not answer.",
+              },
+            ],
+          }),
+        );
+
+        const program: Command = createProgram();
+        await program.parseAsync(["node", "test", "doctor", "--json"]);
+
+        expect(exitSpy).not.toHaveBeenCalled();
+        const output: DoctorJson = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+
+        expect(serverHealthOf(output)).toEqual({
+          name: "server-health",
+          status: "warn",
+          detail:
+            "Nothing wrong found in 2 of the server's 3 checks; 1 could not run.",
+          findings: [],
+          unchecked: [
+            {
+              check: "clickhouse-disk",
+              title: "ClickHouse disk",
+              sentence: "Could not be checked, as ClickHouse does not answer.",
+            },
+          ],
+        });
+      });
+
+      it("warns, rather than passing, when the answer has no findings to read", async () => {
+        // A body the server never sends, as a proxy in front of it might.
+        mockGetAdminDoctorHealth.mockResolvedValueOnce({
+          status: "ok",
+          statusCode: 200,
+          data: { status: "healthy" },
+        } as unknown as AdminDoctorResult);
+
+        const program: Command = createProgram();
+        await program.parseAsync(["node", "test", "doctor", "--json"]);
+
+        const output: DoctorJson = JSON.parse(consoleLogSpy.mock.calls[0][0]);
+
+        expect(serverHealthOf(output).status).toBe("warn");
+        expect(serverHealthOf(output).detail).toContain(
+          "cannot tell how OneUptime is",
+        );
+      });
     });
 
     it("marks version mismatch as warn and 403 admin doctor as skip without failing", async () => {
@@ -454,11 +712,7 @@ describe("OperatorCommands", () => {
       mockExecuteApiRequest.mockResolvedValueOnce({
         data: [{ _id: "proj-1", name: "Acme" }],
       });
-      mockGetAdminDoctorHealth.mockResolvedValueOnce({
-        status: "ok",
-        statusCode: 200,
-        data: { status: "healthy" },
-      } as AdminDoctorResult);
+      mockGetAdminDoctorHealth.mockResolvedValueOnce(doctorAnswered([]));
 
       const program: Command = createProgram();
       await program.parseAsync(["node", "test", "doctor", "-o", "yaml"]);

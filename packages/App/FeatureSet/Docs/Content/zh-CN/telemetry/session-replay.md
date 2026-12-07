@@ -39,7 +39,7 @@ flowchart TB
 - 一个 RUM 应用程序。在 **产品 → 资源 → 真实用户监控** 下创建，或让你的遥测数据创建它：参见 [管理应用程序](/docs/rum/applications) 。
 - 一个 **浏览器** 摄取密钥，来自 **项目设置 → 遥测与 APM → 摄取密钥** 。Browser 密钥只在你为它设置的来源上有效：参见 [在生产环境中设置允许的来源](#在生产环境中设置允许的来源) 。React Native 应用则改用它已随附的 **移动端** 密钥发送。
 
-会话回放默认开启。它的设置位于三个地方：
+会话回放在 OneUptime Cloud 上默认开启。自托管服务器在其运维人员开启后才提供它：请参阅 [自托管说明](#自托管说明)。它的设置位于三个地方：
 
 | 位置 | 内容 |
 | --- | --- |
@@ -1151,11 +1151,13 @@ flowchart TB
 
 ## 自托管说明
 
-- 会话回放在部署级别默认开启。设置 `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` 可以为整个实例关闭它 — 此后，已经在客户页面上运行的录制器会停止录制，而不仅仅是停止上传。
-- 设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁盘用量。回放是系统中最大的表，不设上限的配置可能会把 ClickHouse 推向容量清理。用完上限后， **健康状况** 页面会显示“Uploads paused for today”。上限由应用执行，而 [存储预算警报](#存储预算警报) 背后的百分比由后台工作进程根据它自己的那份变量副本计算，所以二者需要相同的值。使用 Docker Compose 时，在 `config.env` 中设置它：一个 `app` 容器同时运行这两者。使用 Helm 时，在 chart 的通用 `extraEnv` 中设置它，如果你设置了 `app.extraEnv` 或 `worker.extraEnv` ，也要在其中设置，因为设置了自己 `extraEnv` 的组件会替换 chart 的通用列表，而不是追加到其中。用量计数器保存在 Valkey 中，而 Valkey 默认不做持久化，因此重启 Valkey 会把它们清零：今天的用量以及每个应用程序本月的用量，都会从 0 重新开始。
+- 在自托管服务器上，会话回放在你开启之前一直处于关闭状态，这样在你确定磁盘规模之前，录制不会写满 ClickHouse 的磁盘。请先确定磁盘大小和下面的每日上限。然后，在 Docker Compose 上，在 `config.env` 中设置 `SESSION_REPLAY_ENABLED_BY_DEFAULT=true` 并运行 `npm start`。在 Kubernetes 上，在 Helm values 中设置 `sessionReplay.enabledByDefault: true` 并运行 `helm upgrade`。把它设回 `false` 即可为整个服务器关闭它：此后，已经在客户页面上运行的录制器会停止录制，而不仅仅是停止上传。
+- 设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` 以限制磁盘用量。回放是系统中最大的表，不设上限的配置可能会把 ClickHouse 推向容量清理。用完上限后， **健康状况** 页面会显示“Uploads paused for today”。上限由应用执行，而 [存储预算警报](#存储预算警报) 背后的百分比由后台工作进程根据它自己的那份变量副本计算，所以二者需要相同的值。使用 Docker Compose 时，在 `config.env` 中设置它：一个 `app` 容器同时运行这两者。使用 Helm 时，设置 `sessionReplay.maxBytesPerProjectPerDay`：chart 会给 `app` 和 `worker` Pod 相同的值。同名的 `extraEnv` 条目优先于它，而组件自己的 `extraEnv` 条目又优先于 chart 通用的同名条目，所以如果你在 `extraEnv` 中设置它，请设置 chart 通用的那一条。用量计数器保存在 Valkey 中，而 Valkey 默认不做持久化，因此重启 Valkey 会把它们清零：今天的用量以及每个应用程序本月的用量，都会从 0 重新开始。
+- `SESSION_REPLAY_INGEST_ENABLED=false`（Helm 上为 `sessionReplay.ingestEnabled: false`）会一次拒绝所有项目的所有录制，而不更改任何项目的设置。录制器会被告知停止， **健康状况** 页面会说明此部署已关闭摄取。
+- 每项会话回放设置都在 `config.example.env` 中，并附有其作用说明，也在 Helm chart 的 `sessionReplay` 值中：请参阅 chart 的 [Session replay](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#session-replay) 设置。
 - 录制存储在 ClickHouse 中。不需要对象存储。
 - 反向代理添加到 OneUptime 仪表板上的 `Content-Security-Policy` 标头同样适用于回放内部，因此它的 `img-src` 、 `style-src` 和 `font-src` 必须允许你录制的页面加载图片、样式表和字体的网站。参见 [回放中的图片、样式和字体](#回放中的图片样式和字体) 。
-- `SESSION_REPLAY_DEBUG=true` 会让这个部署提供的每个录制器把它的决定输出到浏览器控制台。这是唯一一个不需要有人守在出问题的浏览器前的诊断开关，所以当客户在一个你无法打开控制台的页面上报告“什么都没发生”时，它很有用。它不会改变任何策略 — 不改变采样、遮盖或同意 — 但它会在每个录制器运行的每个页面上输出日志，所以开启它，收集一次全新的加载，然后再关闭。
+- `SESSION_REPLAY_DEBUG=true`（Helm 上为 `sessionReplay.debug: true`）会让这个部署提供的每个录制器把它的决定输出到浏览器控制台。这是唯一一个不需要有人守在出问题的浏览器前的诊断开关，所以当客户在一个你无法打开控制台的页面上报告“什么都没发生”时，它很有用。它不会改变任何策略 — 不改变采样、遮盖或同意 — 但它会在每个录制器运行的每个页面上输出日志，所以开启它，收集一次全新的加载，然后再关闭。
 
 ## 后续步骤
 

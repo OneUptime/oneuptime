@@ -314,6 +314,12 @@ Lorsque les notes publiques de votre projet doivent être approuvées et que vou
 Microsoft a refusé la publication parce que le bot n'est pas dans cette équipe. Ajoutez l'application à l'équipe (voir [Connecter Microsoft Teams](#connecter-microsoft-teams)) ou, pour un canal privé, au canal lui-même. L'ajouter à une équipe ne fait rien pour les autres.
 :::
 
+:::details La carte Microsoft Teams ou une règle indique « Ne fonctionne pas »
+La carte Microsoft Teams du projet indique **Ne fonctionne pas**, avec depuis quand et ce qu'a répondu Microsoft Teams, lorsqu'il refuse chaque publication que OneUptime fait pour le projet : un administrateur Teams a bloqué l'application (`403 BotDisabledByAdmin`), ou la connexion a perdu son accès (`401`, `403`). OneUptime s'en aperçoit à la première publication que Microsoft refuse. Les Propriétaires du projet et les Administrateurs du projet reçoivent un e-mail une fois à chaque fois que cela se produit, et **Santé de la configuration** le liste. Débloquez l'application dans le centre d'administration Teams si elle a été bloquée, puis appuyez sur **Reconnecter** sur la carte, qui demande de nouveau le consentement d'un administrateur Microsoft 365 : les règles de notification sont conservées.
+
+Une règle dont l'équipe ou le canal refuse ses publications, parce que l'application n'est pas dans l'équipe ou que le canal a été supprimé, indique **Ne fonctionne pas** sur sa carte et dans **Règles de notification**, avec ce qu'a répondu Microsoft. Ajoutez l'application à l'équipe, ou choisissez un autre canal dans la règle. La prochaine publication qui y part l'efface, tout comme une modification de la règle. Un Microsoft occupé (`429`, `503`) ne marque rien.
+:::
+
 :::details Microsoft Teams n'a pas été connecté
 Quand Microsoft vous renvoie sans connexion, la page d'où vous êtes parti indique **Microsoft Teams n'a pas été connecté**, et une phrase dit pourquoi : il vous manque l'autorisation, le lien a déjà servi ou a expiré, vous vous êtes connecté à une autre organisation Microsoft 365, ou votre organisation n'a encore aucune équipe. Voir [La connexion n'a pas abouti](/docs/self-hosted/microsoft-teams-integration#la-connexion-na-pas-abouti) pour chaque phrase et ce qu'il faut faire.
 :::

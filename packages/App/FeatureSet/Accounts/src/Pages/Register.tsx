@@ -3,6 +3,7 @@ import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import { fetchIsAwaitingFirstAccount } from "../Utils/FirstAccount";
 import { isInvitedSignUp } from "../Utils/InvitedSignUp";
 import VerifyEmailPending from "../Components/VerifyEmailPending/VerifyEmailPending";
+import FirstAdminSetupLink from "../Components/FirstAdminSetupLink/FirstAdminSetupLink";
 import InvitedSignUpHeader from "../Components/InvitedSignUpHeader/InvitedSignUpHeader";
 import InvitedSsoSignIn from "../Components/InvitedSsoSignIn/InvitedSsoSignIn";
 import { fetchSignUpInvitation } from "../Utils/SignUpInvitation";
@@ -10,6 +11,10 @@ import {
   SIGN_UP_INVITATION_PROJECT_KEY,
   SignUpInvitation,
 } from "Common/Types/Accounts/SignUpInvitation";
+import {
+  SETUP_TOKEN_MISC_DATA_KEY,
+  SETUP_TOKEN_QUERY_PARAM,
+} from "Common/Types/Accounts/FirstAdminSetup";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import Dictionary from "Common/Types/Dictionary";
@@ -123,17 +128,32 @@ const RegisterPage: () => JSX.Element = () => {
 
   /*
    * A self-hosted server that has no account yet: the account this page
-   * creates becomes its admin, and the page says so. OneUptime Cloud never
-   * asks. Until the answer lands the page draws nothing of its own, as it
-   * does while it reads the sign-in methods: never a "Sign in." link, or a
-   * subtitle, that it then swaps for another. The helper answers within a
-   * few seconds whatever the server does, so the page always draws.
+   * creates becomes its admin, and the page says so - or, opened without the
+   * server's setup link, where that link is (setupToken below). OneUptime
+   * Cloud never asks. Until the answer lands the page draws nothing of its
+   * own, as it does while it reads the sign-in methods: never a "Sign in."
+   * link, or a subtitle, that it then swaps for another. The helper answers
+   * within a few seconds whatever the server does, so the page always draws.
    */
   const [isAwaitingFirstAccount, setIsAwaitingFirstAccount] =
     React.useState<boolean>(false);
 
   const [isReadingFirstAccount, setIsReadingFirstAccount] =
     React.useState<boolean>(!BILLING_ENABLED);
+
+  /*
+   * The setup token of the setup link the page was opened with
+   * (/accounts/register?setup=..., Common/Types/Accounts/FirstAdminSetup):
+   * only with it does a self-hosted server that has no account yet create
+   * its first one, its admin (#12837). Opened without it, such a server's
+   * page says where the link is instead of drawing a form it would refuse.
+   * A server that has accounts ignores it.
+   */
+  const [setupToken] = React.useState<string | null>(() => {
+    return (
+      Navigation.getQueryStringByName(SETUP_TOKEN_QUERY_PARAM)?.trim() || null
+    );
+  });
 
   /*
    * The invitation this sign-up link is for (#7471, Utils/SignUpInvitation):
@@ -469,6 +489,11 @@ const RegisterPage: () => JSX.Element = () => {
     return <AuthPageSkeleton fields={3} />;
   }
 
+  // No account yet, and no setup link: where the link is, and no form.
+  if (isAwaitingFirstAccount && !setupToken) {
+    return <FirstAdminSetupLink />;
+  }
+
   /*
    * An invitation whose person signs in with single sign-on (#9819): their
    * project's providers, in place of a password they could not set. The
@@ -548,9 +573,12 @@ const RegisterPage: () => JSX.Element = () => {
           {/*
            * One-click sign-up options sit above the email form, matching
            * Login's hierarchy. Pressing one starts a sign-up, as the form's
-           * first submit does; the account is made on the way back.
+           * first submit does; the account is made on the way back. Not for
+           * a server's first account: a provider's sign-in carries no setup
+           * token, so the server creates none with it (ProviderSignIn).
            */}
-          {GoogleSignInClientId || MicrosoftSignInClientId ? (
+          {(GoogleSignInClientId || MicrosoftSignInClientId) &&
+          !isAwaitingFirstAccount ? (
             <div data-testid="sign-up-options">
               <div className="space-y-3">
                 {GoogleSignInClientId ? (
@@ -647,6 +675,16 @@ const RegisterPage: () => JSX.Element = () => {
               if (joinsProject && invitation) {
                 miscDataProps[SIGN_UP_INVITATION_PROJECT_KEY] =
                   invitation.projectId;
+              }
+
+              /*
+               * The setup link's token, which creates a self-hosted
+               * server's first account. Sent whatever the page read about
+               * the server: one that answered late still gets it, and one
+               * with accounts ignores it.
+               */
+              if (setupToken) {
+                miscDataProps[SETUP_TOKEN_MISC_DATA_KEY] = setupToken;
               }
 
               const utmParams: Dictionary<string> = UserUtil.getUtmParams();

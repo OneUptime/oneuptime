@@ -4,6 +4,12 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const { ok, warn: warnLine, listed } = require("./StartOutput");
+const {
+  VAPID_PUBLIC_KEY_SETTING,
+  VAPID_PRIVATE_KEY_SETTING,
+  generateVapidKeys,
+  needsVapidKeys,
+} = require("./VapidKeys");
 
 /*
  * THE SECRETS THIS MAY SET
@@ -40,8 +46,19 @@ const { ok, warn: warnLine, listed } = require("./StartOutput");
  *     presents it on every request, so both pick up a fresh value together;
  *     a shipped value keeps the global Runner off (SeedBundledGlobalRunner)
  *     and never authenticates (RunnerService.findByIdAndKey).
+ *   - ONEUPTIME_SETUP_TOKEN: what the sign-up that creates a new server's
+ *     first account, its admin, must hold (#12837,
+ *     Common/Server/Utils/FirstAdmin/FirstAdminSetupToken). npm start prints
+ *     the sign-up link that holds it (Tests/Scripts/status-check.sh). Nothing
+ *     is stored from it, and a server that has an account does not use it.
+ *     The server never takes a shipped value as its token: it uses one of
+ *     its own, and writes the link that holds it to the app's log.
  *   - CLICKHOUSE_PASSWORD and VALKEY_PASSWORD, below: the passwords of the
  *     ClickHouse and Valkey that Docker Compose runs.
+ *
+ * npm start also gives config.env a browser push key pair, VAPID_PUBLIC_KEY
+ * and VAPID_PRIVATE_KEY, while both are empty (addVapidKeys, VapidKeys.js):
+ * not a placeholder replaced, but a pair made once and kept for good.
  */
 const GENERATED_SECRETS = [
   "ONEUPTIME_SECRET",
@@ -49,6 +66,7 @@ const GENERATED_SECRETS = [
   "GLOBAL_PROBE_1_KEY",
   "GLOBAL_PROBE_2_KEY",
   "GLOBAL_RUNNER_KEY",
+  "ONEUPTIME_SETUP_TOKEN",
 ];
 
 /*
@@ -137,6 +155,35 @@ const unquotedValueOf = (line) => {
 
 const isPlaceholderValue = (value) => {
   return value === SHIPPED_FALLBACK || value.includes(PLACEHOLDER_MARK);
+};
+
+/*
+ * THE SECRETS ONEUPTIME READS FROM A FILE INSTEAD (#12881)
+ *
+ * With NAME_FILE set, OneUptime reads NAME from that file
+ * (Common/Server/Utils/SecretFiles.ts). With Docker Compose, of the secrets
+ * npm start and npm run doctor look at, only ENCRYPTION_SECRET and
+ * LETS_ENCRYPT_ACCOUNT_KEY can be the file's alone: the app reads them, and
+ * the ingress ENCRYPTION_SECRET, which the Hardening Guide gives the same
+ * file. With their NAME_FILE set, nothing uses what config.env holds for
+ * them, so nothing here gives them a value or judges the one they hold. The
+ * others it can read from a file, other containers read from config.env as
+ * well - ONEUPTIME_SECRET the ingress, REGISTER_PROBE_KEY the probes,
+ * CLICKHOUSE_PASSWORD and VALKEY_PASSWORD the ClickHouse and Valkey Compose
+ * runs, DATABASE_PASSWORD its PostgreSQL - so they keep their values of
+ * their own, and their checks.
+ */
+const READ_FROM_FILE_INSTEAD = [
+  "ENCRYPTION_SECRET",
+  "LETS_ENCRYPT_ACCOUNT_KEY",
+];
+
+// Whether nothing uses config.env's `name`: OneUptime reads it from NAME_FILE.
+const isConfigValueUnused = (settings, name) => {
+  return (
+    READ_FROM_FILE_INSTEAD.indexOf(name) !== -1 &&
+    String(settings.get(`${name}_FILE`) || "").trim() !== ""
+  );
 };
 
 /*
@@ -277,8 +324,9 @@ const isValidLetsEncryptAccountKey = (value) => {
  * more than once gets one value, and so do all the names of one datastore's
  * password, so whichever line the shell reads last, the containers agree.
  * Everything else - comments, other settings, a value an operator chose, a
- * blank value, line endings - is returned exactly as it came, so a second run
- * changes nothing.
+ * blank value, an ACME account key OneUptime reads from a file
+ * (isConfigValueUnused), line endings - is returned exactly as it came, so a
+ * second run changes nothing.
  */
 const replacePlaceholderSecrets = (
   contents,
@@ -295,7 +343,9 @@ const replacePlaceholderSecrets = (
     settings.get(LETS_ENCRYPT_ACCOUNT_KEY_SETTING) || "",
   ).trim();
   const needsLetsEncryptKey =
-    provisionSsl && (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
+    provisionSsl &&
+    !isConfigValueUnused(settings, LETS_ENCRYPT_ACCOUNT_KEY_SETTING) &&
+    (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
 
   // Each setting this run may set, with the group whose one value it takes.
   const groupOf = {};
@@ -401,6 +451,76 @@ const replacePlaceholderSecrets = (
   };
 };
 
+/*
+ * Pure: config.env's contents in; out, the contents with a browser push key
+ * pair of the install's own in VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY, and
+ * whether it made one (#12843). Only while both, and VAPID_PRIVATE_KEY_FILE,
+ * are empty (VapidKeys.js says why): a key that is set is never replaced, so
+ * a second run changes nothing. And only into the two lines
+ * config.example.env ships: a config.env without either is the operator's
+ * own and is not added to - the app makes a pair of its own then. Every
+ * assignment of a key gets the one value; everything else is returned
+ * exactly as it came. npm start's step alone: `npm run doctor -- --fix`
+ * replaces placeholders, and an empty pair is none.
+ */
+const addVapidKeys = (contents, makeVapidKeys = generateVapidKeys) => {
+  const keys = [VAPID_PUBLIC_KEY_SETTING, VAPID_PRIVATE_KEY_SETTING];
+  const lines = contents.split("\n");
+  const hasLine = (key) => {
+    return lines.some((line) => {
+      return assignedKeyOf(line) === key;
+    });
+  };
+
+  if (!needsVapidKeys(readSettings(contents)) || !keys.every(hasLine)) {
+    return { contents: contents, made: false };
+  }
+
+  const keyPair = makeVapidKeys();
+  const values = {};
+
+  values[VAPID_PUBLIC_KEY_SETTING] = keyPair.publicKey;
+  values[VAPID_PRIVATE_KEY_SETTING] = keyPair.privateKey;
+
+  const written = lines.map((line) => {
+    const key = assignedKeyOf(line);
+
+    if (keys.indexOf(key) === -1) {
+      return line;
+    }
+
+    const lineEnding = line.endsWith("\r") ? "\r" : "";
+    const body = lineEnding ? line.slice(0, -1) : line;
+
+    return `${body.slice(0, body.indexOf("=") + 1)}${values[key]}${lineEnding}`;
+  });
+
+  return { contents: written.join("\n"), made: true };
+};
+
+// The line printed when addVapidKeys made the pair.
+const describeMadeVapidKeys = () => {
+  return ok(
+    `Gave config.env a browser push key pair of its own (${VAPID_PUBLIC_KEY_SETTING} and ${VAPID_PRIVATE_KEY_SETTING}), ` +
+      "so people can get alerts and on-call pages as browser notifications. Keep the pair: " +
+      "a browser registered for notifications with it gets none once it changes.",
+  );
+};
+
+/*
+ * The line printed when config.env was not given the pair - it could not be
+ * made, or config.env could not be written and the pair was all it would
+ * have changed: OneUptime makes a pair of its own as it starts.
+ */
+const describeNoVapidKeys = (error) => {
+  const reason = error && error.message ? error.message : String(error);
+
+  return warnLine(
+    `config.env was not given a browser push key pair: ${reason}. ` +
+      "OneUptime makes a pair of its own as it starts, and keeps it in its database.",
+  );
+};
+
 // The datastore whose password `name` is, or null for a key.
 const datastoreOf = (name) => {
   const entry = BUNDLED_DATASTORE_PASSWORDS.find((candidate) => {
@@ -468,14 +588,16 @@ const describeUnchangedConfig = (action, error) => {
 };
 
 /*
- * Sets every listed secret in config.env that still holds a placeholder.
+ * Sets every listed secret in config.env that still holds a placeholder, and
+ * gives it a browser push key pair while it has none (addVapidKeys).
  *
  * Never throws. A config.env it cannot read or write is left as it was and
  * reported: OneUptime's own services do not need the new value (they use a
- * key of the installation's own), only the bundled probes and global Runner
- * do, so neither `npm start` nor `npm run update` stops over it. `options`
- * replaces the file system and the output for the tests. Returns the names it
- * set.
+ * key of the installation's own, and a browser push key pair of its own), only
+ * the bundled probes and global Runner do, so neither `npm start` nor
+ * `npm run update` stops over it. `options` replaces the file system, the
+ * output and the pair's maker for the tests. Returns the names of the
+ * placeholders it replaced.
  */
 const init = (options = {}) => {
   const path = options.path || "./config.env";
@@ -488,6 +610,7 @@ const init = (options = {}) => {
   }
 
   let result;
+  let vapid;
 
   try {
     result = replacePlaceholderSecrets(fileSystem.readFileSync(path, "utf8"));
@@ -500,18 +623,35 @@ const init = (options = {}) => {
     warn(describeExternalDatastorePassword(entry));
   }
 
-  if (result.replaced.length === 0) {
+  try {
+    vapid = addVapidKeys(result.contents, options.makeVapidKeys);
+  } catch (error) {
+    warn(describeNoVapidKeys(error));
+    vapid = { contents: result.contents, made: false };
+  }
+
+  if (result.replaced.length === 0 && !vapid.made) {
     return [];
   }
 
   try {
-    fileSystem.writeFileSync(path, result.contents);
+    fileSystem.writeFileSync(path, vapid.contents);
   } catch (error) {
-    warn(describeUnchangedConfig("written", error));
+    warn(
+      result.replaced.length > 0
+        ? describeUnchangedConfig("written", error)
+        : describeNoVapidKeys(error),
+    );
     return [];
   }
 
-  log(describeReplacedSecrets(result.replaced));
+  if (result.replaced.length > 0) {
+    log(describeReplacedSecrets(result.replaced));
+  }
+
+  if (vapid.made) {
+    log(describeMadeVapidKeys());
+  }
 
   return result.replaced;
 };
@@ -537,13 +677,17 @@ module.exports = {
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
+  isConfigValueUnused,
   isValidLetsEncryptAccountKey,
   generateLetsEncryptAccountKey,
   assignedKeyOf,
   readSettings,
   datastorePasswordDecisions,
   replacePlaceholderSecrets,
+  addVapidKeys,
   describeReplacedSecrets,
+  describeMadeVapidKeys,
+  describeNoVapidKeys,
   describeExternalDatastorePassword,
   describeUnchangedConfig,
   init,

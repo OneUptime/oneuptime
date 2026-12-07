@@ -14,6 +14,7 @@ import SMTPAuthenticationType from "Common/Types/Email/SMTPAuthenticationType";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import { AdminDashboardClientURL } from "Common/Server/EnvironmentConfig";
+import { parseNumberEnvVar } from "Common/Server/Utils/EnvParse";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
 import GlobalConfig, {
@@ -202,6 +203,53 @@ const readServerEmailSettings: (
 };
 
 export const DEFAULT_META_WHATSAPP_API_VERSION: string = "v23.0";
+
+/*
+ * What the server's own mail service signs its bounces, spam complaints and
+ * deliveries with (#12950, EmailEvents), as Settings > Emails saved it:
+ * each null while nothing is saved, and that mail service's events are
+ * refused. Always the saved row's: the GLOBAL_EMAIL_ environment variables
+ * set none of these.
+ */
+export interface EmailEventSecrets {
+  sendgridVerificationKey: string | null;
+  mailgunSigningKey: string | null;
+  postmarkUsername: string | null;
+  postmarkPassword: string | null;
+  resendSigningSecret: string | null;
+  amazonSesTopicArns: string | null;
+}
+
+const readSecret: (value: string | null | undefined) => string | null = (
+  value: string | null | undefined,
+): string | null => {
+  const text: string = typeof value === "string" ? value.trim() : "";
+
+  return text ? text : null;
+};
+
+export const getEmailEventSecrets: () => Promise<EmailEventSecrets> =
+  async (): Promise<EmailEventSecrets> => {
+    const row: GlobalConfig | null = await readGlobalConfigRow({
+      sendgridEventWebhookVerificationKey: true,
+      mailgunWebhookSigningKey: true,
+      postmarkWebhookUsername: true,
+      postmarkWebhookPassword: true,
+      resendWebhookSigningSecret: true,
+      amazonSesEventTopicArns: true,
+    });
+
+    return {
+      sendgridVerificationKey: readSecret(
+        row?.sendgridEventWebhookVerificationKey,
+      ),
+      mailgunSigningKey: readSecret(row?.mailgunWebhookSigningKey),
+      postmarkUsername: readSecret(row?.postmarkWebhookUsername),
+      postmarkPassword: readSecret(row?.postmarkWebhookPassword),
+      resendSigningSecret: readSecret(row?.resendWebhookSigningSecret),
+      amazonSesTopicArns: readSecret(row?.amazonSesEventTopicArns),
+    };
+  };
 
 export const getGlobalSMTPConfig: GetGlobalSMTPConfig =
   async (): Promise<EmailServer | null> => {
@@ -693,17 +741,23 @@ export const getCallAndSmsGateway: GetCallAndSmsGatewayFunction =
     return await CallAndSmsGatewayConfig.getGateway();
   };
 
-export const SMSDefaultCostInCents: number = process.env[
-  "SMS_DEFAULT_COST_IN_CENTS"
-]
-  ? parseInt(process.env["SMS_DEFAULT_COST_IN_CENTS"])
-  : 0;
+export const SMSDefaultCostInCents: number = parseNumberEnvVar(
+  "SMS_DEFAULT_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
-export const SMSHighRiskCostInCents: number = process.env[
-  "SMS_HIGH_RISK_COST_IN_CENTS"
-]
-  ? parseInt(process.env["SMS_HIGH_RISK_COST_IN_CENTS"])
-  : 0;
+export const SMSHighRiskCostInCents: number = parseNumberEnvVar(
+  "SMS_HIGH_RISK_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
 export interface MetaWhatsAppConfig {
   accessToken: string;
@@ -767,11 +821,14 @@ export const getMetaWhatsAppConfig: GetMetaWhatsAppConfigFunction =
     };
   };
 
-export const WhatsAppTextDefaultCostInCents: number = process.env[
-  "WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS"
-]
-  ? parseInt(process.env["WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS"])
-  : 0;
+export const WhatsAppTextDefaultCostInCents: number = parseNumberEnvVar(
+  "WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
 export interface TelegramConfig {
   botToken: string;
@@ -810,23 +867,32 @@ export const getTelegramConfig: GetTelegramConfigFunction =
     };
   };
 
-export const TelegramTextDefaultCostInCents: number = process.env[
-  "TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS"
-]
-  ? parseInt(process.env["TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS"])
-  : 0;
+export const TelegramTextDefaultCostInCents: number = parseNumberEnvVar(
+  "TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
-export const CallHighRiskCostInCentsPerMinute: number = process.env[
-  "CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE"
-]
-  ? parseInt(process.env["CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE"])
-  : 0;
+export const CallHighRiskCostInCentsPerMinute: number = parseNumberEnvVar(
+  "CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
-export const CallDefaultCostInCentsPerMinute: number = process.env[
-  "CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE"
-]
-  ? parseInt(process.env["CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE"])
-  : 0;
+export const CallDefaultCostInCentsPerMinute: number = parseNumberEnvVar(
+  "CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE",
+  0,
+  {
+    min: 0,
+    isInteger: true,
+  },
+);
 
 // Call provider type
 export const CallProvider: string = process.env["CALL_PROVIDER"] || "twilio";

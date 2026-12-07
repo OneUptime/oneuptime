@@ -12,19 +12,30 @@ import {
   ProbeSchedulingMaxConcurrentRequests,
   ReceivesIngressTraffic,
 } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import QueueJobConnections, {
   QueueJobConnectionLimits,
 } from "./Postgres/QueueJobConnections";
 import DatabaseDataSourceOptions from "./Postgres/DataSourceOptions";
 import SchemaMigrationRunner, {
+  SCHEMA_MIGRATION_LOCK_POLICY,
   SchemaMigrationLockTimeoutError,
 } from "./Postgres/SchemaMigrationRunner";
 import SchemaMigrationWait, {
+  SCHEMA_MIGRATION_WAIT_POLICY,
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
+import ClickhouseSchemaSyncWait from "./Postgres/ClickhouseSchemaSyncWait";
+import { SchemaMigrationRunnerLockTimeoutError } from "./Postgres/SchemaMigrationRunnerLock";
+import PreUpgradeBackup, {
+  PreUpgradeBackupError,
+} from "./Postgres/PreUpgradeBackup";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import PostgresTlsVerification from "./Postgres/PostgresTlsVerification";
+import MigrationRunRecorder from "../Utils/Database/MigrationRunRecorder";
+import { recordSchemaMigrationsRan } from "./Postgres/SchemaMigrationsRanChange";
 import Exception from "../../Types/Exception/Exception";
-import Sleep from "../../Types/Sleep";
+import DatastoreWait, { Datastore } from "./DatastoreWait";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
 import { createDatabase, dropDatabase } from "typeorm-extension";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -365,6 +376,16 @@ export default class Database {
     return snapshots;
   }
 
+  // Where a connection goes, without credentials: "postgres:5432".
+  private static describeTarget(options: DataSourceOptions): string {
+    const { host, port } = options as {
+      host?: string | undefined;
+      port?: number | undefined;
+    };
+
+    return `${host || "localhost"}:${port || 5432}`;
+  }
+
   @CaptureSpan()
   public static async connect(): Promise<DataSource> {
     /*
@@ -405,8 +426,6 @@ export default class Database {
       );
     }
 
-    let retry: number = 0;
-
     const dataSourceOptions: DataSourceOptions = this.getDatasourceOptions();
 
     /*
@@ -419,11 +438,39 @@ export default class Database {
     const runsSchemaMigrations: boolean =
       (dataSourceOptions as { migrationsRun?: boolean }).migrationsRun === true;
 
-    try {
-      type ConnectToDatabaseFunction = () => Promise<DataSource>;
+    /*
+     * Whether the line that PostgreSQL's certificate did not verify was
+     * said: once, on the first round it failed so (#12856).
+     */
+    let isTlsVerificationFailureLogged: boolean = false;
 
-      const connectToDatabase: ConnectToDatabaseFunction =
-        async (): Promise<DataSource> => {
+    try {
+      /*
+       * Each round connects, and applies or waits for the schema migrations;
+       * DatastoreWait says why a round failed, and how long to wait for the
+       * next: until PostgreSQL answers while the App starts (BootStatus),
+       * three more rounds otherwise.
+       */
+      const dataSource: DataSource = await DatastoreWait.connect<DataSource>({
+        datastore: Datastore.Postgres,
+        target: this.describeTarget(dataSourceOptions),
+        /*
+         * The runner already spent its whole retry window on a lock, or the
+         * wait its whole timeout - for the migrate Job, or for its turn while
+         * another process applied the migrations (#12890); another round of
+         * either would only hold the deploy longer. Nor is the backup an
+         * upgrade takes first tried again when it did not succeed (#12908):
+         * what stopped it says so, and nothing was migrated.
+         */
+        isFatal: (err: unknown): boolean => {
+          return (
+            err instanceof SchemaMigrationLockTimeoutError ||
+            err instanceof SchemaMigrationWaitTimeoutError ||
+            err instanceof SchemaMigrationRunnerLockTimeoutError ||
+            err instanceof PreUpgradeBackupError
+          );
+        },
+        attempt: async (): Promise<DataSource> => {
           let dataSource: DataSource | null = null;
 
           try {
@@ -433,9 +480,46 @@ export default class Database {
             } as DataSourceOptions).initialize();
 
             if (runsSchemaMigrations) {
-              await SchemaMigrationRunner.runPendingMigrations(
-                dataSourceOptions,
-              );
+              const pool: DataSource = dataSource;
+              const appliedMigrations: Array<string> =
+                await SchemaMigrationRunner.runPendingMigrations(
+                  dataSourceOptions,
+                  SCHEMA_MIGRATION_LOCK_POLICY,
+                  /*
+                   * This pool sees whether a migration that runs long waits
+                   * for a lock: the migrations' own connection is busy with
+                   * it (#12884). And the run's row is written through it, for
+                   * every build to read (#12883). With the Enterprise
+                   * Edition's backups set up, a backup is taken first, and
+                   * read through it (#12908).
+                   */
+                  {
+                    observer: pool,
+                    recorder: MigrationRunRecorder,
+                    beforeApplying: async (
+                      pendingMigrations: Array<string> | null,
+                    ): Promise<void> => {
+                      await PreUpgradeBackup.takeBeforeMigrating({
+                        database: pool,
+                        pendingMigrations,
+                        options: {
+                          recorder: MigrationRunRecorder,
+                          recorderDataSource: pool,
+                        },
+                      });
+                    },
+                  },
+                );
+
+              /*
+               * The migrations that ran, for OneUptime Health's record of
+               * what changed on the server (#12800): none when another
+               * process applied them in its turn. Never throws.
+               */
+              await recordSchemaMigrationsRan({
+                queryable: dataSource,
+                migrations: appliedMigrations,
+              });
             } else {
               /*
                * Someone else applies them - in the Helm chart the migrate
@@ -446,13 +530,45 @@ export default class Database {
                * The pool is not handed out meanwhile, so the process is not
                * connected, not started and not ready.
                */
+              const waitStartedAt: number = Date.now();
+
               await SchemaMigrationWait.waitForPendingMigrations(dataSource);
+
+              /*
+               * Then for the ClickHouse schema of this release, which the Job
+               * syncs right after (#12891): within what is left of the same
+               * timeout, and never failing the start.
+               */
+              await ClickhouseSchemaSyncWait.waitForSync(dataSource, {
+                ...SCHEMA_MIGRATION_WAIT_POLICY,
+                timeoutInMs: Math.max(
+                  0,
+                  SCHEMA_MIGRATION_WAIT_POLICY.timeoutInMs -
+                    (Date.now() - waitStartedAt),
+                ),
+              });
             }
 
             logger.debug("Postgres Database Connected");
             this.dataSource = dataSource;
             return dataSource;
           } catch (err) {
+            /*
+             * A certificate that did not verify: say that it was TLS
+             * verification that refused it, and what to set (#12856).
+             * DatastoreWait says each round that TLS failed; the App waits
+             * at boot without giving up, so this is said on the first.
+             */
+            const tlsVerificationFailure: string | null =
+              isTlsVerificationFailureLogged
+                ? null
+                : PostgresTlsVerification.describe(err);
+
+            if (tlsVerificationFailure) {
+              logger.error(tlsVerificationFailure);
+              isTlsVerificationFailureLogged = true;
+            }
+
             /*
              * As initialize() did when a migration failed: drop the pool,
              * without letting a failure to close it replace the real error.
@@ -466,31 +582,10 @@ export default class Database {
               });
             }
 
-            /*
-             * The runner already spent its whole retry window on a lock, or
-             * the wait its whole timeout; three more rounds of either would
-             * only hold the deploy longer.
-             */
-            if (
-              retry < 3 &&
-              !(err instanceof SchemaMigrationLockTimeoutError) &&
-              !(err instanceof SchemaMigrationWaitTimeoutError)
-            ) {
-              logger.debug(
-                "Cannot connect to Postgres. Retrying again in 5 seconds",
-              );
-              // sleep for 5 seconds.
-
-              await Sleep.sleep(5000);
-
-              retry++;
-              return await connectToDatabase();
-            }
             throw err;
           }
-        };
-
-      const dataSource: DataSource = await connectToDatabase();
+        },
+      });
 
       /*
        * Verify that Postgres actually kept the runtime startup GUCs
@@ -622,7 +717,8 @@ export default class Database {
     const expectedJitOff: boolean =
       typeof rawStartupOptions === "string"
         ? JIT_OFF_STARTUP_OPTION_PATTERN.test(rawStartupOptions)
-        : PostgresDisableJit && process.env["DATABASE_DISABLE_JIT"] !== "false";
+        : PostgresDisableJit &&
+          parseBooleanEnvVar("DATABASE_DISABLE_JIT", true);
 
     const checkedAt: string = new Date().toISOString();
 

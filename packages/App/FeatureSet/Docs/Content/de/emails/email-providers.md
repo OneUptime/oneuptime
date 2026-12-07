@@ -232,17 +232,126 @@ Auf einem selbst gehosteten Server endet **Einstellungen > Benachrichtigungen > 
 - Das Protokoll speichert nie die Nachricht selbst, denn ein Zurücksetzen des Passworts oder ein Anmeldelink lässt jeden herein, der ihn hat. Ein Link in einem Betreff wird als `[link]` gespeichert.
 - Nur Master-Admins können es lesen. Jede E-Mail wird 30 Tage lang aufbewahrt.
 
+## Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen
+
+Dass ein Maildienst eine E-Mail annimmt, heißt nicht, dass sie ankommt: Ein Postfach, das gelöscht wurde, nachdem sein Inhaber gegangen ist, weist sie später ab, und ein Abonnent, der keine Statusseiten-E-Mails mehr möchte, markiert eine als Spam. Richten Sie den Maildienst des Servers auf OneUptime, und es liest beides:
+
+- Die Zeile der E-Mail im **E-Mail Log** ihres Projekts wechselt von **Erfolg** zu **Zugestellt**, zu **Unzustellbar**, mit der Antwort des Mailservers des Empfängers, oder zu **Als Spam markiert**.
+- Eine unzustellbare Adresse kommt unter **Einstellungen > Benachrichtigungen > E-Mails** zu **Vom Mailserver abgelehnte Adressen** hinzu und verlässt die Liste, sobald eine E-Mail an sie zugestellt wird.
+- **OneUptime-Zustand > Zustellung** zählt jede Unzustellbarkeitsmeldung als nicht zugestellte E-Mail, mit ihrem SMTP-Antwortcode.
+- Die Karte **Unzustellbare E-Mails und Spam-Beschwerden** unter **Einstellungen > Benachrichtigungen > E-Mails** zeigt die Unzustellbarkeits- und Beschwerdequoten der letzten 24 Stunden. „OneUptime-Zustand“ warnt, wenn die Beschwerdequote 0,1 % überschreitet oder die Unzustellbarkeitsquote 5 % erreicht (mindestens fünf unzustellbare E-Mails), die Quoten, bei denen Amazon SES ein Konto überprüft, und verlangt die Behebung bei 0,5 % und 10 %, wo SES das Konto pausieren kann und jede E-Mail fehlschlägt.
+
+Gelesen wird nur der eigene Maildienst des Servers. Eine E-Mail, die über den eigenen Mailserver eines Projekts, über Microsoft Graph oder vor dieser Einrichtung gesendet wurde, behält **Erfolg**. Eine vorübergehende Unzustellbarkeit, etwa ein volles Postfach, wird nicht gelesen: Der Maildienst versucht es erneut.
+
+Kopieren Sie zur Einrichtung die Adresse des Maildienstes aus **Ereignis-URLs** auf der Karte, etwa `https://oneuptime.example.com/api/notification/email/events/sendgrid`, und dann:
+
+| Maildienst | Im Maildienst | Unter **E-Mail-Ereignisse bearbeiten** speichern |
+| --- | --- | --- |
+| Amazon SES | Erstellen Sie ein SNS-Topic und senden Sie die Benachrichtigungen der Identität oder des Konfigurationssatzes über Unzustellbarkeit, Beschwerden und Zustellung an es. Speichern Sie zuerst hier seinen ARN und abonnieren Sie dann das Topic mit der Adresse über HTTPS: OneUptime bestätigt das Abonnement. | Der ARN des Topics, in **Amazon-SNS-Topic-ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: die Adresse als Post URL, mit Delivered, Bounced und Spam Reports und eingeschaltetem **Signed Event Webhook Requests**. | Der **Verification Key**, den SendGrid zeigt. |
+| Mailgun | **Sending > Webhooks**: die Adresse für Delivered Messages, Permanent Failure und Spam Complaints. | Der **HTTP webhook signing key**. |
+| Postmark | Die **Webhooks** des Servers: die Adresse mit einem eigenen Benutzernamen und Passwort darin, etwa `https://name:password@oneuptime.example.com/...`, für Delivery, Bounce und Spam Complaint. | Derselbe Benutzername und dasselbe Passwort. |
+| Resend | **Webhooks**: die Adresse, für `email.delivered`, `email.bounced` und `email.complained`. | Das **Signing Secret** des Webhooks, das mit `whsec_` beginnt. |
+
+Ein Ereignis, das nicht mit dem signiert ist, was Sie gespeichert haben, wird abgelehnt, ebenso jedes Ereignis eines Maildienstes, für den nichts gespeichert ist: Das Log des Servers sagt warum, einmal pro Minute. Der Signaturschlüssel von Mailgun, das Signaturgeheimnis von Resend und das Passwort von Postmark werden verschlüsselt gespeichert. Der Verifizierungsschlüssel von SendGrid ist ein öffentlicher Schlüssel, und der ARN eines Topics ist kein Geheimnis.
+
 ## Erfahren, wenn E-Mail oder die Sonden ausfallen
 
 Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr meldet, eine globale Sonde in Rückstand gerät (ihre Monitore werden seltener geprüft oder ihre Netzwerkgeräte seltener abgefragt als eingestellt) oder die App-Replikate den Sonden ihre Arbeit nicht mehr übergeben (sie lehnen die meisten Arbeitsanfragen der Sonden minutenlang als ausgelastet ab), benachrichtigt OneUptime die Master-Admins, und noch einmal, sobald alles wieder stimmt. Ein Server, dessen Sonden alle benutzerdefiniert sind, erfährt es bei den App-Replikaten ebenfalls. Wählen Sie in der Karte **Ausfallbenachrichtigungen** auf derselben Seite, wohin:
 
 - **Push an die Geräte der Master-Administratoren** sendet eine Push-Benachrichtigung an jedes Gerät, auf dem ein Master-Admin in der OneUptime-App angemeldet ist. Sie ist eingeschaltet, bis Sie sie ausschalten.
 - **SMS an diese Nummer** sendet eine SMS über die SMS-Einstellungen des Servers.
-- Die **Admin-Benachrichtigungs-E-Mail** erfährt es bei den Sonden ebenfalls.
+- Die **Admin-Benachrichtigungs-E-Mail** erfährt von allem außer der E-Mail selbst.
+- Wenn keiner dieser Wege eine Nachricht übernimmt, etwa auf einem neuen Server, dessen Push noch kein Gerät erreicht, erhält sie die eigene E-Mail-Adresse jedes Master-Admins, sofern sie nicht die E-Mail betrifft.
 
-Eine Nachricht geht nie über den ausgefallenen Kanal, eine Nachricht über E-Mail also nie per E-Mail, und nie über einen Kanal, über den der Server gerade nicht senden kann. Gemeldet wird nur eine Änderung, für jedes höchstens einmal pro Stunde, und Projektmitglieder werden nie benachrichtigt.
+Eine Nachricht geht nie über den Kanal, der ausgefallen ist, eine Nachricht über die E-Mail also nie per E-Mail, und nie über einen Kanal, über den der Server gerade nicht senden kann. Eine Änderung wird für jeden höchstens einmal pro Stunde gemeldet, und etwas, das defekt bleibt, einmal täglich, mit seiner Dauer. Projektmitglieder werden nie benachrichtigt.
 
 Eine Nachricht über die App-Replikate nennt sie, sagt, wie lange sie den Sonden ihre Arbeit schon verweigern, und wie vielen Sonden. Dass sie die Arbeit wieder verteilen, wird erst gemeldet, wenn eine halbe Stunde lang keines mehr abgelehnt hat, sodass ein Replikat, das immer wieder aussetzt, nur einmal gemeldet wird. OneUptime-Zustand im Admin-Dashboard führt sie unter **Arbeitsverteilung an Sonden** auf, mit dem Zeitpunkt, an dem es begann, in Ihrer Zeitzone und in Ihrem Zeitformat.
+
+Auch ein eingeschalteter [benutzerdefinierter Benachrichtigungskanal](/docs/self-hosted/custom-notification-channels#wenn-ein-kanal-nicht-mehr-zustellt), der keine Alarmierungen mehr zustellt, wird gemeldet, die **Admin-Benachrichtigungs-E-Mail** eingeschlossen, und noch einmal, sobald die Kanäle wieder zustellen. Die Nachricht nennt den Kanal und den Grund, etwa HTTP 503, nie seine URL.
+
+Auf dieselbe Weise benachrichtigt OneUptime sie auch, wenn ein globaler Runner keinen Heartbeat mehr sendet. Die Nachricht nennt den Runner, der offline gegangen ist, oder sagt, wie viele es sind, und ob Runbook-Schritte noch auf einem anderen globalen Runner laufen. Ein globaler Runner gilt als offline, sobald er 5 Minuten lang keinen Heartbeat gesendet hat, nie wegen der Minuten, in denen OneUptime selbst ausgefallen war, und wieder als erreichbar, sobald er erneut einen Heartbeat sendet, frühestens 6 Minuten nachdem er offline gegangen ist, sodass einer, der immer wieder anhält und startet, nur einmal gemeldet wird. Siehe [Wenn ein globaler Runner keinen Heartbeat mehr sendet](/docs/runbooks/agents#wenn-ein-globaler-runner-keinen-heartbeat-mehr-sendet).
+
+Auf dieselbe Weise benachrichtigt OneUptime sie auch, wenn eine globale Sonde nicht mehr berichtet, während eine andere noch berichtet, und noch einmal, sobald alle wieder berichten. Die Nachricht nennt die Sonde, sagt, wie lange sie nicht berichtet hat und wie viele ihrer Monitore keine andere Sonde prüft. Eine globale Sonde gilt als angehalten, sobald sie 3 Minuten lang nicht berichtet hat, nie wegen der Minuten, in denen OneUptime selbst ausgefallen war, und jede wird einmal genannt, wenn sie anhält, dann einmal täglich, solange sie angehalten bleibt. Eine, die kein Monitor nutzt und die vor mehr als 30 Tagen angehalten hat, wird gar nicht gemeldet. „OneUptime-Zustand“ im Admin-Dashboard nennt jede, mit dem Zeitpunkt, an dem sie zuletzt berichtet hat, in Ihrer Zeitzone und in Ihrem Zeitformat. Siehe [Eine getrennte Sonde untersuchen](/docs/probe/custom-probe#eine-getrennte-sonde-untersuchen).
+
+Auch die eigenen SMS, Anrufe, Push-Benachrichtigungen, WhatsApp- und Telegram-Nachrichten des Servers werden gemeldet, wenn sie nicht mehr hinausgehen, nie über den Weg, der ausgefallen ist. Eine Nachricht über SMS oder Anrufe nennt den Fehlercode von Twilio und was er bedeutet.
+
+Auch ein Backup, das fehlschlägt, oder eine Woche ohne Backup wird gemeldet, so wie es **Server-Einrichtung** im Admin-Dashboard sagt, und ebenso alles andere, was „OneUptime-Zustand“ zu beheben findet: sobald zwei Prüfungen es gesehen haben, einmal täglich, solange es besteht, und sobald es behoben ist, mit seiner Dauer. Was eine Kapazitäts-E-Mail allen Master-Admins bereits mitgeteilt hat, wird ihnen nicht noch einmal gemailt.
+
+Unter ihren Auswahlmöglichkeiten listet die Karte alles auf, was sie meldet, wann sie es zuletzt getan hat und wohin ihre nächste Nachricht geht. Sie sagt, wie viele Geräte Push erreicht, und warnt, wenn niemand erfahren würde, dass die E-Mail ausgefallen ist. **Test senden** sendet einen Test über jeden gewählten Weg und sagt, was jeder bewirkt hat.
+
+### Eine wöchentliche Übersicht
+
+Montags morgens, zwischen 08:00 und 09:00 Uhr Serverzeit, erhalten jeder Master-Admin und die **Admin-Benachrichtigungs-E-Mail** eine E-Mail, die die Woche von „OneUptime-Zustand“ zusammenfasst:
+
+- den Zustandswert jedes Tages: den Anteil seiner Prüfungen, bei denen nichts zu beheben war;
+- was noch offen ist und was in der Woche aufgetreten und behoben ist, zuerst was behoben werden muss und dann das Längste: fünf davon, jedes mit einem Link zu der Seite, auf der es behoben wird, und ein Link zu „OneUptime-Zustand“ für den Rest;
+- was bei seiner Rate innerhalb von 30 Tagen zur Neige geht, etwa ein ClickHouse-Datenträger oder der Arbeitsspeicher von Valkey;
+- ein neueres Release von OneUptime, wenn eines erschienen ist.
+
+Sie wird nur gesendet, wenn es etwas zu sagen gibt: Eine Woche, in der nichts offen ist, nichts aufgetreten oder behoben wurde und nichts zur Neige geht, sendet nichts. Um sie abzustellen, schalten Sie **Wöchentliche Zustandsübersicht** auf der Karte **Ausfallbenachrichtigungen** aus. Bis ein Master-Admin wählt, ist sie auf einem selbst gehosteten Server eingeschaltet und auf OneUptime Cloud ausgeschaltet.
+
+### Auch anderswohin senden
+
+Fügen Sie unter **Alarmierungsziele**, unterhalb der Karte **Ausfallbenachrichtigungen**, bis zu 10 Orte hinzu, an die jede Ausfallbenachrichtigung zusätzlich geht, damit die Personen, die sich um OneUptime kümmern, dort davon erfahren, wo sie ohnehin arbeiten:
+
+- **Webhook**: Jedes Ereignis wird als JSON an die URL gesendet, signiert mit einem gemeinsamen Geheimnis. Siehe [Die Ereignisse eines Webhooks](#die-ereignisse-eines-webhooks).
+- **Slack** und **Microsoft Teams**: der eingehende Webhook eines Kanals oder die URL eines Teams-Workflows, der in einem postet. Die Nachricht sagt, was die E-Mail sagt, mit Links zu „OneUptime-Zustand“ und zur Anleitung.
+- **PagerDuty**: der Integrationsschlüssel der Events API v2 eines Dienstes, in der Region US oder EU. Jedes Problem öffnet einen Vorfall, der behoben wird, wenn es vorbei ist.
+- **Opsgenie**: der Schlüssel der API-Integration eines Teams, in der Region US oder EU. Jedes Problem öffnet eine Warnung, die geschlossen wird, wenn es vorbei ist.
+- **Ein anderes OneUptime oder OneUptime Cloud**: seine URL und ein API-Schlüssel des Projekts, in dem Warnungen geöffnet werden.
+- **Ein Projekt auf diesem Server**.
+
+Ziehen Sie ein anderes OneUptime oder OneUptime Cloud einem Projekt auf diesem Server vor. Ist dieser Server ausgefallen, ist ein Projekt auf ihm ebenfalls ausgefallen, und es alarmiert seine Bereitschaft über die eigenen E-Mails, SMS, Anrufe und Push-Benachrichtigungen dieses Servers. Daher erhält ein Projekt auf diesem Server nie eine Nachricht über das, was seine Alarmierung stoppen würde: die E-Mail, SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Telegram und benutzerdefinierten Benachrichtigungskanäle dieses Servers, seine Hintergrundarbeit und seine Verbindungen zu Valkey oder PostgreSQL.
+
+Ein OneUptime-Projekt erhält für jedes Problem eine Warnung mit dem höchsten Warnungsschweregrad des Projekts, beschriftet mit `oneuptime-server`, damit die Bereitschaftsregeln des Projekts für Warnungen alarmieren können, wen sie für dieses Label nennen. Geben Sie die ID einer Bereitschaftsrichtlinie an, um auch diese Richtlinie zu alarmieren. Die Warnung wird behoben, wenn das Problem vorbei ist.
+
+Ein Ziel, das eine Nachricht nicht annimmt, hindert kein anderes daran, sie zu erhalten. Hat ein Ziel sie angenommen, erhält die eigene E-Mail der Master-Admins sie nicht. Eine Behebung, die ein Ziel nicht annimmt, wird 5 Minuten später erneut gesendet. **Test senden** in der Zeile eines Ziels sendet ihm einen Test, der sofort behoben wird, wo er einen Vorfall oder eine Warnung öffnet, und sagt, ob er angekommen ist und, falls nicht, was der Empfänger geantwortet hat.
+
+#### Die Ereignisse eines Webhooks
+
+Jedes Ereignis ist ein `POST` mit JSON:
+
+```json
+{
+  "event": "opened",
+  "findingKey": "clickhouse-disk-default",
+  "level": "fix",
+  "title": "ClickHouse disk",
+  "words": "The disk default is 93% full.",
+  "fix": "Give the disk more space, or turn on automatic pruning.",
+  "adminUrl": "https://oneuptime.example.com/admin/health/clickhouse",
+  "guideUrl": null,
+  "server": "oneuptime.example.com",
+  "at": "2026-12-05T10:00:00.000Z",
+  "openedAt": "2026-12-05T09:50:00.000Z"
+}
+```
+
+- `event` ist `opened`, `reminder` (einmal täglich, solange das Problem andauert), `cleared` oder `test`.
+- `findingKey` nennt das Problem: einen Befund von „OneUptime-Zustand“ oder `outage:` und was ausgefallen ist, etwa `outage:email`.
+- `level` ist `fix` oder `warn`. `fix` sagt, was zu tun ist, und ist leer, wenn `words` es sagt.
+- `adminUrl` öffnet die Seite, auf der das Problem behoben wird, oder „OneUptime-Zustand“. `guideUrl` öffnet seine Anleitung oder ist `null`.
+- Der Header `X-OneUptime-Event` nennt das Ereignis ebenfalls, etwa `server-alert.opened`.
+- Der Header `X-OneUptime-Signature` ist `sha256=` und der HMAC-SHA256 des Bodys, hexadezimal, mit dem gemeinsamen Geheimnis als Schlüssel. Prüfen Sie ihn gegen den Body, so wie er angekommen ist, bevor Sie auf das Ereignis reagieren:
+
+```javascript
+const crypto = require("crypto");
+
+function isFromOneUptime(rawBody, signatureHeader, secret) {
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+
+  return (
+    typeof signatureHeader === "string" &&
+    signatureHeader.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected))
+  );
+}
+```
+
+Antworten Sie mit einem 2xx, sobald Sie das Ereignis haben. Ein Empfänger, der mit 429 oder einem 5xx antwortet, erhält es erneut, höchstens zweimal, nach 1 Sekunde und dann nach 2, oder nach seinem `Retry-After`, wenn er eines angibt, bis zu 5 Sekunden.
 
 ## Fehlerbehebung
 

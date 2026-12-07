@@ -14,6 +14,7 @@ import ObjectID from "../../../Types/ObjectID";
 import AuthenticationEmail from "../../../../App/FeatureSet/Identity/Utils/AuthenticationEmail";
 import GoogleSignInRouter from "../../../../App/FeatureSet/Identity/API/GoogleSignIn";
 import { SSO_REQUIRED_SIGN_IN_MESSAGE } from "../../../Types/SSO/SignInMethods";
+import { getFirstAdminProviderSignInMessage } from "../../../Types/Accounts/FirstAdminSetup";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import { SignInMethod } from "../../../Types/UserSession/SessionSignIn";
 import {
@@ -68,6 +69,7 @@ jest.mock("../../../Server/Services/UserService", () => {
       findOneById: jest.fn(),
       createByEmail: jest.fn(),
       updateOneById: jest.fn(),
+      isAwaitingFirstAccount: jest.fn(),
     },
   };
 });
@@ -355,6 +357,7 @@ describe("GET /google/callback", () => {
       refreshTokenExpiresAt: new Date(),
     });
     mocked(DatabaseConfig.shouldDisableSignup).mockResolvedValue(false);
+    mocked(UserService.isAwaitingFirstAccount).mockResolvedValue(false);
     mockIsSsoRequired.mockResolvedValue(false);
   });
 
@@ -685,6 +688,26 @@ describe("GET /google/callback", () => {
     await runCallback();
 
     expect(renderedTitle()).toBe("Sign up is disabled.");
+    expect(UserService.createByEmail).not.toHaveBeenCalled();
+    expect(UserSessionService.createSession).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #12837: a self-hosted server's first account becomes its admin, and
+   * only the setup link the install printed creates it. This sign-in
+   * carries no setup token.
+   */
+  it("creates no one on a self-hosted server that has no account yet, and says to create the admin account first", async () => {
+    mocked(UserService.findOneBy).mockResolvedValue(null);
+    mocked(UserService.isAwaitingFirstAccount).mockResolvedValue(true);
+
+    await runCallback();
+
+    expect(renderedTitle()).toBe("Create the admin account first.");
+    expect(renderedMessage()).toBe(
+      getFirstAdminProviderSignInMessage("Google"),
+    );
+    expect(renderedMessage()).toMatch(/with Google\.$/);
     expect(UserService.createByEmail).not.toHaveBeenCalled();
     expect(UserSessionService.createSession).not.toHaveBeenCalled();
   });

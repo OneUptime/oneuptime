@@ -6,6 +6,9 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
 } from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
 import SchemaMigrationList from "../../../Server/Infrastructure/Postgres/SchemaMigrationList";
+import SchemaMigrationRunnerLock, {
+  SchemaMigrationTurn,
+} from "../../../Server/Infrastructure/Postgres/SchemaMigrationRunnerLock";
 import SchemaMigrationWait from "../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
@@ -352,6 +355,15 @@ describe("SchemaMigrationRunner.applySessionLockTimeout", () => {
         events.push("applyPendingMigrations");
         return ["M1"];
       });
+    // In this process's turn (#12890): here, at once.
+    let turnOptions: DataSourceOptions | null = null;
+    jest
+      .spyOn(SchemaMigrationRunnerLock, "applyInTurn")
+      .mockImplementation(async (turn: SchemaMigrationTurn) => {
+        events.push("applyInTurn");
+        turnOptions = turn.options;
+        return await turn.apply();
+      });
     // The app's options list no migrations: the runner loads this code's.
     jest.spyOn(SchemaMigrationList, "loadClasses").mockResolvedValue([]);
 
@@ -374,8 +386,16 @@ describe("SchemaMigrationRunner.applySessionLockTimeout", () => {
     expect(events).toEqual([
       "initialize",
       "query:SET lock_timeout = 1500",
+      "applyInTurn",
       "applyPendingMigrations",
       "destroy",
     ]);
+    // The lock's connection is opened like the migrations' own.
+    expect(turnOptions).toEqual(
+      SchemaMigrationRunner.getDataSourceOptions(
+        { ...appOptions, migrations: [] } as DataSourceOptions,
+        policy,
+      ),
+    );
   });
 });

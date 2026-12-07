@@ -372,8 +372,11 @@ function findSideMenuRenderedByFile(
   const wrapped: RegExpMatchArray | null = src.match(
     /return\s*\(\s*<([A-Za-z0-9_]+)/,
   );
-  if (wrapped && imports[wrapped[1]!]) {
-    return findSideMenuRenderedByFile(imports[wrapped[1]!], visited);
+  const wrappedFile: string | undefined = wrapped
+    ? imports[wrapped[1]!]
+    : undefined;
+  if (wrappedFile) {
+    return findSideMenuRenderedByFile(wrappedFile, visited);
   }
 
   return null;
@@ -493,7 +496,11 @@ function extractRoutesFromFile(
     name: string,
   ): ts.JsxAttribute | null {
     for (const prop of open.attributes.properties) {
-      if (ts.isJsxAttribute(prop) && prop.name.text === name) {
+      if (
+        ts.isJsxAttribute(prop) &&
+        ts.isIdentifier(prop.name) &&
+        prop.name.text === name
+      ) {
         return prop;
       }
     }
@@ -555,16 +562,14 @@ function extractRoutesFromFile(
     curPrefix: string,
     curSideMenu: string | null,
   ): void {
-    const isPageRoute: boolean =
-      (ts.isJsxElement(node) &&
-        node.openingElement.tagName.getText(sf) === "PageRoute") ||
-      (ts.isJsxSelfClosingElement(node) &&
-        node.tagName.getText(sf) === "PageRoute");
+    const element: ts.JsxOpeningLikeElement | null = ts.isJsxElement(node)
+      ? node.openingElement
+      : ts.isJsxSelfClosingElement(node)
+        ? node
+        : null;
 
-    if (isPageRoute) {
-      const open: ts.JsxOpeningLikeElement = ts.isJsxElement(node)
-        ? node.openingElement
-        : node;
+    if (element && element.tagName.getText(sf) === "PageRoute") {
+      const open: ts.JsxOpeningLikeElement = element;
       const pathAttr: ts.JsxAttribute | null = getAttr(open, "path");
       const indexAttr: ts.JsxAttribute | null = getAttr(open, "index");
       const elemAttr: ts.JsxAttribute | null = getAttr(open, "element");

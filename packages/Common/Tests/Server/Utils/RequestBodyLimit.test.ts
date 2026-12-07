@@ -544,6 +544,8 @@ describe("the routes that parse their body only after their caller's key is chec
       ...collections,
       "/telemetry-writer/insert",
       ...securityEvents,
+      // The address check's bodies, read only with a fresh proof (#12976).
+      "/api/status-page/custom-domain-readiness/:proof",
     ]);
 
     // Each says why, and how its caller is known first.

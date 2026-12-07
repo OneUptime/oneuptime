@@ -1,5 +1,7 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import DatabaseServerService from "Common/Server/Services/DatabaseServerService";
 
@@ -48,7 +50,11 @@ const JOB_NAME: string = "DatabaseServer:CleanupStaleResources";
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (): Promise<void> => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     let disconnected: number = 0;
     let deleted: number = 0;
     let archived: number = 0;
@@ -60,6 +66,7 @@ RunCron(
       logger.error(
         `${JOB_NAME}: markDisconnectedDatabaseServers failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      report.failed(err);
     }
 
     try {
@@ -68,6 +75,7 @@ RunCron(
       logger.error(
         `${JOB_NAME}: deleteClientSocketDatabaseServers failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      report.failed(err);
     }
 
     try {
@@ -76,6 +84,7 @@ RunCron(
       logger.error(
         `${JOB_NAME}: autoArchiveStaleDatabaseServers failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      report.failed(err);
     }
 
     if (disconnected > 0 || deleted > 0 || archived > 0) {

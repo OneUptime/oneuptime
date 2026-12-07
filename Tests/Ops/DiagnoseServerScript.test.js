@@ -1,0 +1,216 @@
+"use strict";
+
+/**
+ * diagnose.sh says what OneUptime answered of itself as npm run doctor and
+ * `oneuptime doctor --kubernetes` do, with their one renderer of it,
+ * Scripts/Install/ServerFindings.js (#12819). The script it runs in the app
+ * pod, with `kubectl exec ... node -e`, holds a copy of that file and the
+ * modules it needs, which Scripts/Install/DiagnoseServerScript.js writes:
+ * this fails while the copy is not the one it writes now, so a change to
+ * them is a change to diagnose.sh too (node
+ * Scripts/Install/DiagnoseServerScript.js --write).
+ *
+ * The copy is run here as the app pod runs it, with `node -e`, beside the
+ * modules themselves, over the same answers.
+ */
+
+const fs = require("fs");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const {
+  BEGIN,
+  DIAGNOSE_FILE,
+  END,
+  MODULES,
+  diagnoseWith,
+  rendererScript,
+} = require("../../Scripts/Install/DiagnoseServerScript");
+const ServerFindings = require("../../Scripts/Install/ServerFindings");
+
+const SOURCE = fs.readFileSync(DIAGNOSE_FILE, "utf8");
+
+// The node script diagnose.sh hands the app pod.
+const podScript = () => {
+  return /SERVER_FINDINGS_SCRIPT='([\s\S]*?)'\n/.exec(SOURCE)[1];
+};
+
+// What the server answers, and how it fails to: each as serverFindings takes it.
+const RESPONSES = [
+  [
+    "findings, with their pages, guides and lines",
+    {
+      status: 200,
+      json: {
+        findings: [
+          {
+            id: "setup-email",
+            level: "fix",
+            title: "Email",
+            sentence: "Not set up yet: OneUptime can't send invitations.",
+            fixSentence: "Finish it on the Server setup page.",
+            adminPath: "/admin/settings/email",
+            guidePath: "/docs/self-hosted/email",
+          },
+          {
+            id: "update-available",
+            level: "info",
+            title: "Version",
+            sentence: "18.4.0 is out.",
+            details: ["18.4.0: Helm: Pods request CPU (#12133)"],
+          },
+        ],
+        unchecked: [
+          {
+            check: "queue-workers",
+            title: "Queue workers",
+            sentence: "Could not be checked.",
+          },
+        ],
+        checked: ["postgres"],
+        version: { current: "18.3.0", isUpdateAvailable: true },
+      },
+    },
+  ],
+  [
+    "nothing wrong",
+    {
+      status: 200,
+      json: { findings: [], checked: ["queue-workers"], version: {} },
+    },
+  ],
+  ["an app too old to answer", { status: 404 }],
+  ["a key the app refuses", { status: 401 }],
+  ["an answer that cannot be read", { status: 502 }],
+  ["no answer in time", { error: "ETIMEDOUT" }],
+  ["no answer", { error: "ECONNREFUSED" }],
+  ["a key the app refuses from every caller", { skipped: true }],
+];
+
+const PRODUCTS = {
+  source: "env",
+  onCount: 4,
+  switchableCount: 12,
+  switchedOff: [{ title: "Logs" }, { title: "Traces" }],
+  unknownNames: ["bogus"],
+  isTelemetryIngestionStopped: true,
+  offByIngestion: [{ title: "Logs" }],
+  shouldSuggestStoppingIngestion: true,
+};
+
+const WORDS = {
+  namespace: "prod",
+  release: "one",
+  doctor: "this script",
+};
+
+// Runs the copy with node -e, as the app pod runs it, and prints what code says.
+const runCopy = (code) => {
+  const result = spawnSync(
+    process.execPath,
+    ["-e", `${rendererScript()}\n${code}`],
+    {
+      cwd: path.dirname(DIAGNOSE_FILE),
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    },
+  );
+
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+
+  return JSON.parse(result.stdout);
+};
+
+describe("diagnose.sh's copy of the doctors' renderer (#12819)", () => {
+  test("is the one DiagnoseServerScript.js writes now from ServerFindings.js and the modules it needs", () => {
+    expect(diagnoseWith(SOURCE, rendererScript())).toBe(SOURCE);
+    expect(podScript()).toContain(rendererScript());
+    expect(MODULES[MODULES.length - 1]).toBe("ServerFindings");
+  });
+
+  test("its check says so, with how to write it, and exits 0 only while it is", () => {
+    const checked = spawnSync(
+      process.execPath,
+      [path.join(__dirname, "../../Scripts/Install/DiagnoseServerScript.js")],
+      { encoding: "utf8" },
+    );
+
+    expect(checked.status).toBe(0);
+    expect(checked.stdout).toContain("holds the renderer as written now");
+    expect(diagnoseWith(SOURCE, `${BEGIN}\n/* another */\n${END}`)).not.toBe(
+      SOURCE,
+    );
+    expect(() => {
+      return diagnoseWith("no markers", rendererScript());
+    }).toThrow(/has no/);
+  });
+
+  test("holds no single quote, which would end the shell string, and none of the modules' comments", () => {
+    const copy = rendererScript();
+
+    expect(copy).not.toContain("'");
+    // Apostrophes in their strings are still apostrophes to JavaScript.
+    expect(copy).toContain("\\x27");
+    expect(copy).not.toMatch(/\/\/ /);
+    expect(copy.match(/\/\*/g)).toEqual(["/*", "/*"]);
+  });
+
+  test("names none of what only the request that presents the key may (ClusterKeyGuard)", () => {
+    const copy = rendererScript();
+
+    expect(copy).not.toMatch(/clusterkey/i);
+    expect(copy).not.toMatch(/encodeURIComponent/);
+    expect(copy).not.toMatch(/\bfetch\b/);
+    expect(copy).not.toMatch(/process\.env/);
+  });
+
+  test.each(RESPONSES)(
+    "run with node -e, as the app pod runs it, says of %s what ServerFindings.js says",
+    (_label, response) => {
+      const said = runCopy(
+        [
+          'const renderer = doctorModules["./ServerFindings"];',
+          `const words = renderer.kubernetesWordsOf(${JSON.stringify(WORDS)});`,
+          `console.log(JSON.stringify(renderer.serverFindings(${JSON.stringify(response)}, "https://oneuptime.example.com", words)));`,
+        ].join("\n"),
+      );
+
+      expect(said).toEqual(
+        ServerFindings.serverFindings(
+          response,
+          "https://oneuptime.example.com",
+          ServerFindings.kubernetesWordsOf(WORDS),
+        ),
+      );
+      expect(said.length).toBeGreaterThan(0);
+    },
+  );
+
+  test("run with node -e, says of the products what ServerFindings.js says", () => {
+    const said = runCopy(
+      [
+        'const renderer = doctorModules["./ServerFindings"];',
+        `const words = renderer.kubernetesWordsOf(${JSON.stringify(WORDS)});`,
+        `console.log(JSON.stringify(renderer.productsFindings(${JSON.stringify(PRODUCTS)}, "", words)));`,
+      ].join("\n"),
+    );
+
+    expect(said).toEqual(
+      ServerFindings.productsFindings(
+        PRODUCTS,
+        "",
+        ServerFindings.kubernetesWordsOf(WORDS),
+      ),
+    );
+    expect(
+      said.map((entry) => {
+        return entry.id;
+      }),
+    ).toEqual([
+      "products-switched-off",
+      "products-unknown-names",
+      "telemetry-ingestion-stopped",
+      "telemetry-ingestion-unneeded",
+    ]);
+  });
+});

@@ -87,6 +87,20 @@ En huvudadministratör kan lägga till fler för att köra steg och kodkorrigeri
 
 För att stänga av den medföljande anger du `GLOBAL_RUNNER_REPLICAS=0` i Docker Composes `config.env`, eller `globalRunner.enabled` till `false` i Helm-diagrammet. Helt utan global Runner listar **Runbooks → Runbook-agenter** bara dina egna Runners, och varje JavaScript-steg och varje kodrepository väljer en av dem.
 
+### När en global Runner slutar skicka heartbeats
+
+En global Runner har inga ägare att meddela, så OneUptime meddelar huvudadministratörerna när en slutar skicka heartbeats:
+
+- **OneUptime-hälsa**, i administratörspanelen, nämner varje global Runner som inte har skickat någon heartbeat på 5 minuter, och sedan när. Medan ingen annan global Runner skickar heartbeats är det något att åtgärda, eftersom runbook-steg som använder globala Runners väntar och sedan misslyckas. Det försvinner så snart Runnern skickar en heartbeat igen.
+- **Aviseringar om avbrott** säger när en global Runner går offline, och en gång till när ingen är det längre, precis som när e-post eller de globala sonderna slutar fungera. Se [Få veta när e-post eller sonderna slutar fungera](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera).
+- Checklistan på `/admin/setup` säger om en global Runner skickar heartbeats, så länge det finns en.
+
+En global Runner som aldrig har skickat någon heartbeat sägs inte vara offline, eftersom ingen har startat den än, och de minuter då OneUptime självt var nere räknas inte. Medan Runbooks och Code båda är avstängda på servern sägs ingenting om globala Runners.
+
+För att få tillbaka en startar du dess container igen på dess värd och läser dess logg för att se orsaken. För installationens egen kontrollerar du tjänsten `global-runner` i Docker Compose, eller deploymenten `globalRunner` i Helm-diagrammet. Ta bort en global Runner som du har lagt till och som är borta för gott på sidan **Globala Runners**.
+
+Sidan **Globala Runners** visar också varje Runners version under dess status, och när den är äldre än serverns: hämta dess avbildning igen och starta om den.
+
 ## Innan du börjar
 
 - **En värd med Docker** i din infrastruktur som kan nå din OneUptime-URL över HTTPS och de system som dina steg verkar på.
@@ -243,6 +257,8 @@ Det enda detta inte kan berätta är hur långt ett skript kom innan Workern fö
 ### Ingen agent online
 
 Om den valda Runnern är offline när steget körs väntar jobbet som `Pending` tills claim timeout har gått, och sedan misslyckas steget med "No runbook agent picked up this step before the wait window expired." Sidan **Runbook-agenter** är där du kontrollerar täckningen innan du kör ett runbook på riktigt. Ett steg på en global Runner misslyckas i stället med "No global Runner picked up this step before the wait window expired."
+
+För att du ska få veta det innan ett runbook gör det får en Runners ägare, på dess sida, veta en gång när den går offline, efter 5 minuter utan heartbeat, och en gång när den är tillbaka. En Runner utan ägare meddelar Projektägarna. Varje person väljer hur hen får veta det med **Runbook-agentens status ändrades**, under **Användarinställningar → Aviseringsinställningar**: den är påslagen för e-post från början.
 
 ### Gräns för output
 

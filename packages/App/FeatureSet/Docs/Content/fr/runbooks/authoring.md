@@ -121,7 +121,7 @@ Un serveur dont le certificat est auto-signé, ou signé par votre propre AC, es
 Quand de nombreuses étapes appellent des services que votre propre AC a signés, gardez son certificat dans une [variable de runbook](/docs/runbooks/variables) et écrivez seulement `{{global.variables.INTERNAL_CA}}` dans **Certificat de l'AC**. L'étape lit la variable à chacune de ses exécutions, donc quand l'AC change, vous ne changez la variable qu'une fois. Une variable ordinaire suffit, car un certificat n'est pas un secret ; une variable secrète fonctionne aussi, et elle est masquée dans ce que l'étape enregistre. Une variable qui n'existe pas, ou qui ne contient aucun certificat, fait échouer l'étape avant tout envoi, et l'erreur nomme la variable. Tant que **Autoriser les certificats auto-signés** est activé, l'étape ne lit pas la variable.
 
 > [!TIP]
-> Pour faire plutôt confiance à votre propre AC pour toutes les requêtes à la fois, moniteurs compris, une installation auto-hébergée définit `NODE_EXTRA_CA_CERTS` sur ses conteneurs.
+> Pour faire plutôt confiance à votre propre AC pour toutes les requêtes à la fois, moniteurs compris, une installation auto-hébergée définit `TRUSTED_CA_CERTIFICATES_FILE` sous Docker Compose, ou `ssl.trustedCaBundle` sous Kubernetes. Voir [Faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification).
 
 Par l'API et Terraform, l'interrupteur est le `allowSelfSignedCertificates` de la configuration de l'étape, `true` ou `false`, et le certificat de l'AC son `caCertificate` : le PEM en texte, ou une seule référence de variable. Un enregistrement est refusé quand `caCertificate` n'est ni l'un ni l'autre, ou contient une clé privée.
 

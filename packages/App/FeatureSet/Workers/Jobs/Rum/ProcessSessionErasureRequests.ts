@@ -2059,6 +2059,7 @@ RunCron(
       await processPendingErasureRequests();
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

@@ -22,9 +22,10 @@ flowchart TB
 
 - **Konsistent.** PostgreSQL wird in einer Transaktion gesichert, also zeigt der Dump die Datenbank, wie sie in einem Moment war, während OneUptime weiterläuft. ClickHouse sichert jede Tabelle so, wie sie war, als es ihre Parts las.
 - **Direkt ans Ziel.** Die Ausgabe von `pg_dump` wird beim Schreiben in den Speicher gestreamt, und ClickHouse schreibt sein eigenes Backup in den Speicher. Auf die Festplatte des Servers wird nichts geschrieben, wie groß die Daten auch sind.
-- **Geprüft.** Bevor ein Backup zählt, liest `pg_restore` den Dump vom Ziel zurück, und der Eintrag, den ClickHouse über sein Backup schreibt, wird dort gefunden. Die SHA-256 des Dumps wird mit dem Backup gespeichert, und eine Wiederherstellung prüft sie, bevor sie etwas ersetzt. Ein Backup, das fehlschlägt oder abgebrochen wird, löscht, was es geschrieben hat, sodass das Ziel nur vollständige Backups enthält.
+- **Geprüft.** Bevor ein Backup zählt, muss der Dump am Ziel so groß sein wie geschrieben, `pg_restore` muss das Inhaltsverzeichnis des Dumps vom Ziel zurücklesen, und die Aufzeichnung von ClickHouse über sein Backup muss vorhanden sein. Das zeigt, dass der Dump ein vollständiges `pg_dump`-Archiv ist, nicht, dass sich seine Daten wiederherstellen lassen: Das zeigt ein [Wiederherstellungstest](#wiederherstellungstests). Die SHA-256 des Dumps wird mit dem Backup aufbewahrt, und eine Wiederherstellung prüft sie, bevor sie etwas ersetzt. Ein Backup, das fehlschlägt oder abgebrochen wird, löscht, was es geschrieben hat, daher enthält das Ziel nur vollständige Backups.
 - **Verschlüsselt.** Backups gelangen über HTTPS in den Speicher, sofern Sie keinen `http://`-Endpunkt eingeben. Amazon S3, Google Cloud Storage, Azure Blob Storage und Cloudflare R2 verschlüsseln alles, was sie speichern; bei anderem Speicher schalten Sie die Verschlüsselung ruhender Daten für den Bucket ein. Die Zugangsdaten des Ziels werden verschlüsselt gespeichert und nie wieder angezeigt.
-- **Eins nach dem anderen.** In der ganzen Installation läuft immer nur ein Backup oder eine Wiederherstellung. Die anderen warten, bis sie an der Reihe sind.
+- **Eines nach dem anderen.** Auf der ganzen Installation läuft jeweils nur ein Backup, eine Wiederherstellung oder ein Wiederherstellungstest. Die anderen warten, bis sie an der Reihe sind: Ein geplantes Backup, das fällig wird, während ein anderes läuft, startet, sobald dieses fertig ist.
+- **Nach einem Neustart erneut ausgeführt.** Startet OneUptime während eines geplanten Backups neu, wie bei einem Upgrade, wird gelöscht, was das Backup geschrieben hatte, und das Backup läuft 10 Minuten später erneut. Es läuft einmal erneut: Wird auch dieser Lauf unterbrochen, läuft das nächste Backup nach Zeitplan.
 
 Jedes Backup ist ein eigener Ordner im Ordner des Ziels (`oneuptime/backups/`, sofern Sie keinen anderen wählen), benannt nach seiner Startzeit in UTC:
 
@@ -161,8 +162,11 @@ Für Ceph, DigitalOcean Spaces, Hetzner Object Storage und jeden Speicher mit ei
 | **Wochentag** | Der Tag, an dem wöchentliche Backups laufen. |
 | **Backups aufbewahren (Tage)** | Von 1 bis 3650 Tagen. 30, sofern Sie es nicht ändern. |
 | **Auch ClickHouse sichern** | Eingeschaltet, sofern Sie es nicht ausschalten. PostgreSQL wird immer gesichert. |
+| **Wöchentlicher Wiederherstellungstest** | Unter **Weitere Felder**. Ausgeschaltet, sofern Sie ihn nicht einschalten. Siehe [Wiederherstellungstests](#wiederherstellungstests). |
 
 Nach jedem Backup werden die Backups gelöscht, die vor mehr als **Backups aufbewahren (Tage)** gestartet sind, am Ziel und aus der Liste, außer dem neuesten erfolgreichen Backup, das behalten wird, egal wie alt es ist. Ausgeschaltete Backups oder eine abgelaufene Lizenz lassen Sie also nie ohne ein Backup zum Wiederherstellen.
+
+Sind geplante Backups eingeschaltet, sichert ein Upgrade, das Datenbankmigrationen auszuführen hat, zuerst PostgreSQL, aufgeführt als **Vor einer Aktualisierung**: siehe [Das vor einem Upgrade erstellte Backup](/docs/installation/upgrading#das-vor-einem-upgrade-erstellte-backup). Das neueste davon wird ebenfalls behalten, egal wie alt es ist, bis das Backup des nächsten Upgrades erfolgreich ist.
 
 **Geplante Backups ausschalten** im Menü der Statuskarte stoppt den Zeitplan. **Jetzt sichern** funktioniert weiterhin, und kein Backup wird gelöscht. **Einschalten** startet den Zeitplan wieder.
 
@@ -205,12 +209,35 @@ Eine Wiederherstellung läuft Schritt für Schritt, und die Seite zeigt jeden ei
 OneUptime läuft bis zur Umschaltung mit den aktuellen Daten weiter, und vorher ändert sich nichts, was es nutzt. Eine Wiederherstellung, die vor der Umschaltung fehlschlägt oder abgebrochen wird, lässt alles, wie es war, und eine, die während der Umschaltung fehlschlägt, legt zurück, was sie beiseitegelegt hat. Telemetrie, die eintrifft, während ClickHouse wiederhergestellt wird, wird nicht gespeichert. Nachdem PostgreSQL wiederhergestellt ist, werden Sie möglicherweise abgemeldet: Melden Sie sich mit einem Konto an, das im Backup enthalten ist.
 
 :::details Die Wiederherstellung meldet, dass das Backup mit einem anderen ENCRYPTION_SECRET erstellt wurde
-Die Zugangsdaten, die OneUptime speichert, etwa der Schlüssel eines Ziels, sind mit `ENCRYPTION_SECRET` verschlüsselt. Setzen Sie vor der Wiederherstellung das `ENCRYPTION_SECRET`, mit dem das Backup erstellt wurde, sonst lassen sich diese Zugangsdaten danach nicht lesen.
+Die Zugangsdaten, die OneUptime speichert, etwa der Schlüssel eines Ziels, sind mit `ENCRYPTION_SECRET` verschlüsselt. Setzen Sie vor der Wiederherstellung das `ENCRYPTION_SECRET`, mit dem das Backup erstellt wurde, sonst lassen sich diese Zugangsdaten danach nicht lesen, Anmeldungen mit Passwort schlagen fehl, und OneUptime startet womöglich erst wieder, wenn Sie es setzen. Um das Backup trotzdem wiederherzustellen, setzen Sie im Wiederherstellungsdialog das Häkchen, das genau das sagt.
 :::
+
+## Wiederherstellungstests
+
+Ein geschriebenes Backup ist noch kein Backup, das sich wiederherstellen lässt. Schalten Sie **Wöchentlicher Wiederherstellungstest** ein, unter **Weitere Felder**, wo Sie festlegen, wann Backups laufen, und einmal pro Woche stellt OneUptime das neueste erfolgreiche Backup wieder her, wie es eine Wiederherstellung täte, aber in temporäre Datenbanken neben den aktiven. Nichts, was OneUptime nutzt, ändert sich, und die temporären Datenbanken werden gelöscht, ob der Test besteht oder fehlschlägt.
+
+| Schritt | Was geschieht |
+| --- | --- |
+| **Backup prüfen** | Das neueste erfolgreiche Backup liegt unverändert am Ziel, und diese Installation kann es wiederherstellen. |
+| **PostgreSQL wiederherstellen** | Der Dump wird in eine temporäre Datenbank wiederhergestellt, seine SHA-256 wird geprüft, und seine Projekte, Benutzer, Monitore und Statusseiten werden mit denen des Backups abgeglichen. |
+| **ClickHouse wiederherstellen** | Die Telemetrie wird in eine temporäre Datenbank wiederhergestellt, und ihre Tabellen und Zeilen werden gezählt. |
+| **Aufräumen** | Die temporären Datenbanken werden gelöscht. |
+
+Der Test läuft zur Zeit der Backups an ihrem **Wochentag**, sonntags, sofern Sie wöchentliche Backups nicht auf einen anderen Tag legen. Er wartet auf das Backup, das dann läuft, und stellt also dieses Backup wieder her. Die Seite Backups zeigt neben dem Zeitplan, wann der Test läuft.
+
+Ein Test braucht Platz für eine zweite Kopie der Daten. Die temporäre Datenbank von PostgreSQL belegt auf dem PostgreSQL-Server so viel Speicherplatz wie die Datenbank selbst. ClickHouse wird nur wiederhergestellt, wenn sein Datenträger etwa das 1.25-Fache der Größe des Backups frei hat. Sonst sagt der Schritt warum, und der Test stellt nur PostgreSQL wieder her und prüft es.
+
+Die Statuskarte zeigt, wie der letzte Test verlief, **Wiederherstellungstests** listet jeden Test auf, und **Schritte anzeigen** zeigt, was jeder Schritt festgestellt hat. Ein fehlgeschlagener Test wird jedem Master-Administrator per E-Mail gemeldet. Die Server-Einrichtung im Admin-Dashboard zeigt, wann ein Test zuletzt bestanden hat und wie lange die Wiederherstellung dauerte. Sind Tests eingeschaltet und hat in 30 Tagen keiner bestanden, sagt sie, dass nicht nachgewiesen ist, dass sich die Backups wiederherstellen lassen, und „OneUptime-Zustand“ warnt.
+
+Ein Test braucht eine Lizenz, die Backups umfasst, wie ein neues Backup. Startet OneUptime während eines Tests neu, werden seine temporären Datenbanken gelöscht, und der nächste Test läuft eine Woche später. Ein solcher Test meldet, dass er nicht laufen konnte, wie einer, der kein Backup zum Wiederherstellen fand oder seine temporäre Datenbank nicht anlegen konnte: Er sagt nichts über das Backup aus, und die Server-Einrichtung zählt ihn nicht als fehlgeschlagene Wiederherstellung.
 
 ## Auf einen neuen Server umziehen
 
 :::steps
+### ENCRYPTION_SECRET zuerst setzen
+
+Geben Sie dem neuen Server, bevor er zum ersten Mal startet, das `ENCRYPTION_SECRET` und die anderen Schlüssel der alten Installation: bei Docker Compose in `config.env`, bei Kubernetes in den Werten des Charts, wie [OneUptime umziehen](/docs/installation/move) beschreibt. Ein Backup lässt sich auf beiden wiederherstellen, daher zieht so auch eine Installation von Docker Compose auf das Helm-Chart um. Ohne das alte `ENCRYPTION_SECRET` lassen sich die Zugangsdaten im Backup nicht lesen, Anmeldungen mit Passwort schlagen fehl, und OneUptime startet auf den wiederhergestellten Daten womöglich nicht.
+
 ### OneUptime auf dem neuen Server installieren
 
 Installieren Sie die Enterprise Edition, in der Version, die die Backups erstellt hat, oder einer neueren.
@@ -226,7 +253,7 @@ Stellen Sie es wie oben wieder her. Ein Backup, das eine ältere Version von One
 
 ## Wenn ein Backup fehlschlägt
 
-Die Statuskarte zeigt **Das letzte Backup ist fehlgeschlagen** mit dem Fehler, und **Schritte anzeigen** zeigt den Schritt, bei dem es stehen blieb, und warum. Jeder Master-Admin erhält außerdem eine E-Mail, höchstens alle 12 Stunden, solange Backups weiter fehlschlagen. Eine fehlgeschlagene Wiederherstellung wird immer per E-Mail gemeldet.
+Die Statuskarte sagt **Das letzte Backup ist fehlgeschlagen**, mit dem Fehler, und **Schritte anzeigen** zeigt den Schritt, bei dem es abbrach, und warum. Jeder Master-Administrator erhält außerdem eine E-Mail, höchstens einmal alle 12 Stunden, solange Backups weiter fehlschlagen. Eine fehlgeschlagene Wiederherstellung oder ein fehlgeschlagener Wiederherstellungstest wird immer per E-Mail gemeldet.
 
 ## Fehlerbehebung
 
@@ -239,7 +266,7 @@ Das Enterprise-Image enthält `pg_dump` und `pg_restore` 16, 17 und 18, die Post
 :::
 
 :::details Das Wiederherstellen von PostgreSQL erfordert eine Änderung
-Eine Wiederherstellung erstellt eine Datenbank, was der Datenbankbenutzer von OneUptime dürfen muss. Führen Sie dies in PostgreSQL als Superuser aus, mit Ihrem `DATABASE_USERNAME` anstelle von `oneuptime`, und stellen Sie dann erneut wieder her:
+Eine Wiederherstellung, und auch ein Wiederherstellungstest, legt eine Datenbank an, was der Datenbankbenutzer von OneUptime dürfen muss. Führen Sie dies auf PostgreSQL als Superuser aus, mit Ihrem `DATABASE_USERNAME` anstelle von `oneuptime`, und stellen Sie dann erneut wieder her:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -256,4 +283,5 @@ Nachdem Sie das Ziel geändert haben, bleiben die am alten Ziel erstellten Backu
 - [Enterprise Edition](/docs/self-hosted/enterprise): Lizenzen und was die Enterprise Edition hinzufügt.
 - [Aktualisierung](/docs/installation/upgrading): Vor jedem Upgrade ein Backup erstellen.
 - [Docker Compose](/docs/installation/docker-compose): OneUptime auf einem Server betreiben.
+- [Notfallwiederherstellung](/docs/installation/disaster-recovery): Was jedes Backup verlieren kann und wie Sie eine Wiederherstellung üben.
 :::

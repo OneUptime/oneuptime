@@ -39,6 +39,7 @@ export const BACKUPS_PROSE_LEADS: ReadonlyArray<string> = [
   "Checked.",
   "Encrypted.",
   "One at a time.",
+  "Run again after a restart.",
   "The Enterprise Edition",
   "A master admin.",
   "A bucket or container for backups only",

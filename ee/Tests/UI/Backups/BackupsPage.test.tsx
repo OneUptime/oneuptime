@@ -104,6 +104,7 @@ import {
 import {
   BACKUP_RUNS_TABLE_ID,
   BackupsCopy,
+  DRILL_RUNS_TABLE_ID,
   RESTORE_RUNS_TABLE_ID,
 } from "../../../AdminDashboard/Backups/BackupsCopy";
 import { formatBackupDateTime } from "../../../AdminDashboard/Backups/BackupFormat";
@@ -159,6 +160,7 @@ const FAILED_ID: string = "33333333-3333-4333-8333-333333333333";
 const RUNNING_ID: string = "44444444-4444-4444-8444-444444444444";
 const RESTORE_ID: string = "55555555-5555-4555-8555-555555555555";
 const ELSEWHERE_ID: string = "66666666-6666-4666-8666-666666666666";
+const DRILL_ID: string = "77777777-7777-4777-8777-777777777778";
 
 // The real form draws every destination's fields: slower than the rest under a full run.
 const FORM_TEST_TIMEOUT_IN_MS: number = 30000;
@@ -1289,6 +1291,128 @@ describe("the status card", () => {
     );
   });
 
+  // #12907: the weekly restore drill, as it last went, and while it runs.
+  test("the last restore drill: passed and how long it took, for PostgreSQL only, failed, or could not run", async () => {
+    setUpInstance();
+    // None yet: nothing is said of drills.
+    await renderPage();
+    expect(screen.queryByTestId("backups-status-drill")).toBeNull();
+    cleanup();
+
+    const drill: (fields: Partial<Record<string, unknown>>) => BackupRun = (
+      fields: Partial<Record<string, unknown>>,
+    ): BackupRun => {
+      return backupRun(DRILL_ID, {
+        kind: BackupRunKind.Drill,
+        startedAt: minutesAgo(110),
+        manifest: { startedAt: runs[0]!.startedAt!.toISOString() },
+        ...fields,
+      });
+    };
+
+    runs.push(drill({}));
+    await renderPage();
+    expect(screen.getByTestId("backups-status-drill")).toHaveTextContent(
+      "Last restore drill passed 2 hours ago · Took 4 minutes",
+    );
+    cleanup();
+
+    runs[2] = drill({
+      runnerState: {
+        clickhouseNotRestored:
+          "Not restored: ClickHouse has 1.2 GB free, and restoring this backup beside the live data needs about 2.6 GB. PostgreSQL was restored and checked.",
+      },
+    });
+    await renderPage();
+    expect(screen.getByTestId("backups-status-drill")).toHaveTextContent(
+      "Last restore drill passed 2 hours ago for PostgreSQL; ClickHouse was not restored",
+    );
+    cleanup();
+
+    runs[2] = drill({
+      status: BackupRunStatus.Failed,
+      error:
+        "The newest backup did not restore: pg_restore failed: pg_restore: error: could not read from input file: end of file. Its scratch databases were dropped; nothing OneUptime uses was changed.",
+    });
+    await renderPage();
+    expect(screen.getByTestId("backups-status-drill")).toHaveTextContent(
+      "Last restore drill failed 2 hours ago",
+    );
+    expect(screen.getByTestId("backups-status-drill")).toHaveClass(
+      "text-red-700",
+    );
+    expect(screen.getByTestId("backups-status-drill")).not.toHaveTextContent(
+      "Took",
+    );
+    cleanup();
+
+    // OneUptime restarted while it ran: it tried no backup, so it is said apart, and not in red.
+    runs[2] = drill({
+      status: BackupRunStatus.Failed,
+      runnerState: { couldNotRun: true },
+      error:
+        "OneUptime stopped while the restore drill ran (it may have been restarted). Nothing OneUptime uses was changed. The next drill runs on the schedule.",
+    });
+    await renderPage();
+    expect(screen.getByTestId("backups-status-drill")).toHaveTextContent(
+      "Last restore drill could not run 2 hours ago",
+    );
+    expect(screen.getByTestId("backups-status-drill")).not.toHaveClass(
+      "text-red-700",
+    );
+  });
+
+  test("a restore drill running: what it does, and that nothing OneUptime uses changes", async () => {
+    setUpInstance();
+    runs.push(
+      backupRun(DRILL_ID, {
+        kind: BackupRunKind.Drill,
+        status: BackupRunStatus.Running,
+        startedAt: minutesAgo(1),
+        finishedAt: undefined,
+        manifest: { startedAt: runs[0]!.startedAt!.toISOString() },
+        steps: [
+          step(BackupStepKey.CheckBackup, BackupStepStatus.Succeeded),
+          step(BackupStepKey.RestorePostgres, BackupStepStatus.Running, {
+            progress: { doneBytes: 10 * 1024 ** 2, totalBytes: 40 * 1024 ** 2 },
+          }),
+          step(BackupStepKey.RestoreClickhouse, BackupStepStatus.Pending),
+          step(BackupStepKey.CleanUp, BackupStepStatus.Pending),
+        ] as unknown as JSONArray,
+      }),
+    );
+
+    await renderPage();
+
+    const card: HTMLElement = screen.getByTestId("backups-status-running");
+
+    expect(within(card).getByRole("heading", { level: 2 })).toHaveTextContent(
+      "Running the weekly restore drill",
+    );
+    expect(screen.getByTestId("backups-status-step")).toHaveTextContent(
+      "Step 2 of 4: Restore PostgreSQL · 10 MB of 40 MB",
+    );
+    expect(card).toHaveTextContent(
+      "The newest backup is restored into a scratch database beside the live one, checked and dropped. Nothing OneUptime uses changes.",
+    );
+  });
+
+  test("the restore drill's line in the settings: when it runs, or off", async () => {
+    setUpInstance();
+    await renderPage();
+    expect(screen.getByTestId("backups-settings-drill")).toHaveTextContent(
+      "Off",
+    );
+    cleanup();
+
+    setting = savedSetting({ isDrillEnabled: true });
+    await renderPage();
+    // Weekly, at the schedule's time on its day of the week.
+    expect(screen.getByTestId("backups-settings-drill")).toHaveTextContent(
+      "Every Sunday at 02:00 UTC",
+    );
+  });
+
   test("Find backups looks at the destination and says what it found", async () => {
     setUpInstance();
     answers["/find"] = (): JSONObject => {
@@ -1627,6 +1751,52 @@ describe("the backups table", () => {
         ),
       ),
     ).toBeInTheDocument();
+  });
+
+  // #12907: each weekly restore drill, the backup it restored, and its steps.
+  test("the restore drills have a table of their own once there is one - nothing in it to restore or delete", async () => {
+    setUpInstance();
+    await renderPage();
+    expect(mockTables[DRILL_RUNS_TABLE_ID]).toBeUndefined();
+    cleanup();
+
+    runs.push(
+      backupRun(DRILL_ID, {
+        kind: BackupRunKind.Drill,
+        restoredBackupRunId: new ObjectID(SUCCEEDED_ID),
+        manifest: { startedAt: runs[0]!.startedAt!.toISOString() },
+        steps: [
+          step(BackupStepKey.CheckBackup, BackupStepStatus.Succeeded),
+          step(BackupStepKey.RestorePostgres, BackupStepStatus.Succeeded),
+          step(BackupStepKey.RestoreClickhouse, BackupStepStatus.Succeeded),
+          step(BackupStepKey.CleanUp, BackupStepStatus.Succeeded),
+        ] as unknown as JSONArray,
+      }),
+    );
+
+    await renderPage();
+
+    const drills: Record<string, unknown> = table(DRILL_RUNS_TABLE_ID);
+
+    expect(drills["query"]).toEqual({ kind: BackupRunKind.Drill });
+    expect((drills["cardProps"] as { title: string }).title).toBe(
+      "Restore Drills",
+    );
+    expect(
+      (drills["columns"] as Array<Column>).map((candidate: Column) => {
+        return candidate.title;
+      }),
+    ).toEqual([
+      "Restore drill",
+      "Backup restored",
+      "Contents",
+      "Took",
+      "Status",
+    ]);
+    expect(rowActions(runs[2]!, DRILL_RUNS_TABLE_ID)).toEqual([
+      "View steps",
+      [],
+    ]);
   });
 });
 

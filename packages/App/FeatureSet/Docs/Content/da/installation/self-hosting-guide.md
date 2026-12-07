@@ -44,6 +44,8 @@ npm start
 ```
 
 **Det virkede, når** `npm start` slutter med **OneUptime is up!** og adressen, der skal åbnes. Den første start tager flere minutter, mens Docker henter images. Hvis `npm start` stopper før, siger den, hvad der skal ændres. [Docker Compose](/docs/installation/docker-compose) har alle detaljer.
+
+Kun for at prøve OneUptime starter den [selvstændige hurtigstart](/docs/installation/docker-compose#selvstændig-hurtigstart-ingen-kloning-ingen-nodejs) det fra én fil, uden kloning og uden Node.js, men uden de scripts, der opdaterer det, tager backup af det og tjekker det.
 @tab Kubernetes
 Opret en `values.yaml` med dit domænenavn eller din IP-adresse, uden `http://`:
 
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Kører du allerede en reverse proxy, som Caddy, Nginx eller en load balancer? Behold `PROVISION_SSL=false`, sæt `HTTP_PROTOCOL=https` og `TRUSTED_PROXY_HOPS=2`, og se [Brug din egen reverse proxy](/docs/installation/docker-compose#brug-din-egen-reverse-proxy).
+
+Har du allerede et certifikat fra din egen certifikatudsteder, et wildcard-certifikat eller et, du har købt? Behold `PROVISION_SSL=false`, og se [Brug dit eget certifikat](/docs/installation/docker-compose#brug-dit-eget-certifikat).
 @tab Kubernetes
 Sæt disse værdier i `values.yaml`, og anvend dem derefter:
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-For i stedet at afslutte TLS i din egen ingress controller skal du lade `ssl.provision` være slået fra og kun sætte `httpProtocol: https`.
+Vil du i stedet afslutte TLS ved din egen ingress-controller, så lad `ssl.provision` være slået fra, sæt `httpProtocol: https`, og sæt `ingress.enabled: true` med din controllers `ingress.className`. Chartet gør så sin gateways Service intern og sætter `trustedProxyHops`, så OneUptime ser hver besøgendes egen adresse.
+
+For i stedet at levere et certifikat, du allerede har, skal du lade `ssl.provision` være slået fra og angive en `kubernetes.io/tls`-Secret, der indeholder det, i `ssl.certificate.existingSecret`: se [Brug dit eget certifikat](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**Det virkede, når** `https://oneuptime.example.com` åbner uden certifikatadvarsel. Det første certifikat kommer som regel inden for få minutter. Prøver du OneUptime på `localhost`? Spring dette trin over: et certifikat kræver et domænenavn.
+**Det virkede, når** `https://oneuptime.example.com` åbner uden certifikatadvarsel. Det første certifikat kommer som regel inden for få minutter. Prøver du OneUptime på `localhost`? Spring dette trin over: et certifikat kræver et domænenavn. Fra da af tjekker OneUptime-tilstand i Admin Dashboard det certifikat, folk får på denne adresse, uanset hvem der leverer det, og sender masteradministratorerne en e-mail, når browsere afviser det, eller det snart udløber. En server, der ikke kan åbne sin egen adresse, bag hairpin-NAT eller split-DNS, siger, at den ikke kunne tjekke: en SSL-certifikatmonitor på adressen, i et hvilket som helst projekt, holder i stedet øje med certifikatet udefra.
 
 ## Opret administratorkontoen
 
-Åbn din adresse, som `https://oneuptime.example.com`, og tilmeld dig. Den første konto på en ny server bliver dens masteradministrator, som kan åbne Admin Dashboard på `/admin`.
+Åbn det tilmeldingslink, der indeholder din servers opsætningstoken, og tilmeld dig. Den første konto på en ny server bliver dens masteradministrator, som kan åbne Admin Dashboard på `/admin`. Kun det link kan oprette den: en tilmelding uden tokenet afvises. Med Docker Compose udskriver `npm start` linket, når OneUptime er oppe, og `npm run status-check` udskriver det igen. Med Helm-chartet udskriver `helm install` den kommando, der læser det. Vil du i stedet have OneUptime til at oprette kontoen, når den starter, så se [Docker Compose](/docs/installation/docker-compose) eller [Kubernetes og Helm](/docs/installation/kubernetes).
 
 **Det virkede, når** `/admin` åbner Admin Dashboard. Så længe e-mail, HTTPS eller valget om tilmelding stadig står åbent, åbner det på **Gør opsætningen af denne server færdig**.
 
 ## Gør opsætningen af serveren færdig
 
-Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Sms og opkald, en global sonde, backup og opdateringstjek anbefales. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
+Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Tofaktorgodkendelse for hver hovedadministrator, sms og opkald, en global sonde, backup og opdateringstjek anbefales: hver hovedadministrator slår tofaktorgodkendelse til i sin egen profil i Dashboard, og indtil da nævner tjeklisten og siden OneUptime-tilstand dem, der ikke har gjort det endnu. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
 
 :::steps
 ### Opsæt e-mail
@@ -143,7 +149,7 @@ Den tjekker hver container, `config.env`, at `HOST` når denne server, certifika
 Kør chartets diagnosescript mod din klynge, som [chartets fejlfindingsvejledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) viser. Det læser kun og slutter med et resumé af, hvad det fandt, det værste først.
 :::
 
-**Det virkede, når** doctor slutter med **Everything looks right.** og afslutter med `0`. Den afslutter med `1`, når noget skal rettes, og med `2`, når den ikke kunne køre sine tjek. På Kubernetes har resuméet intet fund `CRITICAL`.
+**Det virkede, når** doctor slutter med **Everything looks right.** og afslutter med `0`. Den afslutter med `1`, når noget skal rettes, og med `2`, når den ikke kunne køre sine tjek. På Kubernetes afslutter diagnosescriptet på samme måde: med `0`, når dets opsummering ikke har noget `CRITICAL`-fund, og alle tjek kørte, `1`, når noget skal rettes, og `2`, når det ikke kunne køre et tjek, som dets opsummering så viser under `COULD NOT CHECK`.
 
 ## Overvåg noget, og få alarmer
 

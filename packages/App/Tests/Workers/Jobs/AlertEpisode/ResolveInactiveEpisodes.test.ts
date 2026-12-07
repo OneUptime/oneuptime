@@ -253,10 +253,10 @@ describe("AlertEpisode:ResolveInactiveEpisodes", () => {
     expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
   });
 
-  test("a failed read is logged, and the run itself does not fail - the next run tries again", async () => {
+  test("a failed read is logged, and fails the run - the next run tries again", async () => {
     mockEpisodeQuery.mockRejectedValue(new Error("db connection reset"));
 
-    await expect(runJob()).resolves.toBeUndefined();
+    await expect(runJob()).rejects.toThrow("db connection reset");
 
     expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
     expect(mockedLogger.error).toHaveBeenCalledWith(

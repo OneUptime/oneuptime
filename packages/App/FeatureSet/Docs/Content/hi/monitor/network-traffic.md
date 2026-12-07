@@ -58,6 +58,8 @@ Cisco Meraki वाला नेटवर्क कुछ भी एक्सप
 | PROBE_SFLOW_RECEIVER_PORT           | sFlow पोर्ट; `0` इस पर सुनना बंद करता है                            | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | सभी डिवाइसों और पोर्ट को मिलाकर प्रति मिनट स्वीकार किए गए डेटाग्राम | 6000    |
 
+`probe-1` पर, वह प्रोब जिसे सेल्फ-होस्टेड OneUptime Docker Compose के साथ चलाता है, पहले चार को `config.env` में `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` और `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` के रूप में सेट करें, फिर `npm start` चलाएँ।
+
 ये 6,000 डेटाग्राम प्रति मिनट उन सभी डिवाइस में बँटते हैं जो प्रोब को एक्सपोर्ट करते हैं। सैकड़ों डिवाइस हों, तो `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` बढ़ाएँ या डिवाइस को कई प्रोब में बाँटें: सीमा से ऊपर के डेटाग्राम छोड़ दिए जाते हैं, और प्रोब का लॉग बताता है कि कितने (देखें [समस्या निवारण](#समस्या-निवारण))। Meraki वाले नेटवर्क को कोई एक्सपोर्ट नहीं चाहिए: देखें [NetFlow के बिना Cisco Meraki](#netflow-के-बिना-cisco-meraki)।
 
 ### Cisco IOS XE (Flexible NetFlow)

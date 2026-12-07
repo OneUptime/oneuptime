@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 69144,
-    "untranslated": 7306
+    "keys": 69246,
+    "untranslated": 7304
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -361,6 +361,7 @@
     "Red Hat OpenShift",
     "Redis",
     "RegionOne",
+    "Replica {{hostname}}",
     "Report",
     "Repository",
     "Resolver",

@@ -9,6 +9,7 @@ import {
   test,
 } from "@jest/globals";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
+import { messageOfPrintedLine } from "../../Helpers/PrintedLogLine";
 import {
   secretValueForms,
   secretValueFormsIn,
@@ -373,7 +374,9 @@ describe("a monitor secret's value in the logger's lines while a check runs", ()
 
     const calls: Array<Array<unknown>> = consoleSpies.debug.mock.calls;
 
-    expect(String(calls[calls.length - 1]?.[0])).toBe(`after: ${first}`);
+    expect(messageOfPrintedLine(calls[calls.length - 1]?.[0])).toBe(
+      `after: ${first}`,
+    );
   });
 
   test("a run inside another hides the values of both", () => {

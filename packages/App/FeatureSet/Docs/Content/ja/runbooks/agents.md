@@ -87,6 +87,20 @@ OneUptime Cloud では OneUptime がグローバル Runner を動かします。
 
 同梱のグローバル Runner をオフにするには、Docker Compose の `config.env` で `GLOBAL_RUNNER_REPLICAS=0` を設定するか、Helm チャートで `globalRunner.enabled` を `false` にします。グローバル Runner がまったくない場合、 **Runbook → Runner** には自社の Runner だけが表示され、各 JavaScript のステップと各コードリポジトリはそのいずれかを選びます。
 
+### グローバル Runner のハートビートが止まったとき
+
+グローバル Runner には知らせる所有者がいないため、ハートビートが止まると OneUptime はマスター管理者に知らせます。
+
+- Admin Dashboard の **OneUptime のヘルス** に、5 分間ハートビートのない各グローバル Runner が、いつからかとともに表示されます。ハートビートしているグローバル Runner がほかにない間は、グローバル Runner を使う Runbook のステップが待機した後に失敗するため、直すべきものとして表示されます。Runner のハートビートが戻るとすぐに消えます。
+- **停止の通知** は、グローバル Runner がオフラインになったときと、オフラインのものがなくなったときにもう一度、メールやグローバルプローブが止まったときと同じように知らせます。 [メールやプローブが止まったときに知らせを受ける](/docs/emails/email-providers#メールやプローブが止まったときに知らせを受ける) を参照してください。
+- `/admin/setup` のチェックリストには、グローバル Runner がある間は、そのハートビートがあるかどうかが表示されます。
+
+一度もハートビートしたことのないグローバル Runner は、まだ誰も起動していないため、オフラインとは表示されません。OneUptime 自体が停止していた時間も数えません。サーバーで Runbook とコードの両方がオフになっている間は、グローバル Runner について何も表示されません。
+
+復旧するには、そのホストでコンテナをもう一度起動し、ログで理由を確認します。インストール自身のものは、Docker Compose の `global-runner` サービス、または Helm チャートの `globalRunner` デプロイメントを確認します。追加したグローバル Runner がもう戻らない場合は、 **グローバル Runner** ページで削除します。
+
+**グローバル Runner** ページには、各 Runner のリリースもステータスの下に表示され、サーバーより古い場合はそう表示されます。そのときはイメージをもう一度プルして再起動してください。
+
 ## 始める前に
 
 - 自社インフラ内の **Docker が動くホスト** 。HTTPS で OneUptime の URL に到達でき、ステップが操作するシステムにも到達できる必要があります。
@@ -243,6 +257,8 @@ Runbook の実行は最初から最後まで 1 つの Worker で動くため、�
 ### オンラインのエージェントがない
 
 ステップの実行時に選んだ Runner がオフラインだと、ジョブは取得のタイムアウトが過ぎるまで `Pending` で待ち、その後ステップは「No runbook agent picked up this step before the wait window expired.」で失敗します。本番で Runbook を実行する前に、 **Runner** ページで対応範囲を確認してください。 グローバル Runner のステップは、代わりに「No global Runner picked up this step before the wait window expired.」で失敗します。
+
+Runbook より先に気づけるよう、Runner のページで設定した所有者には、ハートビートが 5 分途絶えてオフラインになったときに 1 回、復帰したときに 1 回知らせます。所有者のいない Runner は、プロジェクト所有者に知らせます。知らせの受け取り方は、各自が **ユーザー設定 → 通知設定** の **Runner のステータスが変更されました** で選びます。最初はメールでオンになっています。
 
 ### 出力の上限
 

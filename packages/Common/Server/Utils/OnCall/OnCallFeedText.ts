@@ -19,6 +19,7 @@ import {
   OnCallEmptyLevelLine,
   readOnCallEmptyLevelLine,
 } from "../../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import { isOnCallLevelNotDeliveredMessage } from "../../../Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import {
   getOnCallPassOnLevelCount,
   getOnCallPassOnLevelName,
@@ -550,7 +551,8 @@ const isSaidInItsOwnWords: (input: OnCallStepFeedTextInput) => boolean = (
 
   if (
     readOnCallEmptyLevelLine(input.statusMessage) ||
-    isOnCallLevelSkippedByEscalationMessage(input.statusMessage)
+    isOnCallLevelSkippedByEscalationMessage(input.statusMessage) ||
+    isOnCallLevelNotDeliveredMessage(input.statusMessage)
   ) {
     return true;
   }
@@ -606,6 +608,16 @@ const getStepHeadline: (input: OnCallStepFeedTextInput) => MarkdownText = (
      */
     if (isOnCallLevelSkippedByEscalationMessage(input.statusMessage)) {
       return mdText`${policy} skipped ${getLevel(input)}: the page was escalated past it.`;
+    }
+
+    /*
+     * A level none of whose pages was delivered (OnCallUndeliveredLevel,
+     * #12945): the run moved on from it at once, rather than wait for
+     * people none of whose pages arrived. How each page failed is the line
+     * of its own before it.
+     */
+    if (isOnCallLevelNotDeliveredMessage(input.statusMessage)) {
+      return mdText`${policy} reached nobody at ${getLevel(input)}: no page was delivered${getMovedOnClause(input)}.`;
     }
 
     const emptyLevelLine: OnCallEmptyLevelLine | null =

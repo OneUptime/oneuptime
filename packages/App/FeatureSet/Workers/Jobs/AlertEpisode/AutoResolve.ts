@@ -180,6 +180,7 @@ RunCron(
       );
     } catch (error) {
       logger.error(`AlertEpisode:AutoResolve - Error: ${error}`);
+      throw error;
     }
   },
 );

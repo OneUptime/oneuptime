@@ -20,6 +20,7 @@ import HashedApiKey, {
   API_KEY_HINT_PATTERN,
 } from "../Utils/APIKey/HashedApiKey";
 import { TranslatedPostgresException } from "../Utils/Database/PostgresErrorTranslator";
+import RehashOnUse from "../Utils/EncryptionSecretRotation/RehashOnUse";
 import logger from "../Utils/Logger";
 
 /*
@@ -487,6 +488,39 @@ export class Service extends DatabaseService<Model> {
     }
 
     let row: Model | null = await this.findLiveKeyByHash(keyHash);
+
+    if (row?.id) {
+      await RehashOnUse.markPresented({
+        tableName: "ApiKey",
+        columnName: "apiKey",
+        recordId: row.id,
+      });
+    }
+
+    /*
+     * While ENCRYPTION_SECRET is rotated (#12875): a key hashed with the
+     * previous secret - hashed again with the current one, now.
+     */
+    const previousSecret: ObjectID | null = RehashOnUse.getPreviousSecret();
+
+    if (!row && previousSecret) {
+      const previousHash: string = HashedApiKey.hashUnder(
+        normalizedKey,
+        previousSecret,
+      );
+
+      row = await this.findLiveKeyByHash(previousHash);
+
+      if (row?.id) {
+        await RehashOnUse.replaceHash({
+          tableName: "ApiKey",
+          columnName: "apiKey",
+          recordId: row.id,
+          previousHash,
+          currentHash: keyHash,
+        });
+      }
+    }
 
     if (!row && (await this.mayHoldKeysStoredAsWritten())) {
       row = await this.findLiveKeyStoredAs(normalizedKey);

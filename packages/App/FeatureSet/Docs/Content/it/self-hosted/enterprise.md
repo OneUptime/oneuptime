@@ -47,7 +47,7 @@ Questa pagina spiega cosa include ogni edizione, come eseguire la Enterprise Edi
 | Liste di IP consentiti per pagine di stato, dashboard pubbliche e moduli | No | Sì | Piano Scale e superiori |
 | Controlli di accesso delle pagine di stato: per quanto tempo i lettori di una pagina di stato privata restano connessi, e chi può iscriversi | No | Sì | Piano Scale e superiori |
 | Nascondere «Powered by OneUptime» sulle pagine di stato | No | Sì | Piano Scale e superiori |
-| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, log dell'istanza, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
+| Dashboard **Health** dell'amministrazione: panoramica dell'istanza, code in background, PostgreSQL, Valkey, cluster ClickHouse, log di diagnostica e ingestione della telemetria | No | Sì | Non applicabile |
 | **Query Console** dell'amministrazione | No | Sì | Non disponibile |
 | Avvisi sullo stato di salute di PostgreSQL e Valkey (Redis) | No | Sì | Non applicabile |
 | [Backup](/docs/installation/backups) di PostgreSQL e ClickHouse su uno storage di vostra proprietà, secondo una pianificazione, con ripristino | No | Sì | Non applicabile |
@@ -55,7 +55,8 @@ Questa pagina spiega cosa include ogni edizione, come eseguire la Enterprise Edi
 | [Durata della sessione](/docs/self-hosted/session-length): per quanto tempo le persone restano connesse, e per quanto tempo senza usare OneUptime | No | Sì | Non applicabile |
 | [Aiuto e supporto](/docs/self-hosted/help-and-support): indirizza e-mail di supporto, chat, collegamenti di aiuto, feedback, inviti per l'app mobile e messaggi di accesso al tuo team | No | Sì | Non applicabile |
 | Vista della capacità di ClickHouse, avvisi sulla capacità e pulizia automatica del disco | Sì | Sì | Non applicabile |
-| Stato delle migrazioni, pacchetto di supporto e sonde globali nel pannello amministratore | Sì | Sì | Non applicabile |
+| Integrità di OneUptime: ciò che richiede attenzione, la capacità con avvisi via email, le notifiche di interruzione e il log di integrità | Sì | Sì | Non applicabile |
+| Stato delle migrazioni, pacchetto di supporto, log di diagnostica, sonde globali, attese di lock di PostgreSQL, perché i job in background non sono riusciti, cosa ha richiesto attenzione e quando, e cosa è cambiato sul server, nell'Admin Dashboard | Sì | Sì | Non applicabile |
 | Gestione della licenza Enterprise, dei posti e delle istanze | No | Sì | Non applicabile |
 
 Il single sign-on comprende «Require SSO to sign in» per i progetti, le pagine di stato private e l'intera istanza, in entrambe le edizioni.

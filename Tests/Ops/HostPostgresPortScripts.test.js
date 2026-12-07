@@ -10,9 +10,11 @@
  *     Scripts/Install/WithConfig.sh has loaded config.env.
  *   - `npm run check-postgres-schema-drift` (Scripts/Postgres/CheckSchemaDrift.sh)
  *     and `npm run generate-postgres-migration` take DATABASE_MIGRATIONS_PORT
- *     first, then DATABASE_PUBLISHED_PORT, then 5400. config.example.env
- *     leaves DATABASE_MIGRATIONS_PORT empty, so a new config.env follows the
- *     published port. (The generator's half is Common's
+ *     first, then DATABASE_PUBLISHED_PORT, then 5400. A new config.env
+ *     has no DATABASE_MIGRATIONS_PORT (config.example.env leaves the
+ *     settings for developing and testing OneUptime to
+ *     config.cloud.example.env, #12851, which has it empty), so it follows
+ *     the published port. (The generator's half is Common's
  *     Tests/Server/Infrastructure/Postgres/HostPostgresPort.test.ts.)
  *
  * These run the scripts' own lines - the package.json script as npm runs it,
@@ -346,7 +348,7 @@ describe("npm run check-postgres-schema-drift reaches PostgreSQL where the stack
       "localhost:5401",
     ],
     [
-      "an empty DATABASE_MIGRATIONS_PORT, as config.example.env has it, follows the published port",
+      "an empty DATABASE_MIGRATIONS_PORT, as config.cloud.example.env has it, follows the published port",
       "DATABASE_MIGRATIONS_PORT=\nDATABASE_PUBLISHED_PORT=5401\n",
       {},
       "localhost:5401",

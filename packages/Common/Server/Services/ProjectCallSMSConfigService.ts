@@ -1,5 +1,19 @@
 import DatabaseService from "./DatabaseService";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
+import {
+  extractProviderOutboundUrls,
+  ResolvedCallAndSmsProviderConfig,
+  validateProviderConfiguration,
+} from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import {
+  mergeFlatProviderSecrets,
+  parseProviderSecretsJSON,
+  stringifyProviderSecretsJSON,
+} from "../../Types/CallAndSMS/ProviderSecretMerge";
+import { JSONObject } from "../../Types/JSON";
 import BadDataException from "../../Types/Exception/BadDataException";
 import Model from "../../Models/DatabaseModels/ProjectCallSMSConfig";
 import TwilioPhoneNumbers from "../../Types/CallAndSMS/TwilioPhoneNumbers";
@@ -28,6 +42,7 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
+import PartialEntity from "../../Types/Database/PartialEntity";
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -40,10 +55,17 @@ import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import IncomingCallPolicyPhoneNumberService from "./IncomingCallPolicyPhoneNumberService";
 import IncomingCallPolicyPhoneNumber from "../../Models/DatabaseModels/IncomingCallPolicyPhoneNumber";
 import PositiveNumber from "../../Types/PositiveNumber";
+import WriteOnlyCredentialChanges from "../Utils/AuditLog/WriteOnlyCredentialChanges";
+import SSRFProtection from "../Utils/SSRFProtection";
+import crypto from "crypto";
 import {
   PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
   PROJECT_TWILIO_CONFIG_USE_SELECT,
 } from "../Utils/TwilioConfigSelect";
+import Select from "../Types/Database/Select";
+import ProjectSendingHealthUtil, {
+  ProjectSendingHealth,
+} from "../../Types/ProjectSending/ProjectSendingHealth";
 
 /*
  * The list of SMS numbers a config stores is checked, by the name the forms
@@ -110,6 +132,27 @@ const COLUMNS_THE_DEFAULTS_FOLLOW: ReadonlyArray<string> = [
   "usedFor",
 ];
 
+/*
+ * The columns a config's SMS and calls go out with: its account, its
+ * numbers and what it is used for. Saved, a config starts again at
+ * untested - what its sends taught was learned with the settings before
+ * (#12937), as the server's own channels start again when theirs are saved.
+ */
+const SENDING_COLUMNS: ReadonlyArray<string> = [
+  "twilioAccountSID",
+  "twilioAuthToken",
+  "twilioPrimaryPhoneNumber",
+  "twilioSecondaryPhoneNumbers",
+  "twilioSmsPhoneNumbers",
+  "usedFor",
+];
+
+// A project's default config for a kind of message, and how its sends went (#12937).
+export interface ProjectDefaultTwilioConfigHealth {
+  config: TwilioConfig;
+  health: ProjectSendingHealth;
+}
+
 // What a delete carries to onDeleteSuccess: the projects that lose a default.
 interface DeleteCarryForward {
   projectIdsLosingADefault: Array<ObjectID>;
@@ -122,37 +165,196 @@ const isWritten: (data: Record<string, unknown>, column: string) => boolean = (
   return data[column] !== undefined;
 };
 
+export const PROJECT_CALL_SMS_WRITE_ONLY_CREDENTIAL_COLUMNS: ReadonlyArray<string> =
+  ["providerSecrets"];
+
+const PROJECT_GATEWAY_SECRET_BYTES: number = 32;
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
+  }
+
+  /*
+   * Strip write-only encrypted providerSecrets from create() return value so
+   * BaseAPI and workflows never serialize ciphertext back (mirrors
+   * ProjectSmtpConfigService.create).
+   */
+  @CaptureSpan()
+  public override async create(createBy: CreateBy<Model>): Promise<Model> {
+    const created: Model = await super.create(createBy);
+    const row: Record<string, unknown> = created as unknown as Record<
+      string,
+      unknown
+    >;
+
+    for (const column of PROJECT_CALL_SMS_WRITE_ONLY_CREDENTIAL_COLUMNS) {
+      row[column] = undefined;
+    }
+
+    return created;
+  }
+
+  private static generateGatewaySecret(): string {
+    return crypto.randomBytes(PROJECT_GATEWAY_SECRET_BYTES).toString("hex");
+  }
+
+  private static isAwsProviderType(
+    providerType: CallAndSmsProviderType,
+  ): boolean {
+    return (
+      providerType === CallAndSmsProviderType.AwsEndUserMessaging ||
+      providerType === CallAndSmsProviderType.AmazonSns
+    );
+  }
+
+  private static async assertProviderUrlsSafe(
+    providerType: CallAndSmsProviderType,
+    config: JSONObject | undefined,
+  ): Promise<void> {
+    const urls: Array<string> = extractProviderOutboundUrls(
+      providerType,
+      config,
+    );
+
+    for (const url of urls) {
+      await SSRFProtection.validateWebhookTargetIsSafe(url, {
+        allowPrivateNetworkTargets: true,
+      });
+    }
+  }
+
+  private static assertNonTwilioConfigValid(data: {
+    providerType: CallAndSmsProviderType;
+    use: TwilioConfigUse;
+    config: JSONObject;
+    secrets: JSONObject;
+    requireCredentials: boolean;
+  }): void {
+    const kinds: Array<TwilioMessageKind> = [];
+
+    if (TwilioConfigUses.sendsSms(data.use)) {
+      kinds.push(TwilioMessageKind.SMS);
+    }
+
+    if (TwilioConfigUses.makesCalls(data.use)) {
+      kinds.push(TwilioMessageKind.Call);
+    }
+
+    for (const kind of kinds) {
+      const error: string | null = validateProviderConfiguration({
+        providerType: data.providerType,
+        config: data.config,
+        secrets: data.secrets,
+        scope: "project",
+        kind,
+        requireCredentials: data.requireCredentials,
+      });
+
+      if (error) {
+        throw new BadDataException(error);
+      }
+    }
   }
 
   @CaptureSpan()
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
-    TwilioPhoneNumbers.assertListIsValid({
-      title: SMS_PHONE_NUMBERS_TITLE,
-      text: createBy.data.twilioSmsPhoneNumbers,
-    });
+    const providerError: string | null =
+      CallAndSmsProviderTypes.getProviderTypeError(createBy.data.providerType);
 
-    /*
-     * What the config is used for, and the numbers that takes: a config
-     * used for calls - with SMS or alone - has a number to make them from,
-     * and one used for SMS only lists numbers to send them from. A config
-     * that could not do what it says is refused when it is made, as the
-     * form refuses it, not when its first message goes nowhere.
-     */
+    if (providerError) {
+      throw new BadDataException(providerError);
+    }
+
+    const providerType: CallAndSmsProviderType =
+      CallAndSmsProviderTypes.toProviderType(createBy.data.providerType);
+    createBy.data.providerType = providerType;
+
+    if (
+      createBy.data.usedFor === undefined &&
+      providerType !== CallAndSmsProviderType.Twilio
+    ) {
+      createBy.data.usedFor =
+        CallAndSmsProviderTypes.getDefaultUse(providerType);
+    }
+
     Service.assertUseIsValid(createBy.data.usedFor);
 
-    // A voice from OneUptime's list, or none (#10948).
-    Service.assertCallVoiceIsValid(createBy.data);
+    const resolvedUse: TwilioConfigUse = TwilioConfigUses.getUse(
+      createBy.data.usedFor,
+    );
+    const incompatibleUseError: string | null =
+      CallAndSmsProviderTypes.getUseIncompatibleError(
+        providerType,
+        resolvedUse,
+      );
 
-    const missingNumberError: string | null =
-      TwilioConfigWrite.getMissingNumberError(useAndNumbersOf(createBy.data));
+    if (incompatibleUseError) {
+      throw new BadDataException(incompatibleUseError);
+    }
 
-    if (missingNumberError) {
-      throw new BadDataException(missingNumberError);
+    if (providerType === CallAndSmsProviderType.Twilio) {
+      TwilioPhoneNumbers.assertListIsValid({
+        title: SMS_PHONE_NUMBERS_TITLE,
+        text: createBy.data.twilioSmsPhoneNumbers,
+      });
+
+      // A voice from OneUptime's list, or none (#10948).
+      Service.assertCallVoiceIsValid(createBy.data);
+
+      const missingNumberError: string | null =
+        TwilioConfigWrite.getMissingNumberError(useAndNumbersOf(createBy.data));
+
+      if (missingNumberError) {
+        throw new BadDataException(missingNumberError);
+      }
+    } else {
+      const config: JSONObject =
+        createBy.data.providerConfig &&
+        typeof createBy.data.providerConfig === "object" &&
+        !Array.isArray(createBy.data.providerConfig)
+          ? { ...(createBy.data.providerConfig as JSONObject) }
+          : {};
+      const secrets: JSONObject = parseProviderSecretsJSON(
+        createBy.data.providerSecrets,
+      );
+
+      if (
+        Service.isAwsProviderType(providerType) &&
+        config["authenticationType"] === "IAM Role"
+      ) {
+        delete config["accessKeyId"];
+        delete secrets["secretAccessKey"];
+      }
+
+      if (
+        providerType === CallAndSmsProviderType.Gateway &&
+        typeof config["url"] === "string" &&
+        config["url"].trim() &&
+        (!secrets["secret"] ||
+          (typeof secrets["secret"] === "string" && !secrets["secret"].trim()))
+      ) {
+        secrets["secret"] = Service.generateGatewaySecret();
+      }
+
+      Service.assertNonTwilioConfigValid({
+        providerType,
+        use: resolvedUse,
+        config,
+        secrets,
+        requireCredentials: true,
+      });
+      await Service.assertProviderUrlsSafe(providerType, config);
+
+      createBy.data.providerConfig = config;
+      const serializedSecrets: string | null =
+        stringifyProviderSecretsJSON(secrets);
+      createBy.data.providerSecrets =
+        serializedSecrets === null
+          ? (null as unknown as string)
+          : serializedSecrets;
     }
 
     const projectId: ObjectID | undefined = createBy.data.projectId;
@@ -253,6 +455,18 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeUpdate(
     updateBy: UpdateBy<Model>,
   ): Promise<OnUpdate<Model>> {
+    WriteOnlyCredentialChanges.recordInAuditLog(
+      updateBy,
+      PROJECT_CALL_SMS_WRITE_ONLY_CREDENTIAL_COLUMNS,
+    );
+
+    const providerError: string | null =
+      CallAndSmsProviderTypes.getProviderTypeError(updateBy.data.providerType);
+
+    if (providerError) {
+      throw new BadDataException(providerError);
+    }
+
     TwilioPhoneNumbers.assertListIsValid({
       title: SMS_PHONE_NUMBERS_TITLE,
       text: updateBy.data.twilioSmsPhoneNumbers,
@@ -263,9 +477,137 @@ export class Service extends DatabaseService<Model> {
     // A voice from OneUptime's list, or none (#10948).
     Service.assertCallVoiceIsValid(updateBy.data);
 
+    const touchesNonTwilioColumns: boolean =
+      updateBy.data.providerType !== undefined ||
+      updateBy.data.providerConfig !== undefined ||
+      updateBy.data.providerSecrets !== undefined ||
+      updateBy.data.usedFor !== undefined;
+
+    if (touchesNonTwilioColumns) {
+      await this.prepareProviderUpdate(updateBy);
+    }
+
     await this.assertUpdateKeepsNumbersForUse(updateBy);
 
     return { updateBy, carryForward: null };
+  }
+
+  private async prepareProviderUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const rows: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+        providerType: true,
+        usedFor: true,
+        providerConfig: true,
+        providerSecrets: true,
+      },
+    );
+
+    for (const row of rows) {
+      const effectiveProvider: CallAndSmsProviderType =
+        CallAndSmsProviderTypes.toProviderType(
+          updateBy.data.providerType !== undefined
+            ? updateBy.data.providerType
+            : row.providerType,
+        );
+      const effectiveUse: TwilioConfigUse = TwilioConfigUses.getUse(
+        updateBy.data.usedFor !== undefined
+          ? updateBy.data.usedFor
+          : row.usedFor,
+      );
+
+      const incompatibleUseError: string | null =
+        CallAndSmsProviderTypes.getUseIncompatibleError(
+          effectiveProvider,
+          effectiveUse,
+        );
+
+      if (incompatibleUseError) {
+        throw new BadDataException(incompatibleUseError);
+      }
+
+      if (effectiveProvider === CallAndSmsProviderType.Twilio) {
+        continue;
+      }
+
+      const updateRecord: Record<string, unknown> =
+        updateBy.data as unknown as Record<string, unknown>;
+      const incomingConfigRaw: unknown = updateRecord["providerConfig"];
+      const incomingConfig: JSONObject | undefined =
+        incomingConfigRaw !== undefined
+          ? incomingConfigRaw &&
+            typeof incomingConfigRaw === "object" &&
+            !Array.isArray(incomingConfigRaw)
+            ? { ...(incomingConfigRaw as JSONObject) }
+            : {}
+          : undefined;
+
+      const mergedConfig: JSONObject = incomingConfig
+        ? incomingConfig
+        : row.providerConfig &&
+            typeof row.providerConfig === "object" &&
+            !Array.isArray(row.providerConfig)
+          ? { ...(row.providerConfig as JSONObject) }
+          : {};
+
+      const existingSecrets: JSONObject = parseProviderSecretsJSON(
+        row.providerSecrets,
+      );
+      const mergedSecrets: JSONObject =
+        updateBy.data.providerSecrets !== undefined
+          ? mergeFlatProviderSecrets(
+              existingSecrets,
+              updateBy.data.providerSecrets,
+            )
+          : existingSecrets;
+
+      if (
+        Service.isAwsProviderType(effectiveProvider) &&
+        mergedConfig["authenticationType"] === "IAM Role"
+      ) {
+        delete mergedConfig["accessKeyId"];
+        delete mergedSecrets["secretAccessKey"];
+
+        if (incomingConfig) {
+          updateBy.data.providerConfig = mergedConfig;
+        }
+      }
+
+      if (
+        effectiveProvider === CallAndSmsProviderType.Gateway &&
+        typeof mergedConfig["url"] === "string" &&
+        mergedConfig["url"].trim() &&
+        (!mergedSecrets["secret"] ||
+          (typeof mergedSecrets["secret"] === "string" &&
+            !mergedSecrets["secret"].trim()))
+      ) {
+        mergedSecrets["secret"] = Service.generateGatewaySecret();
+      }
+
+      Service.assertNonTwilioConfigValid({
+        providerType: effectiveProvider,
+        use: effectiveUse,
+        config: mergedConfig,
+        secrets: mergedSecrets,
+        requireCredentials: true,
+      });
+      await Service.assertProviderUrlsSafe(effectiveProvider, mergedConfig);
+
+      if (
+        updateBy.data.providerSecrets !== undefined ||
+        (Service.isAwsProviderType(effectiveProvider) &&
+          mergedConfig["authenticationType"] === "IAM Role") ||
+        effectiveProvider === CallAndSmsProviderType.Gateway
+      ) {
+        const serialized: string | null =
+          stringifyProviderSecretsJSON(mergedSecrets);
+        updateBy.data.providerSecrets =
+          serialized === null ? (null as unknown as string) : serialized;
+      }
+    }
   }
 
   // A value for what a config is used for that is not one of the uses is refused.
@@ -323,7 +665,35 @@ export class Service extends DatabaseService<Model> {
       PROJECT_TWILIO_CONFIG_USE_SELECT,
     );
 
+    const providerRows: Array<Model> =
+      updateBy.data.providerType !== undefined
+        ? []
+        : await this.findRowsAndHoldUpdateToThem(updateBy, {
+            _id: true,
+            providerType: true,
+          });
+    const providerById: Map<string, CallAndSmsProviderType> = new Map();
+
+    for (const pRow of providerRows) {
+      if (pRow.id) {
+        providerById.set(
+          pRow.id.toString(),
+          CallAndSmsProviderTypes.toProviderType(pRow.providerType),
+        );
+      }
+    }
+
     for (const row of rows) {
+      const effectiveProvider: CallAndSmsProviderType =
+        updateBy.data.providerType !== undefined
+          ? CallAndSmsProviderTypes.toProviderType(updateBy.data.providerType)
+          : (row.id ? providerById.get(row.id.toString()) : undefined) ||
+            CallAndSmsProviderType.Twilio;
+
+      if (effectiveProvider !== CallAndSmsProviderType.Twilio) {
+        continue;
+      }
+
       const error: string | null = TwilioConfigWrite.getUpdateError({
         stored: useAndNumbersOf(row),
         written: written,
@@ -355,6 +725,11 @@ export class Service extends DatabaseService<Model> {
       string,
       unknown
     >;
+
+    await this.forgetSendingHealthOnceSaved({
+      data: data,
+      updatedItemIds: updatedItemIds,
+    });
 
     if (
       updatedItemIds.length === 0 ||
@@ -405,6 +780,45 @@ export class Service extends DatabaseService<Model> {
     }
 
     return onUpdate;
+  }
+
+  /*
+   * The configs an update saved their account, auth token, numbers or use
+   * on start again at untested (SENDING_COLUMNS, #12937): Setup Health and
+   * project-can-send stop saying they fail, and their owners are told
+   * again if they still do. A passive write, in one statement a config,
+   * after the update itself has passed every check.
+   */
+  private async forgetSendingHealthOnceSaved(data: {
+    data: Record<string, unknown>;
+    updatedItemIds: Array<ObjectID>;
+  }): Promise<void> {
+    if (
+      !SENDING_COLUMNS.some((column: string): boolean => {
+        return isWritten(data.data, column);
+      })
+    ) {
+      return;
+    }
+
+    try {
+      for (const id of data.updatedItemIds) {
+        await this.updateColumnsByIdWithoutHooks({
+          id: id,
+          data: {
+            sendingHealth: null,
+            failingNoticeSentToOwners: false,
+          } as unknown as PartialEntity<Model>,
+          skipUpdateDateColumn: true,
+        });
+      }
+    } catch (err) {
+      // Saved all the same: the next SMS or call through it says how it does.
+      logger.warn(
+        "Could not start a saved Twilio config again at untested after its settings were saved.",
+      );
+      logger.warn(err);
+    }
   }
 
   /*
@@ -791,17 +1205,20 @@ export class Service extends DatabaseService<Model> {
       return undefined;
     }
 
-    const config: Model | null =
-      (await this.findProjectDefault({
-        projectId: projectId,
-        defaultColumn: TwilioConfigDefaults.getDefaultColumn(kind),
-      })) ||
-      (await this.findProjectDefault({
-        projectId: projectId,
-        defaultColumn: "isProjectDefault",
-      }));
+    const config: Model | null = await this.findProjectDefaultForKind({
+      projectId: projectId,
+      kind: kind,
+      select: PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+    });
 
     if (!config) {
+      return undefined;
+    }
+
+    if (
+      CallAndSmsProviderTypes.toProviderType(config.providerType) !==
+      CallAndSmsProviderType.Twilio
+    ) {
       return undefined;
     }
 
@@ -813,17 +1230,222 @@ export class Service extends DatabaseService<Model> {
     }
   }
 
+  /*
+   * Resolves a project's default Call/SMS provider config for a given channel
+   * (SMS or Call), supporting mix-and-match across any CallAndSmsProviderType
+   * (for example SMPP for SMS and Telnyx or SIP Voice Gateway for Calls).
+   */
+  @CaptureSpan()
+  public async getProjectDefaultProviderConfig(
+    projectId: ObjectID | undefined,
+    kind: TwilioMessageKind,
+  ): Promise<ResolvedCallAndSmsProviderConfig | undefined> {
+    if (!projectId) {
+      return undefined;
+    }
+
+    const config: Model | null = await this.findProjectDefaultForKind({
+      projectId: projectId,
+      kind: kind,
+      select: PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+    });
+
+    if (!config) {
+      return undefined;
+    }
+
+    try {
+      return this.toResolvedProviderConfig(config, kind);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /*
+   * Converts any stored ProjectCallSMSConfig row (Twilio or non-Twilio) into
+   * a ResolvedCallAndSmsProviderConfig ready for the Notification engine.
+   */
+  public toResolvedProviderConfig(
+    projectCallSmsConfig: Model | undefined,
+    kind?: TwilioMessageKind | undefined,
+  ): ResolvedCallAndSmsProviderConfig | undefined {
+    if (!projectCallSmsConfig) {
+      return undefined;
+    }
+
+    const providerType: CallAndSmsProviderType =
+      CallAndSmsProviderTypes.toProviderType(projectCallSmsConfig.providerType);
+    const use: TwilioConfigUse = TwilioConfigUses.getUse(
+      projectCallSmsConfig.usedFor,
+    );
+
+    if (kind) {
+      if (!CallAndSmsProviderTypes.supportsKind(providerType, kind)) {
+        return undefined;
+      }
+
+      if (kind === TwilioMessageKind.SMS && !TwilioConfigUses.sendsSms(use)) {
+        return undefined;
+      }
+
+      if (
+        kind === TwilioMessageKind.Call &&
+        !TwilioConfigUses.makesCalls(use)
+      ) {
+        return undefined;
+      }
+    }
+
+    if (providerType === CallAndSmsProviderType.Twilio) {
+      const twilioConfig: TwilioConfig | undefined = this.toTwilioConfig(
+        projectCallSmsConfig,
+        kind,
+      );
+
+      if (!twilioConfig) {
+        return undefined;
+      }
+
+      return {
+        providerType: CallAndSmsProviderType.Twilio,
+        configId: projectCallSmsConfig.id?.toString(),
+        use,
+        twilioConfig,
+        callVoice: twilioConfig.callVoice,
+      };
+    }
+
+    const config: JSONObject =
+      projectCallSmsConfig.providerConfig &&
+      typeof projectCallSmsConfig.providerConfig === "object" &&
+      !Array.isArray(projectCallSmsConfig.providerConfig)
+        ? { ...(projectCallSmsConfig.providerConfig as JSONObject) }
+        : {};
+    const secrets: JSONObject = parseProviderSecretsJSON(
+      projectCallSmsConfig.providerSecrets,
+    );
+
+    const validationError: string | null = validateProviderConfiguration({
+      providerType,
+      config,
+      secrets,
+      scope: "project",
+      kind,
+      requireCredentials: true,
+    });
+
+    if (validationError) {
+      throw new BadDataException(validationError);
+    }
+
+    const resolved: ResolvedCallAndSmsProviderConfig = {
+      providerType,
+      configId: projectCallSmsConfig.id?.toString(),
+      use,
+      providerConfig: config,
+      providerSecrets: secrets,
+      callVoice:
+        typeof config["callVoice"] === "string"
+          ? config["callVoice"]
+          : undefined,
+    };
+
+    if (providerType === CallAndSmsProviderType.Gateway) {
+      const url: string =
+        typeof config["url"] === "string" ? config["url"].trim() : "";
+
+      if (url) {
+        resolved.gateway = {
+          url,
+          secret:
+            typeof secrets["secret"] === "string" ? secrets["secret"] : "",
+        };
+      }
+    }
+
+    return resolved;
+  }
+
+  /*
+   * The project's default config for a kind of message, as the senders
+   * take it (getProjectDefaultTwilioConfig), with how the sends through it
+   * have gone (#12937) - for whether that kind of message can reach the
+   * project's people (ProjectCanSendReader). Null when the senders would
+   * not send this kind through a config of the project's: it has no
+   * default, its default lacks its account or numbers, or is not used for
+   * this kind - the message then goes through the server's own account.
+   */
+  @CaptureSpan()
+  public async getProjectDefaultTwilioConfigHealth(
+    projectId: ObjectID,
+    kind: TwilioMessageKind,
+  ): Promise<ProjectDefaultTwilioConfigHealth | null> {
+    const config: Model | null = await this.findProjectDefaultForKind({
+      projectId: projectId,
+      kind: kind,
+      select: {
+        ...PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+        sendingHealth: true,
+      },
+    });
+
+    if (!config) {
+      return null;
+    }
+
+    let twilioConfig: TwilioConfig | undefined = undefined;
+
+    try {
+      twilioConfig = this.toTwilioConfig(config, kind);
+    } catch {
+      return null;
+    }
+
+    if (!twilioConfig) {
+      return null;
+    }
+
+    return {
+      config: twilioConfig,
+      health: ProjectSendingHealthUtil.readHealth(config.sendingHealth),
+    };
+  }
+
+  /*
+   * The project's default for a kind of message: the config that is the
+   * default for that kind, else the one that is the project default.
+   */
+  private async findProjectDefaultForKind(data: {
+    projectId: ObjectID;
+    kind: TwilioMessageKind;
+    select: Select<Model>;
+  }): Promise<Model | null> {
+    return (
+      (await this.findProjectDefault({
+        projectId: data.projectId,
+        defaultColumn: TwilioConfigDefaults.getDefaultColumn(data.kind),
+        select: data.select,
+      })) ||
+      (await this.findProjectDefault({
+        projectId: data.projectId,
+        defaultColumn: "isProjectDefault",
+        select: data.select,
+      }))
+    );
+  }
+
   // The project's first config (by when it was made) that is a default of this kind.
   private async findProjectDefault(data: {
     projectId: ObjectID;
     defaultColumn: "isProjectDefault" | TwilioConfigDefaultColumn;
+    select: Select<Model>;
   }): Promise<Model | null> {
     return await this.findOneBy({
       query: {
         projectId: data.projectId,
         [data.defaultColumn]: true,
       },
-      select: PROJECT_DEFAULT_TWILIO_CONFIG_SELECT,
+      select: data.select,
       sort: {
         createdAt: SortOrder.Ascending,
       },
@@ -892,6 +1514,8 @@ export class Service extends DatabaseService<Model> {
       secondaryPhoneNumbers: TwilioPhoneNumbers.parseList(
         projectCallSmsConfig.twilioSecondaryPhoneNumbers,
       ),
+      // Which config it is, so how its sends go is written on it (#12937).
+      projectCallSmsConfigId: projectCallSmsConfig.id,
     };
 
     // Left out for calls and SMS, as on every config before the choice.

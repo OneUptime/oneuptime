@@ -214,6 +214,11 @@ export default class InsightPriorityRanker {
       readNonNegativeCount(evidence?.llmToolLoop?.totalLoopToolCalls) ||
       readNonNegativeCount(evidence?.llmToolLoop?.affectedConversationCount) ||
       readNonNegativeCount(evidence?.llmCostRegression?.recentCallCount) ||
+      readNonNegativeCount(
+        evidence?.rumFrustration?.recentFrustrationEventCount,
+      ) ||
+      readNonNegativeCount(evidence?.rumWebVitals?.recentSampleCount) ||
+      readNonNegativeCount(evidence?.productFunnel?.recentEnteredCount) ||
       0
     );
   }
@@ -688,7 +693,43 @@ export default class InsightPriorityRanker {
       };
     }
 
+    if (!signals.rum) {
+      const directRum: ImpactPriorityRumSignal | undefined =
+        this.extractDirectRumSignalFromEvidence(candidate.evidence);
+      if (directRum) {
+        signals.rum = directRum;
+      }
+    }
+
     return signals;
+  }
+
+  private static extractDirectRumSignalFromEvidence(
+    evidence: InsightCandidate["evidence"] | undefined,
+  ): ImpactPriorityRumSignal | undefined {
+    if (
+      evidence?.rumFrustration &&
+      evidence.rumFrustration.recentSessionCount > 0
+    ) {
+      const frustratedRatePercent: number =
+        (evidence.rumFrustration.recentFrustratedSessionCount /
+          evidence.rumFrustration.recentSessionCount) *
+        100;
+      return {
+        frustratedSessionRatePercent: frustratedRatePercent,
+      };
+    }
+
+    if (
+      evidence?.productFunnel &&
+      evidence.productFunnel.percentagePointDrop > 0
+    ) {
+      return {
+        conversionDropPercent: evidence.productFunnel.percentagePointDrop,
+      };
+    }
+
+    return undefined;
   }
 
   private static buildSignalsForInsight(data: {

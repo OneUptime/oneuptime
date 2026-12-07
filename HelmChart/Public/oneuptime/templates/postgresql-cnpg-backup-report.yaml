@@ -1,0 +1,168 @@
+{{- /*
+  Tells OneUptime about the CloudNativePG backups the chart schedules
+  (postgresql-cnpg-scheduledbackup.yaml), so the Backups item of the Admin
+  Dashboard's Server Setup page measures them rather than taking an admin's
+  word for good (#12904): done, failing, or out of date once none has
+  finished for a week.
+
+  OneUptime cannot see the volume snapshots CloudNativePG takes. So every hour
+  (postgresOperator.cnpg.backup.reportToOneUptime.schedule) this CronJob runs
+  the app image's scripts/backup-check-in.js (packages/App/scripts): it reads
+  the newest Backup of the release's cluster and posts how it went to the
+  app's Service (POST /api/admin/health/backup-run), with the cluster key from
+  the Secret the app pods read it from, as `npm run backup` reports a backup
+  on Docker Compose. Its service account may get and list Backups in this
+  namespace, and do nothing else. Any other backup tool runs the same script
+  in the app's pod (docs: installation/kubernetes).
+
+  Rendered with the ScheduledBackup, while the app runs, unless
+  postgresOperator.cnpg.backup.reportToOneUptime.enabled is false. Tested in
+  tests/cnpg-backup-report_test.yaml.
+*/ -}}
+{{- $cnpg := .Values.postgresOperator.cnpg }}
+{{- $backup := $cnpg.backup | default dict }}
+{{- $report := $backup.reportToOneUptime | default dict }}
+{{- $reportOn := or (kindIs "invalid" $report.enabled) $report.enabled }}
+{{- if and (include "oneuptime.postgres.onCnpg" .) $backup.enabled $reportOn .Values.app.enabled (not .Values.deployment.disableDeployments) }}
+{{- $name := printf "%s-postgresql-cnpg-backup-report" .Release.Name }}
+{{- $podSecurityContext := .Values.podSecurityContext | default dict }}
+{{- $containerSecurityContext := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- if not (hasKey $podSecurityContext "seccompProfile") }}
+{{- $_ := set $containerSecurityContext "seccompProfile" (dict "type" "RuntimeDefault") }}
+{{- end }}
+{{- $containerSecurityContext = mergeOverwrite $containerSecurityContext (deepCopy (.Values.containerSecurityContext | default dict)) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: postgresql-backup-report
+    appname: oneuptime
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: postgresql-backup-report
+    appname: oneuptime
+rules:
+  # Reads how the backups went, and nothing else.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: postgresql-backup-report
+    appname: oneuptime
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: postgresql-backup-report
+    appname: oneuptime
+spec:
+  # 5-field Kubernetes CronJob format (the ScheduledBackup's has 6 fields).
+  schedule: {{ $report.schedule | default "15 * * * *" | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app: {{ $name }}
+        app.kubernetes.io/part-of: oneuptime
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/component: postgresql-backup-report
+        appname: oneuptime
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: {{ $name }}
+            app.kubernetes.io/part-of: oneuptime
+            app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/component: postgresql-backup-report
+            appname: oneuptime
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ $name }}
+          # The token it lists the Backups with.
+          automountServiceAccountToken: true
+          nodeSelector:
+            {{- include "oneuptime.nodeSelector" .Values.nodeSelector | nindent 12 }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $podSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml .Values.imagePullSecrets | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: report
+              image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" "app") }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              workingDir: /usr/src/app
+              command: ["node", "scripts/backup-check-in.js", "cloudnativepg"]
+              securityContext:
+                {{- toYaml $containerSecurityContext | nindent 16 }}
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              env:
+                - name: ONEUPTIME_BACKUP_REPORT_NAMESPACE
+                  value: {{ .Release.Namespace | quote }}
+                - name: ONEUPTIME_BACKUP_REPORT_CLUSTER
+                  value: {{ printf "%s-postgresql-cnpg" .Release.Name | quote }}
+                # The app's Service, as every pod of the chart is told it.
+                - name: SERVER_APP_HOSTNAME
+                  value: {{ .Release.Name }}-app.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
+                - name: APP_PORT
+                  value: {{ .Values.app.ports.http | squote }}
+                {{- include "oneuptime.env.oneuptimeSecret" . | nindent 16 }}
+{{- end }}

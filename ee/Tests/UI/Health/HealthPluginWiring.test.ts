@@ -71,7 +71,6 @@ const PLUGIN_ENTRIES: Array<{ key: string; module: string }> = [
   { key: "HealthQueues", module: "./Queues" },
   { key: "HealthPostgres", module: "./Postgres" },
   { key: "HealthRedis", module: "./Redis" },
-  { key: "HealthLogs", module: "./DiagnosticLogs" },
   { key: "HealthTelemetry", module: "./Telemetry" },
   { key: "HealthQueryConsole", module: "./QueryConsole" },
   { key: "HealthClickhouseCluster", module: "./ClickhouseCluster" },
@@ -111,6 +110,23 @@ describe("the Health plugin object", () => {
 
     expect(contractSource).not.toContain("HealthInstanceLogs");
     expect(contractSource).toContain("HealthOverview?:");
+  });
+
+  /*
+   * The diagnostic logs are core's on every edition (#12830): the support
+   * bundle every edition downloads carries the same lines, so neither the
+   * plugin nor the contract has them.
+   */
+  test("does not provide the diagnostic logs, and the contract has no key for them", () => {
+    const contractSource: string = stripComments(
+      fs.readFileSync(CORE_PLUGIN_CONTRACT, "utf8"),
+    );
+
+    expect(pluginsSource).not.toMatch(/HealthLogs:/);
+    expect(contractSource).not.toContain("HealthLogs");
+    expect(fs.existsSync(path.join(HEALTH_DIR, "DiagnosticLogs.tsx"))).toBe(
+      false,
+    );
   });
 
   test("is assembled into the Admin Dashboard plugin", () => {
@@ -258,18 +274,15 @@ describe("Telemetry", () => {
 describe("the live overview", () => {
   const overviewSource: string = readHealthSource("Overview.tsx");
 
-  test("offers the enterprise screens as shortcuts", () => {
-    expect(overviewSource).toContain("route(PageMap.HEALTH_TELEMETRY)");
-    expect(overviewSource).toContain("route(PageMap.HEALTH_QUERY)");
-    expect(overviewSource).toContain("route(PageMap.HEALTH_LOGS)");
-  });
-
   /*
-   * Core's landing page lists the tools that work on every edition right under
-   * this overview; repeating them here would show each link twice.
+   * The side menu is the way to every Health page: a grid of shortcuts here
+   * repeated it (#12795). The tiles link only their own datastore's page.
    */
-  test("leaves the every-edition tools to core's landing page", () => {
+  test("links no page the side menu lists, enterprise or every-edition", () => {
     for (const page of [
+      "HEALTH_TELEMETRY",
+      "HEALTH_QUERY",
+      "HEALTH_LOGS",
       "HEALTH_MIGRATIONS",
       "HEALTH_SUPPORT_BUNDLE",
       "HEALTH_PROBES",

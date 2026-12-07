@@ -51,6 +51,7 @@ export const INSIGHT_TYPE_PRIMARY_RANK: Readonly<
   Record<AIInsightType, number>
 > = {
   [AIInsightType.DeployRegression]: 0,
+  [AIInsightType.FeatureFlagRegression]: 0,
   [AIInsightType.NewException]: 1,
   [AIInsightType.ExceptionSpike]: 1,
   [AIInsightType.TraceFailingOperation]: 2,
@@ -72,6 +73,9 @@ export const INSIGHT_TYPE_PRIMARY_RANK: Readonly<
   [AIInsightType.LlmBadAnswerSpike]: 2,
   [AIInsightType.LlmToolLoop]: 3,
   [AIInsightType.LlmCostRegression]: 4,
+  [AIInsightType.RumFrustrationSpike]: 4,
+  [AIInsightType.RumWebVitalsRegression]: 5,
+  [AIInsightType.ProductFunnelDrop]: 4,
 };
 
 const UNKNOWN_TYPE_PRIMARY_RANK: number = 6;
@@ -560,6 +564,7 @@ export default class InsightCorrelator {
   }): string {
     return normalizeId(
       item.telemetryServiceId ||
+        item.evidence?.featureFlagRegression?.serviceId ||
         item.evidence?.profile?.serviceId ||
         item.evidence?.trace?.serviceId ||
         item.evidence?.exception?.serviceId ||

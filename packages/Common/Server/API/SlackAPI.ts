@@ -40,7 +40,6 @@ import SlackIncidentEpisodeActions from "../Utils/Workspace/Slack/Actions/Incide
 import SlackScheduledMaintenanceActions from "../Utils/Workspace/Slack/Actions/ScheduledMaintenance";
 import SlackActionAuthorization from "../Utils/Workspace/Slack/Actions/Authorization";
 import { getProductOfSlackAction } from "../Utils/Workspace/Slack/Actions/ProductOfAction";
-import LIMIT_MAX from "../../Types/Database/LimitMax";
 import SlackMonitorActions from "../Utils/Workspace/Slack/Actions/Monitor";
 import SlackOnCallDutyActions from "../Utils/Workspace/Slack/Actions/OnCallDutyPolicy";
 import WorkspaceProjectAuthToken, {
@@ -78,6 +77,8 @@ import WorkspaceOAuthState, {
   WorkspaceOAuthStateRecord,
 } from "../Utils/Workspace/WorkspaceOAuthState";
 import WorkspaceOAuthCallbackAccess from "./WorkspaceOAuthCallbackAccess";
+import WorkspaceAppOutcomes from "../Utils/Workspace/WorkspaceAppOutcomes";
+import WorkspaceAppHealthUtil from "../../Types/Workspace/WorkspaceAppHealth";
 import ConnectCallback, {
   ConnectCallbackFinish,
   ConnectCallbackRefusal,
@@ -104,6 +105,7 @@ import SlackActionAnswer, {
   SlackAnswerPlace,
 } from "../Utils/Workspace/Slack/Actions/Answer";
 import SlackConnectPrompt from "../Utils/Workspace/Slack/Actions/ConnectPrompt";
+import WorkspaceBrokenState from "../Utils/Workspace/WorkspaceBrokenState";
 import WorkspaceProjectResolver, {
   WorkspaceAmbiguousRetryKind,
   WorkspaceProjectChoice,
@@ -532,11 +534,28 @@ export default class SlackAPI {
     const body: JSONObject = response.data || {};
 
     if (body["ok"] !== true) {
+      /*
+       * A client ID or secret Slack does not take is the app's, not this
+       * person's: no project can connect Slack until it is fixed, and
+       * OneUptime Health says so (#12944).
+       */
+      const error: string = String(body["error"] || "");
+
+      if (WorkspaceAppHealthUtil.isSlackClientError(error)) {
+        void WorkspaceAppOutcomes.slackExchange({
+          isExchanged: false,
+          error: error,
+        });
+      }
+
       throw new ConnectCallbackRefusal(
         ConnectCallbackError.CouldNotFinish,
         `Slack refused the token request: ${String(body["error"] || "no reason given")}.`,
       );
     }
+
+    // Slack took the app's client ID and secret (#12944).
+    void WorkspaceAppOutcomes.slackExchange({ isExchanged: true });
 
     return body;
   }
@@ -897,6 +916,8 @@ export default class SlackAPI {
             workspaceProjectId: installation.workspaceProjectId,
             miscData: connection.miscData,
             replacesWorkspaceProjectId: connection.replacesWorkspaceProjectId,
+            // Connected again: what Slack refused before is forgotten (#12939).
+            isConnecting: true,
           });
 
           await WorkspaceUserAuthTokenService.refreshAuthToken({
@@ -1140,48 +1161,12 @@ export default class SlackAPI {
           getLogAttributesFromRequest(req as any),
         );
 
-        // if slack uninstall app then,
-        if (authResult.payloadType === "app_uninstall") {
-          logger.debug(
-            "Slack App Uninstall Request: ",
-            getLogAttributesFromRequest(req as any),
-          );
-
-          // remove the project auth and user auth.
-
-          // delete all user auth tokens for this project.
-          await WorkspaceUserAuthTokenService.deleteBy({
-            query: {
-              projectId: authResult.projectId,
-              workspaceType: WorkspaceType.Slack,
-            },
-            limit: LIMIT_MAX,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
-
-          await WorkspaceProjectAuthTokenService.deleteBy({
-            query: {
-              projectId: authResult.projectId,
-              workspaceType: WorkspaceType.Slack,
-            },
-            limit: 1,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
-
-          logger.debug(
-            "Slack App Uninstall Request: Deleted all auth tokens.",
-            getLogAttributesFromRequest(req as any),
-          );
-          // return empty response.
-
-          return Response.sendTextResponse(req, res, "");
-        }
+        /*
+         * Slack never sends an uninstall to this address: it sends the
+         * app_uninstalled event to /slack/events, which marks the project's
+         * connection as not working and keeps it and its rules, as the
+         * uninstall dialog promises, for connecting again (#12939).
+         */
 
         if (authResult.isAuthorized === false) {
           /*
@@ -1971,6 +1956,72 @@ export default class SlackAPI {
             await SlackOrganization.refreshOrganization({
               enterpriseId: eventEnterprise.enterpriseId,
             });
+
+            return;
+          }
+
+          /*
+           * The OneUptime app was uninstalled from the workspace, or its
+           * bot's token revoked: every project connected through that
+           * installation is marked as not working at once, and its owners
+           * and admins are told (WorkspaceBrokenState, #12939) - before an
+           * incident's post finds out. The connections and their rules are
+           * kept, for connecting again. A person's own token revoked
+           * (tokens.oauth alone) is theirs, not the project's. Slack has
+           * its 200 first.
+           */
+          if (
+            event["type"] === "app_uninstalled" ||
+            event["type"] === "tokens_revoked"
+          ) {
+            Response.sendTextResponse(req, res, "ok");
+
+            const revokedTokens: JSONObject =
+              event["tokens"] && typeof event["tokens"] === "object"
+                ? (event["tokens"] as JSONObject)
+                : {};
+
+            if (
+              event["type"] === "tokens_revoked" &&
+              !(
+                Array.isArray(revokedTokens["bot"]) &&
+                revokedTokens["bot"].length > 0
+              )
+            ) {
+              return;
+            }
+
+            /*
+             * The installation it is about: an organization's own, or the
+             * workspace's - a workspace's installation removed leaves its
+             * organization's working.
+             */
+            const installationId: string =
+              eventEnterprise.isEnterpriseInstall &&
+              eventEnterprise.enterpriseId
+                ? eventEnterprise.enterpriseId
+                : (payload["team_id"] as string) || "";
+
+            if (!installationId) {
+              return;
+            }
+
+            try {
+              await WorkspaceBrokenState.markConnectionsBroken({
+                workspaceType: WorkspaceType.Slack,
+                connections: await WorkspaceProjectResolver.findConnections({
+                  workspaceType: WorkspaceType.Slack,
+                  workspaceId: [installationId],
+                }),
+                reason: event["type"] as string,
+              });
+            } catch (err) {
+              logger.error(
+                `Could not mark the Slack connections of ${installationId} as not working after ${event["type"] as string}.`,
+                getLogAttributesFromRequest(req as any),
+              );
+              logger.error(err, getLogAttributesFromRequest(req as any));
+            }
 
             return;
           }

@@ -1,4 +1,4 @@
-import { IsBillingEnabled } from "../EnvironmentConfig";
+import { IsBillingEnabled, parseIntEnvVar } from "../EnvironmentConfig";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CallerPermission from "../Utils/Permission/CallerPermission";
@@ -232,8 +232,7 @@ export const MESSAGING_PRICE_SETTINGS: {
 };
 
 const readPrice: (setting: string) => number = (setting: string): number => {
-  const value: number = parseInt(process.env[setting] || "", 10);
-  return Number.isFinite(value) && value > 0 ? value : 0;
+  return parseIntEnvVar(setting, 0, { min: 0 });
 };
 
 /*

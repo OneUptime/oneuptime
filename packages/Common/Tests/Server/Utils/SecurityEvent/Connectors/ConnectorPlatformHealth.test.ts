@@ -653,6 +653,59 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
     expect(status.workerConsumers).toBe(3);
   });
 
+  /*
+   * #12927: where Valkey does not know CLIENT (some managed ones), BullMQ's
+   * getWorkers answers one made-up client, "GCP does not support client
+   * list", and getWorkersCount counts it as a worker. The count is unknown
+   * then, never one, as OneUptime Health reads it.
+   */
+  test("a Valkey that does not list its clients leaves the consumer count unknown, not one worker", async () => {
+    const status: ConnectorPlatformStatus =
+      await ConnectorPlatformHealth.getPlatformStatus({
+        queueOverride: makeQueue({
+          getWorkersCount: (): Promise<number> => {
+            return Promise.resolve(1);
+          },
+          getWorkers: (): Promise<Array<unknown>> => {
+            return Promise.resolve([
+              { name: "GCP does not support client list" },
+            ]);
+          },
+        }),
+        storageProbeOverride: storageUp,
+      });
+
+    expect(status.workerConsumers).toBeNull();
+    // Said as not known, never as a pass.
+    expect(
+      ConnectorPlatformHealth.toPlatformChecks(status).find(
+        (check: SecurityConnectorCheck): boolean => {
+          return check.key === "worker-consumers";
+        },
+      )?.status,
+    ).toBe("warn");
+  });
+
+  test("the workers BullMQ lists are counted, read before getWorkersCount", async () => {
+    const status: ConnectorPlatformStatus =
+      await ConnectorPlatformHealth.getPlatformStatus({
+        queueOverride: makeQueue({
+          getWorkersCount: (): Promise<number> => {
+            return Promise.resolve(5);
+          },
+          getWorkers: (): Promise<Array<unknown>> => {
+            return Promise.resolve([
+              { name: "bull:V29ya2Vy", rawname: "bull:V29ya2Vy" },
+              { name: "bull:V29ya2Vy:w:14.0.108", rawname: "bull:V29ya2Vy" },
+            ]);
+          },
+        }),
+        storageProbeOverride: storageUp,
+      });
+
+    expect(status.workerConsumers).toBe(2);
+  });
+
   test("a queue without any worker accessor leaves the consumer count unknown", async () => {
     const status: ConnectorPlatformStatus =
       await ConnectorPlatformHealth.getPlatformStatus({

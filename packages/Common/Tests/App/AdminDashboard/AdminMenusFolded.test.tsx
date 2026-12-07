@@ -334,8 +334,18 @@ describe("Admin Health: is this instance healthy, first", () => {
     ]);
   });
 
+  /*
+   * Global Probes, which five kinds of finding link, and the Health log,
+   * named as its card is, are in Overview (#12795); so are the diagnostic
+   * logs, every edition's log lines (#12830).
+   */
   test.each([
-    [PageMap.HEALTH_LOGS, "Diagnostics", "Diagnostic Logs"],
+    [PageMap.HEALTH_PROBES, "Overview", "Global Probes"],
+    [PageMap.HEALTH_FLEET, "Overview", "Fleet"],
+    // Your address, visitor addresses, custom domains and outbound (#12982).
+    [PageMap.HEALTH_NETWORK, "Overview", "Network & domains"],
+    [PageMap.HEALTH_INSTANCE_LOGS, "Overview", "Health log"],
+    [PageMap.HEALTH_LOGS, "Overview", "Diagnostic Logs"],
     [PageMap.HEALTH_MIGRATIONS, "Maintenance", "Migrations"],
   ])(
     "the %s page opens %s and marks %s",

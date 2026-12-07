@@ -53,6 +53,30 @@ export const isPagingEveryone: (channel: {
   return channel.isEnabled !== false && channel.pageEveryoneByDefault !== false;
 };
 
+/*
+ * Whether an update gives a channel another URL or signing secret than it
+ * has: what its pages taught (deliveryHealth) was learned with the old ones.
+ */
+export const isChangingDeliveryTarget: (data: {
+  rows: Array<Model>;
+  webhookUrl: unknown;
+  secret: unknown;
+}) => boolean = (data: {
+  rows: Array<Model>;
+  webhookUrl: unknown;
+  secret: unknown;
+}): boolean => {
+  return data.rows.some((row: Model): boolean => {
+    return (
+      (data.webhookUrl !== undefined &&
+        String(data.webhookUrl).trim() !==
+          String(row.webhookUrl || "").trim()) ||
+      (data.secret !== undefined &&
+        String(data.secret) !== String(row.secret || ""))
+    );
+  });
+};
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
@@ -150,6 +174,8 @@ export class Service extends DatabaseService<Model> {
         _id: true,
         isEnabled: true,
         pageEveryoneByDefault: true,
+        webhookUrl: true,
+        secret: true,
       },
     );
 
@@ -194,6 +220,22 @@ export class Service extends DatabaseService<Model> {
       throw new BadDataException(
         "A signing secret is required: your service checks every request with it.",
       );
+    }
+
+    /*
+     * How the pages went was learned with the URL and the secret the
+     * channel had (#12943): a new one starts it again, untested, so a
+     * fixed URL is not shown failing, nor a broken one working. Saving the
+     * form unchanged, its name or its switches, keeps it.
+     */
+    if (
+      isChangingDeliveryTarget({
+        rows: rows,
+        webhookUrl: webhookUrl,
+        secret: secret,
+      })
+    ) {
+      data["deliveryHealth"] = null;
     }
 
     const carryForward: ChannelUpdateCarryForward = {

@@ -7,28 +7,53 @@
  * (Scripts/Install/configure.sh) that asked for the sudo password, installed
  * gomplate and ts-node machine-wide and rendered every Dockerfile.tpl - none of
  * which an install that pulls released images needs. It now does, as the
- * user who runs it, the two things an update needs - `git pull --ff-only` on
- * the branch the install follows, and the config.env merge - then pulls the
- * images and runs npm start, as before.
+ * user who runs it, what an update needs - reads the release that runs here,
+ * works out where the checkout goes without moving it, stops a jump across
+ * major versions, offers a backup, then moves the checkout (a fast-forward
+ * of the branch the install follows, or the release ONEUPTIME_UPDATE_TO
+ * picks) and merges config.env - then pulls the images and runs npm start,
+ * as before.
+ *
+ * With no way to GitHub, a fetch says so and names the release bundle to
+ * update from; ONEUPTIME_UPDATE_BUNDLE takes the release from one, files and
+ * images (#12978). NpmUpdateBundle.test.js runs that with git and npm.
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const {
+  UPGRADING_DOCS_URL,
+  channelBranchOf,
+  parseUpdateFlags,
   parseMajorVersion,
   checkMajorVersionJump,
+  upgradeSteps,
+  describeUpgradeSteps,
   handlePreUpdateBackup,
-  pullRepository,
+  newestReleaseOf,
+  planCheckout,
+  moveCheckout,
+  pinAppTag,
   mergeConfig,
   run,
 } = require("../../Scripts/Install/Update");
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const PreUpgradeBackup = require("../../Scripts/Install/PreUpgradeBackup");
+const {
+  LEDGER_PATH,
+  RELEASES_URL,
+  formatLedger,
+} = require("../../Scripts/Install/BreakingChanges");
+const { gitEnvironment } = require("./Utils/DockerfileTemplate");
+const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const INSTALL_DIR = path.join(REPO_ROOT, "Scripts", "Install");
 const ROOT_PACKAGE = JSON.parse(
   fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
 );
@@ -36,22 +61,106 @@ const TEMPLATE = fs.readFileSync(
   path.join(REPO_ROOT, "config.example.env"),
   "utf8",
 );
-// The Scripts/Install files a script runs: its Node.js steps, and the shell
-// script that loads config.env for Compose (WithConfig.sh).
-const INSTALL_STEP_IN_SCRIPT =
-  /(?:node|sh) (\.\/Scripts\/Install\/[\w.-]+\.(?:js|sh))/g;
 
-// A git stub for pullRepository: answers by the first argument.
-function gitAnswering(answers) {
+// The line the merge says what it added by: every name (#12878).
+const ADDED_SETTINGS = expect.stringMatching(
+  /^ {2}✓ Added \d+ settings config\.example\.env gained to config\.env, each with its default and the comment that explains it: [A-Z0-9_, ]+ and [A-Z0-9_]+\. Your own values stay\.$/,
+);
+
+const HEAD = "a".repeat(40);
+const LATEST = "b".repeat(40);
+const PIN = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
+
+/*
+ * A git stub: each call is answered by the first rule whose command is the
+ * call's, or starts it; anything else succeeds and prints nothing.
+ */
+function gitScript(rules) {
   const calls = [];
   const runGit = (args, options) => {
-    calls.push({ args: args, inherit: Boolean(options && options.inherit) });
-    const answer = answers[args[0]];
+    const command = args.join(" ");
 
-    return answer === undefined ? { status: 0, stdout: "" } : answer;
+    calls.push({
+      command: command,
+      inherit: Boolean(options && options.inherit),
+    });
+
+    for (const [prefix, answer] of rules) {
+      if (command === prefix || command.startsWith(`${prefix} `)) {
+        return typeof answer === "function" ? answer(args) : answer;
+      }
+    }
+
+    return { status: 0, stdout: "" };
   };
 
-  return { calls, runGit };
+  return {
+    calls: calls,
+    runGit: runGit,
+    commands: () => {
+      return calls.map((call) => {
+        return call.command;
+      });
+    },
+  };
+}
+
+const answer = (stdout) => {
+  return { status: 0, stdout: stdout };
+};
+
+const failure = (status) => {
+  return { status: status === undefined ? 1 : status, stdout: "" };
+};
+
+// The tags of the releases git knows, for `git tag --list <major>.*`.
+const RELEASE_TAGS = [
+  "14.0.108",
+  "14.3.0",
+  "15.0.0",
+  "16.0.0",
+  "17.0.0",
+  "17.3.0",
+  "18.0.0",
+  "18.3.0",
+];
+
+const tagList = (args) => {
+  const major = args[2].split(".")[0];
+
+  return answer(
+    RELEASE_TAGS.filter((tag) => {
+      return tag.split(".")[0] === major;
+    }).join("\n"),
+  );
+};
+
+/*
+ * A checkout on the release branch whose upstream has moved on to
+ * `version`, as `git fetch` leaves it, with the releases above as tags.
+ */
+function behindUpstream(version, extra) {
+  return (extra || []).concat([
+    ["symbolic-ref", answer("release\n")],
+    ["rev-parse --abbrev-ref", answer("origin/release\n")],
+    ["rev-parse HEAD", answer(`${HEAD}\n`)],
+    ["rev-parse @{u}", answer(`${LATEST}\n`)],
+    [`merge-base --is-ancestor ${LATEST} HEAD`, failure()],
+    [`merge-base --is-ancestor HEAD ${LATEST}`, answer("")],
+    [`show ${LATEST}:package.json`, answer(JSON.stringify({ version }))],
+    ["tag --list", tagList],
+  ]);
+}
+
+// A checkout on the release branch that git fetch found nothing new for.
+function upToDate(extra) {
+  return (extra || []).concat([
+    ["symbolic-ref", answer("release\n")],
+    ["rev-parse --abbrev-ref", answer("origin/release\n")],
+    ["rev-parse HEAD", answer(`${HEAD}\n`)],
+    ["rev-parse @{u}", answer(`${HEAD}\n`)],
+    ["tag --list", tagList],
+  ]);
 }
 
 function logger() {
@@ -62,135 +171,2326 @@ function logger() {
     log: (line) => {
       lines.push(line);
     },
+    text: () => {
+      return lines.join("\n");
+    },
   };
 }
 
-describe("pulling the branch the install follows", () => {
-  test("on a branch: git pull --ff-only, with git's own output on the terminal", () => {
-    const git = gitAnswering({
-      "symbolic-ref": { status: 0, stdout: "release\n" },
+// A folder as a Compose install has it: package.json, the template, config.env.
+function workspace(version, config) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-update-"));
+
+  fs.writeFileSync(
+    path.join(directory, "package.json"),
+    JSON.stringify({ version: version }),
+  );
+  fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
+
+  if (config !== null) {
+    fs.writeFileSync(
+      path.join(directory, "config.env"),
+      config === undefined ? "HOST=oneuptime.example.com\n" : config,
+    );
+  }
+
+  return directory;
+}
+
+function inWorkspace(version, config, body) {
+  const directory = workspace(version, config);
+
+  return Promise.resolve()
+    .then(() => {
+      return body(directory);
+    })
+    .finally(() => {
+      fs.rmSync(directory, { recursive: true, force: true });
     });
+}
+
+// What run() did, with git, the backup, the release that runs and the disk stubbed.
+async function runUpdate(directory, options) {
+  const given = options || {};
+  const git = gitScript(given.rules || upToDate());
+  const out = logger();
+  const backups = [];
+  const code = await run({
+    cwd: directory,
+    log: out.log,
+    runGit: git.runGit,
+    getRunningVersion: () => {
+      return given.running === undefined ? null : given.running;
+    },
+    // The disk and the images have their own suite (OldImages.test.js).
+    checkBeforeUpdate:
+      given.checkBeforeUpdate ||
+      (() => {
+        return true;
+      }),
+    isInteractive:
+      given.isInteractive === undefined ? false : given.isInteractive,
+    prompt: given.prompt,
+    runBackup: () => {
+      backups.push(git.calls.length);
+
+      if (given.onBackup) {
+        given.onBackup();
+      }
+
+      return { status: given.backupFails ? 1 : 0 };
+    },
+    // The Enterprise Edition's backup and npm run backup's schedule (#12908): a test's own, given git.
+    preUpgradeBackup:
+      typeof given.preUpgradeBackup === "function"
+        ? given.preUpgradeBackup(git)
+        : given.preUpgradeBackup,
+    // npm run upgrade's heading and checks (Upgrade.js, #12894).
+    heading: given.heading,
+    beforeChanges: given.beforeChanges,
+    argv: given.argv || [],
+    env: given.env || {},
+    // A release bundle's (#12978): this server's processor, and Docker's load.
+    arch: given.arch || "x64",
+    loadBundleImages: (options) => {
+      backups.loaded = (backups.loaded || []).concat({
+        at: git.calls.length,
+        version: options.bundle.version,
+        registry: options.registry,
+      });
+      return !given.loadFails;
+    },
+  });
+
+  return { code: code, git: git, out: out, backups: backups };
+}
+
+const moved = (git) => {
+  return git.commands().filter((command) => {
+    return (
+      command.startsWith("merge --ff-only") || / checkout /.test(` ${command} `)
+    );
+  });
+};
+
+describe("finding where the checkout goes, without moving it", () => {
+  test("on a branch: git fetch, with git's own output on the terminal, then the upstream's version - and no pull", () => {
+    const git = gitScript(behindUpstream("18.3.0"));
+    const out = logger();
+    const plan = planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "release",
+      upstream: "origin/release",
+      target: "18.3.0",
+      move: LATEST,
+    });
+    expect(git.commands()).toEqual([
+      "rev-parse --is-inside-work-tree",
+      "symbolic-ref --quiet --short HEAD",
+      "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+      "fetch",
+      "rev-parse HEAD",
+      "rev-parse @{u}",
+      `merge-base --is-ancestor ${LATEST} HEAD`,
+      `merge-base --is-ancestor HEAD ${LATEST}`,
+      `show ${LATEST}:package.json`,
+    ]);
+    expect(git.calls[3].inherit).toBe(true);
+    expect(out.lines).toEqual([]);
+  });
+
+  test("then the fast-forward, and only it, moves the checkout", () => {
+    const git = gitScript([]);
     const out = logger();
 
     expect(
-      pullRepository({ cwd: "/x", log: out.log, runGit: git.runGit }),
-    ).toBe("pulled");
-    expect(
-      git.calls.map((call) => {
-        return call.args.join(" ");
-      }),
-    ).toEqual([
-      "rev-parse --is-inside-work-tree",
-      "symbolic-ref --quiet --short HEAD",
-      "pull --ff-only",
+      moveCheckout(
+        { kind: "branch", branch: "release", move: LATEST },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
+    ).toBe(true);
+    expect(git.calls).toEqual([
+      { command: `merge --ff-only --quiet ${LATEST}`, inherit: true },
     ]);
-    expect(git.calls[2].inherit).toBe(true);
     expect(out.lines).toEqual(["  ✓ Pulled the latest release."]);
   });
 
-  test("at a fixed commit (a pinned release tag): nothing is pulled, and how to update is said", () => {
-    const git = gitAnswering({ "symbolic-ref": { status: 1, stdout: "" } });
+  test("nothing new upstream: the target is the checkout's own version, and nothing moves", () => {
+    const git = gitScript(upToDate());
+    const out = logger();
+    const plan = planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.3.0",
+    });
+
+    expect(plan).toMatchObject({
+      kind: "branch",
+      target: "18.3.0",
+      move: null,
+    });
+
+    moveCheckout(plan, { cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(moved(git)).toEqual([]);
+    expect(out.lines).toEqual([
+      "  ✓ This checkout already has the latest release.",
+    ]);
+  });
+
+  test("commits of its own and nothing new upstream: nothing to pull, as git pull --ff-only said", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        [`merge-base --is-ancestor ${LATEST} HEAD`, answer("")],
+      ]),
+    );
+    const plan = planCheckout({
+      cwd: "/x",
+      log: () => {},
+      runGit: git.runGit,
+      localVersion: "18.3.0",
+    });
+
+    expect(plan).toMatchObject({
+      kind: "branch",
+      target: "18.3.0",
+      move: null,
+    });
+  });
+
+  test("commits of its own beside new ones stop the update, saying why and what to do", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        [`merge-base --is-ancestor HEAD ${LATEST}`, failure()],
+      ]),
+    );
     const out = logger();
 
     expect(
-      pullRepository({ cwd: "/x", log: out.log, runGit: git.runGit }),
-    ).toBe("detached");
+      planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ✗ git pull could not bring release up to date, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.",
+    ]);
+  });
+
+  test("a fast-forward git refuses (files changed by hand) stops the update with the same words", () => {
+    const git = gitScript([["merge", failure(128)]]);
+    const out = logger();
+
     expect(
-      git.calls.some((call) => {
-        return call.args[0] === "pull";
-      }),
+      moveCheckout(
+        { kind: "branch", branch: "release", move: LATEST },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
     ).toBe(false);
+    expect(out.lines[0]).toBe(
+      "  ✗ git pull could not bring release up to date, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.",
+    );
+  });
+
+  test("a fetch that fails stops the update before anything moves", () => {
+    const git = gitScript(behindUpstream("18.3.0", [["fetch", failure(128)]]));
+    const out = logger();
+
+    expect(
+      planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit }),
+    ).toEqual({ stopped: true });
+    expect(out.lines[0]).toContain(
+      "  ✗ git fetch could not get origin/release",
+    );
+    expect(git.commands()).not.toContain("rev-parse HEAD");
+  });
+
+  test("a branch that follows no remote branch stops the update, saying what to check out", () => {
+    const git = gitScript([
+      ["symbolic-ref", answer("my-changes\n")],
+      ["rev-parse --abbrev-ref", failure(128)],
+    ]);
+    const out = logger();
+
+    expect(
+      planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit }),
+    ).toEqual({ stopped: true });
+    expect(out.lines[0]).toContain("my-changes follows no branch of a remote");
+    expect(out.lines[0]).toContain("git checkout release");
+    expect(git.commands()).not.toContain("fetch");
+  });
+
+  test("at a fixed commit (a pinned release tag): nothing is fetched or pulled, and how to move it is said", () => {
+    const git = gitScript([["symbolic-ref", failure()]]);
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "17.3.0",
+      }),
+    ).toEqual({ kind: "detached", target: "17.3.0", move: null });
+    expect(git.commands()).toEqual([
+      "rev-parse --is-inside-work-tree",
+      "symbolic-ref --quiet --short HEAD",
+    ]);
     expect(out.lines[0]).toContain(
       "This checkout is at a fixed commit, not on a branch, so it was not pulled.",
+    );
+    expect(out.lines[0]).toContain(
+      "ONEUPTIME_UPDATE_TO=<version> npm run update",
     );
     expect(out.lines[0]).toContain("git checkout release");
   });
 
   test("not a git checkout: nothing is pulled, and the rest goes on", () => {
-    const git = gitAnswering({ "rev-parse": { status: 128, stdout: "" } });
+    const git = gitScript([["rev-parse --is-inside-work-tree", failure(128)]]);
     const out = logger();
 
     expect(
-      pullRepository({ cwd: "/x", log: out.log, runGit: git.runGit }),
-    ).toBe("not-a-checkout");
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.3.0",
+      }),
+    ).toEqual({ kind: "not-a-checkout", target: "18.3.0", move: null });
     expect(git.calls).toHaveLength(1);
     expect(out.lines[0]).toContain("This folder is not a git checkout");
-  });
-
-  test("a pull that cannot fast-forward stops the update, saying why and what to do", () => {
-    const git = gitAnswering({
-      "symbolic-ref": { status: 0, stdout: "release\n" },
-      pull: { status: 128, stdout: "" },
-    });
-    const out = logger();
-
-    expect(
-      pullRepository({ cwd: "/x", log: out.log, runGit: git.runGit }),
-    ).toBe("failed");
-    expect(out.lines[0]).toBe(
-      "  ✗ git pull could not bring release up to date, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.",
-    );
   });
 
   test("git missing altogether reads as not a checkout", () => {
     const out = logger();
 
     expect(
-      pullRepository({
+      planCheckout({
         cwd: "/x",
         log: out.log,
         runGit: () => {
           return { error: new Error("spawn git ENOENT"), status: null };
         },
-      }),
+      }).kind,
     ).toBe("not-a-checkout");
   });
 });
 
-describe("merging config.env", () => {
-  function workspace(config) {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "oneuptime-update-"),
-    );
+describe("ONEUPTIME_UPDATE_TO: a release of one's choosing", () => {
+  const releaseRules = (extra) => {
+    return (extra || []).concat([
+      [
+        "rev-parse --verify --quiet",
+        (args) => {
+          const tag = args[3]
+            .replace(/^refs\/tags\//, "")
+            .replace("^{commit}", "");
 
-    fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
+          return RELEASE_TAGS.indexOf(tag) === -1
+            ? failure()
+            : answer(`${tag.replace(/\./g, "")}${"c".repeat(30)}\n`);
+        },
+      ],
+      [
+        "show",
+        (args) => {
+          return answer(
+            JSON.stringify({
+              version:
+                args[1].split(":")[0].slice(0, 2) === "15"
+                  ? "15.0.0"
+                  : "17.3.0",
+            }),
+          );
+        },
+      ],
+      ["tag --list", tagList],
+    ]);
+  };
 
-    if (config !== null) {
-      fs.writeFileSync(path.join(directory, "config.env"), config);
-    }
+  test("is an environment variable, as npm hands Update.js no arguments", () => {
+    expect(
+      parseUpdateFlags([], { ONEUPTIME_UPDATE_TO: " 17.3.0 " }).updateTo,
+    ).toBe("17.3.0");
+    expect(parseUpdateFlags([], {}).updateTo).toBe("");
+  });
 
-    return directory;
-  }
+  test.each([["17.3.0"], ["v17.3.0"], ["enterprise-17.3.0"], ["17"]])(
+    "%s: git fetch --tags, then that release's tag, checked to be one npm run update can move to",
+    (wanted) => {
+      const git = gitScript(releaseRules());
+      const plan = planCheckout({
+        cwd: "/x",
+        log: () => {},
+        runGit: git.runGit,
+        updateTo: wanted,
+      });
+      const commit = `1730${"c".repeat(30)}`;
 
-  test("adds what config.example.env gained, with its defaults, and keeps the operator's values", () => {
-    const directory = workspace(
-      "HOST=oneuptime.example.com\nDATABASE_PASSWORD=mine\n",
-    );
+      expect(plan).toEqual({
+        kind: "release",
+        tag: "17.3.0",
+        target: "17.3.0",
+        move: commit,
+      });
+      expect(git.calls[1]).toEqual({ command: "fetch --tags", inherit: true });
+      expect(git.commands()).toContain(
+        `cat-file -e ${commit}:Scripts/Install/WithConfig.sh`,
+      );
+      expect(moved(git)).toEqual([]);
+    },
+  );
+
+  test("the newest release of a major version is found by its numbers, not as text", () => {
+    const git = gitScript([
+      [
+        "tag --list",
+        answer("15.9.0\n15.10.0\n15.2.1\nbuild-number-9999\n15.10.0-rc\n"),
+      ],
+    ]);
+
+    expect(newestReleaseOf(git.runGit, "/x", 15)).toBe("15.10.0");
+    expect(
+      newestReleaseOf(gitScript([["tag", answer("")]]).runGit, "/x", 15),
+    ).toBe(null);
+  });
+
+  test("then the release's tag is checked out, and nothing else", () => {
+    const git = gitScript([]);
     const out = logger();
 
-    try {
-      expect(mergeConfig({ cwd: directory, log: out.log })).toBe(true);
+    expect(
+      moveCheckout(
+        { kind: "release", tag: "17.3.0", move: "c".repeat(40) },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
+    ).toBe(true);
+    expect(git.calls).toEqual([
+      {
+        command: "-c advice.detachedHead=false checkout --quiet 17.3.0",
+        inherit: true,
+      },
+    ]);
+    expect(out.lines).toEqual(["  ✓ Checked out 17.3.0."]);
+  });
 
-      const settings = readSettings(
-        fs.readFileSync(path.join(directory, "config.env"), "utf8"),
-      );
+  test.each([
+    ["banana", "ONEUPTIME_UPDATE_TO is banana, which names no release"],
+    ["17.9.9", "This checkout has no release 17.9.9"],
+    ["12", "This checkout has no release of OneUptime 12"],
+  ])("%s stops the update before anything moves", (wanted, said) => {
+    const git = gitScript(releaseRules());
+    const out = logger();
 
-      expect(settings.get("HOST")).toBe("oneuptime.example.com");
-      expect(settings.get("DATABASE_PASSWORD")).toBe("mine");
-      expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
-      expect(out.lines).toContain(
-        "  ✓ Added the settings config.example.env gained to config.env, with their defaults. Your own values stay.",
-      );
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        updateTo: wanted,
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines[out.lines.length - 1]).toContain(said);
+    expect(out.lines[out.lines.length - 1]).toContain(
+      "nothing was updated or restarted",
+    );
+  });
+
+  test("a release from before WithConfig.sh (14.0.94) is one npm run update cannot move to", () => {
+    const git = gitScript(releaseRules([["cat-file", failure(128)]]));
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        updateTo: "14.0.108",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines[0]).toContain(
+      "14.0.108 is older than the releases npm run update can move to",
+    );
+  });
+
+  test("a folder that is no git checkout has no tags to pick from: the update stops", () => {
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: gitScript([["rev-parse", failure(128)]]).runGit,
+        updateTo: "17.3.0",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines[0]).toContain("this folder is not a git checkout");
+  });
+
+  test("APP_TAG follows the release, in place, with the template's settings when config.env is new", () => {
+    return inWorkspace(
+      "17.3.0",
+      "# mine\nAPP_TAG=release\nHOST=x\n",
+      (directory) => {
+        const out = logger();
+
+        pinAppTag({ cwd: directory, log: out.log, tag: "17.3.0" });
+
+        expect(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).toBe("# mine\nAPP_TAG=17.3.0\nHOST=x\n");
+        expect(out.lines).toEqual([
+          "  ✓ APP_TAG in config.env is 17.3.0, so npm start runs its images.",
+        ]);
+
+        fs.rmSync(path.join(directory, "config.env"));
+        pinAppTag({ cwd: directory, log: () => {}, tag: "enterprise-17.3.0" });
+
+        const settings = readSettings(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        );
+
+        expect(settings.get("APP_TAG")).toBe("enterprise-17.3.0");
+        expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
+        // It holds every password and key: its owner's alone (#12881).
+        expect(
+          fs.statSync(path.join(directory, "config.env")).mode & 0o777,
+        ).toBe(0o600);
+      },
+    );
+  });
+});
+
+describe("the major-version guard", () => {
+  test("parseMajorVersion parses semver, v-prefixed, and enterprise tags, and ignores floating tags", () => {
+    expect(parseMajorVersion("18.1.0")).toBe(18);
+    expect(parseMajorVersion("v14.0.108")).toBe(14);
+    expect(parseMajorVersion("enterprise-15.2.3")).toBe(15);
+    expect(parseMajorVersion("release")).toBeNull();
+    expect(parseMajorVersion("enterprise-release")).toBeNull();
+    expect(parseMajorVersion("")).toBeNull();
+  });
+
+  test("a jump across major versions is blocked, naming the ones it skips", () => {
+    const blocked = checkMajorVersionJump("14.0.108", "18.1.0", false);
+
+    expect(blocked).toMatchObject({
+      blocked: true,
+      warning: null,
+      currentMajor: 14,
+      targetMajor: 18,
+      steps: ["v15", "v16", "v17", "v18"],
+      skipped: [15, 16, 17],
+    });
+    expect(blocked.message).toContain("skipping 15, 16 and 17");
+    expect(blocked.message).toContain("ONEUPTIME_ALLOW_MAJOR_SKIP=true");
+    expect(blocked.message).toContain("--allow-major-skip");
+  });
+
+  test("one major version up warns, with the link to that version's notes", () => {
+    const single = checkMajorVersionJump("17.3.0", "18.3.0", false);
+
+    expect(single.blocked).toBe(false);
+    expect(single.warning).toBe(
+      "Major version upgrade: this update moves OneUptime from 17.3.0 to 18.3.0. Read what 18 asks of you before it starts: https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18",
+    );
+  });
+
+  test("the same major version, an older one, or nothing known: nothing to say", () => {
+    for (const [from, to] of [
+      ["18.0.1", "18.1.0"],
+      ["18.3.0", "17.3.0"],
+      [null, "18.3.0"],
+      ["18.3.0", null],
+    ]) {
+      expect(checkMajorVersionJump(from, to, false)).toMatchObject({
+        blocked: false,
+        warning: null,
+      });
     }
   });
 
-  test("a config.env with every setting is not written, and nothing is said", () => {
-    const directory = workspace(TEMPLATE);
+  test("--allow-major-skip lets the jump through, with a warning", () => {
+    const overridden = checkMajorVersionJump("14.0.108", "18.1.0", true);
+
+    expect(overridden.blocked).toBe(false);
+    expect(overridden.warning).toContain(
+      "Skipping major versions 15, 16 and 17 (14.0.108 -> 18.1.0)",
+    );
+  });
+
+  test("the upgrade guide has a section for each link the guard prints", () => {
+    const page = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages/App/FeatureSet/Docs/Content/en/installation/upgrading.md",
+      ),
+      "utf8",
+    );
+
+    expect(UPGRADING_DOCS_URL).toBe(
+      "https://oneuptime.com/docs/installation/upgrading",
+    );
+
+    for (let major = 15; major <= 18; major += 1) {
+      expect(page).toContain(
+        `\n## Upgrading from OneUptime ${major - 1} → ${major}\n`,
+      );
+      expect(page).toContain(
+        `(#upgrading-from-oneuptime-${major - 1}-${major})`,
+      );
+    }
+  });
+});
+
+describe("the steps a blocked update lists", () => {
+  const releases = {
+    15: "15.0.0",
+    16: "16.0.0",
+    17: "17.3.0",
+    19: "19.4.0",
+    20: "20.1.0",
+  };
+  const newestRelease = (major) => {
+    return releases[major] || null;
+  };
+
+  test("one release of each major version, each run with its own files, the last back on the release branch", () => {
+    const steps = upgradeSteps({
+      currentMajor: 14,
+      targetMajor: 18,
+      targetVersion: "18.3.0",
+      newestRelease: newestRelease,
+      understandsUpdateTo: () => {
+        return false;
+      },
+      branch: "release",
+      tagPrefix: "",
+    });
+
+    expect(
+      steps.map((step) => {
+        return [step.version, step.notes, step.command];
+      }),
+    ).toEqual([
+      [
+        "15.0.0",
+        `${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-14-15`,
+        `git checkout 15.0.0 && ${PIN} 15.0.0 && npm run update`,
+      ],
+      [
+        "16.0.0",
+        `${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-15-16`,
+        `git checkout 16.0.0 && ${PIN} 16.0.0 && npm run update`,
+      ],
+      [
+        "17.3.0",
+        `${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-16-17`,
+        `git checkout 17.3.0 && ${PIN} 17.3.0 && npm run update`,
+      ],
+      [
+        "18.3.0",
+        `${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-17-18`,
+        `git checkout release && ${PIN} release && npm run update`,
+      ],
+    ]);
+    expect(describeUpgradeSteps(steps, true)).toEqual([
+      "    Back up before each step and read its notes, then run each command from this folder in turn:",
+      `    1. OneUptime 15.0.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-14-15`,
+      `       git checkout 15.0.0 && ${PIN} 15.0.0 && npm run update`,
+      `    2. OneUptime 16.0.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-15-16`,
+      `       git checkout 16.0.0 && ${PIN} 16.0.0 && npm run update`,
+      `    3. OneUptime 17.3.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-16-17`,
+      `       git checkout 17.3.0 && ${PIN} 17.3.0 && npm run update`,
+      `    4. OneUptime 18.3.0, back on the release branch. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-17-18`,
+      `       git checkout release && ${PIN} release && npm run update`,
+    ]);
+  });
+
+  test("the Enterprise Edition's steps pin its images", () => {
+    const steps = upgradeSteps({
+      currentMajor: 16,
+      targetMajor: 18,
+      targetVersion: "18.3.0",
+      newestRelease: newestRelease,
+      understandsUpdateTo: () => {
+        return false;
+      },
+      branch: "release",
+      tagPrefix: "enterprise-",
+    });
+
+    expect(
+      steps.map((step) => {
+        return step.command;
+      }),
+    ).toEqual([
+      `git checkout 17.3.0 && ${PIN} enterprise-17.3.0 && npm run update`,
+      `git checkout release && ${PIN} enterprise-release && npm run update`,
+    ]);
+  });
+
+  test("an install pinned to a release ends pinned to the target", () => {
+    const steps = upgradeSteps({
+      currentMajor: 16,
+      targetMajor: 18,
+      targetVersion: "18.3.0",
+      newestRelease: newestRelease,
+      understandsUpdateTo: () => {
+        return false;
+      },
+      branch: null,
+      tagPrefix: "",
+    });
+
+    expect(steps[1].command).toBe(
+      `git checkout 18.3.0 && ${PIN} 18.3.0 && npm run update`,
+    );
+    expect(describeUpgradeSteps(steps, true)[3]).toBe(
+      `    2. OneUptime 18.3.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-17-18`,
+    );
+  });
+
+  test("once every release that runs a step reads ONEUPTIME_UPDATE_TO, each step is that command", () => {
+    const asked = [];
+    const steps = upgradeSteps({
+      currentMajor: 18,
+      targetMajor: 21,
+      targetVersion: "21.0.2",
+      newestRelease: newestRelease,
+      understandsUpdateTo: (version) => {
+        asked.push(version);
+        return true;
+      },
+      branch: null,
+      tagPrefix: "",
+    });
+
+    expect(
+      steps.map((step) => {
+        return step.command;
+      }),
+    ).toEqual([
+      "ONEUPTIME_UPDATE_TO=19.4.0 npm run update",
+      "ONEUPTIME_UPDATE_TO=20.1.0 npm run update",
+      "ONEUPTIME_UPDATE_TO=21.0.2 npm run update",
+    ]);
+    // This checkout runs the first; the releases before the last run the rest.
+    expect(asked).toEqual(["19.4.0", "20.1.0"]);
+  });
+
+  test("a major version without a tag here is named, with git tag --list to find its newest release", () => {
+    const steps = upgradeSteps({
+      currentMajor: 20,
+      targetMajor: 22,
+      targetVersion: "22.0.0",
+      newestRelease: () => {
+        return null;
+      },
+      understandsUpdateTo: () => {
+        return true;
+      },
+      branch: null,
+      tagPrefix: "",
+    });
+
+    expect(steps[0].command).toBe(
+      `git checkout <version> && ${PIN} <version> && npm run update`,
+    );
+    expect(describeUpgradeSteps(steps, true)[1]).toBe(
+      `    1. The newest OneUptime 21 release, which git tag --list '21.*' lists. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-20-21`,
+    );
+  });
+
+  test("a folder that is no git checkout is told to fetch each release's files by hand", () => {
+    expect(describeUpgradeSteps([{ major: 15 }, { major: 16 }], false)).toEqual(
+      [
+        `    This folder is not a git checkout, so for 15 and 16 in turn: put that release's files here, set APP_TAG in config.env to it, read its notes (${UPGRADING_DOCS_URL}) and run npm run update.`,
+      ],
+    );
+  });
+});
+
+describe("run: the release that runs, not the checkout, is where an update starts from (#12882)", () => {
+  test("14.x runs, and a git pull by hand already moved the checkout to 18.x: stopped before anything moves, with a command for each major version", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const before = fs.readFileSync(
+        path.join(directory, "config.env"),
+        "utf8",
+      );
+      const result = await runUpdate(directory, {
+        running: "14.0.108",
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(0, 2)).toEqual([
+        "Updating OneUptime:",
+        "  ✗ OneUptime 14.0.108 runs here, and this update would take it to 18.3.0, skipping 15, 16 and 17. Upgrade one major version at a time, so each one's database migrations and setting changes run in turn. Nothing was updated or restarted, and the checkout is where it was.",
+      ]);
+      expect(result.out.lines.slice(-10)).toEqual([
+        "    Back up before each step and read its notes, then run each command from this folder in turn:",
+        `    1. OneUptime 15.0.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-14-15`,
+        `       git checkout 15.0.0 && ${PIN} 15.0.0 && npm run update`,
+        `    2. OneUptime 16.0.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-15-16`,
+        `       git checkout 16.0.0 && ${PIN} 16.0.0 && npm run update`,
+        `    3. OneUptime 17.3.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-16-17`,
+        `       git checkout 17.3.0 && ${PIN} 17.3.0 && npm run update`,
+        `    4. OneUptime 18.3.0, back on the release branch. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-17-18`,
+        `       git checkout release && ${PIN} release && npm run update`,
+        "    To skip them anyway, with a backup you have checked: ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run update",
+      ]);
+      expect(moved(result.git)).toEqual([]);
+      expect(result.backups).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        before,
+      );
+    });
+  });
+
+  test("14.x runs and the update would fetch 18.x: stopped before the checkout moves or config.env changes", () => {
+    return inWorkspace("14.0.108", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "14.0.108",
+        rules: behindUpstream("18.3.0"),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain("skipping 15, 16 and 17");
+      expect(moved(result.git)).toEqual([]);
+      expect(
+        readSettings(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).has("ONEUPTIME_HTTP_PORT"),
+      ).toBe(false);
+    });
+  });
+
+  test("17.x runs and the checkout is at 18.x: the major version warning, with the link to the 17 → 18 notes, and the update goes on", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "17.3.0",
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(
+        "  ! Major version upgrade: this update moves OneUptime from 17.3.0 to 18.3.0. Read what 18 asks of you before it starts: https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18",
+      );
+    });
+  });
+
+  test("the backup is offered before the checkout moves, and the config merge comes after it", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+      });
+      const commands = result.git.commands();
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(
+        "  ✓ Updating OneUptime 18.2.1 to 18.3.0.",
+      );
+      // Every git call before the backup only looks; the fast-forward is after it.
+      expect(result.backups).toEqual([commands.length - 1]);
+      expect(commands[commands.length - 1]).toBe(
+        `merge --ff-only --quiet ${LATEST}`,
+      );
+      expect(result.out.lines.slice(-3)).toEqual([
+        "  ✓ Pre-update PostgreSQL backup completed.",
+        "  ✓ Pulled the latest release.",
+        ADDED_SETTINGS,
+      ]);
+    });
+  });
+
+  test("the disk is checked for the new images before the backup and before the checkout moves; with too little room, nothing changes (#12845)", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const before = fs.readFileSync(
+        path.join(directory, "config.env"),
+        "utf8",
+      );
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        env: { COMPOSE_PROJECT_NAME: "oneuptime" },
+        checkBeforeUpdate: (options) => {
+          asked.push(options);
+          options.log("  ✗ Only 1 GB is free.");
+          return false;
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(asked.length).toBe(1);
+      expect(asked[0].cwd).toBe(directory);
+      expect(asked[0].env).toEqual({ COMPOSE_PROJECT_NAME: "oneuptime" });
+      expect(result.out.lines.slice(-2)).toEqual([
+        "  ✓ Updating OneUptime 18.2.1 to 18.3.0.",
+        "  ✗ Only 1 GB is free.",
+      ]);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        before,
+      );
+    });
+  });
+
+  test.each([
+    ["the backup fails", { argv: ["--run-backup"], backupFails: true }],
+    [
+      "the operator aborts at the backup prompt",
+      {
+        isInteractive: true,
+        prompt: () => {
+          return "q";
+        },
+      },
+    ],
+  ])(
+    "%s: the checkout stays at the commit it started from, config.env as it was",
+    (_name, options) => {
+      return inWorkspace("18.2.1", undefined, async (directory) => {
+        const result = await runUpdate(
+          directory,
+          Object.assign(
+            { running: "18.2.1", rules: behindUpstream("18.3.0") },
+            options,
+          ),
+        );
+
+        expect(result.code).toBe(1);
+        expect(moved(result.git)).toEqual([]);
+        expect(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).toBe("HOST=oneuptime.example.com\n");
+      });
+    },
+  );
+
+  test("--allow-major-skip lets the jump through, after the backup", () => {
+    return inWorkspace("14.0.108", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "14.0.108",
+        rules: behindUpstream("18.3.0"),
+        env: {
+          ONEUPTIME_ALLOW_MAJOR_SKIP: "true",
+          ONEUPTIME_SKIP_BACKUP: "true",
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.text()).toContain(
+        "Skipping major versions 15, 16 and 17",
+      );
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("a non-interactive run reminds of the backup and goes on", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("ONEUPTIME_UPDATE_TO checks out the release and pins APP_TAG to it, the Enterprise Edition's tag for an Enterprise install", () => {
+    return inWorkspace(
+      "16.0.0",
+      "APP_TAG=release\nIS_ENTERPRISE_EDITION=true\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "16.0.0",
+          rules: [
+            ["rev-parse --verify", answer(`${"c".repeat(40)}\n`)],
+            ["show", answer(JSON.stringify({ version: "17.3.0" }))],
+          ],
+          env: { ONEUPTIME_UPDATE_TO: "17.3.0", ONEUPTIME_SKIP_BACKUP: "true" },
+        });
+
+        expect(result.code).toBe(0);
+        expect(moved(result.git)).toEqual([
+          "-c advice.detachedHead=false checkout --quiet 17.3.0",
+        ]);
+        expect(result.out.text()).toContain(
+          "Major version upgrade: this update moves OneUptime from 16.0.0 to 17.3.0",
+        );
+        expect(
+          readSettings(
+            fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+          ).get("APP_TAG"),
+        ).toBe("enterprise-17.3.0");
+      },
+    );
+  });
+
+  test("ONEUPTIME_UPDATE_TO across major versions is held to the guard too", () => {
+    return inWorkspace("14.0.108", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "14.0.108",
+        rules: [
+          ["rev-parse --verify", answer(`${"c".repeat(40)}\n`)],
+          ["show", answer(JSON.stringify({ version: "18.3.0" }))],
+          ["tag --list", tagList],
+        ],
+        env: { ONEUPTIME_UPDATE_TO: "18" },
+      });
+
+      expect(result.code).toBe(1);
+      // Pinned: the last step pins 18.3.0 rather than going back to a branch.
+      expect(result.out.lines.slice(-2)[0]).toBe(
+        `       git checkout 18.3.0 && ${PIN} 18.3.0 && npm run update`,
+      );
+      expect(moved(result.git)).toEqual([]);
+    });
+  });
+
+  test("going back to an older release says its migrations are not undone", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: [
+          ["rev-parse --verify", answer(`${"c".repeat(40)}\n`)],
+          ["show", answer(JSON.stringify({ version: "18.2.1" }))],
+        ],
+        env: { ONEUPTIME_UPDATE_TO: "18.2.1", ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.text()).toContain(
+        "  ! 18.2.1 is older than 18.3.0, which runs here. Going back does not undo 18.3.0's database migrations",
+      );
+    });
+  });
+
+  test("nothing running (a new install): the checkout's version before the update is where it starts from", () => {
+    return inWorkspace("14.0.108", null, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: null,
+        rules: behindUpstream("18.3.0"),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain(
+        "  ✗ This update would take OneUptime from 14.0.108 to 18.3.0, skipping 15, 16 and 17.",
+      );
+      // No config.env: nothing ran here, so no word of what could not be read.
+      expect(result.out.text()).not.toContain("Could not tell");
+    });
+  });
+
+  test("nothing running and APP_TAG pinned: the pinned release is where it starts from, and the steps stay pinned", () => {
+    return inWorkspace("18.3.0", "APP_TAG=16.0.0\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: null,
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain(
+        "This update would take OneUptime from 16.0.0 to 18.3.0, skipping 17.",
+      );
+      expect(result.out.lines.slice(-2)[0]).toBe(
+        `       git checkout 18.3.0 && ${PIN} 18.3.0 && npm run update`,
+      );
+    });
+  });
+
+  test("Docker not answering is said, with the version the check starts from instead", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: {
+          version: null,
+          source: null,
+          answered: false,
+          containers: 0,
+        },
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.text()).toContain(
+        "  ! Could not tell which release of OneUptime runs here (Docker did not answer), so the major-version check starts from 18.3.0. If a git pull has already moved this checkout, check the upgrade guide yourself: https://oneuptime.com/docs/installation/upgrading",
+      );
+    });
+  });
+
+  test("by default, the release is read from what runs (RunningVersion.js), never from the checkout", () => {
+    const source = fs.readFileSync(path.join(INSTALL_DIR, "Update.js"), "utf8");
+
+    expect(source).toContain('} = require("./RunningVersion");');
+    expect(source).toContain(": await readRunningVersion({");
+  });
+});
+
+/*
+ * The backup before an update (#12908): with the Enterprise Edition's backups
+ * on, theirs, taken while the app still runs and only when the release
+ * updated to has migrations to run; else backup.sh, which npm run backup's
+ * nightly schedule (#12897) makes the default when no one answers.
+ */
+describe("the backup before an update: the Enterprise Edition's, or npm run backup's (#12908)", () => {
+  const ENTERPRISE =
+    "APP_TAG=enterprise-release\nIS_ENTERPRISE_EDITION=true\nHOST=oneuptime.example.com\n";
+  const MARK = PreUpgradeBackup.MARK;
+  const RUN_ID = "6f1c3c4e-1d2b-4c3a-9a8b-7c6d5e4f3a2b";
+
+  /*
+   * The app that runs and its database, as the update sees them: whether
+   * its backups are on, the migrations it ran, and what its worker does
+   * with the run queued (`outcome`: succeeded, failed, or queued for ever).
+   * Each statement is written down, and how many git calls came first.
+   */
+  const server = (options) => {
+    const given = Object.assign(
+      {
+        on: true,
+        applied: [1700000000000],
+        target: [1700000000000, 1700000000001],
+        outcome: "succeeded",
+        error: null,
+        nightly: false,
+      },
+      options,
+    );
+    const seen = { asked: 0, statements: [], queuedAfter: null };
+    let nowMs = Date.UTC(2026, 11, 6, 9, 0, 0);
+    let run = null;
+
+    const effects = (git) => {
+      return {
+        areScheduledBackupsOn: () => {
+          seen.asked += 1;
+          return given.on;
+        },
+        targetMigrations: () => {
+          return given.target;
+        },
+        backupSchedule: () => {
+          return {
+            findings: given.nightly ? [{ id: "backup-scheduled" }] : [],
+          };
+        },
+        now: () => {
+          return nowMs;
+        },
+        sleep: (ms) => {
+          nowMs += ms;
+          return Promise.resolve();
+        },
+        runSql: (sql) => {
+          if (sql === PreUpgradeBackup.READ_FACTS_SQL) {
+            seen.statements.push("read");
+            return {
+              ok: true,
+              output: [
+                `${MARK}now:${nowMs}`,
+                `${MARK}applied:${given.applied.join(",")}`,
+                `${MARK}newest:AddFoo1700000000000`,
+                `${MARK}setting:{"isEnabled":true}`,
+              ].join("\n"),
+            };
+          }
+
+          if (sql.indexOf("WITH queued AS") === 0) {
+            seen.statements.push("queue");
+            seen.queuedAfter = git.calls.length;
+            run = {
+              id: RUN_ID,
+              status: given.outcome,
+              error: given.error,
+              createdAtMs: nowMs,
+              startedAtMs: nowMs,
+              finishedAtMs: given.outcome === "queued" ? null : nowMs + 1000,
+            };
+            return { ok: true, output: `${MARK}queued:${RUN_ID}\n` };
+          }
+
+          if (sql.indexOf("WITH withdrawn AS") === 0) {
+            seen.statements.push("withdraw");
+            return { ok: true, output: `${MARK}withdrawn:1\n` };
+          }
+
+          seen.statements.push("poll");
+          return {
+            ok: true,
+            output: `${MARK}run:${JSON.stringify(
+              Object.assign({}, run, {
+                nowMs: run.status === "queued" ? nowMs : nowMs + 1000,
+              }),
+            )}\n`,
+          };
+        },
+      };
+    };
+
+    return { seen: seen, effects: effects };
+  };
+
+  test("with the Enterprise Edition's backups on and migrations to run, theirs is taken before the checkout moves, and backup.sh is not run", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({});
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+      const commands = result.git.commands();
+
+      expect(result.code).toBe(0);
+      expect(app.seen.statements).toEqual(["read", "queue", "poll"]);
+      // Every git call before the backup only looks; the fast-forward is after it.
+      expect(app.seen.queuedAfter).toBe(commands.length - 1);
+      expect(commands[commands.length - 1]).toBe(
+        `merge --ff-only --quiet ${LATEST}`,
+      );
+      expect(result.backups).toEqual([]);
+      expect(result.out.lines).toContain(
+        `  ✓ Backed up PostgreSQL before this update in 1 s: backup ${RUN_ID}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.`,
+      );
+    });
+  });
+
+  test("with no migration to run, no backup is taken at all: not theirs, not backup.sh", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({ applied: [1700000000000, 1700000000001] });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.statements).toEqual(["read"]);
+      expect(result.backups).toEqual([]);
+      expect(result.out.lines).toContain(
+        "  ✓ The release updated to has no schema migration to run, so no backup is needed before this update.",
+      );
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("theirs failing stops the update with its error: the checkout stays where it was, config.env as it was", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({
+        outcome: "failed",
+        error: "The bucket oneuptime-backups does not exist (NoSuchBucket).",
+      });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ Pre-update backup failed, so nothing new was pulled or started. The backup taken before the new release's migrations did not succeed, as it failed: The bucket oneuptime-backups does not exist (NoSuchBucket). Settings > Backups in the Admin Dashboard shows it. Fix what stopped it and run npm run update again, or skip that backup for this one update: SKIP_PRE_UPGRADE_BACKUP=true npm run update",
+      ]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        ENTERPRISE,
+      );
+      expect(result.backups).toEqual([]);
+    });
+  });
+
+  test("taken by no worker of the app that runs, it is withdrawn and said, and the update goes on to backup.sh's reminder", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({ outcome: "queued" });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.statements.slice(-1)).toEqual(["withdraw"]);
+      expect(result.out.lines).toContain(
+        "  ! No worker of the app that runs took the backup queued before this update in 3 min, so it was withdrawn, and the Enterprise Edition's backup was not taken.",
+      );
+      expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+    });
+  });
+
+  test.each([
+    [
+      "SKIP_PRE_UPGRADE_BACKUP=true in the shell",
+      ENTERPRISE,
+      { SKIP_PRE_UPGRADE_BACKUP: "true" },
+    ],
+    [
+      "SKIP_PRE_UPGRADE_BACKUP=true in config.env",
+      `${ENTERPRISE}SKIP_PRE_UPGRADE_BACKUP=true\n`,
+      {},
+    ],
+    ["a Community Edition install", "HOST=oneuptime.example.com\n", {}],
+  ])(
+    "%s: the app is not asked, and backup.sh's reminder is as before",
+    (_name, config, env) => {
+      return inWorkspace("18.2.1", config, async (directory) => {
+        const app = server({});
+        const result = await runUpdate(directory, {
+          running: "18.2.1",
+          rules: behindUpstream("18.3.0"),
+          preUpgradeBackup: app.effects,
+          env: env,
+        });
+
+        expect(result.code).toBe(0);
+        expect(app.seen.asked).toBe(0);
+        expect(app.seen.statements).toEqual([]);
+        expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+      });
+    },
+  );
+
+  test("with the Enterprise Edition's backups off, nothing is queued: backup.sh's reminder, as before", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({ on: false });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.asked).toBe(1);
+      expect(app.seen.statements).toEqual([]);
+      expect(result.out.text()).toContain("Reminder: back up PostgreSQL");
+    });
+  });
+
+  test("ONEUPTIME_SKIP_BACKUP=true skips every backup: the app is not asked", () => {
+    return inWorkspace("18.2.1", ENTERPRISE, async (directory) => {
+      const app = server({});
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(app.seen.asked).toBe(0);
+      expect(result.out.text()).not.toContain("Reminder");
+    });
+  });
+
+  test("no one to answer, with npm run backup scheduled every night: the update backs up first", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const app = server({ nightly: true });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+      const commands = result.git.commands();
+
+      expect(result.code).toBe(0);
+      expect(result.backups).toEqual([commands.length - 1]);
+      expect(result.out.lines).toContain(
+        "  ✓ npm run backup runs every night here, so this update backs up first. ONEUPTIME_SKIP_BACKUP=true skips it.",
+      );
+      expect(result.out.text()).not.toContain("Reminder");
+    });
+  });
+
+  test("no one to answer, scheduled every night, and no migration to run: no backup", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const app = server({
+        nightly: true,
+        applied: [1700000000000, 1700000000001],
+      });
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: app.effects,
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.backups).toEqual([]);
+      expect(result.out.lines).toContain(
+        "  ✓ The release updated to has no schema migration to run, so no backup is needed before this update: npm run backup runs every night here.",
+      );
+    });
+  });
+
+  test("someone to answer, scheduled every night: the question, as before", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        preUpgradeBackup: server({ nightly: true }).effects,
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(asked.length).toBe(1);
+      expect(result.backups).toEqual([]);
+    });
+  });
+});
+
+describe("npm run upgrade's checks, the last before anything changes (#12894)", () => {
+  const MARK = PreUpgradeBackup.MARK;
+
+  // The database, as the update reads it: one of the new release's two migrations already run.
+  const database = () => {
+    return {
+      targetMigrations: () => {
+        return [1700000000000, 1700000000001];
+      },
+      backupSchedule: () => {
+        return { findings: [] };
+      },
+      runSql: (sql) => {
+        return sql === PreUpgradeBackup.READ_FACTS_SQL
+          ? {
+              ok: true,
+              output: [
+                `${MARK}now:${Date.UTC(2026, 11, 6, 9, 0, 0)}`,
+                `${MARK}applied:1700000000000`,
+              ].join("\n"),
+            }
+          : { ok: false, output: "" };
+      },
+    };
+  };
+
+  test("run after the disk check and before the backup, told the release that runs, the one it goes to and the migrations to apply", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const order = [];
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        preUpgradeBackup: database(),
+        heading: false,
+        checkBeforeUpdate: () => {
+          order.push("disk");
+          return true;
+        },
+        beforeChanges: async (facts) => {
+          order.push("checks");
+          asked.push({
+            from: facts.from,
+            runs: facts.runs,
+            targetVersion: facts.targetVersion,
+            pendingMigrations: facts.pendingMigrations(),
+          });
+          return true;
+        },
+        onBackup: () => {
+          order.push("backup");
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(order).toEqual(["disk", "checks", "backup"]);
+      expect(asked).toEqual([
+        {
+          from: "18.2.1",
+          runs: true,
+          targetVersion: "18.3.0",
+          pendingMigrations: 1,
+        },
+      ]);
+      // npm run upgrade says its own heading.
+      expect(result.out.lines).not.toContain("Updating OneUptime:");
+      expect(moved(result.git).length).toBe(1);
+    });
+  });
+
+  test("that stop it leave everything as it was: no backup, the checkout where it was, config.env unchanged", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const before = fs.readFileSync(
+        path.join(directory, "config.env"),
+        "utf8",
+      );
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        preUpgradeBackup: database(),
+        beforeChanges: async () => {
+          return false;
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        before,
+      );
+    });
+  });
+
+  test("npm run update itself runs as before: with its heading, and no such checks", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        argv: ["--run-backup"],
+        preUpgradeBackup: database(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines[0]).toBe("Updating OneUptime:");
+      expect(result.backups.length).toBe(1);
+    });
+  });
+});
+
+/*
+ * #12895: APP_TAG names the release channel the install follows - release
+ * or stable, and the Enterprise Edition's enterprise-release and
+ * enterprise-stable - and npm run update follows the channel's branch. A
+ * checkout on the other channel's branch moves to this one's, forward only,
+ * and git fetches that branch from then on, in a clone of one branch too.
+ */
+describe("the release channel APP_TAG names (#12895)", () => {
+  const STABLE = "c".repeat(40);
+
+  /*
+   * A clone of the release branch alone, of one commit, as the Docker
+   * Compose guide makes, whose APP_TAG names the stable channel: the stable
+   * branch is at `version`.
+   */
+  const onReleaseForStable = (version, extra) => {
+    return (extra || []).concat([
+      ["symbolic-ref", answer("release\n")],
+      ["rev-parse --abbrev-ref", answer("origin/release\n")],
+      [
+        "config --get-all remote.origin.fetch",
+        answer("+refs/heads/release:refs/remotes/origin/release\n"),
+      ],
+      ["rev-parse --is-shallow-repository", answer("true\n")],
+      ["rev-parse refs/remotes/origin/stable", answer(`${STABLE}\n`)],
+      [`show ${STABLE}:package.json`, answer(JSON.stringify({ version }))],
+      ["tag --list", tagList],
+    ]);
+  };
+
+  test("the channel's branch: stable for stable and enterprise-stable, release for release, enterprise-release and nothing, none for a version", () => {
+    expect(channelBranchOf("stable")).toBe("stable");
+    expect(channelBranchOf("enterprise-stable")).toBe("stable");
+    expect(channelBranchOf(" Stable ")).toBe("stable");
+    expect(channelBranchOf("release")).toBe("release");
+    expect(channelBranchOf("enterprise-release")).toBe("release");
+    expect(channelBranchOf("")).toBe("release");
+    expect(channelBranchOf(undefined)).toBe("release");
+    expect(channelBranchOf("18.2.1")).toBe(null);
+    expect(channelBranchOf("enterprise-18.2.1")).toBe(null);
+    expect(channelBranchOf("my-own-build")).toBe(null);
+  });
+
+  test("on the release branch, APP_TAG=stable: the stable branch is fetched - its tip alone in a clone of one commit - and git fetches it from then on", () => {
+    const git = gitScript(onReleaseForStable("18.2.1"));
+    const out = logger();
+    const plan = planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.1.0",
+      channelBranch: "stable",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "stable",
+      upstream: "origin/stable",
+      switchFrom: "release",
+      target: "18.2.1",
+      move: STABLE,
+    });
+    // Added to what git fetches only once the fetch has found it.
+    expect(git.commands()).toEqual([
+      "rev-parse --is-inside-work-tree",
+      "symbolic-ref --quiet --short HEAD",
+      "rev-parse --abbrev-ref --symbolic-full-name @{u}",
+      "rev-parse --is-shallow-repository",
+      "fetch --depth=1 origin +refs/heads/stable:refs/remotes/origin/stable",
+      "config --get-all remote.origin.fetch",
+      "remote set-branches --add origin stable",
+      "rev-parse refs/remotes/origin/stable",
+      `show ${STABLE}:package.json`,
+    ]);
+    expect(git.calls[4].inherit).toBe(true);
+    expect(out.lines).toEqual([]);
+  });
+
+  test("a clone of every branch, with all of its history, fetches the stable branch as it is", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [
+        [
+          "config --get-all remote.origin.fetch",
+          answer("+refs/heads/*:refs/remotes/origin/*\n"),
+        ],
+        ["rev-parse --is-shallow-repository", answer("false\n")],
+      ]),
+    );
+
+    planCheckout({
+      cwd: "/x",
+      log: () => {},
+      runGit: git.runGit,
+      localVersion: "18.1.0",
+      channelBranch: "stable",
+    });
+
+    expect(git.commands()).not.toContain(
+      "remote set-branches --add origin stable",
+    );
+    expect(git.commands()).toContain(
+      "fetch origin +refs/heads/stable:refs/remotes/origin/stable",
+    );
+  });
+
+  test("on the stable branch, APP_TAG=release: back to the release branch", () => {
+    const git = gitScript([
+      ["symbolic-ref", answer("stable\n")],
+      ["rev-parse --abbrev-ref", answer("origin/stable\n")],
+      ["rev-parse refs/remotes/origin/release", answer(`${LATEST}\n`)],
+      [`show ${LATEST}:package.json`, answer('{"version":"18.4.0"}')],
+    ]);
+    const plan = planCheckout({
+      cwd: "/x",
+      log: () => {},
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+      channelBranch: "release",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "release",
+      upstream: "origin/release",
+      switchFrom: "stable",
+      target: "18.4.0",
+      move: LATEST,
+    });
+    expect(git.commands()).toContain(
+      "fetch origin +refs/heads/release:refs/remotes/origin/release",
+    );
+  });
+
+  test("on the channel's own branch, or a branch of one's own: the branch it is on is pulled, as before", () => {
+    for (const [branch, channelBranch] of [
+      ["release", "release"],
+      ["my-changes", "stable"],
+    ]) {
+      const git = gitScript(
+        behindUpstream("18.3.0", [
+          ["symbolic-ref", answer(`${branch}\n`)],
+          ["rev-parse --abbrev-ref", answer(`origin/${branch}\n`)],
+        ]),
+      );
+      const plan = planCheckout({
+        cwd: "/x",
+        log: () => {},
+        runGit: git.runGit,
+        localVersion: "18.2.1",
+        channelBranch: channelBranch,
+      });
+
+      expect(plan).toEqual({
+        kind: "branch",
+        branch: branch,
+        upstream: `origin/${branch}`,
+        target: "18.3.0",
+        move: LATEST,
+      });
+      expect(git.commands()).toContain("fetch");
+    }
+  });
+
+  test("a fetch of the channel's branch that fails stops the update before anything moves", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [["fetch --depth=1 origin", failure(128)]]),
+    );
     const out = logger();
 
-    try {
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.1.0",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    // git's own words say which: no such branch yet, or no way to the remote.
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not get origin/stable, the branch of the stable channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the stable channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.",
+    ]);
+    // A branch the remote may not have stays out of what git fetches.
+    expect(git.commands()).not.toContain(
+      "remote set-branches --add origin stable",
+    );
+  });
+
+  test("a fetch of the channel's branch with no way to GitHub says so, and how to update from a bundle, not that the channel has no release yet (#12978)", () => {
+    const git = gitScript(
+      onReleaseForStable("18.2.1", [
+        [
+          "fetch --depth=1 origin",
+          {
+            status: 128,
+            stdout: "",
+            stderr:
+              "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Could not resolve host: github.com\n",
+          },
+        ],
+        [
+          "remote get-url origin",
+          answer("https://github.com/OneUptime/oneuptime.git\n"),
+        ],
+      ]),
+    );
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.1.0",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not reach GitHub (github.com), so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version <version>, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+    // git's own words still reach the terminal, once git is done.
+    expect(
+      git.calls.find((call) => {
+        return call.command.startsWith("fetch --depth=1 origin");
+      }),
+    ).toEqual({
+      command:
+        "fetch --depth=1 origin +refs/heads/stable:refs/remotes/origin/stable",
+      inherit: true,
+    });
+  });
+
+  test("at a fixed commit, APP_TAG=stable: how to follow the stable channel is said", () => {
+    const git = gitScript([["symbolic-ref", failure()]]);
+    const out = logger();
+
+    planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+      channelBranch: "stable",
+    });
+
+    expect(out.lines[0]).toContain(
+      "to follow the stable channel, check out the stable branch (git checkout stable)",
+    );
+  });
+
+  test("at a fixed commit in a clone with no stable branch yet, APP_TAG=stable: the release branch is the way there", () => {
+    const git = gitScript([
+      ["symbolic-ref", failure()],
+      ["rev-parse --verify --quiet refs/heads/stable", failure()],
+    ]);
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        localVersion: "18.2.1",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ kind: "detached", target: "18.2.1", move: null });
+    expect(out.lines[0]).toContain(
+      "to follow the stable channel, check out the release branch (git checkout release) and run npm run update again, which moves it to the stable branch.",
+    );
+    expect(git.commands()).not.toContain("fetch");
+  });
+
+  test("on a branch of its own, APP_TAG=stable: the branch to check out is one this clone has", () => {
+    const own = [
+      ["symbolic-ref", answer("my-changes\n")],
+      ["rev-parse --abbrev-ref", failure(128)],
+    ];
+    const withStable = gitScript(own);
+    const withoutStable = gitScript(
+      own.concat([["rev-parse --verify --quiet refs/heads/stable", failure()]]),
+    );
+    const first = logger();
+    const second = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: first.log,
+        runGit: withStable.runGit,
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(first.lines[0]).toContain(
+      "Check out the stable branch (git checkout stable), then run npm run update again.",
+    );
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: second.log,
+        runGit: withoutStable.runGit,
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(second.lines[0]).toContain(
+      "Check out the release branch (git checkout release), then run npm run update again, which moves it to the stable branch.",
+    );
+  });
+
+  test("then the checkout moves to the channel's branch, which follows the remote's", () => {
+    const git = gitScript([]);
+    const out = logger();
+
+    expect(
+      moveCheckout(
+        {
+          kind: "branch",
+          branch: "stable",
+          upstream: "origin/stable",
+          switchFrom: "release",
+          move: STABLE,
+        },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
+    ).toBe(true);
+    expect(git.calls).toEqual([
+      {
+        command: "checkout --quiet -B stable --track origin/stable",
+        inherit: true,
+      },
+    ]);
+    expect(out.lines).toEqual([
+      "  ✓ Moved this checkout from the release branch to stable, which npm run update follows from now on.",
+    ]);
+  });
+
+  test("a move git refuses (files changed by hand) stops the update, saying why", () => {
+    const git = gitScript([["checkout", failure(1)]]);
+    const out = logger();
+
+    expect(
+      moveCheckout(
+        {
+          kind: "branch",
+          branch: "stable",
+          upstream: "origin/stable",
+          switchFrom: "release",
+          move: STABLE,
+        },
+        { cwd: "/x", log: out.log, runGit: git.runGit },
+      ),
+    ).toBe(false);
+    expect(out.lines).toEqual([
+      "  ✗ git checkout could not move this checkout to the stable branch, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.",
+    ]);
+  });
+
+  test("a clone of one commit on the stable branch, at its own release: a newer release moves it, though git cannot see the history in between", () => {
+    const rules = (tagCommit) => {
+      return [
+        ["symbolic-ref", answer("stable\n")],
+        ["rev-parse --abbrev-ref", answer("origin/stable\n")],
+        ["rev-parse HEAD", answer(`${HEAD}\n`)],
+        ["rev-parse @{u}", answer(`${LATEST}\n`)],
+        [`merge-base --is-ancestor ${LATEST} HEAD`, failure()],
+        [`merge-base --is-ancestor HEAD ${LATEST}`, failure()],
+        ["rev-parse --is-shallow-repository", answer("true\n")],
+        [
+          "rev-parse --verify --quiet refs/tags/18.2.1^{commit}",
+          answer(`${tagCommit}\n`),
+        ],
+        [`show ${LATEST}:package.json`, answer('{"version":"18.4.0"}')],
+      ];
+    };
+    const git = gitScript(rules(HEAD));
+    const out = logger();
+    const plan = planCheckout({
+      cwd: "/x",
+      log: out.log,
+      runGit: git.runGit,
+      localVersion: "18.2.1",
+      channelBranch: "stable",
+    });
+
+    expect(plan).toEqual({
+      kind: "branch",
+      branch: "stable",
+      upstream: "origin/stable",
+      target: "18.4.0",
+      move: LATEST,
+      byReset: true,
+    });
+    expect(out.lines).toEqual([]);
+
+    // git reset --keep: what was changed by hand stays, or git refuses.
+    const moving = gitScript([]);
+
+    expect(
+      moveCheckout(plan, { cwd: "/x", log: out.log, runGit: moving.runGit }),
+    ).toBe(true);
+    expect(moving.calls).toEqual([
+      { command: `reset --keep --quiet ${LATEST}`, inherit: true },
+    ]);
+    expect(out.lines).toEqual(["  ✓ Pulled the latest stable."]);
+
+    // A commit made here is no release's: the update stops, as it did.
+    const own = gitScript(rules("d".repeat(40)));
+    const stopped = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: stopped.log,
+        runGit: own.runGit,
+        localVersion: "18.2.1",
+        channelBranch: "stable",
+      }),
+    ).toEqual({ stopped: true });
+    expect(stopped.lines[0]).toContain(
+      "  ✗ git pull could not bring stable up to date",
+    );
+  });
+
+  test("run: a stable release older than the one that runs is a rollback, which APP_TAG=stable never starts", () => {
+    return inWorkspace("18.4.0", "APP_TAG=stable\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.4.0",
+        rules: onReleaseForStable("18.2.1"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        `  ✗ APP_TAG in config.env is stable, whose newest release, 18.2.1 on the stable branch, is older than 18.4.0, which runs here. Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on 18.4.0 until the stable channel passes it, set APP_TAG to it (${PIN} 18.4.0), then back to stable once it has. To go back to 18.2.1 anyway: ONEUPTIME_UPDATE_TO=18.2.1 npm run update`,
+      ]);
+      expect(moved(result.git)).toEqual([]);
+      expect(result.backups).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "APP_TAG=stable\n",
+      );
+    });
+  });
+
+  test("run: with nothing running, the checkout's own release is the one not to go back from", () => {
+    return inWorkspace(
+      "18.4.0",
+      "APP_TAG=enterprise-stable\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: null,
+          rules: onReleaseForStable("18.2.1"),
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.text()).toContain(
+          `is older than 18.4.0, this checkout's release. Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on 18.4.0 until the stable channel passes it, set APP_TAG to it (${PIN} enterprise-18.4.0), then back to enterprise-stable once it has.`,
+        );
+        expect(moved(result.git)).toEqual([]);
+      },
+    );
+  });
+
+  test("run: a stable release newer than the one that runs moves the checkout to the stable branch, and APP_TAG stays stable", () => {
+    return inWorkspace("18.4.0", "APP_TAG=stable\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.1.0",
+        rules: onReleaseForStable("18.2.1"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(moved(result.git)).toEqual([
+        "checkout --quiet -B stable --track origin/stable",
+      ]);
+      expect(result.out.text()).toContain(
+        "  ✓ Moved this checkout from the release branch to stable, which npm run update follows from now on.",
+      );
+      expect(
+        readSettings(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).get("APP_TAG"),
+      ).toBe("stable");
+    });
+  });
+
+  test("a blocked update's last step goes back to the stable branch, on the channel's tag", () => {
+    for (const [tagPrefix, tag] of [
+      ["", "stable"],
+      ["enterprise-", "enterprise-stable"],
+    ]) {
+      const steps = upgradeSteps({
+        currentMajor: 16,
+        targetMajor: 18,
+        targetVersion: "18.2.1",
+        newestRelease: () => {
+          return "17.3.0";
+        },
+        understandsUpdateTo: () => {
+          return false;
+        },
+        branch: "stable",
+        tagPrefix: tagPrefix,
+      });
+
+      expect(steps[steps.length - 1].command).toBe(
+        `git checkout stable && ${PIN} ${tag} && npm run update`,
+      );
+      expect(describeUpgradeSteps(steps, true).slice(-2)[0]).toContain(
+        "OneUptime 18.2.1, back on the stable branch.",
+      );
+    }
+  });
+});
+
+/*
+ * #12885: breaking changes ship in minor releases too (RELEASING.md). Before
+ * it backs anything up, pulls an image or moves the checkout, npm run
+ * update prints the breaking changes between the release that runs and the
+ * one it updates to, with the titles their notes give them, from the list
+ * that release ships - read with git, so no route to GitHub is needed - and
+ * at a terminal asks whether to go on.
+ */
+describe("the breaking changes in between (#12885)", () => {
+  // The list 18.4.0 ships.
+  const LEDGER = formatLedger({
+    through: "18.4.0",
+    releases: [
+      {
+        version: "18.4.0",
+        breakingChanges: [
+          "Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+          "Deploy: On a server under 16 GB, npm start sizes each service's memory limit (#12131) (18022d3)",
+        ],
+      },
+      {
+        version: "18.1.0",
+        breakingChanges: [
+          "Docker Compose: The ingress listens on 127.0.0.1 unless ONEUPTIME_HTTP_HOST says otherwise (#12207)",
+        ],
+      },
+      {
+        version: "17.3.0",
+        breakingChanges: ["RUM: Not between 18.0.0 and 18.4.0 (#11000)"],
+      },
+    ],
+  });
+
+  // The release branch, moved on to 18.4.0, which ships LEDGER.
+  const toRelease = (ledger) => {
+    return behindUpstream(
+      "18.4.0",
+      ledger === null
+        ? []
+        : [[`show ${LATEST}:${LEDGER_PATH}`, answer(ledger || LEDGER)]],
+    );
+  };
+
+  const LISTED = [
+    "  ! 3 breaking changes between 18.0.0 and 18.4.0. Each title says what to do:",
+    "    18.4.0",
+    "      - Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+    "      - Deploy: On a server under 16 GB, npm start sizes each service's memory limit (#12131) (18022d3)",
+    "    18.1.0",
+    "      - Docker Compose: The ingress listens on 127.0.0.1 unless ONEUPTIME_HTTP_HOST says otherwise (#12207)",
+    `    Each release's notes say more: ${RELEASES_URL}`,
+  ];
+
+  test("prints each one, from the release it updates to, before the backup, the pull or the images", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+      });
+      const lines = result.out.lines;
+      const first = lines.indexOf(LISTED[0]);
+
+      expect(result.code).toBe(0);
+      expect(lines.slice(first, first + LISTED.length)).toEqual(LISTED);
+      // Read from git, before the checkout moves.
+      expect(result.git.commands()).toContain(`show ${LATEST}:${LEDGER_PATH}`);
+      expect(
+        result.git.commands().indexOf(`show ${LATEST}:${LEDGER_PATH}`),
+      ).toBeLessThan(
+        result.git.commands().indexOf(`merge --ff-only --quiet ${LATEST}`),
+      );
+      // Then the backup's reminder and the pull.
+      expect(
+        lines.findIndex((line) => {
+          return line.includes("Reminder: back up PostgreSQL");
+        }),
+      ).toBeGreaterThan(first);
+      expect(lines.indexOf("  ✓ Pulled the latest release.")).toBeGreaterThan(
+        first,
+      );
+    });
+  });
+
+  test("at a terminal, n stops the update before anything is backed up, pulled or moved", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(asked).toEqual(["Go on with the update? [Y/n]: "]);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run update again.",
+      ]);
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "HOST=oneuptime.example.com\n",
+      );
+    });
+  });
+
+  test("at a terminal, Enter goes on, to the backup's own question", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "";
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(asked[0]).toBe("Go on with the update? [Y/n]: ");
+      expect(asked[1]).toContain(
+        "Back up PostgreSQL before pulling new images?",
+      );
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+
+  test("none in between: nothing is said, and nothing is asked", () => {
+    return inWorkspace("18.1.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.1.0",
+        rules: toRelease(
+          formatLedger({
+            through: "18.4.0",
+            releases: [{ version: "18.1.0", breakingChanges: ["Not above"] }],
+          }),
+        ),
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.out.text()).not.toContain("breaking change");
+      expect(asked).toEqual([
+        expect.stringContaining(
+          "Back up PostgreSQL before pulling new images?",
+        ),
+      ]);
+    });
+  });
+
+  test("a release from before the list: says to read each release's notes, and goes on", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(null),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(
+        `  ! 18.4.0 ships no list of the breaking changes since 18.0.0, so read each release's notes before you go on: ${RELEASES_URL}`,
+      );
+    });
+  });
+
+  test("a list that stops before the release says where", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(
+          formatLedger({
+            through: "18.3.0",
+            releases: [{ version: "18.1.0", breakingChanges: ["SSO: One"] }],
+          }),
+        ),
+      });
+
+      expect(result.out.lines).toContain(
+        `  ! The list of breaking changes that 18.4.0 ships stops at 18.3.0: read the notes of the releases after it before you go on: ${RELEASES_URL}`,
+      );
+    });
+  });
+
+  test("a checkout git pull already moved: the list in its own files", () => {
+    return inWorkspace("18.4.0", undefined, async (directory) => {
+      fs.mkdirSync(path.dirname(path.join(directory, LEDGER_PATH)), {
+        recursive: true,
+      });
+      fs.writeFileSync(path.join(directory, LEDGER_PATH), LEDGER);
+
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: upToDate(),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines).toContain(LISTED[0]);
+    });
+  });
+
+  test("the same release, or going back: nothing to say of them", () => {
+    return inWorkspace("18.4.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.4.0",
+        rules: upToDate(),
+      });
+
+      expect(result.out.text()).not.toContain("breaking change");
+      expect(result.git.commands().join("\n")).not.toContain(LEDGER_PATH);
+    });
+  });
+});
+
+describe("merging config.env", () => {
+  test("adds what config.example.env gained, with its defaults, and keeps the operator's values", () => {
+    return inWorkspace(
+      "18.3.0",
+      "HOST=oneuptime.example.com\nDATABASE_PASSWORD=mine\n",
+      (directory) => {
+        const out = logger();
+
+        expect(mergeConfig({ cwd: directory, log: out.log })).toBe(true);
+
+        const settings = readSettings(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        );
+
+        expect(settings.get("HOST")).toBe("oneuptime.example.com");
+        expect(settings.get("DATABASE_PASSWORD")).toBe("mine");
+        expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
+        expect(out.lines).toContainEqual(ADDED_SETTINGS);
+      },
+    );
+  });
+
+  test("names every setting it added, and adds each under the template's comment and one header naming the release", () => {
+    return inWorkspace(
+      "18.4.0",
+      "HOST=oneuptime.example.com\nDATABASE_PASSWORD=mine\n",
+      (directory) => {
+        const out = logger();
+
+        expect(
+          mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" }),
+        ).toBe(true);
+
+        const contents = fs.readFileSync(
+          path.join(directory, "config.env"),
+          "utf8",
+        );
+        const added = Array.from(readSettings(TEMPLATE).keys()).filter(
+          (name) => {
+            return name !== "HOST" && name !== "DATABASE_PASSWORD";
+          },
+        );
+        const said = out.lines.find((line) => {
+          return line.includes("settings config.example.env gained");
+        });
+
+        expect(said).toEqual(ADDED_SETTINGS);
+        for (const name of added) {
+          expect({ name, said: said.includes(` ${name}`) }).toEqual({
+            name,
+            said: true,
+          });
+        }
+        expect(
+          contents.startsWith(
+            "HOST=oneuptime.example.com\nDATABASE_PASSWORD=mine\n\n# --- Added by npm run update to 18.4.0 ---\n\n",
+          ),
+        ).toBe(true);
+        // ONEUPTIME_HTTP_PORT comes with the comment the template has above it.
+        const template = TEMPLATE.split("\n");
+        const at = template.indexOf("ONEUPTIME_HTTP_PORT=80");
+
+        expect(at).toBeGreaterThan(0);
+        expect(contents).toContain(
+          `${template[at - 1]}\nONEUPTIME_HTTP_PORT=80\n`,
+        );
+        expect(template[at - 1].startsWith("#")).toBe(true);
+      },
+    );
+  });
+
+  test("names a setting config.env holds that a release removed, and leaves its line", () => {
+    // 18.4.0, cut from its own branch, still ships it: the release after it does not.
+    return inWorkspace(
+      "18.5.0",
+      `${TEMPLATE}\nFLUENT_LOGS_CONCURRENCY=100\n`,
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({ cwd: directory, log: out.log, release: "18.5.0" });
+
+        expect(out.lines).toContain(
+          "  ✓ FLUENT_LOGS_CONCURRENCY in config.env does nothing any more: Nothing in OneUptime read it. 18.4.0 was the last release with it. You can delete its line.",
+        );
+        expect(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).toContain("FLUENT_LOGS_CONCURRENCY=100\n");
+      },
+    );
+  });
+
+  test("a config.env with every setting is not written, and nothing is said", () => {
+    return inWorkspace("18.3.0", TEMPLATE, (directory) => {
+      const out = logger();
       const before = fs.statSync(path.join(directory, "config.env")).mtimeMs;
 
       expect(mergeConfig({ cwd: directory, log: out.log })).toBe(false);
@@ -198,70 +2498,270 @@ describe("merging config.env", () => {
         before,
       );
       expect(out.lines).toEqual([]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   test("without config.env there is nothing to merge: npm start makes it", () => {
-    const directory = workspace(null);
-
-    try {
+    return inWorkspace("18.3.0", null, (directory) => {
       expect(mergeConfig({ cwd: directory, log: () => {} })).toBe(false);
       expect(fs.existsSync(path.join(directory, "config.env"))).toBe(false);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   test("an Enterprise install's tag follows, as the merge has always done", () => {
-    const directory = workspace(
+    return inWorkspace(
+      "18.3.0",
       "APP_TAG=release\nIS_ENTERPRISE_EDITION=true\n",
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({ cwd: directory, log: out.log });
+
+        expect(
+          readSettings(
+            fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+          ).get("APP_TAG"),
+        ).toBe("enterprise-release");
+        expect(out.text()).toContain("enterprise-release");
+      },
     );
-    const out = logger();
-
-    try {
-      mergeConfig({ cwd: directory, log: out.log });
-
-      expect(
-        readSettings(
-          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
-        ).get("APP_TAG"),
-      ).toBe("enterprise-release");
-      expect(out.lines.join("\n")).toContain("enterprise-release");
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
   });
 
-  test("run stops before the merge when the pull failed", () => {
-    const merged = [];
-    const code = run({
-      cwd: "/nonexistent",
-      log: () => {},
-      runGit: gitAnswering({
-        "symbolic-ref": { status: 0, stdout: "release\n" },
-        pull: { status: 1 },
-      }).runGit,
-      fileSystem: {
-        existsSync: () => {
-          merged.push("asked");
-          return true;
-        },
-      },
-    });
+  test("run stops before the merge when the fetch failed", () => {
+    return inWorkspace("18.3.0", "HOST=x\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: upToDate([["fetch", failure(1)]]),
+      });
 
-    expect(code).toBe(1);
-    expect(merged).toEqual([]);
+      expect(result.code).toBe(1);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "HOST=x\n",
+      );
+    });
   });
 });
+
+/*
+ * #12836: config.env is a full copy of an older config.example.env, so a
+ * default a release changed on purpose stayed at the old value, as if
+ * someone had chosen it, and nothing said so.
+ */
+describe("defaults a release changed on purpose (#12836)", () => {
+  const TELEMETRY_CHANGED =
+    "  ✓ Changed TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env from false, the default up to OneUptime 18.0.0, to true: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost.";
+
+  const contentsIn = (directory) => {
+    return fs.readFileSync(path.join(directory, "config.env"), "utf8");
+  };
+
+  test("--keep-old-defaults, or ONEUPTIME_KEEP_OLD_DEFAULTS, as npm hands Update.js no arguments", () => {
+    expect(parseUpdateFlags(["--keep-old-defaults"], {}).keepOldDefaults).toBe(
+      "true",
+    );
+    expect(
+      parseUpdateFlags([], {
+        ONEUPTIME_KEEP_OLD_DEFAULTS:
+          " LOG_LEVEL,SESSION_REPLAY_ENABLED_BY_DEFAULT ",
+      }).keepOldDefaults,
+    ).toBe("LOG_LEVEL,SESSION_REPLAY_ENABLED_BY_DEFAULT");
+    expect(parseUpdateFlags([], {}).keepOldDefaults).toBe("");
+  });
+
+  test("after the merge, a setting still at an old default moves to the new one, said with the old and new value and why", () => {
+    return inWorkspace(
+      "18.4.0",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+      (directory) => {
+        const out = logger();
+
+        expect(
+          mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" }),
+        ).toBe(true);
+        expect(
+          readSettings(contentsIn(directory)).get(
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          ),
+        ).toBe("true");
+        expect(contentsIn(directory)).toContain(
+          "# npm run update to 18.4.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:\n",
+        );
+        expect(out.lines.slice(-2)).toEqual([
+          ADDED_SETTINGS,
+          TELEMETRY_CHANGED,
+        ]);
+      },
+    );
+  });
+
+  test("a config.env with every setting, one at an old default: written, and only that one is said", () => {
+    const config = TEMPLATE.replace(
+      /^TELEMETRY_WAIT_FOR_ASYNC_INSERT=true$/m,
+      "TELEMETRY_WAIT_FOR_ASYNC_INSERT=false",
+    );
+
+    expect(config).not.toBe(TEMPLATE);
+
+    return inWorkspace("18.4.0", config, (directory) => {
+      const out = logger();
+
+      expect(
+        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" }),
+      ).toBe(true);
+      expect(out.lines).toEqual([TELEMETRY_CHANGED]);
+    });
+  });
+
+  test("a value no release shipped is left as it is, and named where OneUptime reads it as the old default", () => {
+    return inWorkspace(
+      "18.4.0",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
+
+        expect(contentsIn(directory)).toContain(
+          "\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+        );
+        expect(contentsIn(directory)).not.toContain("# npm run update");
+        expect(out.lines.slice(-1)).toEqual([
+          "  ! TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To take the new default, set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+        ]);
+      },
+    );
+  });
+
+  test("this update's ONEUPTIME_KEEP_OLD_DEFAULTS keeps it, and says how to keep it from now on", () => {
+    return inWorkspace(
+      "18.4.0",
+      "TELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+      (directory) => {
+        const out = logger();
+
+        mergeConfig({
+          cwd: directory,
+          log: out.log,
+          release: "18.4.0",
+          keep: "true",
+        });
+
+        expect(
+          readSettings(contentsIn(directory)).get(
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          ),
+        ).toBe("false");
+        expect(out.lines.slice(-1)).toEqual([
+          "  ! Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT at false in config.env for this update, as ONEUPTIME_KEEP_OLD_DEFAULTS asked. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To keep false from now on, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+        ]);
+      },
+    );
+  });
+
+  test("run names the release the checkout is at, and hands on this update's ONEUPTIME_KEEP_OLD_DEFAULTS", () => {
+    return inWorkspace(
+      "18.3.0",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\nDATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: upToDate(),
+          env: {
+            ONEUPTIME_KEEP_OLD_DEFAULTS: "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          },
+        });
+        const settings = readSettings(contentsIn(directory));
+
+        expect(result.code).toBe(0);
+        expect(settings.get("TELEMETRY_WAIT_FOR_ASYNC_INSERT")).toBe("false");
+        expect(settings.get("DATABASE_BACKUP_PASSWORD")).toBe("");
+        expect(contentsIn(directory)).toContain(
+          "# npm run update to 18.3.0 changed DATABASE_BACKUP_PASSWORD from",
+        );
+        expect(result.out.text()).toContain(
+          "  ! Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT at false in config.env for this update,",
+        );
+      },
+    );
+  });
+});
+
+// The install steps, a package.json and stubs on PATH, in a folder of its own.
+function scratchInstall(directory, scripts) {
+  fs.cpSync(INSTALL_DIR, path.join(directory, "Scripts", "Install"), {
+    recursive: true,
+  });
+  // And what they require from outside it, as a release's files hold it.
+  copyModulesOutsideInstall(directory);
+  fs.writeFileSync(
+    path.join(directory, "package.json"),
+    JSON.stringify({
+      name: "npm-update-wiring",
+      version: "1.0.0",
+      private: true,
+      scripts: scripts,
+    }),
+  );
+}
+
+// The environment npm runs in, with the stubs in `bin` first on PATH.
+function npmEnvironment(bin, extra) {
+  const env = {};
+
+  for (const [key, value] of Object.entries(gitEnvironment())) {
+    if (!key.toLowerCase().startsWith("npm_")) {
+      env[key] = value;
+    }
+  }
+
+  env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+  env.npm_config_update_notifier = "false";
+
+  return Object.assign(env, extra || {});
+}
+
+/*
+ * What npm run update's last step asks Docker, with no image of an earlier
+ * release to remove (OldImages.js, #12845): the images the compose files
+ * name, the ones the containers use, and OneUptime's own.
+ */
+const OLD_IMAGES_CALLS = [
+  "docker compose config --format json",
+  "docker ps --all --quiet --no-trunc",
+  "docker image ls --no-trunc --filter reference=oneuptime/* --format {{.ID}}",
+];
+
+/*
+ * A docker that records its calls in $ONEUPTIME_TEST_CALLS, and runs an app
+ * container of release $ONEUPTIME_TEST_RUNNING.
+ */
+function fakeDocker(bin) {
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(
+    path.join(bin, "docker"),
+    [
+      "#!/bin/sh",
+      'echo "docker $*" >> "$ONEUPTIME_TEST_CALLS"',
+      'case "$*" in',
+      '  "compose ps --all --quiet app") echo 0123456789ab ;;',
+      `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"$ONEUPTIME_TEST_RUNNING"'"],"Labels":{}}}]' ;;`,
+      '  "compose run "*) echo oneuptime-database:created ;;',
+      `  "compose config --format json") echo '{"services":{}}' ;;`,
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+}
 
 describe("npm run update", () => {
   test("pulls, merges and starts, as the user who runs it: no sudo, no developer setup", () => {
     const update = ROOT_PACKAGE.scripts.update;
 
+    // No docker compose pull with a release bundle, whose images Update.js loads (#12978).
     expect(update).toBe(
-      "node ./Scripts/Install/Update.js && sh ./Scripts/Install/WithConfig.sh docker compose pull && npm run start",
+      'node ./Scripts/Install/Update.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
     );
     expect(update).not.toContain("prerun");
     expect(update).not.toContain("configure.sh");
@@ -280,37 +2780,19 @@ describe("npm run update", () => {
    * the install steps, a config.env from an older release (a setting
    * missing), and `git`, `docker` and `sudo` on PATH that record their calls.
    */
-  test("in order: the pull, the merge, the images, then npm start - and nothing as root", () => {
+  test("in order: what runs, the plan, the pull, the merge, the images, then npm start - and nothing as root", () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-npm-update-"),
     );
     const calls = path.join(directory, "calls.log");
+    const bin = path.join(directory, "bin");
 
     try {
-      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
-        recursive: true,
+      scratchInstall(directory, {
+        update: ROOT_PACKAGE.scripts.update,
+        start: ROOT_PACKAGE.scripts.start,
+        "status-check": "echo status-check >> calls.log",
       });
-      for (const command of [
-        ROOT_PACKAGE.scripts.update,
-        ROOT_PACKAGE.scripts.start,
-      ]) {
-        for (const match of command.matchAll(INSTALL_STEP_IN_SCRIPT)) {
-          fs.copyFileSync(
-            path.join(REPO_ROOT, match[1]),
-            path.join(directory, match[1]),
-          );
-        }
-      }
-      for (const file of [
-        "StartOutput.js",
-        "MergeEnvTemplate.js",
-        "MemoryBudget.js",
-      ]) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
-      }
       fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
       fs.writeFileSync(
         path.join(directory, "config.env"),
@@ -320,40 +2802,19 @@ describe("npm run update", () => {
           })
           .join("\n"),
       );
+      fakeDocker(bin);
       fs.writeFileSync(
-        path.join(directory, "package.json"),
-        JSON.stringify({
-          name: "npm-update-wiring",
-          version: "1.0.0",
-          private: true,
-          scripts: {
-            update: ROOT_PACKAGE.scripts.update,
-            start: ROOT_PACKAGE.scripts.start,
-            "status-check": "echo status-check >> calls.log",
-          },
-        }),
-      );
-      fs.mkdirSync(path.join(directory, "bin"));
-      fs.writeFileSync(
-        path.join(directory, "bin", "git"),
+        path.join(bin, "git"),
         [
           "#!/bin/sh",
           `echo "git $*" >> "${calls}"`,
-          'case "$1" in',
-          "  symbolic-ref) echo release ;;",
-          "esac",
-          "exit 0",
-          "",
-        ].join("\n"),
-        { mode: 0o755 },
-      );
-      fs.writeFileSync(
-        path.join(directory, "bin", "docker"),
-        [
-          "#!/bin/sh",
-          `echo "docker $*" >> "${calls}"`,
           'case "$*" in',
-          '  "compose run "*) echo oneuptime-database:created ;;',
+          '  "symbolic-ref --quiet --short HEAD") echo release ;;',
+          '  "rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/release ;;',
+          `  "rev-parse HEAD") echo ${HEAD} ;;`,
+          `  "rev-parse @{u}") echo ${LATEST} ;;`,
+          `  "merge-base --is-ancestor ${LATEST} HEAD") exit 1 ;;`,
+          `  "show ${LATEST}:package.json") echo '{"version":"1.0.0"}' ;;`,
           "esac",
           "exit 0",
           "",
@@ -361,25 +2822,19 @@ describe("npm run update", () => {
         { mode: 0o755 },
       );
       fs.writeFileSync(
-        path.join(directory, "bin", "sudo"),
+        path.join(bin, "sudo"),
         `#!/bin/sh\necho "sudo $*" >> "${calls}"\nexit 1\n`,
         { mode: 0o755 },
       );
 
-      const env = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (!key.toLowerCase().startsWith("npm_")) {
-          env[key] = value;
-        }
-      }
-      env.PATH = `${path.join(directory, "bin")}${path.delimiter}${process.env.PATH}`;
-      env.npm_config_update_notifier = "false";
-      // The checks of the server have suites of their own (Preflight.test.js).
-      env.ONEUPTIME_SKIP_PREFLIGHT = "true";
-
       const result = spawnSync("npm", ["run", "update"], {
         cwd: directory,
-        env,
+        env: npmEnvironment(bin, {
+          ONEUPTIME_TEST_CALLS: calls,
+          ONEUPTIME_TEST_RUNNING: "1.0.0",
+          // The checks of the server have suites of their own (Preflight.test.js).
+          ONEUPTIME_SKIP_PREFLIGHT: "true",
+        }),
         encoding: "utf8",
         timeout: 120 * 1000,
       });
@@ -390,16 +2845,44 @@ describe("npm run update", () => {
         status: 0,
         output: expect.any(String),
       });
-      expect(recorded.slice(0, 4)).toEqual([
+      expect(recorded.slice(0, 14)).toEqual([
+        "docker compose ps --all --quiet app",
+        "docker inspect 0123456789ab",
         "git rev-parse --is-inside-work-tree",
         "git symbolic-ref --quiet --short HEAD",
-        "git pull --ff-only",
+        "git rev-parse --abbrev-ref --symbolic-full-name @{u}",
+        "git fetch",
+        "git rev-parse HEAD",
+        "git rev-parse @{u}",
+        `git merge-base --is-ancestor ${LATEST} HEAD`,
+        `git merge-base --is-ancestor HEAD ${LATEST}`,
+        `git show ${LATEST}:package.json`,
+        // The images this install runs, before anything moves (OldImages.js, #12845).
+        "docker compose ps --all --quiet",
+        `git merge --ff-only --quiet ${LATEST}`,
         "docker compose pull",
       ]);
-      expect(recorded.slice(-2)).toEqual([
-        "docker compose up --remove-orphans -d",
-        "status-check",
-      ]);
+      /*
+       * Compose starts the app, then npm start records the release it runs;
+       * once it is up, the images of earlier releases go (#12845).
+       */
+      expect(recorded.slice(-7)).toEqual(
+        [
+          "docker compose up --remove-orphans -d",
+          "docker compose ps --all --quiet app",
+          "docker inspect 0123456789ab",
+          "status-check",
+        ].concat(OLD_IMAGES_CALLS),
+      );
+      expect(output).toContain(
+        ["Images of earlier releases:", "  ✓ None to remove."].join("\n"),
+      );
+      expect(
+        fs.readFileSync(
+          path.join(directory, ".oneuptime", "running-version"),
+          "utf8",
+        ),
+      ).toBe("1.0.0\n");
       expect(
         recorded.filter((call) => {
           return call.startsWith("sudo");
@@ -416,33 +2899,166 @@ describe("npm run update", () => {
     }
   });
 
-  test("as a script, a failed pull exits 1, so npm run update stops before pulling images", () => {
+  /*
+   * The Docker Compose guide's scale overlay, kept in config.env (#12928).
+   * npm run update ends in npm start, whose `docker compose up
+   * --remove-orphans` removed the worker containers the guide used to start
+   * with -f and --profile, while config.env still left the queues to them.
+   * With the guide's config.env lines, every Compose command of the update -
+   * the pull, npm start's checks and its up - gets the overlay and its
+   * profiles, so the workers are pulled and started with the new release.
+   */
+  test("keeps the scale overlay's tiers that config.env names, for the pull, npm start's checks and its up", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-npm-update-scale-"),
+    );
+    const calls = path.join(directory, "calls.log");
+    const bin = path.join(directory, "bin");
+    const guide = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "packages",
+        "App",
+        "FeatureSet",
+        "Docs",
+        "Content",
+        "en",
+        "installation",
+        "docker-compose.md",
+      ),
+      "utf8",
+    );
+    const section = guide.slice(
+      guide.indexOf("### Scale overlay and opt-in profiles"),
+    );
+    const open = '```ini title="config.env"\n';
+    const start = section.indexOf(open) + open.length;
+    const guideLines = section
+      .slice(start, section.indexOf("\n```", start))
+      .split("\n");
+    const kept =
+      "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer";
+
+    try {
+      scratchInstall(directory, {
+        update: ROOT_PACKAGE.scripts.update,
+        start: ROOT_PACKAGE.scripts.start,
+        "status-check": "echo status-check >> calls.log",
+      });
+      fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
+      fs.writeFileSync(
+        path.join(directory, "config.env"),
+        `${TEMPLATE}\n${guideLines.join("\n")}\n`,
+      );
+      // The project Compose renders with them: the stock services and the four tiers.
+      fs.writeFileSync(
+        path.join(directory, "rendered.json"),
+        JSON.stringify({
+          services: {
+            app: { environment: { PORT: "3002" } },
+            postgres: {},
+            valkey: {},
+            clickhouse: {},
+            worker: { deploy: { replicas: 2 } },
+            "critical-worker": { deploy: { replicas: 2 } },
+            "telemetry-writer": { deploy: { replicas: 2 } },
+            pgbouncer: {},
+          },
+        }),
+      );
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(
+        path.join(bin, "docker"),
+        [
+          "#!/bin/sh",
+          'echo "docker $* | COMPOSE_FILE=$COMPOSE_FILE COMPOSE_PROFILES=$COMPOSE_PROFILES" >> "$ONEUPTIME_TEST_CALLS"',
+          'case "$*" in',
+          '  "info "*) echo "29.8.1|16000000000|/" ;;',
+          '  "compose version"*) echo "5.5.1" ;;',
+          `  "compose config --format json") cat "${path.join(directory, "rendered.json")}" ;;`,
+          '  "compose ps --all --quiet app") echo 0123456789ab ;;',
+          `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION=1.0.0"],"Labels":{}}}]' ;;`,
+          '  "compose run "*) echo oneuptime-database:created ;;',
+          "esac",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(bin, "git"),
+        [
+          "#!/bin/sh",
+          'case "$*" in',
+          '  "symbolic-ref --quiet --short HEAD") echo release ;;',
+          '  "rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/release ;;',
+          `  "rev-parse HEAD"|"rev-parse @{u}") echo ${HEAD} ;;`,
+          "esac",
+          "exit 0",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const result = spawnSync("npm", ["run", "update"], {
+        cwd: directory,
+        env: npmEnvironment(bin, {
+          ONEUPTIME_TEST_CALLS: calls,
+          ONEUPTIME_SKIP_BACKUP: "true",
+        }),
+        encoding: "utf8",
+        timeout: 120 * 1000,
+      });
+      const recorded = fs.readFileSync(calls, "utf8").trim().split("\n");
+      const output = `${result.stdout || ""}${result.stderr || ""}`;
+      const compose = (command) => {
+        return recorded.filter((call) => {
+          return call.startsWith(`docker compose ${command} `);
+        });
+      };
+
+      expect({ status: result.status, output }).toEqual({
+        status: 0,
+        output: expect.any(String),
+      });
+      expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
+      // npm start's preflight, then the images the compose files name, for the removal of old ones (#12845).
+      expect(compose("config")).toEqual([
+        `docker compose config --format json | ${kept}`,
+        `docker compose config --format json | ${kept}`,
+      ]);
+      expect(compose("up")).toEqual([
+        `docker compose up --remove-orphans -d | ${kept}`,
+      ]);
+      expect(output).toContain(
+        "  ✓ The worker, critical-worker, telemetry-writer and pgbouncer services that config.env hands work to start with OneUptime.",
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("as a script, a refused fast-forward exits 1, so npm run update stops before pulling images", () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "oneuptime-update-script-"),
     );
+    const bin = path.join(directory, "bin");
 
     try {
-      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
-        recursive: true,
-      });
-      for (const file of [
-        "Update.js",
-        "StartOutput.js",
-        "MergeEnvTemplate.js",
-      ]) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
-      }
-      fs.mkdirSync(path.join(directory, "bin"));
+      scratchInstall(directory, {});
+      fakeDocker(bin);
       fs.writeFileSync(
-        path.join(directory, "bin", "git"),
+        path.join(bin, "git"),
         [
           "#!/bin/sh",
-          'case "$1" in',
-          "  symbolic-ref) echo release ;;",
-          "  pull) echo 'fatal: Not possible to fast-forward, aborting.' >&2; exit 128 ;;",
+          'case "$*" in',
+          '  "symbolic-ref --quiet --short HEAD") echo release ;;',
+          '  "rev-parse --abbrev-ref --symbolic-full-name @{u}") echo origin/release ;;',
+          `  "rev-parse HEAD") echo ${HEAD} ;;`,
+          `  "rev-parse @{u}") echo ${LATEST} ;;`,
+          `  "merge-base --is-ancestor ${LATEST} HEAD") exit 1 ;;`,
+          `  "show ${LATEST}:package.json") echo '{"version":"1.0.0"}' ;;`,
+          "  merge*) echo 'fatal: Not possible to fast-forward, aborting.' >&2; exit 128 ;;",
           "esac",
           "exit 0",
           "",
@@ -455,8 +3071,10 @@ describe("npm run update", () => {
         ["./Scripts/Install/Update.js"],
         {
           cwd: directory,
-          env: Object.assign({}, process.env, {
-            PATH: `${path.join(directory, "bin")}${path.delimiter}${process.env.PATH}`,
+          env: npmEnvironment(bin, {
+            ONEUPTIME_TEST_CALLS: path.join(directory, "calls.log"),
+            ONEUPTIME_TEST_RUNNING: "1.0.0",
+            ONEUPTIME_SKIP_BACKUP: "true",
           }),
           encoding: "utf8",
         },
@@ -472,202 +3090,925 @@ describe("npm run update", () => {
   });
 });
 
-describe("safe upgrade guards (#11687)", () => {
-  test("parseMajorVersion parses semver, v-prefixed, and enterprise tags, and ignores floating tags", () => {
-    expect(parseMajorVersion("18.1.0")).toBe(18);
-    expect(parseMajorVersion("v14.0.108")).toBe(14);
-    expect(parseMajorVersion("enterprise-15.2.3")).toBe(15);
-    expect(parseMajorVersion("release")).toBeNull();
-    expect(parseMajorVersion("enterprise-release")).toBeNull();
-    expect(parseMajorVersion("")).toBeNull();
-  });
+/*
+ * The upgrade guide's Docker Compose steps, with real git: an origin whose
+ * release branch went from 14.0.108 to 18.3.0, each release tagged, a clone
+ * of it, and docker on PATH saying which release the app container runs.
+ */
+describe("the documented sequence, with git: git pull, then npm run update (#12882)", () => {
+  const RELEASES = ["14.0.108", "15.0.0", "16.0.0", "17.3.0", "18.3.0"];
+  let scratch;
+  let origin;
+  const commits = {};
 
-  test("checkMajorVersionJump blocks skipping multiple major versions with step-by-step guidance", () => {
-    const blocked = checkMajorVersionJump("14.0.108", "18.1.0", false);
-
-    expect(blocked.blocked).toBe(true);
-    expect(blocked.currentMajor).toBe(14);
-    expect(blocked.targetMajor).toBe(18);
-    expect(blocked.steps).toEqual(["v15", "v16", "v17", "v18"]);
-    expect(blocked.message).toContain("v14 -> v15 -> v16 -> v17 -> v18");
-    expect(blocked.message).toContain("ONEUPTIME_ALLOW_MAJOR_SKIP=true");
-    expect(blocked.message).toContain("--allow-major-skip");
-  });
-
-  test("checkMajorVersionJump allows same-major, single-major, and --allow-major-skip overrides", () => {
-    expect(checkMajorVersionJump("18.0.1", "18.1.0", false)).toMatchObject({
-      blocked: false,
-      warning: null,
+  const git = (cwd, args) => {
+    const result = spawnSync("git", args, {
+      cwd: cwd,
+      env: Object.assign(gitEnvironment(), {
+        HOME: scratch,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "OneUptime Tests",
+        GIT_AUTHOR_EMAIL: "tests@example.com",
+        GIT_COMMITTER_NAME: "OneUptime Tests",
+        GIT_COMMITTER_EMAIL: "tests@example.com",
+      }),
+      encoding: "utf8",
     });
 
-    const singleMajor = checkMajorVersionJump("17.4.0", "18.0.0", false);
-    expect(singleMajor.blocked).toBe(false);
-    expect(singleMajor.warning).toContain("Major version upgrade detected");
+    expect({ args, status: result.status, stderr: result.stderr }).toEqual({
+      args,
+      status: 0,
+      stderr: expect.any(String),
+    });
 
-    const overridden = checkMajorVersionJump("14.0.108", "18.1.0", true);
-    expect(overridden.blocked).toBe(false);
-    expect(overridden.warning).toContain("Skipping multiple major versions");
-  });
+    return result.stdout.trim();
+  };
 
-  test("run() blocks multi-major jump before merging config or pulling images unless overridden", () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "oneuptime-update-major-"),
+  beforeAll(() => {
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-update-git-"));
+    origin = path.join(scratch, "origin");
+    fs.mkdirSync(origin);
+    git(origin, ["init", "--quiet"]);
+    git(origin, ["checkout", "--quiet", "-b", "release"]);
+    fs.writeFileSync(
+      path.join(origin, ".gitignore"),
+      "config.env\n/.oneuptime/\n",
+    );
+    fs.writeFileSync(path.join(origin, "config.example.env"), TEMPLATE);
+    fs.writeFileSync(
+      path.join(origin, "backup.sh"),
+      'echo "backup.sh: PostgreSQL did not answer" >&2\nexit 1\n',
     );
 
-    try {
+    for (const version of RELEASES) {
+      /*
+       * Each release's own files: from 17.3.0, the npm run update under
+       * test; before it, one that knows nothing of ONEUPTIME_UPDATE_TO.
+       */
+      if (version === "17.3.0") {
+        scratchInstall(origin, {});
+      } else if (version === "14.0.108") {
+        fs.mkdirSync(path.join(origin, "Scripts", "Install"), {
+          recursive: true,
+        });
+        fs.writeFileSync(
+          path.join(origin, "Scripts", "Install", "Update.js"),
+          "// An older release's npm run update.\n",
+        );
+      }
+
       fs.writeFileSync(
-        path.join(directory, "package.json"),
-        JSON.stringify({ version: "14.0.108" }),
+        path.join(origin, "package.json"),
+        JSON.stringify({
+          name: "oneuptime",
+          version: version,
+          private: true,
+          scripts: {
+            update: ROOT_PACKAGE.scripts.update,
+            start: 'echo "npm start" >> "$ONEUPTIME_TEST_CALLS"',
+          },
+        }),
       );
-      fs.writeFileSync(path.join(directory, "config.example.env"), TEMPLATE);
-      fs.writeFileSync(
-        path.join(directory, "config.env"),
-        "HOST=example.com\n",
-      );
-
-      const simulateMajorPull = (args) => {
-        if (args[0] === "symbolic-ref") {
-          return { status: 0, stdout: "release\n" };
-        }
-        if (args[0] === "pull") {
-          fs.writeFileSync(
-            path.join(directory, "package.json"),
-            JSON.stringify({ version: "18.1.0" }),
-          );
-          return { status: 0, stdout: "" };
-        }
-        return { status: 0, stdout: "" };
-      };
-
-      const blockedOut = logger();
-      const blockedCode = run({
-        cwd: directory,
-        log: blockedOut.log,
-        runGit: simulateMajorPull,
-        isInteractive: false,
-        argv: [],
-        env: {},
-      });
-
-      expect(blockedCode).toBe(1);
-      expect(blockedOut.lines.join("\n")).toContain(
-        "Refusing to skip multiple major versions",
-      );
-      expect(blockedOut.lines.join("\n")).toContain(
-        "v14 -> v15 -> v16 -> v17 -> v18",
-      );
-
-      // Reset package.json back to 14.0.108 and override with --allow-major-skip.
-      fs.writeFileSync(
-        path.join(directory, "package.json"),
-        JSON.stringify({ version: "14.0.108" }),
-      );
-      const allowedOut = logger();
-      const allowedCode = run({
-        cwd: directory,
-        log: allowedOut.log,
-        runGit: simulateMajorPull,
-        isInteractive: false,
-        argv: ["--allow-major-skip", "--skip-backup"],
-        env: {},
-      });
-
-      expect(allowedCode).toBe(0);
-      expect(allowedOut.lines.join("\n")).toContain(
-        "Skipping multiple major versions",
-      );
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
+      git(origin, ["add", "--all"]);
+      git(origin, ["commit", "--quiet", "-m", `OneUptime ${version}`]);
+      git(origin, ["tag", version]);
+      commits[version] = git(origin, ["rev-parse", "HEAD"]);
     }
   });
 
-  test("handlePreUpdateBackup supports --skip-backup, --run-backup, non-interactive reminder, and interactive prompts", () => {
-    const outSkipped = logger();
-    expect(
-      handlePreUpdateBackup({
-        log: outSkipped.log,
-        flags: { skipBackup: true },
-        isInteractive: true,
-      }),
-    ).toEqual({ ok: true, action: "skipped" });
-    expect(outSkipped.lines).toEqual([]);
+  afterAll(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
 
-    const outWarned = logger();
-    expect(
-      handlePreUpdateBackup({
-        log: outWarned.log,
-        flags: {},
-        isInteractive: false,
-      }),
-    ).toEqual({ ok: true, action: "warned" });
-    expect(outWarned.lines[0]).toContain("npm run backup");
-    expect(outWarned.lines[0]).toContain("ENCRYPTION_SECRET");
+  /*
+   * A clone of origin as it was when `cloned` was the newest release, a
+   * config.env, and the stubs: what npm run update ran, and where it left
+   * the checkout.
+   */
+  const updateFrom = (cloned, options) => {
+    const given = options || {};
+    const directory = fs.mkdtempSync(path.join(scratch, "install-"));
+    const install = path.join(directory, "oneuptime");
+    const bin = path.join(directory, "bin");
+    const calls = path.join(directory, "calls.log");
 
-    let backupCalled = 0;
-    const outRun = logger();
+    git(directory, [
+      "clone",
+      "--quiet",
+      "--branch",
+      "release",
+      origin,
+      install,
+    ]);
+    git(install, ["reset", "--quiet", "--hard", commits[cloned]]);
+    fs.writeFileSync(
+      path.join(install, "config.env"),
+      given.config || "APP_TAG=release\n",
+    );
+    fakeDocker(bin);
+    fs.writeFileSync(calls, "");
+
+    if (given.pullFirst) {
+      // The guide's step before npm run update, as operators have run it.
+      git(install, ["pull", "--quiet"]);
+    }
+
+    const startedAt = git(install, ["rev-parse", "HEAD"]);
+    const result = spawnSync("npm", ["run", "update"], {
+      cwd: install,
+      env: npmEnvironment(
+        bin,
+        Object.assign(
+          {
+            HOME: scratch,
+            GIT_CONFIG_NOSYSTEM: "1",
+            ONEUPTIME_TEST_CALLS: calls,
+            ONEUPTIME_TEST_RUNNING: given.running,
+          },
+          given.env || {},
+        ),
+      ),
+      encoding: "utf8",
+      timeout: 120 * 1000,
+    });
+
+    return {
+      status: result.status,
+      output: `${result.stdout || ""}${result.stderr || ""}`,
+      startedAt: startedAt,
+      head: git(install, ["rev-parse", "HEAD"]),
+      branch: spawnSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+        cwd: install,
+        env: gitEnvironment(),
+        encoding: "utf8",
+      }).stdout.trim(),
+      calls: fs.readFileSync(calls, "utf8").trim().split("\n"),
+      config: readSettings(
+        fs.readFileSync(path.join(install, "config.env"), "utf8"),
+      ),
+    };
+  };
+
+  test("14.x runs and git pull moved the checkout to 18.x: npm run update stops before docker compose pull, listing each major version's command", () => {
+    const result = updateFrom("14.0.108", {
+      running: "14.0.108",
+      pullFirst: true,
+    });
+
+    expect(result.startedAt).toBe(commits["18.3.0"]);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "  ✗ OneUptime 14.0.108 runs here, and this update would take it to 18.3.0, skipping 15, 16 and 17.",
+    );
+
+    for (const line of [
+      `       git checkout 15.0.0 && ${PIN} 15.0.0 && npm run update`,
+      `       git checkout 16.0.0 && ${PIN} 16.0.0 && npm run update`,
+      `       git checkout 17.3.0 && ${PIN} 17.3.0 && npm run update`,
+      `       git checkout release && ${PIN} release && npm run update`,
+    ]) {
+      expect(result.output).toContain(line);
+    }
+
+    expect(result.calls).not.toContain("docker compose pull");
+    expect(result.calls).not.toContain("npm start");
+    expect(result.head).toBe(result.startedAt);
+  });
+
+  test("17.x runs and git pull moved the checkout to 18.x: the major version warning, with the link to 17 → 18, then the images and npm start", () => {
+    const result = updateFrom("17.3.0", {
+      running: "17.3.0",
+      pullFirst: true,
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      "  ! Major version upgrade: this update moves OneUptime from 17.3.0 to 18.3.0. Read what 18 asks of you before it starts: https://oneuptime.com/docs/installation/upgrading#upgrading-from-oneuptime-17-18",
+    );
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
+    expect(result.head).toBe(commits["18.3.0"]);
+  });
+
+  test("without the git pull, npm run update fetches and moves the checkout itself, once the guard has passed", () => {
+    const result = updateFrom("17.3.0", { running: "17.3.0" });
+
+    expect(result.startedAt).toBe(commits["17.3.0"]);
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("  ✓ Pulled the latest release.");
+    expect(result.head).toBe(commits["18.3.0"]);
+    expect(result.branch).toBe("release");
+  });
+
+  test("when the guard stops it, the checkout stays at the commit it started from, though the release branch has moved on", () => {
+    const result = updateFrom("17.3.0", { running: "14.0.108" });
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("skipping 15, 16 and 17");
+    expect(result.head).toBe(commits["17.3.0"]);
+    expect(result.calls).not.toContain("docker compose pull");
+  });
+
+  test("when the backup stops it, the checkout stays at the commit it started from, and config.env as it was", () => {
+    const result = updateFrom("17.3.0", {
+      running: "17.3.0",
+      env: { ONEUPTIME_RUN_BACKUP: "true" },
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("Pre-update backup failed");
+    expect(result.head).toBe(commits["17.3.0"]);
+    expect(Array.from(result.config.keys())).toEqual(["APP_TAG"]);
+    expect(result.calls).not.toContain("docker compose pull");
+  });
+
+  test("ONEUPTIME_UPDATE_TO checks out that release's tag and pins APP_TAG to it before the images are pulled", () => {
+    const result = updateFrom("17.3.0", {
+      running: "17.3.0",
+      env: { ONEUPTIME_UPDATE_TO: "18.3.0", ONEUPTIME_SKIP_BACKUP: "true" },
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.head).toBe(commits["18.3.0"]);
+    expect(result.branch).toBe("");
+    expect(result.config.get("APP_TAG")).toBe("18.3.0");
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
+  });
+});
+
+describe("a fetch that cannot reach GitHub (#12978)", () => {
+  const OFFLINE =
+    "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Could not resolve host: github.com\n";
+  const offline = { status: 128, stdout: "", stderr: OFFLINE };
+  const ORIGIN = [
+    "remote get-url origin",
+    answer("https://github.com/OneUptime/oneuptime.git\n"),
+  ];
+
+  test("says GitHub could not be reached, and how to update from a bundle, not that files were changed by hand", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [["fetch", offline], ORIGIN]),
+    );
+    const out = logger();
+
     expect(
-      handlePreUpdateBackup({
-        log: outRun.log,
-        flags: { runBackup: true },
-        runBackup: () => {
-          backupCalled += 1;
-          return { status: 0 };
+      planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not reach GitHub (github.com), so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version <version>, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+    // git's own words still reach the terminal, once git is done.
+    expect(git.calls[3]).toEqual({ command: "fetch", inherit: true });
+    expect(git.commands()).not.toContain("rev-parse HEAD");
+  });
+
+  test.each([
+    [
+      "ssh: Could not resolve hostname github.com: Temporary failure in name resolution",
+    ],
+    [
+      "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Failed to connect to github.com port 443 after 129996 ms: Couldn't connect to server",
+    ],
+    ["ssh: connect to host github.com port 22: Network is unreachable"],
+    [
+      "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Received HTTP code 403 from proxy after CONNECT",
+    ],
+  ])("reads %j as no way to the network", (stderr) => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        ["fetch", { status: 128, stdout: "", stderr: stderr }],
+        ORIGIN,
+      ]),
+    );
+    const out = logger();
+
+    planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(out.lines[0]).toContain("could not reach GitHub (github.com)");
+  });
+
+  test("names the host of a remote that is not GitHub, such as a mirror", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        ["fetch", offline],
+        [
+          "remote get-url origin",
+          answer("git@git.example.com:ops/oneuptime.git\n"),
+        ],
+      ]),
+    );
+    const out = logger();
+
+    planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(out.lines[0]).toContain(
+      "  ✗ git fetch could not reach git.example.com, so nothing was updated or restarted",
+    );
+  });
+
+  test("any other failure keeps git's own words, as before", () => {
+    const git = gitScript(
+      behindUpstream("18.3.0", [
+        [
+          "fetch",
+          {
+            status: 128,
+            stdout: "",
+            stderr: "fatal: couldn't find remote ref refs/heads/release\n",
+          },
+        ],
+      ]),
+    );
+    const out = logger();
+
+    planCheckout({ cwd: "/x", log: out.log, runGit: git.runGit });
+
+    expect(out.lines).toEqual([
+      "  ✗ git fetch could not get origin/release, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.",
+    ]);
+  });
+
+  test("ONEUPTIME_UPDATE_TO, with no way to GitHub and no such release here: says so, and how to bring it across", () => {
+    const git = gitScript([
+      ["fetch --tags", offline],
+      ["config --get branch.release.remote", answer("origin\n")],
+      ["symbolic-ref", answer("release\n")],
+      ORIGIN,
+      ["rev-parse --verify --quiet", failure()],
+    ]);
+    const out = logger();
+
+    expect(
+      planCheckout({
+        cwd: "/x",
+        log: out.log,
+        runGit: git.runGit,
+        updateTo: "18.4.0",
+      }),
+    ).toEqual({ stopped: true });
+    expect(out.lines).toEqual([
+      "  ! git fetch --tags could not reach GitHub (github.com), so only the releases this checkout already has can be picked.",
+      "  ✗ This checkout has no release 18.4.0 (git tag --list lists the ones it has), so nothing was updated or restarted.",
+      "    To update a server without internet access, bring 18.4.0 across in a bundle: on a machine that reaches GitHub and Docker Hub, run bash air-gap.sh save --compose --version 18.4.0, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update. https://oneuptime.com/docs/installation/air-gapped#docker-compose",
+    ]);
+  });
+});
+
+// The sha256 of a file, as sha256sum writes it.
+function sha256(file) {
+  return crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(file))
+    .digest("hex");
+}
+
+/*
+ * A release bundle as `bash air-gap.sh save --compose` writes it, in a
+ * folder of its own: bundle.env (with `settings` over it), images.txt, an
+ * archive for each image, the release's files and SHA256SUMS.
+ */
+function bundleFolder(options) {
+  const given = options || {};
+  const version = given.version || "18.4.0";
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-bundle-"));
+  const images = [`oneuptime/app:${version}`, "postgres:15"];
+
+  fs.mkdirSync(path.join(folder, "images"));
+  fs.mkdirSync(path.join(folder, "files", "oneuptime.git"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(folder, "files", "oneuptime.git", "HEAD"),
+    "ref: refs/heads/release\n",
+  );
+  fs.writeFileSync(
+    path.join(folder, "images.txt"),
+    images
+      .map((image) => {
+        const file = `images/${image.replace(/[/:@]/g, "_")}.tar`;
+
+        fs.writeFileSync(path.join(folder, file), `image ${image}`);
+        return `${file} ${image}\n`;
+      })
+      .join(""),
+  );
+
+  const settings = Object.assign(
+    {
+      VERSION: version,
+      EDITION: "community",
+      PLATFORM: "linux/amd64",
+      TARGET: "compose",
+      APP_TAG: version,
+      FILES: "files/oneuptime.git",
+    },
+    given.settings || {},
+  );
+
+  fs.writeFileSync(
+    path.join(folder, "bundle.env"),
+    Object.keys(settings)
+      .filter((key) => {
+        return settings[key] !== null;
+      })
+      .map((key) => {
+        return `${key}=${settings[key]}\n`;
+      })
+      .join(""),
+  );
+
+  const files = ["bundle.env", "images.txt", "files/oneuptime.git/HEAD"].concat(
+    images.map((image) => {
+      return `images/${image.replace(/[/:@]/g, "_")}.tar`;
+    }),
+  );
+
+  fs.writeFileSync(
+    path.join(folder, "SHA256SUMS"),
+    files
+      .sort()
+      .map((file) => {
+        return `${sha256(path.join(folder, file))}  ${file}\n`;
+      })
+      .join(""),
+  );
+
+  return folder;
+}
+
+describe("ONEUPTIME_UPDATE_BUNDLE: a release from a bundle, with no network (#12978)", () => {
+  const BUNDLE_COMMIT = "d".repeat(40);
+  let bundles = [];
+
+  afterEach(() => {
+    for (const folder of bundles) {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+    bundles = [];
+  });
+
+  const bundleOf = (options) => {
+    const folder = bundleFolder(options);
+
+    bundles.push(folder);
+    return folder;
+  };
+
+  // A checkout on the release branch, and the bundle's tag once it is fetched.
+  const fromBundle = (version, extra) => {
+    return (extra || []).concat([
+      ["symbolic-ref", answer("release\n")],
+      ["rev-parse --verify --quiet", answer(`${BUNDLE_COMMIT}\n`)],
+      [
+        `show ${BUNDLE_COMMIT}:package.json`,
+        answer(JSON.stringify({ version })),
+      ],
+      ["tag --list", tagList],
+    ]);
+  };
+
+  test("is an environment variable, as npm hands Update.js no arguments", () => {
+    expect(
+      parseUpdateFlags([], {
+        ONEUPTIME_UPDATE_BUNDLE: "/srv/oneuptime-air-gap-18.4.0",
+      }).bundle,
+    ).toBe("/srv/oneuptime-air-gap-18.4.0");
+    expect(parseUpdateFlags([], {}).bundle).toBeNull();
+    expect(
+      parseUpdateFlags([], { ONEUPTIME_UPDATE_BUNDLE: "" }).bundle,
+    ).toBeNull();
+  });
+
+  test("checks every file, takes the release's tag from the bundle, loads its images before the checkout moves, and pins APP_TAG to it", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace(
+      "18.3.0",
+      "HOST=oneuptime.example.com\nAPP_TAG=18.3.0\nIMAGE_REGISTRY=registry.example.com\n",
+      async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: fromBundle("18.4.0"),
+          env: {
+            ONEUPTIME_UPDATE_BUNDLE: bundle,
+            ONEUPTIME_SKIP_BACKUP: "true",
+          },
+        });
+        const commands = result.git.commands();
+        const fetch = commands.findIndex((command) => {
+          return / fetch /.test(` ${command} `);
+        });
+        const checkout = commands.indexOf(
+          "-c advice.detachedHead=false checkout --quiet 18.4.0",
+        );
+
+        expect(result.code).toBe(0);
+        expect(result.out.lines.slice(0, 2)).toEqual([
+          "Updating OneUptime:",
+          `  ✓ The bundle in ${bundle} holds OneUptime 18.4.0, and each of its 5 files matches SHA256SUMS.`,
+        ]);
+        // From the bundle's own repository: no fetch from GitHub.
+        expect(commands[fetch]).toBe(
+          `-c safe.directory=${path.join(bundle, "files", "oneuptime.git")} fetch --quiet --no-tags --update-shallow ${path.join(bundle, "files", "oneuptime.git")} +refs/tags/18.4.0:refs/tags/18.4.0`,
+        );
+        expect(
+          commands.filter((command) => {
+            return command === "fetch" || command === "fetch --tags";
+          }),
+        ).toEqual([]);
+        // The images, under IMAGE_REGISTRY too, before the checkout moves.
+        expect(result.backups.loaded).toEqual([
+          {
+            at: expect.any(Number),
+            version: "18.4.0",
+            registry: "registry.example.com",
+          },
+        ]);
+        expect(result.backups.loaded[0].at).toBeGreaterThan(fetch);
+        expect(checkout).toBeGreaterThanOrEqual(result.backups.loaded[0].at);
+        expect(result.out.text()).toContain(
+          "  ✓ Updating OneUptime 18.3.0 to 18.4.0.",
+        );
+        expect(
+          readSettings(
+            fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+          ).get("APP_TAG"),
+        ).toBe("18.4.0");
+      },
+    );
+  });
+
+  test("an image Docker cannot load stops the update with the checkout where it was", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: fromBundle("18.4.0"),
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle, ONEUPTIME_SKIP_BACKUP: "true" },
+        loadFails: true,
+      });
+
+      expect(result.code).toBe(1);
+      expect(moved(result.git)).toEqual([]);
+    });
+  });
+
+  test("a file that no longer matches SHA256SUMS stops it before anything runs or moves", () => {
+    const bundle = bundleOf();
+
+    fs.appendFileSync(
+      path.join(bundle, "images", "postgres_15.tar"),
+      "changed",
+    );
+
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: fromBundle("18.4.0"),
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines).toEqual([
+        "Updating OneUptime:",
+        "  ✗ A file of the bundle does not match SHA256SUMS (images/postgres_15.tar), so nothing was updated or restarted. Copy the folder across again.",
+      ]);
+      expect(result.git.calls).toEqual([]);
+      expect(result.backups.loaded).toBeUndefined();
+    });
+  });
+
+  test.each([
+    [
+      "a bundle of the Helm chart's images",
+      { settings: { TARGET: null } },
+      {},
+      (bundle) => {
+        return `  ✗ ${bundle} holds what the Helm chart runs, not Docker Compose, so nothing was updated or restarted. Save the release for Docker Compose: bash air-gap.sh save --compose --version 18.4.0`;
+      },
+    ],
+    [
+      "the Community Edition's images, for an install that runs the Enterprise Edition",
+      {},
+      { config: "APP_TAG=enterprise-release\n" },
+      () => {
+        return "  ✗ The bundle holds the Community Edition of OneUptime 18.4.0, and this install runs the Enterprise Edition (APP_TAG in config.env), so nothing was updated or restarted. Save the release again with --edition enterprise.";
+      },
+    ],
+    [
+      "images for another processor",
+      { settings: { PLATFORM: "linux/arm64" } },
+      {},
+      () => {
+        return "  ✗ The bundle holds images for linux/arm64, and this server is linux/amd64, where none of them would run, so nothing was updated or restarted. Save the release again with --platform linux/amd64.";
+      },
+    ],
+    [
+      "another release than ONEUPTIME_UPDATE_TO names",
+      {},
+      { env: { ONEUPTIME_UPDATE_TO: "18.5.0" } },
+      () => {
+        return "  ✗ ONEUPTIME_UPDATE_TO is 18.5.0, and the bundle holds 18.4.0, so nothing was updated or restarted. The bundle picks the release: leave ONEUPTIME_UPDATE_TO out, or bring 18.5.0 across in a bundle of its own.";
+      },
+    ],
+  ])(
+    "%s stops it before anything moves",
+    (_case, bundleOptions, extra, said) => {
+      const bundle = bundleOf(bundleOptions);
+
+      return inWorkspace("18.3.0", extra.config, async (directory) => {
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: fromBundle("18.4.0"),
+          env: Object.assign(
+            { ONEUPTIME_UPDATE_BUNDLE: bundle },
+            extra.env || {},
+          ),
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines).toContain(said(bundle));
+        expect(result.git.calls).toEqual([]);
+      });
+    },
+  );
+
+  test("a folder that is not a bundle stops it, saying what is missing", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        env: { ONEUPTIME_UPDATE_BUNDLE: directory },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines[1]).toBe(
+        `  ✗ ${directory} is not a folder air-gap.sh save wrote (bundle.env, images.txt and SHA256SUMS are missing), so nothing was updated or restarted.`,
+      );
+    });
+  });
+
+  test("a folder that is not a git checkout cannot take the bundle's files", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: [["rev-parse --is-inside-work-tree", failure(128)]],
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain(
+        "This folder is not a git checkout, so the files of 18.4.0 in the bundle cannot replace its own, and nothing was updated or restarted.",
+      );
+      expect(result.backups.loaded).toBeUndefined();
+    });
+  });
+
+  test("a jump across major versions is stopped as from GitHub, with a bundle for each one in turn", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace("16.0.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "16.0.0",
+        rules: fromBundle("18.4.0"),
+        env: { ONEUPTIME_UPDATE_BUNDLE: bundle },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.text()).toContain("skipping 17");
+      expect(result.out.lines).toContain(
+        "    Without internet access, bring each one across in a bundle of its own (bash air-gap.sh save --compose --version <version>) and update from each in turn: ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update",
+      );
+      expect(moved(result.git)).toEqual([]);
+      expect(result.backups.loaded).toBeUndefined();
+    });
+  });
+});
+
+/*
+ * #12895, with git: the Docker Compose guide's clone - the release branch's
+ * newest commit alone - set to the stable channel by APP_TAG, then the
+ * stable branch moving on, past the commit the clone began at, which git
+ * holds no history before.
+ */
+describe("the stable channel, with git: a clone of one commit moves to the stable branch and follows it (#12895)", () => {
+  let scratch;
+  let origin;
+  const commits = {};
+
+  const git = (cwd, args) => {
+    const result = spawnSync("git", args, {
+      cwd: cwd,
+      env: Object.assign(gitEnvironment(), {
+        HOME: scratch,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "OneUptime Tests",
+        GIT_AUTHOR_EMAIL: "tests@example.com",
+        GIT_COMMITTER_NAME: "OneUptime Tests",
+        GIT_COMMITTER_EMAIL: "tests@example.com",
+      }),
+      encoding: "utf8",
+    });
+
+    expect({ args, status: result.status, stderr: result.stderr }).toEqual({
+      args,
+      status: 0,
+      stderr: expect.any(String),
+    });
+
+    return result.stdout.trim();
+  };
+
+  // A release on origin's release branch, tagged as OneUptime tags them.
+  const release = (version) => {
+    fs.writeFileSync(
+      path.join(origin, "package.json"),
+      JSON.stringify({
+        name: "oneuptime",
+        version: version,
+        private: true,
+        scripts: {
+          update: ROOT_PACKAGE.scripts.update,
+          start: 'echo "npm start" >> "$ONEUPTIME_TEST_CALLS"',
         },
       }),
-    ).toEqual({ ok: true, action: "backed-up" });
-    expect(backupCalled).toBe(1);
+    );
+    git(origin, ["add", "--all"]);
+    git(origin, ["commit", "--quiet", "-m", `OneUptime ${version}`]);
+    git(origin, ["tag", version]);
+    commits[version] = git(origin, ["rev-parse", "HEAD"]);
+  };
 
-    const outFailed = logger();
-    expect(
-      handlePreUpdateBackup({
-        log: outFailed.log,
-        flags: { runBackup: true },
-        runBackup: () => {
-          return { status: 1 };
-        },
-      }),
-    ).toEqual({ ok: false, action: "backup-failed" });
-    expect(outFailed.lines[0]).toContain("Pre-update backup failed");
+  // What Scripts/Release/StableChannel.js's workflow does: a fast-forward.
+  const promote = (version) => {
+    git(origin, ["branch", "--force", "stable", commits[version]]);
+  };
 
-    const outPromptYes = logger();
-    expect(
-      handlePreUpdateBackup({
-        log: outPromptYes.log,
-        flags: {},
-        isInteractive: true,
-        prompt: () => {
-          return "y";
-        },
-        runBackup: () => {
-          backupCalled += 1;
-          return { status: 0 };
-        },
-      }),
-    ).toEqual({ ok: true, action: "backed-up" });
-    expect(backupCalled).toBe(2);
+  beforeAll(() => {
+    scratch = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-update-stable-"),
+    );
+    origin = path.join(scratch, "origin");
+    fs.mkdirSync(origin);
+    git(origin, ["init", "--quiet"]);
+    git(origin, ["checkout", "--quiet", "-b", "release"]);
+    fs.writeFileSync(
+      path.join(origin, ".gitignore"),
+      "config.env\n/.oneuptime/\n",
+    );
+    fs.writeFileSync(path.join(origin, "config.example.env"), TEMPLATE);
+    scratchInstall(origin, {});
 
-    const outPromptNo = logger();
-    expect(
-      handlePreUpdateBackup({
-        log: outPromptNo.log,
-        flags: {},
-        isInteractive: true,
-        prompt: () => {
-          return "n";
-        },
-      }),
-    ).toEqual({ ok: true, action: "continued-without-backup" });
+    for (const version of ["18.1.0", "18.2.0", "18.3.0", "18.4.0"]) {
+      release(version);
+    }
 
-    const outPromptQuit = logger();
-    expect(
-      handlePreUpdateBackup({
-        log: outPromptQuit.log,
-        flags: {},
-        isInteractive: true,
-        prompt: () => {
-          return "q";
-        },
+    git(origin, ["branch", "stable", commits["18.2.0"]]);
+  });
+
+  afterAll(() => {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  });
+
+  // The guide's clone, as of now, with APP_TAG=stable in its config.env.
+  const install = (source) => {
+    const directory = fs.mkdtempSync(path.join(scratch, "install-"));
+    const folder = path.join(directory, "oneuptime");
+
+    git(directory, [
+      "clone",
+      "--quiet",
+      "--depth",
+      "1",
+      "--single-branch",
+      "--branch",
+      "release",
+      `file://${source || origin}`,
+      folder,
+    ]);
+    fs.writeFileSync(path.join(folder, "config.env"), "APP_TAG=stable\n");
+    fakeDocker(path.join(directory, "bin"));
+
+    expect(git(folder, ["rev-parse", "--is-shallow-repository"])).toBe("true");
+
+    return { directory: directory, folder: folder };
+  };
+
+  // npm run update there, with `running` the release that runs.
+  const update = (installed, running) => {
+    const calls = path.join(installed.directory, "calls.log");
+
+    fs.writeFileSync(calls, "");
+
+    const result = spawnSync("npm", ["run", "update"], {
+      cwd: installed.folder,
+      env: npmEnvironment(path.join(installed.directory, "bin"), {
+        HOME: scratch,
+        GIT_CONFIG_NOSYSTEM: "1",
+        ONEUPTIME_TEST_CALLS: calls,
+        ONEUPTIME_TEST_RUNNING: running,
       }),
-    ).toEqual({ ok: false, action: "aborted" });
+      encoding: "utf8",
+      timeout: 120 * 1000,
+    });
+
+    return {
+      status: result.status,
+      output: `${result.stdout || ""}${result.stderr || ""}`,
+      head: git(installed.folder, ["rev-parse", "HEAD"]),
+      branch: spawnSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+        cwd: installed.folder,
+        env: gitEnvironment(),
+        encoding: "utf8",
+      }).stdout.trim(),
+      calls: fs.readFileSync(calls, "utf8").trim().split("\n"),
+    };
+  };
+
+  test("the release that runs is newer than the stable channel's: nothing moves, and nothing is pulled", () => {
+    const installed = install();
+    const result = update(installed, "18.4.0");
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "  ✗ APP_TAG in config.env is stable, whose newest release, 18.2.0 on the stable branch, is older than 18.4.0, which runs here.",
+    );
+    expect(result.branch).toBe("release");
+    expect(result.head).toBe(commits["18.4.0"]);
+    expect(result.calls).not.toContain("docker compose pull");
+  });
+
+  test("before the first promotion there is no stable branch: nothing moves, and git fetch still works", () => {
+    const bare = fs.mkdtempSync(path.join(scratch, "no-stable-"));
+
+    git(scratch, [
+      "clone",
+      "--quiet",
+      "--bare",
+      "--single-branch",
+      "--branch",
+      "release",
+      origin,
+      bare,
+    ]);
+
+    const installed = install(bare);
+    const result = update(installed, "18.1.0");
+
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "  ✗ git fetch could not get origin/stable, the branch of the stable channel APP_TAG names, so nothing was updated or restarted.",
+    );
+    expect(result.output).toContain(
+      "When it found no such branch, the stable channel has no release yet: set APP_TAG back to what it was until it has one.",
+    );
+    expect(result.branch).toBe("release");
+    expect(result.calls).not.toContain("docker compose pull");
+    // A fetch that names a branch the remote lacks fails, on any channel.
+    expect(
+      git(installed.folder, ["config", "--get-all", "remote.origin.fetch"]),
+    ).toBe("+refs/heads/release:refs/remotes/origin/release");
+    git(installed.folder, ["fetch", "--quiet"]);
+  });
+
+  test("an older release runs: the checkout moves to the stable branch, then follows it past the commit the clone began at", () => {
+    const installed = install();
+    let result = update(installed, "18.1.0");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain(
+      "  ✓ Moved this checkout from the release branch to stable, which npm run update follows from now on.",
+    );
+    expect(result.branch).toBe("stable");
+    expect(result.head).toBe(commits["18.2.0"]);
+    expect(result.calls.slice(-5)).toEqual(
+      ["docker compose pull", "npm start"].concat(OLD_IMAGES_CALLS),
+    );
+    expect(
+      git(installed.folder, ["rev-parse", "--abbrev-ref", "stable@{u}"]),
+    ).toBe("origin/stable");
+
+    // To the commit the clone began at, whose history git does not hold.
+    promote("18.4.0");
+    result = update(installed, "18.2.0");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("  ✓ Pulled the latest stable.");
+    expect(result.head).toBe(commits["18.4.0"]);
+
+    // And on, as git pull would.
+    release("18.5.0");
+    promote("18.5.0");
+    result = update(installed, "18.4.0");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("  ✓ Pulled the latest stable.");
+    expect(result.head).toBe(commits["18.5.0"]);
+    expect(result.branch).toBe("stable");
   });
 });
