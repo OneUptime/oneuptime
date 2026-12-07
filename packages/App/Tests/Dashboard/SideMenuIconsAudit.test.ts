@@ -224,7 +224,7 @@ describe("Project-wide SideMenu icon audit (issue #13010)", () => {
     expect(duplicateSections).toEqual([]);
   });
 
-  test.each([
+  test.each<[string, Array<[string, string]>]>([
     [
       "packages/App/FeatureSet/Dashboard/src/Pages/Settings/SideMenu.tsx",
       [

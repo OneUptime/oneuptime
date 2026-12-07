@@ -83,6 +83,11 @@ const MORE_SETTINGS_ONE_CARD: string = "MoreSettingsOneCard.test.tsx";
  * at a place.
  */
 const COVERED: Record<string, Coverage> = {
+  "packages/App/FeatureSet/Dashboard/src/Components/AI/ClosedLoop/ClosedLoopOverviewView.tsx":
+    {
+      suites: ["ClosedLoopOverviewView.test.tsx"],
+      drawnBy: "Components/AI/ClosedLoop/ClosedLoopOverviewView",
+    },
   "packages/App/FeatureSet/Dashboard/src/Components/TelemetryAi/TelemetryAiSettingsPage.tsx":
     {
       suites: [MORE_SETTINGS_ONE_CARD],

@@ -124,9 +124,10 @@ const SPAN_COUNT_WITH_ERRORS: PluralTemplate = {
   other: "{{count}} spans ({{errors}} with errors)",
 };
 
+// "found": "1 log in trace" read as signing in (SignInWordsGuard).
 const LOG_COUNT: PluralTemplate = {
-  one: "{{count}} log in trace",
-  other: "{{count}} logs in trace",
+  one: "{{count}} log found in trace",
+  other: "{{count}} logs found in trace",
 };
 
 const RECENT_EXCEPTION_COUNT: PluralTemplate = {

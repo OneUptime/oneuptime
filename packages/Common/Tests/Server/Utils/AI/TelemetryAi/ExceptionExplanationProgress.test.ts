@@ -17,6 +17,7 @@ import AiContextReader from "../../../../../Server/Utils/AI/AiContext/AiContextR
 import ExceptionExplainer, {
   ExceptionExplanationResult,
 } from "../../../../../Server/Utils/AI/TelemetryAi/ExceptionExplanation";
+import LogSeverity from "../../../../../Types/Log/LogSeverity";
 import ObjectID from "../../../../../Types/ObjectID";
 import ServiceType from "../../../../../Types/Telemetry/ServiceType";
 import {
@@ -94,7 +95,7 @@ describe("ExceptionExplainer real-time progress events", () => {
     jest.spyOn(SpanService, "findOneBy").mockResolvedValue(errSpan);
 
     const logRow: Log = new Log();
-    logRow.severityText = "ERROR";
+    logRow.severityText = LogSeverity.Error;
     logRow.body = "Cart missing items";
     jest.spyOn(LogService, "findBy").mockResolvedValue([logRow]);
 

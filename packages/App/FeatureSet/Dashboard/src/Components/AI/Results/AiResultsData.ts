@@ -1086,6 +1086,9 @@ export const PULL_REQUEST_FIX_KIND_LABELS: Record<FixProductionCheck, string> =
     [FixProductionCheck.CostOptimization]: translationKey(
       "Cost optimizations verified",
     ),
+    [FixProductionCheck.LlmQuality]: translationKey(
+      "AI quality fixes verified",
+    ),
   };
 
 /*

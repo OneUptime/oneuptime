@@ -143,6 +143,12 @@ describe("FIX_PRODUCTION_CHECK_LABELS", () => {
         "Savings verified in production",
         "Cost or reliability regressed",
       ],
+      // Self-improving AI app verification (#13210).
+      [
+        FixProductionCheck.LlmQuality,
+        "AI quality improved in production",
+        "AI quality or latency regressed",
+      ],
     ]);
   });
 });

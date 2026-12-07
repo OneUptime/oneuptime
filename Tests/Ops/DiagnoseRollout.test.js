@@ -128,6 +128,24 @@ const FAILED_MIGRATION_LOG = [
   "WARN Telemetry: nothing to flush",
 ];
 
+// The migrate Job's refusal of an upgrade from 16.2.0 to 18.5.0, which
+// skips a major version, as MigratedVersion words it (#12864).
+const MAJOR_SKIP_REFUSAL =
+  "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.5.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was migrated. See https://oneuptime.com/docs/installation/upgrading. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade (ONEUPTIME_ALLOW_MAJOR_SKIP=true on the migrate Job), with a verified database backup.";
+
+// The log of a migrate Job pod that refused it, before it migrated anything.
+const REFUSED_UPGRADE_LOG = [
+  "INFO OneUptime migrate: checking the version this database is migrated to",
+  "ERROR Migrate failed:",
+  `ERROR MajorVersionSkipError: ${MAJOR_SKIP_REFUSAL}`,
+  "    at MigratedVersion.refuseMajorVersionSkip (/usr/src/Common/Server/Utils/Database/MigratedVersion.ts:230:13)",
+];
+
+// What a finding says to do about it: the major versions in turn (#13116's words).
+const majorSteps = (context) => {
+  return `Upgrade one major version at a time (v16 -> v17 -> v18), with the latest chart of each in turn: helm upgrade oneuptime oneuptime/oneuptime -n oneuptime --version <chart version> --reset-then-reuse-values${context ? ` --kube-context ${context}` : ""}, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade.`;
+};
+
 // A pod of migrate Job `job`, made `created` seconds ago.
 const jobPod = (job, suffix, data) => {
   const running = data.phase === "Running";
@@ -309,6 +327,17 @@ const withFailedJobPods = (cluster) => {
     "ERROR An older try's error, not the newest pod's",
   ]);
   cluster.logs[newer.metadata.name] = logLines(FAILED_MIGRATION_LOG);
+  return cluster;
+};
+
+// The upgrade's migrate Job refused it (#12864): each of its pods the same way.
+const withRefusedJobPods = (cluster) => {
+  const older = jobPod(JOB, "x7k2p", { phase: "Failed", created: 4 * MINUTE });
+  const newer = jobPod(JOB, "q4m9z", { phase: "Failed", created: 2 * MINUTE });
+
+  cluster.pods.push(older, newer);
+  cluster.logs[older.metadata.name] = logLines(REFUSED_UPGRADE_LOG);
+  cluster.logs[newer.metadata.name] = logLines(REFUSED_UPGRADE_LOG);
   return cluster;
 };
 
@@ -545,6 +574,97 @@ describe("diagnose.sh's migrate Job check", () => {
     expect(result.calls).not.toContain(`logs ${JOB}-z1n3b --tail=30`);
   });
 
+  /*
+   * The migrate Job refuses an upgrade that skips a major version before it
+   * migrates anything (#12864), and refuses the same upgrade each time it
+   * runs: running it again, as the fix of any other failure says, cannot
+   * help. Its fix takes the major versions in turn, as its log names them,
+   * as OneUptime Health's does (#13116).
+   */
+  test("one that refused the upgrade as it skips a major version says to take the major versions in turn, not to run the same upgrade again", () => {
+    const cluster = withRefusedJobPods(rolledOut());
+
+    cluster.jobs.push(
+      migrateJob("oneuptime", {
+        name: JOB,
+        state: "Failed",
+        started: 5 * MINUTE,
+        failed: 7,
+        image: NEW_IMAGE,
+      }),
+    );
+
+    const result = runDiagnose(cluster, []);
+
+    expect(result.status).toBe(1);
+    expect(result.findings).toEqual([
+      {
+        severity: "CRIT",
+        component: `job/${JOB}`,
+        message: expect.stringContaining(
+          `The migrate Job ${JOB} failed (BackoffLimitExceeded), so the upgrade stopped: the new release's pods wait for its migrations while the old ones keep serving. Its log says: MajorVersionSkipError: Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.5.0.`,
+        ),
+        action: `It refused the upgrade before it migrated anything, as it skips a major version, and refuses it again each time it runs. ${majorSteps()}`,
+      },
+    ]);
+    // Not the same chart again, nor the Job deleted to run it again.
+    expect(result.findings[0].action).not.toContain("--version 18.5.0");
+    expect(result.findings[0].action).not.toContain("delete job");
+  });
+
+  test("one trying again after its pods were refused says each try is refused, with the major versions to take in turn", () => {
+    const cluster = withRefusedJobPods(rolledOut());
+    const retry = jobPod(JOB, "z1n3b", { phase: "Running", created: 10 });
+
+    cluster.jobs.push(
+      migrateJob("oneuptime", {
+        name: JOB,
+        state: "Running",
+        started: 5 * MINUTE,
+        failed: 2,
+        image: NEW_IMAGE,
+      }),
+    );
+    cluster.pods.push(retry);
+    cluster.logs[retry.metadata.name] = logLines([
+      "INFO OneUptime migrate: checking the version this database is migrated to",
+    ]);
+
+    const result = runDiagnose(cluster, []);
+
+    expect(result.findings).toEqual([
+      {
+        severity: "WARN",
+        component: `job/${JOB}`,
+        message: expect.stringContaining(
+          `The migrate Job ${JOB} is trying its migrations again: its pods failed 2 times. Its log says: MajorVersionSkipError: Refusing to skip multiple major versions in one upgrade`,
+        ),
+        action: `It refuses the upgrade before it migrates anything, as it skips a major version, and each of its tries, up to migrate.backoffLimit, refuses it again. ${majorSteps()}`,
+      },
+    ]);
+  });
+
+  test("with --context, the refusal's helm upgrade names that context", () => {
+    const cluster = withRefusedJobPods(rolledOut());
+
+    cluster.contexts = ["fake-context", "staging"];
+    cluster.jobs.push(
+      migrateJob("oneuptime", {
+        name: JOB,
+        state: "Failed",
+        started: 5 * MINUTE,
+        failed: 7,
+        image: NEW_IMAGE,
+      }),
+    );
+
+    const result = runDiagnose(cluster, ["--context", "staging"]);
+
+    expect(findingOf(result, `job/${JOB}`).action).toContain(
+      majorSteps("staging"),
+    );
+  });
+
   test.each([
     [
       "running for less than 15 minutes",
@@ -633,6 +753,27 @@ describe("diagnose.sh's rollout check", () => {
     expect(findingOf(result, `job/${JOB}`)).toBeUndefined();
   });
 
+  test.each([
+    ["failed", { state: "Failed" }],
+    ["tries again", { state: "Running", started: 13 * MINUTE, failed: 2 }],
+  ])(
+    "while the migrate Job that refused the upgrade as it skips a major version %s, says the migrations never run, and to take the major versions in turn",
+    (_state, job) => {
+      const cluster = withRefusedJobPods(upgrade({ job }));
+      const result = runDiagnose(cluster, []);
+
+      expect(findingOf(result, "deployment/oneuptime-app")).toEqual({
+        severity: "CRIT",
+        component: "deployment/oneuptime-app",
+        message: expect.stringContaining(
+          `The rollout of oneuptime-app to ${NEW_IMAGE} has stalled`,
+        ),
+        action: `The migrate Job ${JOB} refused this upgrade, as it skips a major version, so the migrations these pods wait for never run: take the major versions in turn, as its finding says.`,
+      });
+      expect(findingOf(result, `job/${JOB}`).action).toContain(majorSteps());
+    },
+  );
+
   test("with no migrate Job left, quotes the run before the pod's restart, and says no Job applies the migrations", () => {
     const gaveUp = `SchemaMigrationWaitTimeoutError: Gave up after 900 s waiting for 2 schema migration(s) to be applied: ${PENDING}. This process does not apply schema migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), and it does not start on a schema older than its code. Whatever applies them - in the Helm chart, the migrate Job - has not finished: check its log.`;
     const cluster = upgrade({
@@ -650,9 +791,13 @@ describe("diagnose.sh's rollout check", () => {
     expect(rollout.message).toBe(
       `The rollout of oneuptime-app to ${NEW_IMAGE} has stalled: the pods of its new ReplicaSet ${NEW_SET} have not been Ready for 40 minutes, while 1 pod of the older ReplicaSet ${OLD_SET} (${OLD_IMAGE}) keeps serving. A new pod says: ${gaveUp.slice(0, 300)}`.trimEnd(),
     );
-    // The release's migrate Jobs, whichever are left, and the new pods' chart.
+    /*
+     * The release's migrate Jobs, whichever are left, and the new pods'
+     * chart - unless OneUptime Health says the Job refused the upgrade as
+     * it skips a major version (#13116): that one is refused again.
+     */
     expect(rollout.action).toBe(
-      `The new pods wait for migrations, and no migrate Job is running to apply them. See OneUptime Health > Migrations for a migration that failed, then run the migrate Job again (restarting pods does not): ${rerun("18.5.0", "-l app=oneuptime-migrate")}`,
+      `The new pods wait for migrations, and no migrate Job is running to apply them. See OneUptime Health > Migrations for a migration that failed, then run the migrate Job again (restarting pods does not): ${rerun("18.5.0", "-l app=oneuptime-migrate")} If it says the migrate Job refused the upgrade as it skips a major version, take the major versions in turn instead: the same upgrade is refused again.`,
     );
     expect(result.calls).toContain(
       `-n oneuptime logs ${NEW_POD} --previous --tail=200\n`,

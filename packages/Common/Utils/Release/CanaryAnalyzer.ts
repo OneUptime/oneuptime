@@ -330,7 +330,8 @@ function formatValueWithUnit(value: number, unit?: string): string {
     return formatted;
   }
 
-  return unit === "%" ? `${formatted}%` : `${formatted} ${unit}`;
+  // A no-break space: a line never ends with the figure and starts with its unit.
+  return unit === "%" ? `${formatted}%` : `${formatted}\u00A0${unit}`;
 }
 
 function formatRelativeChange(relativeShift: number | null): string {

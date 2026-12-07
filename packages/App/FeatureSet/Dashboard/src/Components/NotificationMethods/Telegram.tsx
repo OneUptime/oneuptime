@@ -475,16 +475,19 @@ const Telegram: () => JSX.Element = (): ReactElement => {
                     </li>
                     <li className="mt-1">
                       <span className="inline-flex flex-wrap items-center gap-1.5">
-                        <TranslatedSentence
-                          template="Send {{command}}"
-                          slots={{
-                            command: (
-                              <span className="font-mono" dir="ltr">
-                                {verificationInfo.startCommand}
-                              </span>
-                            ),
-                          }}
-                        />
+                        {/* The sentence is one item of the row, its words and command one line. */}
+                        <span>
+                          <TranslatedSentence
+                            template="Send {{command}}"
+                            slots={{
+                              command: (
+                                <span className="font-mono" dir="ltr">
+                                  {verificationInfo.startCommand}
+                                </span>
+                              ),
+                            }}
+                          />
+                        </span>
                         <CopyTextButton
                           textToBeCopied={verificationInfo.startCommand}
                           size="xs"

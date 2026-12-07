@@ -66,6 +66,14 @@ const UUID_2: string = "11d072d2-1368-4771-97b1-c63019fb5da1";
 const UUID_3: string = "133df988-d541-41b0-8f46-f78370752667";
 const SERVICE_ID: string = "44444444-4444-4444-8444-444444444444";
 
+/*
+ * What a spy on a generic method sees: its signature with the type parameters
+ * at their constraints, which is what jest.spyOn gives.
+ */
+type MethodOf<Method extends (...args: Array<never>) => unknown> = (
+  ...args: Parameters<Method>
+) => ReturnType<Method>;
+
 const enI18n: i18n = createInstance();
 const deI18n: i18n = createInstance();
 const faI18n: i18n = createInstance();
@@ -120,17 +128,29 @@ function makeException(data: {
 }): TelemetryException {
   const model: TelemetryException = new TelemetryException();
   model._id = data.id;
-  model.exceptionType = data.exceptionType;
-  model.message = data.message;
-  model.occuranceCount = data.occuranceCount;
+  if (data.exceptionType !== undefined) {
+    model.exceptionType = data.exceptionType;
+  }
+  if (data.message !== undefined) {
+    model.message = data.message;
+  }
+  if (data.occuranceCount !== undefined) {
+    model.occuranceCount = data.occuranceCount;
+  }
   model.isResolved = data.isResolved ?? false;
   model.isArchived = data.isArchived ?? false;
-  model.lastSeenAt = data.lastSeenAt;
-  model.primaryEntityId = data.primaryEntityId
-    ? new ObjectID(data.primaryEntityId)
-    : undefined;
-  model.primaryEntityType = data.primaryEntityType;
-  model.environment = data.environment;
+  if (data.lastSeenAt !== undefined) {
+    model.lastSeenAt = data.lastSeenAt;
+  }
+  if (data.primaryEntityId) {
+    model.primaryEntityId = new ObjectID(data.primaryEntityId);
+  }
+  if (data.primaryEntityType !== undefined) {
+    model.primaryEntityType = data.primaryEntityType;
+  }
+  if (data.environment !== undefined) {
+    model.environment = data.environment;
+  }
   return model;
 }
 
@@ -148,11 +168,21 @@ function makeIncident(data: {
 }): Incident {
   const model: Incident = new Incident();
   model._id = data.id;
-  model.title = data.title;
-  model.incidentNumber = data.incidentNumber;
-  model.incidentNumberWithPrefix = data.incidentNumberWithPrefix;
-  model.isPrivate = data.isPrivate;
-  model.createdAt = data.createdAt;
+  if (data.title !== undefined) {
+    model.title = data.title;
+  }
+  if (data.incidentNumber !== undefined) {
+    model.incidentNumber = data.incidentNumber;
+  }
+  if (data.incidentNumberWithPrefix !== undefined) {
+    model.incidentNumberWithPrefix = data.incidentNumberWithPrefix;
+  }
+  if (data.isPrivate !== undefined) {
+    model.isPrivate = data.isPrivate;
+  }
+  if (data.createdAt !== undefined) {
+    model.createdAt = data.createdAt;
+  }
 
   if (data.stateName) {
     const state: IncidentState = new IncidentState();
@@ -183,11 +213,21 @@ function makeAlert(data: {
 }): Alert {
   const model: Alert = new Alert();
   model._id = data.id;
-  model.title = data.title;
-  model.alertNumber = data.alertNumber;
-  model.alertNumberWithPrefix = data.alertNumberWithPrefix;
-  model.isPrivate = data.isPrivate;
-  model.createdAt = data.createdAt;
+  if (data.title !== undefined) {
+    model.title = data.title;
+  }
+  if (data.alertNumber !== undefined) {
+    model.alertNumber = data.alertNumber;
+  }
+  if (data.alertNumberWithPrefix !== undefined) {
+    model.alertNumberWithPrefix = data.alertNumberWithPrefix;
+  }
+  if (data.isPrivate !== undefined) {
+    model.isPrivate = data.isPrivate;
+  }
+  if (data.createdAt !== undefined) {
+    model.createdAt = data.createdAt;
+  }
 
   if (data.stateName) {
     const state: AlertState = new AlertState();
@@ -217,10 +257,18 @@ function makeMonitor(data: {
 }): Monitor {
   const model: Monitor = new Monitor();
   model._id = data.id;
-  model.name = data.name;
-  model.description = data.description;
-  model.monitorType = data.monitorType;
-  model.disableActiveMonitoring = data.disableActiveMonitoring;
+  if (data.name !== undefined) {
+    model.name = data.name;
+  }
+  if (data.description !== undefined) {
+    model.description = data.description;
+  }
+  if (data.monitorType !== undefined) {
+    model.monitorType = data.monitorType;
+  }
+  if (data.disableActiveMonitoring !== undefined) {
+    model.disableActiveMonitoring = data.disableActiveMonitoring;
+  }
 
   if (data.statusName) {
     const status: MonitorStatus = new MonitorStatus();
@@ -450,7 +498,7 @@ describe("fetchCodeContextRecords queries", () => {
     service._id = SERVICE_ID;
     service.name = "payments-service";
 
-    const getListSpy: SpyInstance = jest
+    const getListSpy: SpyInstance<MethodOf<typeof ModelAPI.getList>> = jest
       .spyOn(ModelAPI, "getList")
       .mockImplementation((async (request: { modelType: unknown }) => {
         if (request.modelType === TelemetryException) {
@@ -547,7 +595,7 @@ describe("fetchCodeContextRecords queries", () => {
   });
 
   test("searches incidents and alerts by title or number newest-first, and monitors by name", async () => {
-    const getListSpy: SpyInstance = jest
+    const getListSpy: SpyInstance<MethodOf<typeof ModelAPI.getList>> = jest
       .spyOn(ModelAPI, "getList")
       .mockResolvedValue({
         data: [],

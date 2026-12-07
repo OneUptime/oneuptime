@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -379,7 +380,8 @@ describe("User Settings > Notification Settings tab deep-linking", () => {
   });
 
   test("?tab=on-call#shift-reminders highlights and scrolls to the shift reminder rows, and clears on tab switch", async () => {
-    const scrollIntoViewMock: jest.Mock = jest.fn();
+    const scrollIntoViewMock: Mock<typeof Element.prototype.scrollIntoView> =
+      jest.fn<typeof Element.prototype.scrollIntoView>();
     Element.prototype.scrollIntoView = scrollIntoViewMock;
 
     window.history.replaceState(
@@ -429,7 +431,8 @@ describe("User Settings > Notification Settings tab deep-linking", () => {
   });
 
   test('clicking "Choose how reminders reach you" navigates straight to the On-Call tab with shift reminders highlighted', async () => {
-    const scrollIntoViewMock: jest.Mock = jest.fn();
+    const scrollIntoViewMock: Mock<typeof Element.prototype.scrollIntoView> =
+      jest.fn<typeof Element.prototype.scrollIntoView>();
     Element.prototype.scrollIntoView = scrollIntoViewMock;
 
     window.history.replaceState({}, "", CALENDAR_FEED_PATH);
