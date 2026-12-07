@@ -1098,16 +1098,22 @@ describe("CiFailureAutoRepair orchestration (webhooks & polling)", () => {
   test("a repair of a pull request a chat opened carries what its record carries, though the sweep read none of it", async () => {
     const incidentId: ObjectID = ObjectID.generate();
 
-    jest.spyOn(AIAgentTaskPullRequestService, "findOneById").mockResolvedValue(
-      makePr({
-        aiRunId: undefined,
-        carriedIncidentIds: [incidentId.toString()],
-      }),
-    );
+    // A pull request a chat opened names no run (CodeWriteTools).
+    const swept: AIAgentTaskPullRequest = makePr();
+    delete swept.aiRunId;
+
+    const record: AIAgentTaskPullRequest = makePr({
+      carriedIncidentIds: [incidentId.toString()],
+    });
+    delete record.aiRunId;
+
+    jest
+      .spyOn(AIAgentTaskPullRequestService, "findOneById")
+      .mockResolvedValue(record);
 
     const result: CiFailureAutoRepairResult =
       await CiFailureAutoRepair.tryEnqueueFromPolling({
-        pullRequest: makePr({ aiRunId: undefined }),
+        pullRequest: swept,
       });
 
     expect(result.enqueued).toBe(true);
