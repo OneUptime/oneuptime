@@ -166,7 +166,7 @@ Voor Ceph, DigitalOcean Spaces, Hetzner Object Storage en elke opslag met een S3
 
 Na elke back-up worden de back-ups die meer dan **Back-ups bewaren (dagen)** geleden begonnen, verwijderd, op de bestemming en uit de lijst, behalve de nieuwste geslaagde back-up, die wordt bewaard hoe oud die ook is. Back-ups uitzetten, of een licentie die verloopt, laat u dus nooit zonder back-up om terug te zetten.
 
-With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+Staan geplande back-ups aan, dan maakt een upgrade die databasemigraties moet uitvoeren eerst een back-up van PostgreSQL, die in de lijst staat als **Vóór een upgrade**: zie [De back-up vóór een upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). De nieuwste daarvan wordt ook bewaard, hoe oud die ook is, totdat de back-up van de volgende upgrade slaagt.
 
 **Geplande back-ups uitschakelen**, in het menu van de statuskaart, stopt het schema. **Nu back-up maken** werkt nog steeds, en er wordt geen back-up verwijderd. **Inschakelen** start het schema weer.
 
