@@ -336,9 +336,11 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     expect(update).toContain('} = require("./RunningVersion");');
     expect(update).toMatch(/runGit\(\["fetch"\]/);
     expect(update).toMatch(/\["merge",\s*"--ff-only"/);
-    expect(
-      update.indexOf("const backupResult = handlePreUpdateBackup("),
-    ).toBeLessThan(update.indexOf("if (!moveCheckout(plan,"));
+    // The backup is offered, and its answer read, before the checkout moves.
+    expect(update.indexOf("if (!backupResult.ok) {")).toBeGreaterThan(0);
+    expect(update.indexOf("if (!backupResult.ok) {")).toBeLessThan(
+      update.indexOf("!moveCheckout(plan, {"),
+    );
     expect(page).toContain(
       "On Docker Compose, `npm run update` ends with **OneUptime is up!**",
     );
@@ -586,8 +588,16 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
         }
       ).scripts["update"],
     ).toMatch(/^node \.\/Scripts\/Install\/Update\.js && /);
-    // "n" stops it; nobody at the terminal goes on.
-    expect(review).toContain('given.prompt("Go on with the update? [Y/n]: ")');
+    /*
+     * "n" stops it; nobody at the terminal goes on.
+     * "Go on with the update?", or the upgrade for npm run upgrade (#13098).
+     */
+    expect(review).toContain(
+      'const action = /\\bupgrade$/.test(command) ? "upgrade" : "update";',
+    );
+    expect(review).toContain(
+      "given.prompt(`Go on with the ${action}? [Y/n]: `)",
+    );
     expect(review).toContain(
       'if (answer === "" || answer === "y" || answer === "yes") {',
     );
@@ -1134,8 +1144,10 @@ describe("Upgrading: release channels, held to what promotes and follows them (#
     expect(page).toContain(
       "- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`.",
     );
+    // ${command}: npm run update, or npm run upgrade that runs it (#13098).
+    expect(update).toContain('const UPDATE_COMMAND = "npm run update";');
     expect(update).toContain(
-      "Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.",
+      "Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which ${command} follows from now on.",
     );
     expect(page).toContain(
       "When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.",
@@ -1304,8 +1316,12 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
     expect(update).toContain(
       "step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;",
     );
+    // npm run update, or npm run upgrade where that release has it (#13098).
     expect(update).toContain(
-      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;",
+      "line = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && ${commandWith(step.version)}`;",
+    );
+    expect(update).toContain(
+      "if (scriptOf(command) === scriptOf(UPDATE_COMMAND)) {\n      return UPDATE_COMMAND;\n    }",
     );
     expect(page).toContain(
       "```bash\ngit checkout release\nnode ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release\nnpm run update\n```",
