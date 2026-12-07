@@ -2178,9 +2178,9 @@ export default class FixProductionVerifier {
       void McpEventBroadcaster.publishFixVerdict({
         projectId: fix.projectId,
         status: verdict.status,
-        pullRequestRecordId: fix.id,
+        pullRequestRecordId: fix.id || undefined,
         pullRequestNumber: fix.pullRequestNumber,
-        pullRequestUrl: fix.pullRequestUrl,
+        pullRequestUrl: fix.pullRequestUrl?.toString(),
         aiRunId: fix.aiRunId,
         codeRepositoryId: fix.codeRepositoryId,
         summary: verdict.summary || fix.productionSummary || "",
