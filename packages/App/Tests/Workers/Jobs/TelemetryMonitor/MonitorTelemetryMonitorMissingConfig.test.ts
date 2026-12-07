@@ -653,9 +653,10 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
   test.each(METRIC_BACKED_CASES)(
     "$monitorType with missing sub-config completes without throwing, querying ClickHouse, or updating status",
     async (item: MetricBackedCase) => {
-      const planSpy: jest.SpiedFunction<
-        typeof ReceivingCoverage.planTelemetryEvaluation
-      > = jest.spyOn(ReceivingCoverage, "planTelemetryEvaluation");
+      const planSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        ReceivingCoverage,
+        "planTelemetryEvaluation",
+      );
 
       findOneById.mockResolvedValue({
         id: monitorId,
@@ -691,9 +692,10 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
   );
 
   test("Metrics monitor in PromQL mode with invalid expression skips cleanly without throwing", async () => {
-    const planSpy: jest.SpiedFunction<
-      typeof ReceivingCoverage.planTelemetryEvaluation
-    > = jest.spyOn(ReceivingCoverage, "planTelemetryEvaluation");
+    const planSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      ReceivingCoverage,
+      "planTelemetryEvaluation",
+    );
 
     const step: MonitorStep = new MonitorStep();
     step.setMetricMonitor({
@@ -728,9 +730,10 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
   });
 
   test("monitor missing projectId skips cleanly without throwing", async () => {
-    const planSpy: jest.SpiedFunction<
-      typeof ReceivingCoverage.planTelemetryEvaluation
-    > = jest.spyOn(ReceivingCoverage, "planTelemetryEvaluation");
+    const planSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      ReceivingCoverage,
+      "planTelemetryEvaluation",
+    );
 
     findOneById.mockResolvedValue({
       id: monitorId,
@@ -759,9 +762,10 @@ describe("processTelemetryMonitorEvaluationFromQueue: skips unconfigured monitor
   test.each([MonitorType.Website, MonitorType.Manual, undefined])(
     "monitor whose type is %s skips cleanly without throwing",
     async (monitorType: MonitorType | undefined) => {
-      const planSpy: jest.SpiedFunction<
-        typeof ReceivingCoverage.planTelemetryEvaluation
-      > = jest.spyOn(ReceivingCoverage, "planTelemetryEvaluation");
+      const planSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        ReceivingCoverage,
+        "planTelemetryEvaluation",
+      );
 
       findOneById.mockResolvedValue({
         id: monitorId,
