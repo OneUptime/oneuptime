@@ -5,6 +5,7 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import { collectSecretStrings } from "Common/Types/CallAndSMS/ProviderSecretMerge";
+import RetryAfter from "Common/Utils/RetryAfter";
 import OutboundFetch, {
   OutboundProxyRefusal,
 } from "Common/Server/Utils/OutboundFetch";
@@ -28,6 +29,7 @@ import SafeWebhookRequest, {
 
 const DEFAULT_TIMEOUT_MS: number = 30_000;
 const DEFAULT_MAX_ATTEMPTS: number = 3;
+const MIN_RETRY_WAIT_MS: number = 250;
 const MAX_RETRY_WAIT_MS: number = 15_000;
 const DEFAULT_MAX_IN_FLIGHT: number = 10;
 const MAX_ERROR_BODY_LENGTH: number = 500;
@@ -97,35 +99,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve: () => void) => {
     setTimeout(resolve, ms);
   });
-}
-
-function parseRetryAfterSeconds(
-  headerValue: string | undefined,
-): number | null {
-  if (!headerValue) {
-    return null;
-  }
-
-  const trimmed: string = headerValue.trim();
-
-  if (!trimmed) {
-    return null;
-  }
-
-  const asSeconds: number = Number(trimmed);
-
-  if (Number.isFinite(asSeconds) && asSeconds >= 0) {
-    return asSeconds;
-  }
-
-  const parsedDate: number = Date.parse(trimmed);
-
-  if (!Number.isNaN(parsedDate)) {
-    const deltaSeconds: number = Math.ceil((parsedDate - Date.now()) / 1000);
-    return Math.max(0, deltaSeconds);
-  }
-
-  return null;
 }
 
 function isRetryableStatus(status: number): boolean {
@@ -236,16 +209,23 @@ export default class ProviderHttpClient {
             : await ProviderHttpClient.executePublic(req, timeoutMs);
 
         if (isRetryableStatus(res.status) && attempt < maxAttempts) {
-          const retryAfter: number | null = parseRetryAfterSeconds(
-            res.headers["retry-after"],
+          /*
+           * The wait the provider asked for, read as RFC 9110 writes it
+           * (Common/Utils/RetryAfter), or our own backoff when it asked for
+           * none we can read.
+           */
+          const retryAfterMs: number | undefined = RetryAfter.msFromHeaders(
+            res.headers,
+            { minMs: MIN_RETRY_WAIT_MS, maxMs: MAX_RETRY_WAIT_MS },
           );
-          const waitMs: number = retryAfter
-            ? Math.min(Math.max(retryAfter * 1000, 250), MAX_RETRY_WAIT_MS)
-            : Math.min(
-                Math.pow(2, attempt - 1) * 500 +
-                  Math.floor(Math.random() * 250),
-                MAX_RETRY_WAIT_MS,
-              );
+          const waitMs: number =
+            retryAfterMs !== undefined
+              ? retryAfterMs
+              : Math.min(
+                  Math.pow(2, attempt - 1) * 500 +
+                    Math.floor(Math.random() * 250),
+                  MAX_RETRY_WAIT_MS,
+                );
           await sleep(waitMs);
           continue;
         }
