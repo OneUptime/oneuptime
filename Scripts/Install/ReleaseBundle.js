@@ -49,7 +49,16 @@ const BUNDLE_SETTING = "ONEUPTIME_UPDATE_BUNDLE";
 const AIR_GAPPED_COMPOSE_URL =
   "https://oneuptime.com/docs/installation/air-gapped#docker-compose";
 const SAVE_COMMAND = "bash air-gap.sh save --compose --version <version>";
-const BUNDLE_COMMAND = `${BUNDLE_SETTING}=<folder> npm run update`;
+
+/*
+ * The command that updates from a bundle: npm run update's, or the one the
+ * person ran, npm run upgrade, which reads the bundle too (#13098).
+ */
+const bundleCommandOf = (command) => {
+  return `${BUNDLE_SETTING}=<folder> ${command || "npm run update"}`;
+};
+
+const BUNDLE_COMMAND = bundleCommandOf("npm run update");
 const EDITION_NAMES = {
   community: "Community Edition",
   enterprise: "Enterprise Edition",
@@ -105,11 +114,12 @@ const placeOf = (host) => {
 
 /*
  * The ✗ line for a fetch that could not reach the remote, for the network's
- * reason: it names where, and the bundle to update from instead.
+ * reason: it names where, and the bundle to update from instead, with
+ * `command`, the one the person ran.
  */
 const unreachableMessage = (options) => {
   return stop(
-    `${options.what} could not reach ${placeOf(options.host)}, so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND}, carry the folder it writes here, then run ${BUNDLE_COMMAND}. ${AIR_GAPPED_COMPOSE_URL}`,
+    `${options.what} could not reach ${placeOf(options.host)}, so nothing was updated or restarted: this server has no route to it, or not now. To update a server without internet access, bring the release across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND}, carry the folder it writes here, then run ${bundleCommandOf(options.command)}. ${AIR_GAPPED_COMPOSE_URL}`,
   );
 };
 
@@ -426,13 +436,15 @@ const reasonOf = (result) => {
  * files run it by, and under `registry` (IMAGE_REGISTRY) too when config.env
  * names one: docker load names an image as its archive does, which crane may
  * write as index.docker.io/library/postgres:15 for postgres:15. Returns
- * whether every image loaded, once a ✗ line has said which did not.
+ * whether every image loaded, once a ✗ line has said which did not, and
+ * that `command`, the one the person ran, goes on once Docker can.
  */
 const loadBundleImages = (options) => {
   const run = options.run || runDocker;
   const log = options.log;
   const bundle = options.bundle;
   const registry = options.registry || "";
+  const command = options.command || "npm run update";
   const total = bundle.images.length;
 
   log(
@@ -470,7 +482,7 @@ const loadBundleImages = (options) => {
     if (failed) {
       log(
         stop(
-          `Docker could not load ${image.reference} from the bundle (${reasonOf(failed)}), so nothing was updated or restarted, and the checkout is where it was. Once Docker can (docker load --input ${file}), run npm run update again.`,
+          `Docker could not load ${image.reference} from the bundle (${reasonOf(failed)}), so nothing was updated or restarted, and the checkout is where it was. Once Docker can (docker load --input ${file}), run ${command} again.`,
         ),
       );
       return false;
@@ -491,6 +503,7 @@ module.exports = {
   AIR_GAPPED_COMPOSE_URL,
   SAVE_COMMAND,
   BUNDLE_COMMAND,
+  bundleCommandOf,
   isNetworkFailure,
   remoteHostOf,
   placeOf,

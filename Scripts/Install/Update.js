@@ -41,8 +41,8 @@ const { askTheApp } = require("./DoctorInContainers");
 const PreUpgradeBackup = require("./PreUpgradeBackup");
 const {
   AIR_GAPPED_COMPOSE_URL,
-  BUNDLE_COMMAND,
   SAVE_COMMAND,
+  bundleCommandOf,
   isNetworkFailure,
   remoteHostOf,
   placeOf,
@@ -177,6 +177,28 @@ const channelBranchOf = (appTag) => {
 // What every release of OneUptime has (Scripts/Install/WithConfig.sh came in 14.0.94).
 const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
 const OLDEST_FILE_NEEDED = "Scripts/Install/WithConfig.sh";
+
+/*
+ * THE COMMAND IT RUNS FOR (#13098)
+ *
+ * npm run update, or npm run upgrade, which runs this first with its own
+ * steps around it (Upgrade.js passes `command`). What it says to run again
+ * - once a fetch reaches GitHub, the disk has room, the backup works, the
+ * breaking changes are taken care of - names the command the person ran:
+ * told to run npm run update instead, they skipped the upgrade's own
+ * checks, its migrations while the old release serves, and its comparison
+ * afterwards. Every release has npm run update; the step commands of the
+ * major-version guard, each run with another release's files, name the
+ * person's command where that release has it (upgradeSteps).
+ */
+const UPDATE_COMMAND = "npm run update";
+
+// "upgrade" for npm run upgrade, which runs a script of that name; "update" for npm run update.
+const scriptOf = (command) => {
+  return String(command || UPDATE_COMMAND)
+    .replace(/^npm run /, "")
+    .trim();
+};
 
 const isTruthy = (value) => {
   const text = String(value || "")
@@ -422,9 +444,32 @@ const checkMajorVersionJump = (
  *     (enterprise-stable) - when the install follows one; null pins the
  *     target release
  *   tagPrefix: "enterprise-" for the Enterprise Edition's images, else ""
+ *   command: the one the person ran (npm run update by default), and
+ *     hasCommand(version): whether that release has it. A step runs it
+ *     where the files it runs with have it - this checkout's, which runs it
+ *     now, or a release's that has it - and npm run update elsewhere
+ *     (#13098).
  */
 const upgradeSteps = (options) => {
   const steps = [];
+  const command = options.command || UPDATE_COMMAND;
+  const thisCheckout = {};
+  // The command to run with a release's files (thisCheckout: the files that run it now).
+  const commandWith = (files) => {
+    if (scriptOf(command) === scriptOf(UPDATE_COMMAND)) {
+      return UPDATE_COMMAND;
+    }
+
+    if (files === thisCheckout) {
+      return command;
+    }
+
+    return files &&
+      typeof options.hasCommand === "function" &&
+      options.hasCommand(files)
+      ? command
+      : UPDATE_COMMAND;
+  };
 
   for (
     let major = options.currentMajor + 1;
@@ -447,40 +492,70 @@ const upgradeSteps = (options) => {
   });
   const prefix = options.tagPrefix || "";
 
-  return steps.map((step) => {
-    let command = "";
+  return steps.map((step, index) => {
+    let line = "";
 
     if (step.branch) {
       // APP_TAG back at the channel the branch is: stable, else release.
       const channel =
         step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;
 
-      command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;
+      line = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && ${commandWith(step.version)}`;
     } else if (short && step.version) {
-      command = `ONEUPTIME_UPDATE_TO=${step.version} npm run update`;
+      // With the files the step before left: this checkout's, for the first.
+      line = `ONEUPTIME_UPDATE_TO=${step.version} ${commandWith(
+        index === 0 ? thisCheckout : steps[index - 1].version,
+      )}`;
     } else {
       const version = step.version || "<version>";
 
-      command = `git checkout ${version} && ${PIN_COMMAND} ${prefix}${version} && npm run update`;
+      line = `git checkout ${version} && ${PIN_COMMAND} ${prefix}${version} && ${commandWith(step.version)}`;
     }
 
-    return Object.assign(step, { command: command });
+    return Object.assign(step, { command: line });
   });
+};
+
+/*
+ * What to run in releases this checkout cannot look into: the person's
+ * command, and npm run update in a release that has none (#13098).
+ */
+const commandInEachRelease = (command) => {
+  return scriptOf(command) === scriptOf(UPDATE_COMMAND)
+    ? UPDATE_COMMAND
+    : `${command} (${UPDATE_COMMAND} in a release that has no ${command})`;
+};
+
+/*
+ * Whether the release `version` has the command (`script`: package.json's
+ * scripts), read with git from its tag: false when it cannot be read.
+ */
+const releaseHasScript = (runGit, cwd, version, script) => {
+  try {
+    const scripts = JSON.parse(
+      gitText(runGit, cwd, ["show", `${version}:package.json`]),
+    ).scripts;
+
+    return Boolean(scripts && typeof scripts[script] === "string");
+  } catch (_error) {
+    return false;
+  }
 };
 
 /*
  * The lines under a blocked update's ✗ line: what to run, step by step. A
  * folder that is not a git checkout has no release to check out: its files
- * are fetched by hand.
+ * are fetched by hand, and each release's are run with `command`, the one
+ * the person ran, where they have it.
  */
-const describeUpgradeSteps = (steps, isCheckout) => {
+const describeUpgradeSteps = (steps, isCheckout, command) => {
   if (!isCheckout) {
     return [
       `    This folder is not a git checkout, so for ${listed(
         steps.map((step) => {
           return String(step.major);
         }),
-      )} in turn: put that release's files here, set APP_TAG in config.env to it, read its notes (${UPGRADING_DOCS_URL}) and run npm run update.`,
+      )} in turn: put that release's files here, set APP_TAG in config.env to it, read its notes (${UPGRADING_DOCS_URL}) and run ${commandInEachRelease(command)}.`,
     ];
   }
 
@@ -642,8 +717,8 @@ const understandsUpdateTo = (runGit, cwd, version) => {
   return Boolean(source) && source.indexOf("ONEUPTIME_UPDATE_TO") !== -1;
 };
 
-const handEditedFilesMessage = (what) => {
-  return `${what}, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run update again.`;
+const handEditedFilesMessage = (what, command) => {
+  return `${what}, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run ${command || UPDATE_COMMAND} again.`;
 };
 
 /*
@@ -656,6 +731,7 @@ const planRelease = (options) => {
   const runGit = options.runGit;
   const log = options.log;
   const cwd = options.cwd;
+  const command = options.command || UPDATE_COMMAND;
   const wanted = options.updateTo
     .replace(/^enterprise-/i, "")
     .replace(/^v/i, "");
@@ -712,7 +788,7 @@ const planRelease = (options) => {
     // With no way to GitHub, the release comes across in a bundle (#12978).
     if (unreachable) {
       log(
-        `    To update a server without internet access, bring ${isMajor ? `a release of ${wanted}` : wanted} across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND.replace("<version>", isMajor ? "<version>" : wanted)}, carry the folder it writes here, then run ${BUNDLE_COMMAND}. ${AIR_GAPPED_COMPOSE_URL}`,
+        `    To update a server without internet access, bring ${isMajor ? `a release of ${wanted}` : wanted} across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND.replace("<version>", isMajor ? "<version>" : wanted)}, carry the folder it writes here, then run ${bundleCommandOf(command)}. ${AIR_GAPPED_COMPOSE_URL}`,
       );
     }
 
@@ -728,7 +804,7 @@ const planRelease = (options) => {
   ) {
     log(
       stop(
-        `${tag} is older than the releases npm run update can move to, so nothing was updated or restarted. Follow the upgrade guide for it instead: ${UPGRADING_DOCS_URL}`,
+        `${tag} is older than the releases ${command} can move to, so nothing was updated or restarted. Follow the upgrade guide for it instead: ${UPGRADING_DOCS_URL}`,
       ),
     );
     return { stopped: true };
@@ -771,6 +847,7 @@ const planChannelSwitch = (options) => {
   const runGit = options.runGit;
   const log = options.log;
   const cwd = options.cwd;
+  const command = options.command || UPDATE_COMMAND;
   const tracked = `${options.remote}/${options.branch}`;
   const isShallow =
     gitText(runGit, cwd, ["rev-parse", "--is-shallow-repository"]) === "true";
@@ -791,9 +868,10 @@ const planChannelSwitch = (options) => {
         ? unreachableMessage({
             what: "git fetch",
             host: remoteHostAt(runGit, cwd, options.remote),
+            command: command,
           })
         : stop(
-            `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run npm run update again.`,
+            `git fetch could not get ${tracked}, the branch of the ${options.branch} channel APP_TAG names, so nothing was updated or restarted. git says why above. When it found no such branch, the ${options.branch} channel has no release yet: set APP_TAG back to what it was until it has one. Once git can get it, run ${command} again.`,
           ),
     );
     return { stopped: true };
@@ -871,6 +949,7 @@ const planBundle = (options) => {
   const runGit = options.runGit;
   const log = options.log;
   const cwd = options.cwd;
+  const command = options.command || UPDATE_COMMAND;
   const bundle = options.bundle;
   const tag = bundle.version;
 
@@ -917,7 +996,7 @@ const planBundle = (options) => {
   ) {
     log(
       stop(
-        `The bundle's files are not a release npm run update can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${UPGRADING_DOCS_URL}`,
+        `The bundle's files are not a release ${command} can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${UPGRADING_DOCS_URL}`,
       ),
     );
     return { stopped: true };
@@ -945,6 +1024,7 @@ const planCheckout = (options) => {
   const runGit = options.runGit || runGitCommand;
   const log = options.log || console.log;
   const cwd = options.cwd;
+  const command = options.command || UPDATE_COMMAND;
   const localVersion = options.localVersion || null;
 
   if (!succeeded(runGit(["rev-parse", "--is-inside-work-tree"], { cwd }))) {
@@ -960,7 +1040,7 @@ const planCheckout = (options) => {
     if (options.pinnedBack) {
       log(
         stop(
-          `This folder is not a git checkout, so its files cannot go back to ${options.updateTo}'s with the images, and nothing was updated or restarted. Put ${options.updateTo}'s files in this folder, keeping config.env, then run npm run update again.`,
+          `This folder is not a git checkout, so its files cannot go back to ${options.updateTo}'s with the images, and nothing was updated or restarted. Put ${options.updateTo}'s files in this folder, keeping config.env, then run ${command} again.`,
         ),
       );
       return { stopped: true };
@@ -969,7 +1049,7 @@ const planCheckout = (options) => {
     if (options.updateTo) {
       log(
         stop(
-          "ONEUPTIME_UPDATE_TO picks a release by its git tag, and this folder is not a git checkout, so nothing was updated or restarted. Set APP_TAG in config.env to the release instead, and run npm run update without ONEUPTIME_UPDATE_TO.",
+          `ONEUPTIME_UPDATE_TO picks a release by its git tag, and this folder is not a git checkout, so nothing was updated or restarted. Set APP_TAG in config.env to the release instead, and run ${command} without ONEUPTIME_UPDATE_TO.`,
         ),
       );
       return { stopped: true };
@@ -988,6 +1068,7 @@ const planCheckout = (options) => {
       runGit: runGit,
       log: log,
       cwd: cwd,
+      command: command,
       bundle: options.bundle,
     });
   }
@@ -997,6 +1078,7 @@ const planCheckout = (options) => {
       runGit: runGit,
       log: log,
       cwd: cwd,
+      command: command,
       updateTo: options.updateTo,
     });
   }
@@ -1010,7 +1092,7 @@ const planCheckout = (options) => {
 
     log(
       warn(
-        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> npm run update; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch}) and run npm run update again${follow.then}.`,
+        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> ${command}; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch}) and run ${command} again${follow.then}.`,
       ),
     );
     return { kind: "detached", target: localVersion, move: null };
@@ -1029,7 +1111,7 @@ const planCheckout = (options) => {
 
     log(
       stop(
-        `${name} follows no branch of a remote, so npm run update cannot tell which release to update to, and nothing was updated or restarted. Check out the ${follow.branch} branch (git checkout ${follow.branch}), then run npm run update again${follow.then}.`,
+        `${name} follows no branch of a remote, so ${command} cannot tell which release to update to, and nothing was updated or restarted. Check out the ${follow.branch} branch (git checkout ${follow.branch}), then run ${command} again${follow.then}.`,
       ),
     );
     return { stopped: true };
@@ -1044,6 +1126,7 @@ const planCheckout = (options) => {
       runGit: runGit,
       log: log,
       cwd: cwd,
+      command: command,
       from: name,
       branch: options.channelBranch,
       remote: upstream.split("/")[0],
@@ -1063,9 +1146,10 @@ const planCheckout = (options) => {
         ? unreachableMessage({
             what: "git fetch",
             host: remoteHostAt(runGit, cwd, upstream.split("/")[0]),
+            command: command,
           })
         : stop(
-            `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run npm run update again.`,
+            `git fetch could not get ${upstream}, so nothing was updated or restarted. git says why above; once it can reach it, run ${command} again.`,
           ),
     );
     return { stopped: true };
@@ -1133,7 +1217,10 @@ const planCheckout = (options) => {
 
     log(
       stop(
-        handEditedFilesMessage(`git pull could not bring ${name} up to date`),
+        handEditedFilesMessage(
+          `git pull could not bring ${name} up to date`,
+          command,
+        ),
       ),
     );
     return { stopped: true };
@@ -1148,11 +1235,13 @@ const planCheckout = (options) => {
 /*
  * Moves the checkout where planCheckout said. Returns false, once a ✗ line
  * has said why, when git refuses: the checkout is then where it was.
+ * options.command: the one the person ran, to run again.
  */
 const moveCheckout = (plan, options) => {
   const runGit = options.runGit || runGitCommand;
   const log = options.log || console.log;
   const cwd = options.cwd;
+  const command = options.command || UPDATE_COMMAND;
 
   if (plan.kind === "branch" && plan.switchFrom) {
     if (
@@ -1167,6 +1256,7 @@ const moveCheckout = (plan, options) => {
         stop(
           handEditedFilesMessage(
             `git checkout could not move this checkout to the ${plan.branch} branch`,
+            command,
           ),
         ),
       );
@@ -1175,7 +1265,7 @@ const moveCheckout = (plan, options) => {
 
     log(
       ok(
-        `Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.`,
+        `Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which ${command} follows from now on.`,
       ),
     );
     return true;
@@ -1204,6 +1294,7 @@ const moveCheckout = (plan, options) => {
         stop(
           handEditedFilesMessage(
             `git pull could not bring ${plan.branch} up to date`,
+            command,
           ),
         ),
       );
@@ -1227,6 +1318,7 @@ const moveCheckout = (plan, options) => {
         stop(
           handEditedFilesMessage(
             `git checkout ${plan.tag} could not move this checkout`,
+            command,
           ),
         ),
       );
@@ -1371,6 +1463,7 @@ const handlePreUpdateBackup = (options) => {
   const cwd = given.cwd || process.cwd();
   const flags = given.flags || {};
   const runBackup = given.runBackup || runBackupCommand;
+  const command = given.command || UPDATE_COMMAND;
 
   if (flags.skipBackup) {
     return { ok: true, action: "skipped" };
@@ -1382,7 +1475,7 @@ const handlePreUpdateBackup = (options) => {
     if (!succeeded(result)) {
       log(
         stop(
-          "Pre-update backup failed, so nothing new was pulled or started. Fix the backup error first, or re-run with ONEUPTIME_SKIP_BACKUP=true npm run update.",
+          `Pre-update backup failed, so nothing new was pulled or started. Fix the backup error first, or re-run with ONEUPTIME_SKIP_BACKUP=true ${command}.`,
         ),
       );
       return { ok: false, action: "backup-failed" };
@@ -1431,7 +1524,7 @@ const handlePreUpdateBackup = (options) => {
 
     log(
       stop(
-        "Update aborted before pulling new images. Run npm run backup first, then run npm run update again.",
+        `Update aborted before pulling new images. Run npm run backup first, then run ${command} again.`,
       ),
     );
     return { ok: false, action: "aborted" };
@@ -1510,6 +1603,7 @@ const backUpBeforeUpdate = async (options) => {
   if (areScheduledBackupsOn === true) {
     const taken = await PreUpgradeBackup.takeBackupBeforeUpdate({
       log: log,
+      command: given.command,
       runSql: effects.runSql,
       targetMigrations: effects.targetMigrations(),
       force: flags.runBackup,
@@ -1582,6 +1676,7 @@ const backUpBeforeUpdate = async (options) => {
   return handlePreUpdateBackup({
     cwd: given.cwd,
     log: log,
+    command: given.command,
     flags: flags,
     isInteractive: given.isInteractive,
     prompt: given.prompt,
@@ -1950,12 +2045,14 @@ const goingBack = (options) => {
  * (Upgrade.js, #12894): it says its own heading, and runs its checks after
  * the disk check and before the backup. facts: { from, runs, targetVersion,
  * pendingMigrations() }. beforeChanges resolves to false to stop the update,
- * having said why.
+ * having said why. And `command: "npm run upgrade"`, which what it says to
+ * run again names (#13098): npm run update by default.
  */
 const run = async (options) => {
   const given = options || {};
   const cwd = given.cwd || process.cwd();
   const log = given.log || console.log;
+  const command = given.command || UPDATE_COMMAND;
   const fileSystem = given.fileSystem || fs;
   const env = given.env !== undefined ? given.env : process.env;
   const runGit = given.runGit || runGitCommand;
@@ -2016,6 +2113,7 @@ const run = async (options) => {
     cwd: cwd,
     log: log,
     runGit: runGit,
+    command: command,
     updateTo: flags.updateTo || pinnedBack || "",
     pinnedBack: Boolean(pinnedBack),
     localVersion: checkoutVersion,
@@ -2083,6 +2181,10 @@ const run = async (options) => {
       },
       branch: plan.kind === "branch" && floating ? plan.branch : null,
       tagPrefix: tagPrefix,
+      command: command,
+      hasCommand: (version) => {
+        return releaseHasScript(runGit, cwd, version, scriptOf(command));
+      },
     });
 
     log(
@@ -2094,6 +2196,7 @@ const run = async (options) => {
     for (const line of describeUpgradeSteps(
       steps,
       plan.kind !== "not-a-checkout",
+      command,
     )) {
       log(line);
     }
@@ -2101,12 +2204,13 @@ const run = async (options) => {
     // Each release across the gap in a bundle of its own (#12978).
     if (bundle) {
       log(
-        `    Without internet access, bring each one across in a bundle of its own (${SAVE_COMMAND}) and update from each in turn: ${BUNDLE_COMMAND}`,
+        `    Without internet access, bring each one across in a bundle of its own (${SAVE_COMMAND}) and update from each in turn: ${bundleCommandOf(commandInEachRelease(command))}`,
       );
     }
 
+    // In this checkout, which runs the command now.
     log(
-      "    To skip them anyway, with a backup you have checked: ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run update",
+      `    To skip them anyway, with a backup you have checked: ONEUPTIME_ALLOW_MAJOR_SKIP=true ${command}`,
     );
 
     return 1;
@@ -2155,6 +2259,7 @@ const run = async (options) => {
       log: log,
       env: env,
       fileSystem: fileSystem,
+      command: command,
     })
   ) {
     return 1;
@@ -2174,6 +2279,7 @@ const run = async (options) => {
   ) {
     const review = reviewBreakingChanges({
       log: log,
+      command: command,
       from: from.version,
       to: parseVersion(targetVersion),
       ledger: readLedgerAt({
@@ -2239,6 +2345,7 @@ const run = async (options) => {
   const backupOptions = {
     cwd: cwd,
     log: log,
+    command: command,
     flags: flags,
     isInteractive: given.isInteractive,
     prompt: given.prompt,
@@ -2281,6 +2388,7 @@ const run = async (options) => {
       bundle: bundle,
       log: log,
       registry: readConfigSetting(cwd, "IMAGE_REGISTRY", fileSystem),
+      command: command,
     })
   ) {
     return 1;
@@ -2290,7 +2398,14 @@ const run = async (options) => {
     return 1;
   }
 
-  if (!moveCheckout(plan, { cwd: cwd, log: log, runGit: runGit })) {
+  if (
+    !moveCheckout(plan, {
+      cwd: cwd,
+      log: log,
+      runGit: runGit,
+      command: command,
+    })
+  ) {
     if (restoring) {
       log(
         `    The database is the backup ${restoring} now, and OneUptime is stopped. Once git can check out ${plan.tag} (git status shows what is in the way), start ${plan.tag} on it: git checkout ${plan.tag} && ${PIN_COMMAND} ${tagPrefix}${plan.tag} && npm start`,

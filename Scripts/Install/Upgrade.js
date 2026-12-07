@@ -62,6 +62,8 @@ const { durationOf } = require("./PreUpgradeBackup");
  * ONEUPTIME_SKIP_BACKUP, ...) are read by Update.js.
  */
 
+const UPGRADE_COMMAND = "npm run upgrade";
+
 const isTruthy = (value) => {
   const text = String(value || "")
     .trim()
@@ -376,6 +378,11 @@ const run = async (options) => {
     fileSystem: given.fileSystem,
     // Its "Updating OneUptime:" heading: this is npm run upgrade.
     heading: false,
+    /*
+     * What it says to run again names npm run upgrade, not npm run update,
+     * which would skip this command's own steps (#13098).
+     */
+    command: UPGRADE_COMMAND,
     beforeChanges: async (facts) => {
       const goesOn = checkBeforeChanges({
         cwd: cwd,
@@ -571,6 +578,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  UPGRADE_COMMAND,
   MIGRATE_COMMAND,
   PULL_COMMAND,
   parseUpgradeFlags,

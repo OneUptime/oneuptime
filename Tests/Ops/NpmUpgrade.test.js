@@ -9,6 +9,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const {
+  UPGRADE_COMMAND,
   MIGRATE_COMMAND,
   PULL_COMMAND,
   parseUpgradeFlags,
@@ -16,6 +17,11 @@ const {
   doctorFindingsOf,
   run,
 } = require("../../Scripts/Install/Upgrade");
+const Update = require("../../Scripts/Install/Update");
+const {
+  LEDGER_PATH,
+  formatLedger,
+} = require("../../Scripts/Install/BreakingChanges");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const ROOT_PACKAGE = JSON.parse(
@@ -287,6 +293,140 @@ describe("before anything changes", () => {
     expect(backingUp.updates[0].env.ONEUPTIME_RUN_BACKUP).toBe("true");
     expect(skipping.updates[0].env.ONEUPTIME_RUN_BACKUP).toBeUndefined();
     expect(backingUp.updates[0].heading).toBe(false);
+  });
+
+  // What Update.js says to run again names npm run upgrade (#13098).
+  test("hands Update.js its command, npm run upgrade", async () => {
+    const result = await upgrade({});
+
+    expect(UPGRADE_COMMAND).toBe("npm run upgrade");
+    expect(result.updates[0].command).toBe(UPGRADE_COMMAND);
+  });
+
+  /*
+   * Update.js's breaking-changes question (#12885), with Update.js itself
+   * running and git and the release that runs stood in for: "n" stops the
+   * upgrade before anything changes, and says to run npm run upgrade again.
+   * npm run update, which it said before, skips the upgrade's own steps:
+   * OneUptime Health checked first, the migrations while the old release
+   * serves, the comparison afterwards (#13098).
+   */
+  test("n at the breaking-changes question stops the upgrade, and names npm run upgrade to run again", async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-upgrade-breaking-"),
+    );
+    const head = "a".repeat(40);
+    const latest = "b".repeat(40);
+    const ledger = formatLedger({
+      through: "18.4.0",
+      releases: [
+        {
+          version: "18.4.0",
+          breakingChanges: [
+            "Retention: Notification logs are deleted after 30 days (48cce9c)",
+          ],
+        },
+      ],
+    });
+    // A checkout on the release branch, behind its upstream at 18.4.0, which ships `ledger`.
+    const rules = [
+      ["symbolic-ref", "release\n"],
+      ["rev-parse --abbrev-ref", "origin/release\n"],
+      ["rev-parse HEAD", `${head}\n`],
+      ["rev-parse @{u}", `${latest}\n`],
+      [`merge-base --is-ancestor ${latest} HEAD`, null],
+      [`merge-base --is-ancestor HEAD ${latest}`, ""],
+      [`show ${latest}:package.json`, JSON.stringify({ version: "18.4.0" })],
+      [`show ${latest}:${LEDGER_PATH}`, ledger],
+    ];
+    const gitCalls = [];
+    const lines = [];
+    const asked = [];
+    const commands = [];
+
+    fs.writeFileSync(
+      path.join(directory, "package.json"),
+      JSON.stringify({
+        version: "18.0.0",
+        scripts: { start: ROOT_PACKAGE.scripts.start },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(directory, "config.env"),
+      "HOST=oneuptime.example.com\n",
+    );
+
+    try {
+      const code = await run({
+        cwd: directory,
+        env: {},
+        argv: [],
+        log: (line) => {
+          lines.push(line);
+        },
+        now: () => {
+          return 0;
+        },
+        runUpdate: (updateOptions) => {
+          return Update.run(
+            Object.assign({}, updateOptions, {
+              runGit: (args) => {
+                const command = args.join(" ");
+                const rule = rules.find(([prefix]) => {
+                  return command === prefix || command.startsWith(`${prefix} `);
+                });
+
+                gitCalls.push(command);
+
+                if (rule && rule[1] === null) {
+                  return { status: 1, stdout: "" };
+                }
+
+                return { status: 0, stdout: rule ? rule[1] : "" };
+              },
+              getRunningVersion: () => {
+                return "18.0.0";
+              },
+              checkBeforeUpdate: () => {
+                return true;
+              },
+              isInteractive: true,
+              prompt: (question) => {
+                asked.push(question);
+                return "n";
+              },
+              runBackup: () => {
+                throw new Error("Nothing is backed up");
+              },
+            }),
+          );
+        },
+        readCommand: (command, args) => {
+          commands.push([command].concat(args).join(" "));
+          return { status: 0, stdout: "" };
+        },
+        runCommand: (command, args) => {
+          commands.push([command].concat(args).join(" "));
+          return { status: 0 };
+        },
+      });
+
+      expect(code).toBe(1);
+      expect(asked).toEqual(["Go on with the upgrade? [Y/n]: "]);
+      expect(lines.slice(-1)).toEqual([
+        "  ✗ Upgrade stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run upgrade again.",
+      ]);
+      expect(lines.join("\n")).not.toContain("npm run update");
+      // Nothing asked of the doctor, pulled, migrated or moved.
+      expect(commands).toEqual([]);
+      expect(
+        gitCalls.filter((call) => {
+          return /^(merge|checkout|reset) /.test(call);
+        }),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

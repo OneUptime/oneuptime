@@ -339,15 +339,20 @@ const roomForNewImages = (images, freeBytes) => {
   };
 };
 
-// The lines that stop an update for want of room (roomForNewImages).
-const describeNoRoom = (room, rootDirectory) => {
+/*
+ * The lines that stop an update for want of room (roomForNewImages), with
+ * `command`, the one the person ran: npm run update, or npm run upgrade,
+ * which checks the disk the same way (#13098).
+ */
+const describeNoRoom = (room, rootDirectory, command) => {
   const short = Math.max(room.needed - room.free, 100 * 1000 * 1000);
+  const again = command || "npm run update";
 
   return [
     stop(
-      `Only ${gigabytes(room.free)} is free at ${rootDirectory}, where Docker keeps its images. The new release's images take about ${gigabytes(room.estimate)}, as the ones that run now do, and the databases need ${gigabytes(ROOM_FOR_DATABASES_BYTES)} besides while they download: free up ${gigabytes(short)}, then run npm run update again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.`,
+      `Only ${gigabytes(room.free)} is free at ${rootDirectory}, where Docker keeps its images. The new release's images take about ${gigabytes(room.estimate)}, as the ones that run now do, and the databases need ${gigabytes(ROOM_FOR_DATABASES_BYTES)} besides while they download: free up ${gigabytes(short)}, then run ${again} again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.`,
     ),
-    `    To update anyway: ${SKIP_CHECK_SETTING}=true npm run update`,
+    `    To update anyway: ${SKIP_CHECK_SETTING}=true ${again}`,
   ];
 };
 
@@ -385,9 +390,9 @@ const writeOldImages = (cwd, ids, fileSystem) => {
 /*
  * npm run update's step before it moves the checkout and pulls (Update.js):
  * the check of the disk, then the images this install runs written down.
- * true to go on; false, said, when the disk has no room. Docker that does
- * not answer is passed over in silence: npm start says what is wrong with
- * it.
+ * true to go on; false, said, when the disk has no room, naming
+ * options.command to run again. Docker that does not answer is passed over
+ * in silence: npm start says what is wrong with it.
  */
 const checkBeforeUpdate = (options) => {
   const context = contextOf(options);
@@ -413,7 +418,11 @@ const checkBeforeUpdate = (options) => {
       : null;
 
     if (room && !room.enough) {
-      for (const line of describeNoRoom(room, rootDirectory)) {
+      for (const line of describeNoRoom(
+        room,
+        rootDirectory,
+        options && options.command,
+      )) {
         context.log(line);
       }
 
