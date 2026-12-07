@@ -31,6 +31,7 @@ import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -1238,24 +1239,22 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                       </p>
                       {webhookStatus.lastErrorMessage ? (
                         <p className="mt-1 text-red-700">
-                          {webhookStatus.lastErrorDate
-                            ? translator.translateTemplate(
-                                "Last Telegram error ({{time}}): {{error}}",
-                                {
-                                  time: OneUptimeDate.getDateAsLocalFormattedString(
-                                    new Date(
-                                      webhookStatus.lastErrorDate * 1000,
-                                    ),
-                                  ),
-                                  error: webhookStatus.lastErrorMessage,
-                                },
-                              )
-                            : translator.translateTemplate(
-                                "Last Telegram error: {{error}}",
-                                {
-                                  error: webhookStatus.lastErrorMessage,
-                                },
-                              )}
+                          {webhookStatus.lastErrorDate ? (
+                            <ErrorSentence
+                              template="Last Telegram error ({{time}}): {{error}}"
+                              error={webhookStatus.lastErrorMessage}
+                              values={{
+                                time: OneUptimeDate.getDateAsLocalFormattedString(
+                                  new Date(webhookStatus.lastErrorDate * 1000),
+                                ),
+                              }}
+                            />
+                          ) : (
+                            <ErrorSentence
+                              template="Last Telegram error: {{error}}"
+                              error={webhookStatus.lastErrorMessage}
+                            />
+                          )}
                         </p>
                       ) : null}
                     </div>
