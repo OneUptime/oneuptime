@@ -265,7 +265,7 @@ RunCron(
 
       /*
        * Valkey could not be asked. The queues may be on a Valkey of their own
-       * (REDIS_QUEUE_HOST), which goes on running jobs while this one is
+       * (VALKEY_QUEUE_HOST), which goes on running jobs while this one is
        * down: the run fails, and says why (#13050).
        */
       throw new RunLockUnavailableError({

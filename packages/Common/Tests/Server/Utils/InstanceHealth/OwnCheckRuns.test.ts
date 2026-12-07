@@ -12,6 +12,8 @@ jest.mock("../../../../Server/Utils/Logger", () => {
 });
 
 import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
+import JobDataRedis from "../../../../Server/Infrastructure/JobDataRedis";
+import QueueValkeyCache from "../../../../Server/Infrastructure/QueueValkeyCache";
 import Redis from "../../../../Server/Infrastructure/Redis";
 import OwnCheckRuns, {
   OwnCheck,
@@ -127,6 +129,162 @@ describe("which checks are late", () => {
     await expect(OwnCheckRuns.getOwnChecks({ now: NOW })).rejects.toThrow(
       "ETIMEDOUT",
     );
+  });
+});
+
+/*
+ * #13051. With the queues on a Valkey of their own, the queue Valkey goes
+ * on running these checks while the cache Valkey is down, and the standby
+ * timer reads their last run while the queue Valkey is down: the record is
+ * kept in both, and read from whichever answers.
+ */
+describe("with the queues on a Valkey of their own", () => {
+  const separateValkeys: () => void = (): void => {
+    jest.spyOn(JobDataRedis, "isQueueValkeySeparate").mockReturnValue(true);
+  };
+
+  test("a run is recorded in both", async () => {
+    separateValkeys();
+    const queueSet: SpyInstance<typeof QueueValkeyCache.setString> = jest
+      .spyOn(QueueValkeyCache, "setString")
+      .mockResolvedValue(undefined);
+    const cacheSet: SpyInstance<typeof GlobalCache.setString> = jest
+      .spyOn(GlobalCache, "setString")
+      .mockResolvedValue(undefined);
+
+    await OwnCheckRuns.record(OwnCheck.ServerAlerts, NOW);
+
+    for (const set of [queueSet, cacheSet]) {
+      expect(set).toHaveBeenCalledWith(
+        "own-check-last-run",
+        "server-alerts",
+        NOW.toISOString(),
+        { expiresInSeconds: 7 * 24 * 60 * 60 },
+      );
+    }
+  });
+
+  test("a run is recorded while the cache Valkey is down, and nothing is said", async () => {
+    separateValkeys();
+    const queueSet: SpyInstance<typeof QueueValkeyCache.setString> = jest
+      .spyOn(QueueValkeyCache, "setString")
+      .mockResolvedValue(undefined);
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    await OwnCheckRuns.record(OwnCheck.InstanceCapacity, NOW);
+
+    expect(queueSet).toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  test("a run that neither takes is said, with why for each, and still never fails the run", async () => {
+    separateValkeys();
+    jest
+      .spyOn(QueueValkeyCache, "setString")
+      .mockRejectedValue(new Error("Command timed out"));
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    await expect(
+      OwnCheckRuns.record(OwnCheck.InstanceCapacity, NOW),
+    ).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Could not record that OneUptime's own check instance-capacity ran: the queue Valkey: Command timed out; the cache Valkey: Cache is not connected",
+    );
+  });
+
+  test("the last run is the newest either gives", async () => {
+    separateValkeys();
+    jest
+      .spyOn(QueueValkeyCache, "getString")
+      .mockResolvedValue(minutesAgo(3).toISOString());
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockResolvedValue(minutesAgo(20).toISOString());
+
+    await expect(
+      OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
+    ).resolves.toEqual(minutesAgo(3));
+  });
+
+  test("is read while the cache Valkey is down: the queue job runs, so the standby timer stands by", async () => {
+    separateValkeys();
+    jest
+      .spyOn(QueueValkeyCache, "getString")
+      .mockResolvedValue(minutesAgo(3).toISOString());
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    await expect(
+      OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
+    ).resolves.toEqual(minutesAgo(3));
+  });
+
+  test("is read while the queue Valkey is down: the standby timer sees the queue job late", async () => {
+    separateValkeys();
+    jest
+      .spyOn(QueueValkeyCache, "getString")
+      .mockRejectedValue(new Error("Queue Valkey is not connected"));
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockResolvedValue(minutesAgo(20).toISOString());
+
+    await expect(
+      OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
+    ).resolves.toEqual(minutesAgo(20));
+  });
+
+  test("a last run neither can give throws, with why for each", async () => {
+    separateValkeys();
+    jest
+      .spyOn(QueueValkeyCache, "getString")
+      .mockRejectedValue(new Error("Queue Valkey is not connected"));
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    await expect(
+      OwnCheckRuns.getLastRun(OwnCheck.ServerAlerts),
+    ).rejects.toThrow(
+      "the queue Valkey: Queue Valkey is not connected; the cache Valkey: Cache is not connected",
+    );
+  });
+
+  test("OneUptime Health tells which are late while only the queue Valkey is connected", async () => {
+    separateValkeys();
+    jest.spyOn(QueueValkeyCache, "isConnected").mockReturnValue(true);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest
+      .spyOn(QueueValkeyCache, "getString")
+      .mockImplementation(
+        async (_namespace: string, key: string): Promise<string | null> => {
+          return key === OwnCheck.ServerAlerts
+            ? minutesAgo(20).toISOString()
+            : minutesAgo(3).toISOString();
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    await expect(
+      OwnCheckRuns.getOwnChecks({ now: NOW, watchingSince: minutesAgo(600) }),
+    ).resolves.toEqual({
+      alertsLateSince: minutesAgo(20).toISOString(),
+      capacityLateSince: null,
+    });
+  });
+
+  test("OneUptime Health cannot tell while neither is connected: null, never on time", async () => {
+    separateValkeys();
+    jest.spyOn(QueueValkeyCache, "isConnected").mockReturnValue(false);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    await expect(OwnCheckRuns.getOwnChecks({ now: NOW })).resolves.toBeNull();
   });
 });
 
