@@ -36,6 +36,7 @@ import {
   readOnlyToolAnnotations,
   writeToolAnnotations,
 } from "./ToolAnnotations";
+import { generateClosedLoopTools } from "./ClosedLoopTools";
 import { generateSreIntelligenceTools } from "./SreIntelligenceTools";
 import { generateWorkflowTools } from "./WorkflowTools";
 import {
@@ -322,6 +323,10 @@ export function generateAllTools(): McpToolInfo[] {
   const sreIntelligenceTools: McpToolInfo[] = generateSreIntelligenceTools();
   allTools.push(...sreIntelligenceTools);
 
+  // Generate curated Closed-Loop AI SRE & Automation tools
+  const closedLoopTools: McpToolInfo[] = generateClosedLoopTools();
+  allTools.push(...closedLoopTools);
+
   // Generate helper tools for discovery and guidance
   const helperTools: McpToolInfo[] = generateHelperTools();
   allTools.push(...helperTools);
@@ -357,7 +362,7 @@ export function generateAllTools(): McpToolInfo[] {
   );
 
   MCPLogger.info(
-    `Generated ${policedTools.length} MCP tools for OneUptime models (including ${workflowTools.length} workflow tools, ${sreIntelligenceTools.length} SRE intelligence tools, ${helperTools.length} helper tools and ${publicStatusPageTools.length} public status page tools)`,
+    `Generated ${policedTools.length} MCP tools for OneUptime models (including ${workflowTools.length} workflow tools, ${sreIntelligenceTools.length} SRE intelligence tools, ${closedLoopTools.length} closed-loop tools, ${helperTools.length} helper tools and ${publicStatusPageTools.length} public status page tools)`,
   );
   return policedTools;
 }
