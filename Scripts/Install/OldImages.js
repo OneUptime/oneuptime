@@ -37,19 +37,33 @@ const { ownImageFilterArgs } = require("./ImageRegistry");
  *   - It writes down the images this install's containers run
  *     (.oneuptime/old-images): the ones the update leaves behind.
  *   - Once the new release is up - npm run update's last step, and npm run
- *     rollback's - and whenever `npm run cleanup` runs, the old images go:
- *     those written down, and each image of a oneuptime/ repository, but for
- *     the ones a container uses, of this install or any other, and the ones
- *     this install's compose files name now. That is the old release's own
- *     images, also where Docker keeps an image whose tag moved under no name
- *     at all (its containerd image store), and a datastore's image after a
- *     release moved to a newer one; never another project's image that a
- *     container uses. docker image rm refuses an image a container uses, and
- *     never removes a volume. `npm run update -- --keep-old-images`, or
- *     ONEUPTIME_KEEP_OLD_IMAGES=true in the shell or in config.env, keeps
- *     them after an update or a rollback (--after-update, which their step
- *     passes); npm run cleanup is asked for, so it removes them whatever
- *     these say.
+ *     rollback's - and whenever `npm run cleanup` runs, the old images go.
+ *     It looks at those written down, and each image of a oneuptime/
+ *     repository, and passes over the ones a container uses, of this
+ *     install or any other, and the ones this install's compose files name
+ *     now. Of the others, an image with no tag goes: the old release's own
+ *     images once APP_TAG=release moved to the new one (also where Docker
+ *     keeps such an image under no name at all, its containerd image
+ *     store), which compose files, naming their images by a tag, cannot
+ *     start. docker image rm refuses an image a container uses, and never
+ *     removes a volume.
+ *     `npm run update -- --keep-old-images`, or ONEUPTIME_KEEP_OLD_IMAGES=true
+ *     in the shell or in config.env, keeps them after an update or a
+ *     rollback (--after-update, which their step passes); npm run cleanup is
+ *     asked for, so it removes them whatever these say.
+ *   - An image with a tag goes only when no other installation may still
+ *     need it (#13083). A second install on the server - a staging copy, or
+ *     one APP_TAG pins to another release - has no container while it is
+ *     down, and its images were removed with the old ones: its next start
+ *     downloaded them again, and with no route to Docker Hub it could not
+ *     start. So a tagged image goes only when this install ran it (written
+ *     down: an earlier release APP_TAG pinned, a datastore's image after a
+ *     release moved to a newer one) and Docker shows no other Compose
+ *     project here, by the label Compose gives each container, volume and
+ *     network (one stopped with docker compose down keeps its volumes),
+ *     whose compose files could name the same tag. The others stay, and are
+ *     said, with the docker image rm that removes them once nothing needs
+ *     them.
  *
  * The removal never fails an update that is up: what it cannot do, it says,
  * and it exits 0.
@@ -69,6 +83,19 @@ const ONEUPTIME_REPOSITORY_PREFIX = "oneuptime/";
 // The label OneUptime's Dockerfiles give each of its images.
 const VENDOR_LABEL = "org.opencontainers.image.vendor";
 const VENDOR = "OneUptime";
+
+// The label Compose gives each container, volume and network it makes: its project's name.
+const PROJECT_LABEL = "com.docker.compose.project";
+
+// Why an image of an earlier release stays, as another installation may still need it (#13083).
+const SPARED = {
+  // A tagged image this install did not write down as one it ran.
+  notThisInstalls: "not-this-installs",
+  // A tagged image this install ran, while Docker shows another Compose project here.
+  otherProjects: "other-projects",
+  // A tagged image this install ran, while Docker did not say which projects are here.
+  projectsUnknown: "projects-unknown",
+};
 
 /*
  * What the databases need besides the new images while they download: below
@@ -173,10 +200,12 @@ const configSettingsOf = (cwd, fileSystem) => {
 
 /*
  * What every step here runs with: Docker asked in the oneuptime folder with
- * config.env's settings over the shell's, as WithConfig.sh hands them to
- * Compose, so COMPOSE_FILE and COMPOSE_PROJECT_NAME there count. `options`
- * replaces the folder, the shell's environment and arguments, the file
- * system, the output and the commands, for the tests.
+ * config.env's settings over the shell's, and the files, as WithConfig.sh
+ * hands them to Compose, so COMPOSE_FILE and COMPOSE_PROJECT_NAME there
+ * count, and docker-compose.override.yml is read with the low-RAM overlay
+ * on too: an image only the override names is still one this install
+ * needs. `options` replaces the folder, the shell's environment and
+ * arguments, the file system, the output and the commands, for the tests.
  */
 const contextOf = (options) => {
   const given = options || {};
@@ -184,7 +213,7 @@ const contextOf = (options) => {
   const fileSystem = given.fileSystem || fs;
   const env = given.env !== undefined ? given.env : process.env;
   const settings = configSettingsOf(cwd, fileSystem);
-  const composeEnv = composeEnvOf(env, settings);
+  const composeEnv = composeEnvOf(env, settings, cwd, fileSystem);
   const runCommand = given.runCommand || defaultRunCommand;
 
   return {
@@ -339,15 +368,20 @@ const roomForNewImages = (images, freeBytes) => {
   };
 };
 
-// The lines that stop an update for want of room (roomForNewImages).
-const describeNoRoom = (room, rootDirectory) => {
+/*
+ * The lines that stop an update for want of room (roomForNewImages), with
+ * `command`, the one the person ran: npm run update, or npm run upgrade,
+ * which checks the disk the same way (#13098).
+ */
+const describeNoRoom = (room, rootDirectory, command) => {
   const short = Math.max(room.needed - room.free, 100 * 1000 * 1000);
+  const again = command || "npm run update";
 
   return [
     stop(
-      `Only ${gigabytes(room.free)} is free at ${rootDirectory}, where Docker keeps its images. The new release's images take about ${gigabytes(room.estimate)}, as the ones that run now do, and the databases need ${gigabytes(ROOM_FOR_DATABASES_BYTES)} besides while they download: free up ${gigabytes(short)}, then run npm run update again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.`,
+      `Only ${gigabytes(room.free)} is free at ${rootDirectory}, where Docker keeps its images. The new release's images take about ${gigabytes(room.estimate)}, as the ones that run now do, and the databases need ${gigabytes(ROOM_FOR_DATABASES_BYTES)} besides while they download: free up ${gigabytes(short)}, then run ${again} again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.`,
     ),
-    `    To update anyway: ${SKIP_CHECK_SETTING}=true npm run update`,
+    `    To update anyway: ${SKIP_CHECK_SETTING}=true ${again}`,
   ];
 };
 
@@ -385,9 +419,9 @@ const writeOldImages = (cwd, ids, fileSystem) => {
 /*
  * npm run update's step before it moves the checkout and pulls (Update.js):
  * the check of the disk, then the images this install runs written down.
- * true to go on; false, said, when the disk has no room. Docker that does
- * not answer is passed over in silence: npm start says what is wrong with
- * it.
+ * true to go on; false, said, when the disk has no room, naming
+ * options.command to run again. Docker that does not answer is passed over
+ * in silence: npm start says what is wrong with it.
  */
 const checkBeforeUpdate = (options) => {
   const context = contextOf(options);
@@ -413,7 +447,11 @@ const checkBeforeUpdate = (options) => {
       : null;
 
     if (room && !room.enough) {
-      for (const line of describeNoRoom(room, rootDirectory)) {
+      for (const line of describeNoRoom(
+        room,
+        rootDirectory,
+        options && options.command,
+      )) {
         context.log(line);
       }
 
@@ -456,13 +494,11 @@ const normalizedReference = (reference) => {
 };
 
 /*
- * The images this install's compose files name, as Compose renders them
- * with config.env (APP_TAG, COMPOSE_FILE): normalized references, or null
- * when Compose could not render them.
+ * The images this install's compose files name, from `config`, as Compose
+ * renders them with config.env (APP_TAG, COMPOSE_FILE): normalized
+ * references, or null when Compose could not render them.
  */
-const namedImagesOf = (context) => {
-  const config = renderedComposeConfig(context.run, context.composeEnv);
-
+const namedImagesOf = (config) => {
   if (!config || typeof config !== "object") {
     return null;
   }
@@ -480,6 +516,163 @@ const namedImagesOf = (context) => {
 // An image as docker image ls shows it: its first tag, or its short ID.
 const shownNameOf = (image) => {
   return image.tags[0] || image.id.replace(/^sha256:/, "").slice(0, 12);
+};
+
+/*
+ * The Compose projects Docker shows on this server besides `ownProject`
+ * (this install's, as Compose renders its name), by the label Compose gives
+ * each container, volume and network it makes: one stopped with docker
+ * compose down still has its volumes. Their names, sorted: [] for none, or
+ * null when Docker did not say, or this install's own is not known.
+ */
+const otherProjectsOf = (context, ownProject) => {
+  if (typeof ownProject !== "string" || !ownProject) {
+    return null;
+  }
+
+  const names = [];
+
+  for (const list of [
+    ["ps", "--all"],
+    ["volume", "ls"],
+    ["network", "ls"],
+  ]) {
+    const labels = context.run(
+      "docker",
+      list.concat([
+        "--filter",
+        `label=${PROJECT_LABEL}`,
+        "--format",
+        `{{.Label "${PROJECT_LABEL}"}}`,
+      ]),
+    );
+
+    if (!succeeded(labels)) {
+      return null;
+    }
+
+    names.push.apply(names, linesOf(labels.stdout));
+  }
+
+  return unique(names)
+    .filter((name) => {
+      return name !== ownProject;
+    })
+    .sort();
+};
+
+/*
+ * Pure: why an old image (oldImagesOf) stays, as another installation on
+ * this server may still need it (#13083), or null when it goes. One with
+ * no tag goes: Docker leaves an image so when its tag moves to a new
+ * release's, and compose files name their images by a tag. One with a tag
+ * goes only when this install ran it (`recorded`, the IDs written down
+ * before an update) and Docker shows no other Compose project on this
+ * server (`otherProjects`: their names, or null when Docker did not say),
+ * whose compose files could name the same tag.
+ */
+const reasonToSpare = (image, recorded, otherProjects) => {
+  if (image.tags.length === 0) {
+    return null;
+  }
+
+  if (recorded.indexOf(image.id) === -1) {
+    return SPARED.notThisInstalls;
+  }
+
+  if (otherProjects === null) {
+    return SPARED.projectsUnknown;
+  }
+
+  return otherProjects.length > 0 ? SPARED.otherProjects : null;
+};
+
+/*
+ * Pure: the old images to remove, and the ones that stay (reasonToSpare):
+ * { remove, spare }, spare as [{ image, reason }].
+ */
+const sortOldImages = (old, recorded, otherProjects) => {
+  const remove = [];
+  const spare = [];
+
+  for (const image of old) {
+    const reason = reasonToSpare(image, recorded, otherProjects);
+
+    if (reason === null) {
+      remove.push(image);
+    } else {
+      spare.push({ image: image, reason: reason });
+    }
+  }
+
+  return { remove: remove, spare: spare };
+};
+
+/*
+ * The sentence that says why `names` stayed (reasonToSpare): `one` when
+ * they are one image, `projects` the other Compose projects Docker shows.
+ */
+const sparedSentenceOf = (reason, names, one, projects) => {
+  if (reason === SPARED.notThisInstalls) {
+    return `Kept ${names}, which no container uses but which ${one ? "is" : "are"} not known to be this installation's, so another installation on this server may still need ${one ? "it" : "them"}.`;
+  }
+
+  if (reason === SPARED.otherProjects) {
+    return `Kept ${names}, which no container uses but which the Compose ${projects.length === 1 ? "project" : "projects"} ${listed(projects)} on this server may still need.`;
+  }
+
+  return `Kept ${names}, which no container uses, as Docker did not say which other Compose projects on this server may need ${one ? "it" : "them"}. npm run cleanup tries again.`;
+};
+
+/*
+ * The lines that say which images stayed as another installation may need
+ * them (sortOldImages), a line for each reason, then the command that
+ * removes them once none does. `otherProjects` names the projects that may.
+ */
+const describeSpared = (spare, otherProjects) => {
+  const lines = [];
+  const references = [];
+
+  for (const reason of [
+    SPARED.notThisInstalls,
+    SPARED.otherProjects,
+    SPARED.projectsUnknown,
+  ]) {
+    const images = spare
+      .filter((entry) => {
+        return entry.reason === reason;
+      })
+      .map((entry) => {
+        return entry.image;
+      });
+
+    if (images.length === 0) {
+      continue;
+    }
+
+    lines.push(
+      warn(
+        sparedSentenceOf(
+          reason,
+          listed(images.map(shownNameOf)),
+          images.length === 1,
+          otherProjects || [],
+        ),
+      ),
+    );
+
+    for (const image of images) {
+      references.push.apply(references, image.tags);
+    }
+  }
+
+  if (references.length > 0) {
+    lines.push(
+      `    Once nothing needs ${spare.length === 1 ? "it" : "them"}: docker image rm ${references.join(" ")}`,
+    );
+  }
+
+  return lines;
 };
 
 /*
@@ -514,13 +707,15 @@ const oldImagesOf = (images, inUse, named) => {
 /*
  * Removes the images of earlier releases no container uses (see WHY):
  * npm run update's and npm run rollback's last step, and npm run cleanup.
- * Never throws. Returns { kept, removed, failed }: what it kept, and the
- * images it removed and could not remove.
+ * Never throws. Returns { kept, removed, failed, spared }: whether it kept
+ * them all, as it was asked to, the images it removed and could not
+ * remove, and the ones another installation may still need, which it kept
+ * ([{ image, reason }], sortOldImages).
  */
 const removeOldImages = (options) => {
   const context = contextOf(options);
   const log = context.log;
-  const result = { kept: false, removed: [], failed: [] };
+  const result = { kept: false, removed: [], failed: [], spared: [] };
 
   log("");
   log(HEADING);
@@ -536,7 +731,8 @@ const removeOldImages = (options) => {
     return result;
   }
 
-  const named = namedImagesOf(context);
+  const config = renderedComposeConfig(context.run, context.composeEnv);
+  const named = namedImagesOf(config);
   const inUse = imageIdsOfContainers(context, [
     "ps",
     "--all",
@@ -573,16 +769,25 @@ const removeOldImages = (options) => {
   );
   const images = describedImagesOf(context, candidates);
   const old = oldImagesOf(images, inUse, named);
+  // Docker is asked which other projects are here only when a tagged image this install ran could go.
+  const otherProjects = old.some((image) => {
+    return image.tags.length > 0 && recorded.indexOf(image.id) !== -1;
+  })
+    ? otherProjectsOf(context, config.name)
+    : [];
+  const sorted = sortOldImages(old, recorded, otherProjects);
+
+  result.spared = sorted.spare;
 
   if (old.length === 0) {
     log(ok("None to remove."));
-  } else {
+  } else if (sorted.remove.length > 0) {
     const rootDirectory = dockerRootDirectoryOf(context);
     const freeBefore = rootDirectory
       ? freeDiskBytes(context.run, rootDirectory)
       : null;
 
-    for (const image of old) {
+    for (const image of sorted.remove) {
       const removal = context.run(
         "docker",
         ["image", "rm"].concat(image.tags.length > 0 ? image.tags : [image.id]),
@@ -626,6 +831,10 @@ const removeOldImages = (options) => {
         ),
       );
     }
+  }
+
+  for (const line of describeSpared(sorted.spare, otherProjects)) {
+    log(line);
   }
 
   // What is written down and still there, but for what was removed.
@@ -680,11 +889,15 @@ module.exports = {
   KEEP_SETTING,
   SKIP_CHECK_SETTING,
   HEADING,
+  PROJECT_LABEL,
+  SPARED,
   isOneUptimeImage,
   roomForNewImages,
   describeNoRoom,
   normalizedReference,
   oldImagesOf,
+  reasonToSpare,
+  sortOldImages,
   readOldImages,
   checkBeforeUpdate,
   removeOldImages,

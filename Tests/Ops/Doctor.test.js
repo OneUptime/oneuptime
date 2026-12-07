@@ -19,6 +19,7 @@ const http = require("http");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const ts = require("typescript");
 const {
   DOCTOR_PATH,
   READY_PATH,
@@ -977,7 +978,7 @@ describe("config.env", () => {
         healthyConfig([
           "ENCRYPTION_SECRET=please-change-this-to-random-value",
           "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
-          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY=not-a-base64-pem-key",
           "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
         ]).split("\n"),
       ),
@@ -1005,12 +1006,12 @@ describe("config.env", () => {
     );
   });
 
-  test("the same placeholders, with no file named, are still said", () => {
+  test("the same values, with no file named, are still said", () => {
     const messages = configFindings(
       settingsOf(
         healthyConfig([
           "ENCRYPTION_SECRET=please-change-this-to-random-value",
-          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY=not-a-base64-pem-key",
         ]).split("\n"),
       ),
       {},
@@ -1022,8 +1023,22 @@ describe("config.env", () => {
       "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
     );
     expect(messages).toContain(
-      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.",
+      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is not a valid base64-encoded PEM private key.",
     );
+  });
+
+  /*
+   * Left empty, as config.example.env ships it, the server makes its own
+   * account key on first use and keeps it (#13112): nothing to fix, and
+   * nothing for --fix to write over the key it kept.
+   */
+  test("an empty LETS_ENCRYPT_ACCOUNT_KEY is no fault: OneUptime makes its own account key and keeps it", () => {
+    const findings = configFindings(
+      settingsOf(healthyConfig(["LETS_ENCRYPT_ACCOUNT_KEY="]).split("\n")),
+      {},
+    );
+
+    expect(findings).toEqual([]);
   });
 });
 
@@ -2139,6 +2154,185 @@ describe("OneUptime at the ingress", () => {
       "OneUptime does not answer at http://localhost on this server (HTTP 503), so nobody can use it.",
     );
   });
+
+  /*
+   * While the app starts, BootStatus answers /status/ready, and says why in
+   * `error` (#12920, #12924; Common's BootStatus.test.ts pins these
+   * bodies). The ingress can be up meanwhile: npm run upgrade recreates
+   * the app while it serves, and the app restarts after a crash. Its words
+   * are the reason, never "does not answer" (#13113). The longest migration
+   * there is keeps the sentence that says a restart rolls it back.
+   */
+  const LONGEST_MIGRATION =
+    "AddTelemetryExceptionFormerFingerprintAndSplitFromIndexesAndKeys1809187540628";
+  const MIGRATING = `Applying schema migration ${LONGEST_MIGRATION} (312 of 340), 12m05s so far. The app is ready once its migrations are done: restarting it rolls this one back, and the next start runs it again.`;
+
+  test.each([
+    [
+      "waiting for PostgreSQL",
+      {
+        error: "Waiting for PostgreSQL at postgres:5432: connection refused.",
+        waitingFor: "postgres",
+        reason: "connection refused",
+        since: "2026-12-04T09:58:00.000Z",
+      },
+      "Waiting for PostgreSQL at postgres:5432: connection refused",
+    ],
+    [
+      "applying a migration",
+      {
+        error: MIGRATING,
+        waitingFor: null,
+        phase: "migrating",
+        migration: LONGEST_MIGRATION,
+        since: "2026-12-04T09:48:00.000Z",
+      },
+      MIGRATING.replace(/\.$/, ""),
+    ],
+    [
+      "starting",
+      {
+        error: "OneUptime is starting. Please try again in a few seconds.",
+        waitingFor: null,
+      },
+      "OneUptime is starting. Please try again in a few seconds",
+    ],
+    [
+      "shutting down",
+      { error: "Server is shutting down.", waitingFor: null },
+      "Server is shutting down",
+    ],
+  ])(
+    "an app that is starting, %s, says why in error, and it is said (#13113)",
+    (_case, body, reason) => {
+      const said = ingressFindings("http://localhost", {
+        status: 503,
+        body: JSON.stringify(body),
+        json: body,
+      })[0];
+
+      expect(said.id).toBe("ingress-not-ready");
+      expect(said.message).toBe(
+        `OneUptime is not ready at http://localhost on this server (HTTP 503: ${reason}), so nobody can use it.`,
+      );
+    },
+  );
+
+  test("message wins over error; one that is empty or not words says nothing more; a hostile one is cut short", () => {
+    const reasonOf = (json) => {
+      const said = ingressFindings("http://localhost", {
+        status: 503,
+        body: JSON.stringify(json),
+        json: json,
+      })[0].message;
+      const match = /\(HTTP 503: (.*)\), so nobody can use it\.$/.exec(said);
+
+      return match ? match[1] : null;
+    };
+
+    expect(
+      reasonOf({
+        message: "Postgres is not connected",
+        error: "Server is shutting down.",
+      }),
+    ).toBe("Postgres is not connected");
+    expect(
+      reasonOf({ message: " . ", error: "Server is shutting down." }),
+    ).toBe("Server is shutting down");
+    expect(reasonOf({ error: { code: 503 } })).toBeNull();
+    expect(reasonOf({ error: "  " })).toBeNull();
+    expect(reasonOf(["Server is shutting down."])).toBeNull();
+    expect(reasonOf({ error: "x".repeat(5000) })).toBe(`${"x".repeat(300)}...`);
+  });
+
+  /*
+   * Every answer BootStatus.getNotReadyAnswer gives names its sentence in
+   * `error` or `message`, the two the doctor reads: one renamed would be
+   * said as "does not answer" again. An answer another of BootStatus's
+   * methods builds, as the migrate Job's wait's is (#13078), is read in
+   * that method's own returns.
+   */
+  test("every answer BootStatus gives /status/ready says why in a field the doctor reads", () => {
+    const file = path.join(
+      REPO_ROOT,
+      "packages/Common/Server/Utils/BootStatus.ts",
+    );
+    const source = ts.createSourceFile(
+      file,
+      fs.readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const methods = new Map();
+
+    const findMethods = (node) => {
+      if (ts.isMethodDeclaration(node)) {
+        methods.set(node.name.getText(source), node);
+      }
+
+      ts.forEachChild(node, findMethods);
+    };
+
+    findMethods(source);
+    expect(methods.has("getNotReadyAnswer")).toBe(true);
+
+    // BootStatus.name(...) or this.name(...): the method of that name.
+    const builderOf = (expression) => {
+      if (
+        ts.isCallExpression(expression) &&
+        ts.isPropertyAccessExpression(expression.expression) &&
+        ["BootStatus", "this"].includes(
+          expression.expression.expression.getText(source),
+        )
+      ) {
+        return methods.get(expression.expression.name.getText(source)) || null;
+      }
+
+      return null;
+    };
+
+    const answers = [];
+    const read = new Set();
+
+    const readAnswersOf = (method) => {
+      read.add(method);
+
+      const findReturns = (node) => {
+        if (ts.isReturnStatement(node) && node.expression) {
+          const builder = builderOf(node.expression);
+
+          if (builder && !read.has(builder)) {
+            readAnswersOf(builder);
+          } else if (!builder) {
+            answers.push(node.expression);
+          }
+        }
+
+        ts.forEachChild(node, findReturns);
+      };
+
+      findReturns(method.body);
+    };
+
+    readAnswersOf(methods.get("getNotReadyAnswer"));
+    expect(answers.length).toBeGreaterThanOrEqual(4);
+
+    for (const answer of answers) {
+      const fields = ts.isObjectLiteralExpression(answer)
+        ? answer.properties.map((property) => {
+            return property.name ? property.name.getText(source) : "";
+          })
+        : [];
+
+      expect({
+        answer: answer.getText(source).slice(0, 60),
+        readable: fields.includes("error") || fields.includes("message"),
+      }).toEqual({
+        answer: answer.getText(source).slice(0, 60),
+        readable: true,
+      });
+    }
+  });
 });
 
 describe("when OneUptime is not ready at the ingress, asked inside the containers (#12808)", () => {
@@ -2249,6 +2443,42 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     for (const datastore of ["postgres", "valkey", "clickhouse"]) {
       expect(execsIn(result, datastore)).toEqual([]);
     }
+  });
+
+  /*
+   * The app restarting behind the ingress, as npm run upgrade recreates it
+   * or after a crash: BootStatus answers /status/ready, with why in `error`
+   * (#13113). The doctor says what it waits for, not that OneUptime does
+   * not answer.
+   */
+  test("the app starting behind the ingress, waiting for PostgreSQL: its own words are the reason", async () => {
+    const waiting = {
+      error: "Waiting for PostgreSQL at postgres:5432: connection refused.",
+      waitingFor: "postgres",
+      reason: "connection refused",
+      since: "2026-12-04T09:58:00.000Z",
+    };
+    const result = await runDoctor({
+      network: {
+        ready: { status: 503, body: JSON.stringify(waiting), json: waiting },
+      },
+      docker: {
+        containers: containersWith({
+          postgres: {
+            Service: "postgres",
+            State: "exited",
+            Health: "",
+            ExitCode: 0,
+          },
+        }),
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "✗ OneUptime is not ready at http://localhost on this server (HTTP 503: Waiting for PostgreSQL at postgres:5432: connection refused), so nobody can use it.",
+    );
+    expect(result.output).not.toContain("OneUptime does not answer at");
   });
 
   test("the ingress stopped and the app healthy: the server's findings are still said, and HOST is not asked for its proof", async () => {
@@ -4852,20 +5082,50 @@ describe("npm run doctor", () => {
     expect(lines.join("\n")).not.toContain("Unrelated later log line");
   });
 
-  test("sslConfigFindings flags blank/invalid LETS_ENCRYPT_ACCOUNT_KEY as fix and blank/example email as warn", () => {
-    const missing = sslConfigFindings(
-      settingsOf([
+  /*
+   * An empty LETS_ENCRYPT_ACCOUNT_KEY is no fault (#13112): the server makes
+   * its own account key on first use and keeps it, as npm start's check
+   * (Preflight.js) knows. A key that is set must be one.
+   */
+  test("sslConfigFindings flags a malformed LETS_ENCRYPT_ACCOUNT_KEY as fix, an empty one not at all, and a blank or example email as warn", () => {
+    const levelsOf = (lines) => {
+      return sslConfigFindings(settingsOf(lines)).map((entry) => {
+        return [entry.id, entry.level];
+      });
+    };
+
+    expect(
+      levelsOf([
         "PROVISION_SSL=true",
         "LETS_ENCRYPT_ACCOUNT_KEY=",
         "LETS_ENCRYPT_NOTIFICATION_EMAIL=notifications@example.com",
       ]),
-    );
+    ).toEqual([["lets-encrypt-email-invalid", "warn"]]);
+    expect(
+      levelsOf([
+        "PROVISION_SSL=true",
+        "LETS_ENCRYPT_ACCOUNT_KEY=",
+        "LETS_ENCRYPT_NOTIFICATION_EMAIL=",
+      ]),
+    ).toEqual([["lets-encrypt-email-missing", "warn"]]);
 
-    expect(missing).toHaveLength(2);
-    expect(missing[0].level).toBe("fix");
-    expect(missing[0].message).toContain("LETS_ENCRYPT_ACCOUNT_KEY");
-    expect(missing[1].level).toBe("warn");
-    expect(missing[1].message).toContain("LETS_ENCRYPT_NOTIFICATION_EMAIL");
+    for (const malformed of [
+      "not-a-base64-pem-key",
+      Buffer.from("no key here").toString("base64"),
+      "please-change-this-to-random-value",
+    ]) {
+      expect({
+        malformed,
+        found: levelsOf([
+          "PROVISION_SSL=true",
+          `LETS_ENCRYPT_ACCOUNT_KEY=${malformed}`,
+          "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io",
+        ]),
+      }).toEqual({
+        malformed,
+        found: [["lets-encrypt-account-key-invalid", "fix"]],
+      });
+    }
 
     expect(
       sslConfigFindings(
@@ -4876,6 +5136,17 @@ describe("npm run doctor", () => {
         ]),
       ),
     ).toEqual([]);
+  });
+
+  // It made npm run doctor exit 1, and npm run upgrade stop before it changed anything (#13112).
+  test("an install with PROVISION_SSL=true and an empty LETS_ENCRYPT_ACCOUNT_KEY has nothing to fix, and exits 0", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["LETS_ENCRYPT_ACCOUNT_KEY="]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("Everything looks right.");
+    expect(result.output).not.toContain("LETS_ENCRYPT_ACCOUNT_KEY");
   });
 
   test("warnings alone exit 0", async () => {
@@ -7949,7 +8220,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
-  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET and ONEUPTIME_SECRET untouched", () => {
+  test("applySafeConfigFixes repairs placeholders, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET, ONEUPTIME_SECRET and an empty ACME key untouched", () => {
     const input = [
       "HOST=oneuptime.mycompany.io",
       "HTTP_PROTOCOL=https",
@@ -7970,14 +8241,11 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       makeSecret: () => {
         return "9".repeat(64);
       },
-      makeLetsEncryptKey: () => {
-        return VALID_ACME_KEY;
-      },
     });
 
     expect(fixed.fixes.length).toBe(3);
     expect(fixed.fixes[0]).toBe(
-      "Generated values for LETS_ENCRYPT_ACCOUNT_KEY, REGISTER_PROBE_KEY in config.env.",
+      "Generated values for REGISTER_PROBE_KEY in config.env.",
     );
     const updated = readSettings(fixed.contents);
     expect(updated.get("REGISTER_PROBE_KEY")).toBe("9".repeat(64));
@@ -7985,7 +8253,8 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(updated.get("ONEUPTIME_SECRET")).toBe(
       "please-change-this-to-random-value",
     );
-    expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe(VALID_ACME_KEY);
+    // The server makes its own account key and keeps it (#13274).
+    expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe("");
     expect(updated.get("STATUS_PAGE_CNAME_RECORD")).toBe(
       "oneuptime.mycompany.io",
     );
@@ -8019,13 +8288,80 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
 
     expect(result.code).toBe(0);
     expect(result.output).toContain(
-      "Fixed: Generated values for LETS_ENCRYPT_ACCOUNT_KEY",
-    );
-    expect(result.output).toContain(
       "Fixed: Cleared unexpanded ${DATABASE_PASSWORD}",
     );
     expect(result.output).toContain("Fixed: Updated STATUS_PAGE_CNAME_RECORD");
     expect(result.output).toContain("Everything looks right.");
+  });
+
+  /*
+   * Where a Docker Compose install keeps its ACME account key (#13274): the
+   * server makes it on first use and keeps it, encrypted, in PostgreSQL. A
+   * key --fix wrote into an empty LETS_ENCRYPT_ACCOUNT_KEY took the place of
+   * the one the server kept, and moved the install to a new ACME account
+   * without a word, on every run with PROVISION_SSL=true.
+   */
+  describe("the Let's Encrypt account key, the server's to make and keep (#13274)", () => {
+    const keyAfterFix = async (line) => {
+      const result = await runDoctor({
+        argv: ["--fix"],
+        config: healthyConfig([line]),
+      });
+
+      return {
+        result: result,
+        key: readSettings(result.files["config.env"]).get(
+          "LETS_ENCRYPT_ACCOUNT_KEY",
+        ),
+      };
+    };
+
+    test("--fix with PROVISION_SSL=true leaves an empty LETS_ENCRYPT_ACCOUNT_KEY empty, and says nothing of it", async () => {
+      const fixed = await keyAfterFix("LETS_ENCRYPT_ACCOUNT_KEY=");
+
+      expect(fixed.result.code).toBe(0);
+      expect(fixed.key).toBe("");
+      expect(fixed.result.output).not.toContain("LETS_ENCRYPT_ACCOUNT_KEY");
+      expect(fixed.result.output).toContain("Everything looks right.");
+    });
+
+    test("--fix keeps a key config.env holds", async () => {
+      const fixed = await keyAfterFix(
+        `LETS_ENCRYPT_ACCOUNT_KEY=${VALID_ACME_KEY}`,
+      );
+
+      expect(fixed.key).toBe(VALID_ACME_KEY);
+      expect(fixed.result.output).not.toContain("LETS_ENCRYPT_ACCOUNT_KEY");
+    });
+
+    test("--fix clears a shipped placeholder, which the server would use as its key, and says so", async () => {
+      const fixed = await keyAfterFix(
+        "LETS_ENCRYPT_ACCOUNT_KEY=please-change-this-to-random-value",
+      );
+
+      expect(fixed.result.code).toBe(0);
+      expect(fixed.key).toBe("");
+      expect(fixed.result.output).toContain(
+        "Fixed: Cleared the placeholder in LETS_ENCRYPT_ACCOUNT_KEY in config.env: OneUptime makes its own Let's Encrypt account key and keeps it in its database.",
+      );
+      expect(fixed.result.output).toContain("Everything looks right.");
+    });
+
+    test("a malformed key is the operator's to clear: the doctor says how, and that OneUptime then makes its own", () => {
+      const found = sslConfigFindings(
+        settingsOf(
+          healthyConfig(["LETS_ENCRYPT_ACCOUNT_KEY=bm90LWEta2V5"]).split("\n"),
+        ),
+      );
+
+      expect(
+        found.find((entry) => {
+          return entry.id === "lets-encrypt-account-key-invalid";
+        }).fix,
+      ).toBe(
+        "Clear it (LETS_ENCRYPT_ACCOUNT_KEY=) in config.env and run npm start: OneUptime then makes its own key and keeps it in its database. Or set it to your own, a private key made with openssl, encoded in base64.",
+      );
+    });
   });
 
   test("docker-compose.base.yml sets 50m x 3 log rotation and docker-compose.low-ram.yml is valid Compose YAML", () => {

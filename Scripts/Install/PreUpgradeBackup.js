@@ -245,10 +245,7 @@ const factsOf = (output) => {
             }),
     newestMigration: valuesOf(output, "newest")[0] || null,
     setting: jsonOf(valuesOf(output, "setting")[0] || ""),
-    runs: valuesOf(output, "run")
-      .map(jsonOf)
-      .filter(Boolean)
-      .map(runOf),
+    runs: valuesOf(output, "run").map(jsonOf).filter(Boolean).map(runOf),
   };
 };
 
@@ -527,8 +524,13 @@ const progressOf = (steps) => {
     : words;
 };
 
-// Pure: why the update stops, for a run that did not succeed (Common's describePreUpgradeBackupRefusal).
-const refusalOf = (verdict, error, timeoutMinutes) => {
+/*
+ * Pure: why the update stops, for a run that did not succeed (Common's
+ * describePreUpgradeBackupRefusal), and `command` to run again: npm run
+ * update, or npm run upgrade, which takes the same backup (#13098).
+ */
+const refusalOf = (verdict, error, timeoutMinutes, command) => {
+  const again = command || "npm run update";
   const reason =
     verdict === "cancelled"
       ? "it was cancelled"
@@ -542,7 +544,7 @@ const refusalOf = (verdict, error, timeoutMinutes) => {
       ? `: ${String(error).trim().replace(/\.$/, "")}`
       : "";
 
-  return `The backup taken before the new release's migrations did not succeed, as ${reason}${said}. Settings > Backups in the Admin Dashboard shows it. Fix what stopped it and run npm run update again, or skip that backup for this one update: ${SKIP_SETTING}=true npm run update`;
+  return `The backup taken before the new release's migrations did not succeed, as ${reason}${said}. Settings > Backups in the Admin Dashboard shows it. Fix what stopped it and run ${again} again, or skip that backup for this one update: ${SKIP_SETTING}=true ${again}`;
 };
 
 // The wait, as config.env (or the shell) bounds it: DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES.
@@ -569,7 +571,8 @@ const defaultSleep = (ms) => {
  * Has the backup taken before the release updated to migrates, or says why
  * none is. Options: runSql (runSqlWith's), targetMigrations (the release's
  * timestamps, or null), force (back up with no migration to run: npm run
- * update's --run-backup), toVersion, timeoutMinutes, log, and for the tests
+ * update's --run-backup), toVersion, timeoutMinutes, log, command (the one
+ * the person ran: npm run update, or npm run upgrade), and for the tests
  * now, sleep, pollIntervalInMs, logIntervalInMs. Resolves { outcome,
  * pending, backupRunId, error, ms }; outcome is one of:
  *
@@ -597,6 +600,7 @@ const takeBackupBeforeUpdate = async (options) => {
   const pollMs = given.pollIntervalInMs || POLL_INTERVAL_MS;
   const logMs = given.logIntervalInMs || LOG_INTERVAL_MS;
   const runSql = given.runSql;
+  const command = given.command || "npm run update";
 
   const read = runSql(READ_FACTS_SQL);
 
@@ -649,7 +653,7 @@ const takeBackupBeforeUpdate = async (options) => {
       queueRunSql({
         toVersion: given.toVersion,
         pendingMigrationCount: pending,
-        requestedBy: `npm run update on ${given.hostName || os.hostname()}`,
+        requestedBy: `${command} on ${given.hostName || os.hostname()}`,
       }),
     );
     id = queued.ok ? valuesOf(queued.output, "queued")[0] : null;
@@ -672,7 +676,9 @@ const takeBackupBeforeUpdate = async (options) => {
 
   for (;;) {
     const polled = runSql(readRunSql(id));
-    const row = polled.ok ? jsonOf(valuesOf(polled.output, "run")[0] || "") : null;
+    const row = polled.ok
+      ? jsonOf(valuesOf(polled.output, "run")[0] || "")
+      : null;
 
     if (!polled.ok) {
       failingSince = failingSince === null ? now() : failingSince;
@@ -684,6 +690,7 @@ const takeBackupBeforeUpdate = async (options) => {
             "failed",
             `its state could not be read: ${polled.error}`,
             timeoutMinutes,
+            command,
           ),
         });
       }
@@ -697,7 +704,12 @@ const takeBackupBeforeUpdate = async (options) => {
     if (!row) {
       return result("failed", {
         backupRunId: id,
-        error: refusalOf("failed", "it is no longer listed", timeoutMinutes),
+        error: refusalOf(
+          "failed",
+          "it is no longer listed",
+          timeoutMinutes,
+          command,
+        ),
       });
     }
 
@@ -773,6 +785,7 @@ const takeBackupBeforeUpdate = async (options) => {
         verdict,
         verdict === "timed-out" ? null : run.error,
         timeoutMinutes,
+        command,
       ),
     });
   }

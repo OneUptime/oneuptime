@@ -1,6 +1,7 @@
 import { AppVersion } from "../../EnvironmentConfig";
 import logger from "../Logger";
 import ObjectID from "../../../Types/ObjectID";
+import { isRunningInKubernetes } from "../Telemetry/KubernetesResourceAttributes";
 import { DataSource, DataSourceOptions } from "typeorm";
 
 /*
@@ -28,7 +29,11 @@ import { DataSource, DataSourceOptions } from "typeorm";
  * nothing to compare with and is let through; the chart's own check, from
  * the version the app Deployment runs (templates/major-version-guard.yaml),
  * covers those upgrades where it can read the cluster. Docker Compose has
- * its own check in `npm run update`, and its processes never make this one.
+ * its own check in `npm run update`, and its processes never make this one;
+ * `npm run upgrade` applies the migrations with the Job's command, in a
+ * one-off app container (Scripts/Install/Upgrade.js), which makes it too,
+ * handed ONEUPTIME_ALLOW_MAJOR_SKIP from the environment it runs in. Outside
+ * Kubernetes, what it says to run is `npm run upgrade`'s (#13238).
  *
  * A refusal is kept where OneUptime Health reads it, as the migrate Job's
  * run that failed (MigrationRun, #13116): the old release's pods, which
@@ -164,12 +169,15 @@ export default class MigratedVersion {
 
   /*
    * Whether an upgrade from the version the database is migrated to, to
-   * `targetVersion`, skips a major version.
+   * `targetVersion`, skips a major version. `onKubernetes`: whether the
+   * Helm chart's migrate Job runs it, rather than npm run upgrade on Docker
+   * Compose, for what to run (#13238).
    */
   public static checkMajorVersionJump(data: {
     migratedVersion: string | null;
     targetVersion: string;
     allowMajorSkip: boolean;
+    onKubernetes: boolean;
   }): MajorVersionJump {
     const migratedMajor: number | null = this.parseMajorVersion(
       data.migratedVersion,
@@ -194,25 +202,43 @@ export default class MigratedVersion {
       };
     }
 
-    const steps: Array<string> = [];
+    const majors: Array<number> = [];
 
     for (let major: number = migratedMajor + 1; major <= targetMajor; major++) {
-      steps.push(`v${major}`);
+      majors.push(major);
     }
 
+    const steps: Array<string> = majors.map((major: number): string => {
+      return `v${major}`;
+    });
     const chain: string = [`v${migratedMajor}`, ...steps].join(" -> ");
 
     if (data.allowMajorSkip) {
       return {
         blocked: false,
         message: null,
-        warning: `Skipping multiple major versions (${data.migratedVersion} -> ${data.targetVersion}: ${chain}) because migrate.allowMajorSkip / ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.`,
+        warning: `Skipping multiple major versions (${data.migratedVersion} -> ${data.targetVersion}: ${chain}) because ${data.onKubernetes ? "migrate.allowMajorSkip / " : ""}ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.`,
       };
     }
 
+    /*
+     * On Docker Compose, npm run upgrade ran this, and takes a release by
+     * its major version: ONEUPTIME_UPDATE_TO=17 is 17's newest (#13238).
+     */
+    const inOrder: string = data.onKubernetes
+      ? "with helm upgrade --version, and let its migrate Job finish between steps"
+      : `with ${majors
+          .map((major: number): string => {
+            return `ONEUPTIME_UPDATE_TO=${major} npm run upgrade`;
+          })
+          .join(", then ")}`;
+    const override: string = data.onKubernetes
+      ? "set migrate.allowMajorSkip: true for this one upgrade (ONEUPTIME_ALLOW_MAJOR_SKIP=true on the migrate Job), with a verified database backup."
+      : "with a verified database backup, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.";
+
     return {
       blocked: true,
-      message: `Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime ${data.migratedVersion}, and this is ${data.targetVersion}. Upgrade one major version at a time (${chain}) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (${steps.join(", ")}) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was migrated. See ${UPGRADING_DOCS_URL}. To override this safety check anyway, set migrate.allowMajorSkip: true for this one upgrade (ONEUPTIME_ALLOW_MAJOR_SKIP=true on the migrate Job), with a verified database backup.`,
+      message: `Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime ${data.migratedVersion}, and this is ${data.targetVersion}. Upgrade one major version at a time (${chain}) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (${steps.join(", ")}) ${inOrder}. Nothing was migrated. See ${UPGRADING_DOCS_URL}. To override this safety check anyway, ${override}`,
       warning: null,
     };
   }
@@ -223,6 +249,8 @@ export default class MigratedVersion {
    * the record on a connection of its own, opened with `options` and closed
    * again; when it cannot be read, there is nothing to compare with. A
    * database the Job cannot reach fails connect() right after, which retries.
+   * What it says to run is the Helm chart's in a Kubernetes pod, and npm run
+   * upgrade's anywhere else (#13238).
    *
    * A refusal goes to `onRefused` first, on another such connection, for
    * the Job's run to say it (#13116). It never stands in the way of the
@@ -233,6 +261,7 @@ export default class MigratedVersion {
     options: DataSourceOptions;
     targetVersion?: string | undefined;
     allowMajorSkip?: boolean | undefined;
+    onKubernetes?: boolean | undefined;
     onRefused?: ((refusal: MajorVersionRefusal) => Promise<void>) | undefined;
   }): Promise<void> {
     const targetVersion: string = data.targetVersion ?? AppVersion;
@@ -245,6 +274,7 @@ export default class MigratedVersion {
       migratedVersion: await this.read(data.options),
       targetVersion: targetVersion,
       allowMajorSkip: data.allowMajorSkip ?? this.isMajorSkipAllowed(),
+      onKubernetes: data.onKubernetes ?? isRunningInKubernetes(process.env),
     });
 
     if (jump.blocked) {

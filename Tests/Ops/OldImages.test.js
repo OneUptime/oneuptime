@@ -24,10 +24,12 @@ const {
   OLD_IMAGES_FILE,
   ROOM_FOR_DATABASES_BYTES,
   HEADING,
+  SPARED,
   isOneUptimeImage,
   roomForNewImages,
   normalizedReference,
   oldImagesOf,
+  sortOldImages,
   readOldImages,
   checkBeforeUpdate,
   removeOldImages,
@@ -70,7 +72,7 @@ const image = (id, size, tags, extra) => {
 const APP = imageId("1");
 // The old release's app: APP_TAG=release moved to the new one, so it has no tag, only its digest.
 const OLD_APP = imageId("2");
-// The probe of a release APP_TAG named once.
+// The probe of a release APP_TAG named once, before anything wrote down the images this install ran.
 const OLD_PROBE = imageId("3");
 // The database, which runs.
 const POSTGRES = imageId("4");
@@ -78,10 +80,15 @@ const POSTGRES = imageId("4");
 const OLD_CLICKHOUSE = imageId("5");
 // The new release's nginx, pulled, whose container is not made yet.
 const NGINX = imageId("6");
-// A second OneUptime on this server, whose probe runs.
+// A probe of another OneUptime, started with docker run, which runs here.
 const THEIR_PROBE = imageId("7");
 // Another project's image no container uses.
 const THEIRS = imageId("8");
+// The app of a second OneUptime here, pinned to an earlier release, which is down (#13083).
+const STAGING_APP = imageId("9");
+
+// This install's Compose project, as Compose names it from its folder.
+const PROJECT = "oneuptime";
 
 const IMAGES_AFTER_AN_UPDATE = {
   [APP]: image(APP, 2.5 * GB, ["oneuptime/app:release"]),
@@ -101,8 +108,13 @@ const IMAGES_AFTER_AN_UPDATE = {
 const CONTAINERS_AFTER_AN_UPDATE = [
   { id: "a".repeat(64), image: APP, ours: true },
   { id: "b".repeat(64), image: POSTGRES, ours: true },
+  // Started with docker run: no Compose project.
   { id: "d".repeat(64), image: THEIR_PROBE, ours: false },
 ];
+
+// This install's volumes and network, which Compose labels with its project.
+const OWN_VOLUMES = [{ project: PROJECT }, { project: PROJECT }];
+const OWN_NETWORKS = [{ project: PROJECT }];
 
 // What docker compose config renders with config.env: the images the compose files name.
 const SERVICES = {
@@ -113,22 +125,47 @@ const SERVICES = {
 };
 
 /*
- * A Docker that answers from `given`: its containers ({ id, image, ours }),
- * images (as docker image inspect describes them), the services Compose
- * renders (null: it fails), where it keeps its data (null: docker info
- * fails), the space free there (null: df fails), what docker image rm
- * refuses, and none at all (`missing`). Removing an image frees its size.
+ * A Docker that answers from `given`: its containers ({ id, image, ours,
+ * project }: ours are this install's, of PROJECT), images (as docker image
+ * inspect describes them), volumes and networks ({ project }), the
+ * services Compose renders (null: it fails) and the project name it
+ * renders (null: none), where it keeps its data (null: docker info fails),
+ * the space free there (null: df fails), what docker image rm refuses,
+ * whether listing the projects' labels fails (`labelsFail`), and none at
+ * all (`missing`). Removing an image frees its size.
  */
 function fakeDocker(given) {
   const world = {
     containers: given.containers || [],
     images: Object.assign({}, given.images || {}),
+    volumes: given.volumes === undefined ? OWN_VOLUMES : given.volumes,
+    networks: given.networks === undefined ? OWN_NETWORKS : given.networks,
     services: given.services === undefined ? SERVICES : given.services,
+    project: given.project === undefined ? PROJECT : given.project,
     root: given.root === undefined ? DOCKER_ROOT : given.root,
     free: given.free === undefined ? 40 * GB : given.free,
     refuse: given.refuse || {},
     psFails: Boolean(given.psFails),
+    labelsFail: Boolean(given.labelsFail),
     missing: Boolean(given.missing),
+  };
+  const PROJECT_LABEL_ARGS =
+    '--filter label=com.docker.compose.project --format {{.Label "com.docker.compose.project"}}';
+  const projectOf = (container) => {
+    return container.ours ? PROJECT : container.project;
+  };
+  const labelsOf = (items) => {
+    return world.labelsFail
+      ? answer("", 1, "Cannot connect to the Docker daemon")
+      : answer(
+          items
+            .map(projectOf)
+            .filter(Boolean)
+            .map((project) => {
+              return `${project}\n`;
+            })
+            .join(""),
+        );
   };
   const calls = [];
   const options = {};
@@ -238,7 +275,26 @@ function fakeDocker(given) {
     if (line === "docker compose config --format json") {
       return world.services === null
         ? answer("", 1, "no configuration file provided: not found")
-        : answer(JSON.stringify({ services: world.services }));
+        : answer(
+            JSON.stringify(
+              Object.assign(
+                world.project === null ? {} : { name: world.project },
+                { services: world.services },
+              ),
+            ),
+          );
+    }
+
+    if (line === `docker ps --all ${PROJECT_LABEL_ARGS}`) {
+      return labelsOf(world.containers);
+    }
+
+    if (line === `docker volume ls ${PROJECT_LABEL_ARGS}`) {
+      return labelsOf(world.volumes);
+    }
+
+    if (line === `docker network ls ${PROJECT_LABEL_ARGS}`) {
+      return labelsOf(world.networks);
     }
 
     if (
@@ -605,7 +661,7 @@ describe("removing the images of earlier releases (#12845)", () => {
     );
   };
 
-  test("those written down and OneUptime's own that no container uses and the compose files do not name go, and the space they freed is said", () => {
+  test("those no container uses and the compose files do not name go: the ones left with no tag, and the tagged ones this install ran; the space they freed is said", () => {
     const directory = workspace(undefined, [OLD_APP, POSTGRES, OLD_CLICKHOUSE]);
     const docker = afterAnUpdate();
 
@@ -615,18 +671,24 @@ describe("removing the images of earlier releases (#12845)", () => {
       expect(lines).toEqual([
         "",
         HEADING,
-        `  ✓ Removed 3 images no container uses, which freed 3.3 GB: ${shortId("2")}, clickhouse/clickhouse-server:25.8 and oneuptime/probe:17.2.0.`,
+        `  ✓ Removed 2 images no container uses, which freed 3 GB: ${shortId("2")} and clickhouse/clickhouse-server:25.8.`,
+        "  ! Kept oneuptime/probe:17.2.0, which no container uses but which is not known to be this installation's, so another installation on this server may still need it.",
+        "    Once nothing needs it: docker image rm oneuptime/probe:17.2.0",
       ]);
       // By its ID an image with no tag, by its tags one with them.
       expect(removals(docker.calls)).toEqual([
         `docker image rm ${OLD_APP}`,
         "docker image rm clickhouse/clickhouse-server:25.8",
-        "docker image rm oneuptime/probe:17.2.0",
       ]);
       expect(result.failed).toEqual([]);
-      // What runs, what the compose files name, another OneUptime's and another project's image stay.
+      expect(
+        result.spared.map((spared) => {
+          return [spared.image.id, spared.reason];
+        }),
+      ).toEqual([[OLD_PROBE, SPARED.notThisInstalls]]);
+      // What runs, what the compose files name, the tagged one nothing wrote down, another OneUptime's and another project's image stay.
       expect(Object.keys(docker.world.images).sort()).toEqual(
-        [APP, POSTGRES, NGINX, THEIR_PROBE, THEIRS].sort(),
+        [APP, OLD_PROBE, POSTGRES, NGINX, THEIR_PROBE, THEIRS].sort(),
       );
       // Only what is still there stays written down.
       expect(recordedIn(directory)).toEqual([POSTGRES]);
@@ -642,8 +704,14 @@ describe("removing the images of earlier releases (#12845)", () => {
     try {
       remove(directory, docker);
 
+      // The projects' volumes and networks are listed, never changed.
+      expect(docker.calls).toContain(
+        'docker volume ls --filter label=com.docker.compose.project --format {{.Label "com.docker.compose.project"}}',
+      );
+
       for (const call of docker.calls) {
-        expect(call).not.toMatch(/(^| )(-f|--force|prune|volume)( |$)/);
+        expect(call).not.toMatch(/(^| )(-f|--force|prune)( |$)/);
+        expect(call).not.toMatch(/^docker (volume|network) (?!ls )/);
       }
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -670,6 +738,46 @@ describe("removing the images of earlier releases (#12845)", () => {
     }
   });
 
+  /*
+   * With COMPOSE_FILE set, Compose reads docker-compose.override.yml only
+   * when it is named, and WithConfig.sh names it (ComposeFiles.js). Read
+   * without it, an image only the override names was no image of this
+   * install's, and went once no container used it (#13083).
+   */
+  test("with the low-RAM overlay on, docker-compose.override.yml is read too, as npm start reads it", () => {
+    const directory = workspace(
+      "HOST=oneuptime.example.com\nONEUPTIME_COMPOSE_OVERLAY=low-ram\n",
+      [OLD_APP],
+    );
+    const docker = afterAnUpdate();
+
+    fs.writeFileSync(
+      path.join(directory, "docker-compose.override.yml"),
+      "services: {}\n",
+    );
+
+    try {
+      remove(directory, docker);
+      checkBeforeUpdate({
+        cwd: directory,
+        env: {},
+        log: () => {},
+        runCommand: docker.runCommand,
+      });
+
+      for (const line of [
+        "docker compose config --format json",
+        "docker compose ps --all --quiet",
+      ]) {
+        expect(docker.options[line].env.COMPOSE_FILE).toBe(
+          "docker-compose.yml:docker-compose.low-ram.yml:docker-compose.override.yml",
+        );
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("one Docker refuses is said, with Docker's reason, and stays written down for the next try; the others go", () => {
     const directory = workspace(undefined, [OLD_APP, POSTGRES, OLD_CLICKHOUSE]);
     const docker = afterAnUpdate({
@@ -681,8 +789,8 @@ describe("removing the images of earlier releases (#12845)", () => {
     try {
       const { result, lines } = remove(directory, docker);
 
-      expect(lines.slice(2)).toEqual([
-        `  ✓ Removed 2 images no container uses, which freed 2.7 GB: ${shortId("2")} and oneuptime/probe:17.2.0.`,
+      expect(lines.slice(2, 4)).toEqual([
+        `  ✓ Removed the image no container uses, which freed 2.4 GB: ${shortId("2")}.`,
         `  ! Could not remove clickhouse/clickhouse-server:25.8: Error response from daemon: conflict: unable to delete ${shortId("5")} (cannot be forced) - image has dependent child images. npm run cleanup tries again.`,
       ]);
       expect(result.failed.length).toBe(1);
@@ -825,10 +933,7 @@ describe("removing the images of earlier releases (#12845)", () => {
     try {
       remove(directory, docker);
 
-      expect(removals(docker.calls)).toEqual([
-        `docker image rm ${OLD_APP}`,
-        "docker image rm oneuptime/probe:17.2.0",
-      ]);
+      expect(removals(docker.calls)).toEqual([`docker image rm ${OLD_APP}`]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -861,6 +966,235 @@ describe("removing the images of earlier releases (#12845)", () => {
         return old.id;
       }),
     ).toEqual([OLD_APP]);
+  });
+
+  /*
+   * A second OneUptime on this server - a staging copy, or one APP_TAG pins
+   * to another release - has no container while it is down. Its images went
+   * with the old ones, and its next start had to download them again, or
+   * could not start at all with no route to Docker Hub (#13083).
+   */
+  describe("an image another installation may still need stays (#13083)", () => {
+    const STAGING_VOLUMES = [{ project: "staging" }, { project: "staging" }];
+
+    // The staging copy, pinned to 17.2.0 and stopped with docker compose down: its volumes are all Docker shows of it.
+    const withStaging = (extra) => {
+      return afterAnUpdate(
+        Object.assign(
+          {
+            images: Object.assign({}, IMAGES_AFTER_AN_UPDATE, {
+              [STAGING_APP]: image(STAGING_APP, 2.4 * GB, [
+                "oneuptime/app:17.2.0",
+              ]),
+            }),
+            volumes: OWN_VOLUMES.concat(STAGING_VOLUMES),
+          },
+          extra || {},
+        ),
+      );
+    };
+
+    test("a tagged image of another release that no container uses and this install never ran stays, and is said, with the command that removes it", () => {
+      const directory = workspace(undefined, [OLD_APP, POSTGRES]);
+      const docker = withStaging();
+
+      try {
+        const { result, lines } = remove(directory, docker);
+
+        expect(lines).toEqual([
+          "",
+          HEADING,
+          `  ✓ Removed the image no container uses, which freed 2.4 GB: ${shortId("2")}.`,
+          "  ! Kept oneuptime/probe:17.2.0 and oneuptime/app:17.2.0, which no container uses but which are not known to be this installation's, so another installation on this server may still need them.",
+          "    Once nothing needs them: docker image rm oneuptime/probe:17.2.0 oneuptime/app:17.2.0",
+        ]);
+        expect(removals(docker.calls)).toEqual([`docker image rm ${OLD_APP}`]);
+        expect(docker.world.images[STAGING_APP]).toBeDefined();
+        expect(
+          result.spared.map((spared) => {
+            return spared.reason;
+          }),
+        ).toEqual([SPARED.notThisInstalls, SPARED.notThisInstalls]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    test("a tagged image this install ran stays while Docker shows another Compose project here, and goes once it shows none", () => {
+      const directory = workspace(undefined, [
+        OLD_APP,
+        POSTGRES,
+        OLD_CLICKHOUSE,
+      ]);
+      const docker = withStaging();
+
+      try {
+        const { lines } = remove(directory, docker);
+
+        expect(lines.slice(2)).toEqual([
+          `  ✓ Removed the image no container uses, which freed 2.4 GB: ${shortId("2")}.`,
+          "  ! Kept oneuptime/probe:17.2.0 and oneuptime/app:17.2.0, which no container uses but which are not known to be this installation's, so another installation on this server may still need them.",
+          "  ! Kept clickhouse/clickhouse-server:25.8, which no container uses but which the Compose project staging on this server may still need.",
+          "    Once nothing needs them: docker image rm oneuptime/probe:17.2.0 oneuptime/app:17.2.0 clickhouse/clickhouse-server:25.8",
+        ]);
+        // Still written down, for the next try.
+        expect(recordedIn(directory)).toEqual([POSTGRES, OLD_CLICKHOUSE]);
+
+        // The staging copy is gone, its volumes with it.
+        docker.world.volumes = OWN_VOLUMES;
+        remove(directory, docker);
+
+        expect(removals(docker.calls)).toEqual([
+          `docker image rm ${OLD_APP}`,
+          "docker image rm clickhouse/clickhouse-server:25.8",
+        ]);
+        expect(recordedIn(directory)).toEqual([POSTGRES]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    test.each([
+      [
+        "a container, running or stopped",
+        {
+          containers: CONTAINERS_AFTER_AN_UPDATE.concat([
+            { id: "e".repeat(64), image: THEIRS, project: "tools" },
+          ]),
+        },
+        "the Compose project tools",
+      ],
+      [
+        "volumes left by docker compose down",
+        { volumes: OWN_VOLUMES.concat([{ project: "tools" }]) },
+        "the Compose project tools",
+      ],
+      [
+        "a network",
+        { networks: OWN_NETWORKS.concat([{ project: "tools" }]) },
+        "the Compose project tools",
+      ],
+      [
+        "two projects",
+        {
+          volumes: OWN_VOLUMES.concat(STAGING_VOLUMES),
+          networks: OWN_NETWORKS.concat([{ project: "tools" }]),
+        },
+        "the Compose projects staging and tools",
+      ],
+    ])(
+      "another project shows by %s: a tagged image this install ran stays",
+      (_case, given, projects) => {
+        const directory = workspace(undefined, [OLD_APP, OLD_CLICKHOUSE]);
+        const docker = afterAnUpdate(given);
+
+        try {
+          const { lines } = remove(directory, docker);
+
+          expect(lines).toContain(
+            `  ! Kept clickhouse/clickhouse-server:25.8, which no container uses but which ${projects} on this server may still need.`,
+          );
+          expect(removals(docker.calls)).toEqual([
+            `docker image rm ${OLD_APP}`,
+          ]);
+        } finally {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    test.each([
+      ["Docker does not list the projects' labels", { labelsFail: true }],
+      ["Compose does not name this install's project", { project: null }],
+    ])(
+      "%s: a tagged image this install ran stays, and is said",
+      (_case, given) => {
+        const directory = workspace(undefined, [OLD_APP, OLD_CLICKHOUSE]);
+        const docker = afterAnUpdate(given);
+
+        try {
+          const { result, lines } = remove(directory, docker);
+
+          expect(lines).toContain(
+            "  ! Kept clickhouse/clickhouse-server:25.8, which no container uses, as Docker did not say which other Compose projects on this server may need it. npm run cleanup tries again.",
+          );
+          expect(removals(docker.calls)).toEqual([
+            `docker image rm ${OLD_APP}`,
+          ]);
+          expect(
+            result.spared.map((spared) => {
+              return spared.reason;
+            }),
+          ).toContain(SPARED.projectsUnknown);
+        } finally {
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
+      },
+    );
+
+    test("Docker is asked which projects are here only when a tagged image this install ran could go", () => {
+      const directory = workspace(undefined, [OLD_APP, POSTGRES]);
+      const docker = afterAnUpdate();
+
+      try {
+        remove(directory, docker);
+
+        expect(
+          docker.calls.filter((call) => {
+            return call.indexOf("label=com.docker.compose.project") !== -1;
+          }),
+        ).toEqual([]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    test("pure: no tag goes; a tag goes only when this install ran it and no other project shows", () => {
+      const untagged = { id: OLD_APP, size: 0, tags: [], oneuptime: true };
+      const ran = {
+        id: OLD_CLICKHOUSE,
+        size: 0,
+        tags: ["clickhouse/clickhouse-server:25.8"],
+        oneuptime: false,
+      };
+      const notRun = {
+        id: STAGING_APP,
+        size: 0,
+        tags: ["oneuptime/app:17.2.0"],
+        oneuptime: true,
+      };
+      const reasonsOf = (sorted) => {
+        return {
+          remove: sorted.remove.map((image) => {
+            return image.id;
+          }),
+          spare: sorted.spare.map((spared) => {
+            return [spared.image.id, spared.reason];
+          }),
+        };
+      };
+      const old = [untagged, ran, notRun];
+      const recorded = [OLD_APP, OLD_CLICKHOUSE];
+
+      expect(reasonsOf(sortOldImages(old, recorded, []))).toEqual({
+        remove: [OLD_APP, OLD_CLICKHOUSE],
+        spare: [[STAGING_APP, SPARED.notThisInstalls]],
+      });
+      expect(reasonsOf(sortOldImages(old, recorded, ["staging"]))).toEqual({
+        remove: [OLD_APP],
+        spare: [
+          [OLD_CLICKHOUSE, SPARED.otherProjects],
+          [STAGING_APP, SPARED.notThisInstalls],
+        ],
+      });
+      expect(reasonsOf(sortOldImages(old, recorded, null))).toEqual({
+        remove: [OLD_APP],
+        spare: [
+          [OLD_CLICKHOUSE, SPARED.projectsUnknown],
+          [STAGING_APP, SPARED.notThisInstalls],
+        ],
+      });
+    });
   });
 });
 
@@ -955,6 +1289,8 @@ describe("the Docker Compose guide (#12845)", () => {
         "`npm run update -- --keep-old-images`",
         "`ONEUPTIME_KEEP_OLD_IMAGES=true`",
         "`npm run cleanup`",
+        // What removes an image kept for another installation (#13083).
+        "`docker image rm`",
       ]) {
         expect({ language, code, said: section.includes(code) }).toEqual({
           language,
@@ -977,6 +1313,13 @@ describe("the Docker Compose guide (#12845)", () => {
     );
     expect(section).toContain(
       "never an image a container uses, and never a volume.",
+    );
+    // #13083: what it keeps for another installation, and says.
+    expect(section).toContain(
+      "It removes only OneUptime's images left with no tag and the ones this installation ran,",
+    );
+    expect(section).toContain(
+      "An image with a tag stays while another installation on the server may still need it, such as a stopped staging copy: it is named, with the `docker image rm` that removes it once nothing needs it.",
     );
   });
 });

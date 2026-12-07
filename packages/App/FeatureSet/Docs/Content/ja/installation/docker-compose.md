@@ -351,7 +351,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` はドメイン名である必要があります。OneUptime は IP アドレスや `localhost` の証明書は取得できません。 `LETS_ENCRYPT_ACCOUNT_KEY` を空のままにすると `npm start` が自動生成し、`LETS_ENCRYPT_NOTIFICATION_EMAIL` に Let's Encrypt からの更新通知が届きます。
+`HOST` はドメイン名である必要があります。OneUptime は IP アドレスや `localhost` の証明書は取得できません。 `LETS_ENCRYPT_ACCOUNT_KEY` を空のままにすると、OneUptime が Let's Encrypt アカウントのキーを自分で作成し、`ENCRYPTION_SECRET` で暗号化してデータベースに保存するため、データベースのバックアップにもキーが含まれます。`npm start` は `config.env` にキーを書き込みません。`LETS_ENCRYPT_NOTIFICATION_EMAIL` に Let's Encrypt からの更新通知が届きます。
 
 #### 新しい設定で再起動する
 
@@ -1255,11 +1255,11 @@ PostgreSQL とあわせて ClickHouse を復元するには、`npm run restore -
 
 代わりにネイティブバックアップを復元するには、`npm run restore -- --clickhouse-native-restore` を実行します。同じ方法で復元されます。バックアップは保存先をキーなしでダンプの隣の `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt` に書き込むため、S3 にあるバックアップは `CLICKHOUSE_BACKUP_DESTINATION` のキーで復元されます。バックアップにエクスポートがない場合は、`--with-clickhouse` でも復元されます。別の場所から復元するには、その場所を指定します: `npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`。
 
-PostgreSQL を復元するには、PostgreSQL を動かしたまま、`config.env` で `DATABASE_RESTORE_*` を設定します (`DATABASE_RESTORE_PASSWORD` を空にすると `DATABASE_PASSWORD` を使います)。次に `npm run restore` (または `bash restore.sh`) を実行します: `Backups` フォルダーの最も新しいバックアップを復元し、確認を求める前に、そのバックアップの作成日時、経過時間、サイズ、作成したバージョンを示し、最も新しい五つを一覧表示します。別のバックアップを復元するには、`npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup` のように名前を指定するか、`DATABASE_RESTORE_FILENAME` にその名前を設定します。古いリリースが `db-<day of the month>.backup` と名付けたバックアップも、同じように復元できます。確認を求める前に、`ENCRYPTION_SECRET` がバックアップの暗号化に使われたキーであることも確認し、そうでない場合は止まります: `ENCRYPTION_SECRET` を、バックアップを作成したインストールでの値に設定してから、もう一度実行してください。
+PostgreSQL を復元するには、PostgreSQL を動かしたまま、`config.env` で `DATABASE_RESTORE_*` を設定します (`DATABASE_RESTORE_PASSWORD` を空にすると `DATABASE_PASSWORD` を使います)。次に `npm run restore` (または `bash restore.sh`) を実行します: `Backups` フォルダーの最も新しいバックアップを復元し、確認を求める前に、そのバックアップの作成日時、経過時間、サイズ、作成したバージョンを示し、最も新しい五つを一覧表示します。別のバックアップを復元するには、`npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup` のように名前を指定するか、`DATABASE_RESTORE_FILENAME` にその名前を設定します。古いリリースが `db-<day of the month>.backup` と名付けたバックアップも、同じように復元できます。確認を求める前に、`ENCRYPTION_SECRET` がバックアップの暗号化に使われたキーであることも確認し、そうでない場合は止まります: `ENCRYPTION_SECRET` を、バックアップを作成したインストールでの値に設定してから、もう一度実行してください。`ENCRYPTION_SECRET` のローテーション中に作成されたバックアップには、それを作成したインストールにあったとおりに、そのローテーションの両方のキーが必要です: 新しいキーを `ENCRYPTION_SECRET` として、置き換えられたキーを `ENCRYPTION_SECRET_PREVIOUS` として設定します。
 
 復元は OneUptime 自体を止め、最後にもう一度起動するため、動かしたままにしておいてください。何かを変更する前に、現在のデータベースを `Backups/before-restore-<date>T<time>Z-v<version>.backup` に保存します (`npm run restore -- --no-safety-backup` でこれを省略できます)。バックアップを新しいデータベースに復元し、それをインストールされている OneUptime のバージョンまで更新してから、初めて OneUptime のデータベースと置き換えます。元のデータベースは `oneuptimedb_old_<time>` として残ります。いずれかの手順が失敗すると、どの手順かを示し、OneUptime のデータベースは元のままです。復元したデータに問題がなければ、復元の最後に表示されるコマンドで古いデータベースを削除してください。
 
-バックアップは、それを作成した OneUptime のバージョンか、それより新しいバージョンに復元できます。古いバージョンに戻すには、まず `config.env` の `APP_TAG` をそのバージョンにして `npm run update` を実行し、そのバージョンが作成したバックアップを復元します。独自の PostgreSQL (`DATABASE_RESTORE_HOST`) では、そのユーザーにデータベースを作成する権限 (`ALTER USER <user> CREATEDB;`) が必要で、OneUptime のデータベースを所有しているか、スーパーユーザーである必要があります。
+バックアップは、それを作成した OneUptime のバージョンか、それより新しいバージョンに復元できます。古いバージョンが作成したバックアップでそのバージョンに戻すには、`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` を実行します。[Docker Compose で戻す](/docs/installation/upgrading#docker-compose-で戻す) で説明しているとおり、そのバージョンをチェックアウトし、起動する前にバックアップをデータベースと置き換えます。`npm run rollback` が戻れるのは 14.0.94 までです。それより古いバージョンでは、その節のとおりにタグをチェックアウトして `APP_TAG` をそれに設定してから、そのバージョンが作成したバックアップを復元します。独自の PostgreSQL (`DATABASE_RESTORE_HOST`) では、そのユーザーにデータベースを作成する権限 (`ALTER USER <user> CREATEDB;`) が必要で、OneUptime のデータベースを所有しているか、スーパーユーザーである必要があります。
 
 > [!CAUTION]
 > `restore.sh` はデータベース全体をバックアップで置き換えます: バックアップの作成以降に変わったものは、OneUptime から失われます。開始する前に確認を求めるので、表示されるバックアップとデータベース名を確認してください。
@@ -1563,7 +1563,7 @@ npm run update
 
 新しいリリースのデータベースのマイグレーションは、アプリが起動するとき、応答する前に実行されます。ほとんどは数秒で終わります。大きなテーブルにインデックスを作成するものや、ロックを待つものは、何分もかかることがあります。Docker はアプリに準備ができるまで 20 分を与え、準備ができると `ingress`、`probe-1`、`global-runner` を起動します。その間、`npm run doctor` は実行中のマイグレーションの名前をアプリの最後のログ行とともに示し、アプリの `/status/ready` はその名前といつからかを添えて `503` を返します。終わるまで待ってください: アプリを再起動するとマイグレーションはロールバックされ、次の起動でもう一度実行されます。マイグレーションに 20 分より長くかかると、`npm run update` は `dependency failed to start` で止まり、doctor はどれがまだ実行中かを示します。終わったら、`npm start` を実行して残りを起動します。
 
-取得の前に、`npm run update` は、Docker がイメージを保持するディスクに新しいイメージのための空きがあることを確認します: 今動いている OneUptime のイメージが占めるのとほぼ同じ量に加えて、データベース用の 2 GB です。それより少ない場合は、何かを変更する前に止まり、どれだけ空ければよいかを示します。`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` は、それでもアップデートします。新しいリリースが動き出すと、どのコンテナーも使っていない以前のリリースのイメージを削除するため、アップデートのたびにイメージがディスクを埋めることはありません。削除するのは OneUptime のイメージとこのインストールが実行したイメージだけで、コンテナーが使っているイメージやボリュームは決して削除しません。それらを残すには、`npm run update -- --keep-old-images` を実行するか、`config.env` で `ONEUPTIME_KEEP_OLD_IMAGES=true` を設定します。`npm run cleanup` を実行すれば、いつでもそれらを削除できます。
+取得の前に、`npm run update` は、Docker がイメージを保持するディスクに新しいイメージのための空きがあることを確認します: 今動いている OneUptime のイメージが占めるのとほぼ同じ量に加えて、データベース用の 2 GB です。それより少ない場合は、何かを変更する前に止まり、どれだけ空ければよいかを示します。`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` は、それでもアップデートします。新しいリリースが動き出すと、どのコンテナーも使っていない以前のリリースのイメージを削除するため、アップデートのたびにイメージがディスクを埋めることはありません。削除するのは、タグがなくなった OneUptime のイメージとこのインストールが実行したイメージだけで、コンテナーが使っているイメージやボリュームは決して削除しません。タグの付いたイメージは、停止中のステージング用コピーのように、サーバー上の別のインストールがまだ必要とするかもしれない間は残り、不要になったときにそれを削除する `docker image rm` とともに、その名前が示されます。それらを残すには、`npm run update -- --keep-old-images` を実行するか、`config.env` で `ONEUPTIME_KEEP_OLD_IMAGES=true` を設定します。`npm run cleanup` を実行すれば、いつでもそれらを削除できます。
 
 何かを変更する前に、`npm run update` は `npm run backup` を実行するかどうかを尋ねます。Enterprise Edition のバックアップを設定し、スケジュールされたバックアップがオンの場合は、新しいリリースに実行するデータベースマイグレーションがあるとき、代わりに実行中のアプリに PostgreSQL をバックアップさせ、そのバックアップを待ちます: バックアップが失敗すると、アップデートはそのエラーとともに止まり、何も変更しません。`npm run backup` を毎晩スケジュールしていて、cron ジョブのように答える人がターミナルにいない場合は、新しいリリースに実行するマイグレーションがない場合を除き、先に `npm run backup` を実行します。`ONEUPTIME_SKIP_BACKUP=true npm run update` はバックアップを一切取らず、`SKIP_PRE_UPGRADE_BACKUP=true npm run update` は Enterprise Edition のバックアップを取りません。
 

@@ -3,10 +3,10 @@
 /*
  * `npm start` runs a few small scripts before Docker Compose starts anything
  * (Preflight.js, GenerateDatabasePassword.js, ReplacePlaceholderSecrets.js,
- * FollowIngressPort.js, PointCnameRecordsAtHost.js, CheckIngressPorts.js).
- * Each says what it found or did in one line, indented under the heading
- * Preflight.js prints, and marked the same way, so a newcomer reads one list
- * rather than six scripts' styles:
+ * FollowIngressPort.js, PointCnameRecordsAtHost.js, StopTurnedOffServices.js,
+ * CheckIngressPorts.js). Each says what it found or did in one line,
+ * indented under the heading Preflight.js prints, and marked the same way,
+ * so a newcomer reads one list rather than seven scripts' styles:
  *
  *   ✓  done, or fine as it is
  *   !  worth knowing, or worth fixing; OneUptime starts anyway
