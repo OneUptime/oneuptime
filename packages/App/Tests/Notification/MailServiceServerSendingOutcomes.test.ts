@@ -31,6 +31,7 @@ import EmailLogService from "Common/Server/Services/EmailLogService";
 import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import OnCallTimelineRows from "Common/Tests/Server/TestingUtils/OnCallTimelineRows";
+import { sendMailOfRequestBody } from "../../FeatureSet/Notification/API/Mail";
 import MailService from "../../FeatureSet/Notification/Services/MailService";
 import SendGridMailProvider from "../../FeatureSet/Notification/Services/MailProviders/SendGridMailProvider";
 import "../../FeatureSet/Notification/Utils/Handlebars";
@@ -596,5 +597,61 @@ describe("whose failure the server's own mail server says it is", () => {
     ).rejects.toThrow("550");
 
     expect(outcomes).toEqual([]);
+  });
+});
+
+/*
+ * AN ON-CALL PAGE'S EMAIL KEEPS ITS PAGE (#13086): its Email Log row names
+ * the page's notification it was sent for, as an SMS's log does, so a
+ * bounce the server's mail service reports later is written back onto the
+ * page (EmailEventRecorder). Only the server's own mail service's events
+ * are read, and a bounce finds its row by the id that mail service gave
+ * the email: an email through a project's own mail server keeps no such
+ * id, so nothing is ever read back onto its page, and it counts as
+ * delivered once its mail server took it.
+ */
+describe("an on-call page's email", () => {
+  test("posted to /send as text, through the server's own mail server: its row keeps the page's notification as an id, with the id a bounce finds it by", async () => {
+    await sendMailOfRequestBody({
+      toEmail: "alice@example.test",
+      subject: "Incident #12: Checkout API is down",
+      isSubjectLiteral: true,
+      templateType: EmailTemplateType.SimpleMessage,
+      vars: { subject: "Incident #12", message: "Checkout API is down" },
+      projectId: PROJECT_ID.toString(),
+      userOnCallLogTimelineId: TIMELINE_ID.toString(),
+    });
+
+    expect(logRows()).toHaveLength(1);
+
+    const kept: unknown = logRows()[0]!["userOnCallLogTimelineId"];
+
+    expect(kept).toBeInstanceOf(ObjectID);
+    expect((kept as ObjectID).toString()).toBe(TIMELINE_ID.toString());
+    expect(logRows()[0]!["providerMessageId"]).toBe("mocked-delivery");
+
+    // And the page's notification says it went.
+    expect(timeline.get(TIMELINE_ID)).toMatchObject({
+      status: UserNotificationStatus.Sent,
+    });
+  });
+
+  test("through a project's own mail server: its row keeps the page too, but no id a mail service's event could find it by", async () => {
+    await MailService.send(message(), {
+      projectId: PROJECT_ID,
+      emailServer: smtpServer("smtp.project.example.test"),
+      userOnCallLogTimelineId: TIMELINE_ID,
+    });
+
+    expect(logRows()).toHaveLength(1);
+    expect(logRows()[0]!["userOnCallLogTimelineId"]).toBe(TIMELINE_ID);
+    expect(logRows()[0]!["providerMessageId"]).toBeUndefined();
+  });
+
+  test("any other email names no page", async () => {
+    await MailService.send(message(), { projectId: PROJECT_ID });
+
+    expect(logRows()).toHaveLength(1);
+    expect(logRows()[0]!["userOnCallLogTimelineId"]).toBeUndefined();
   });
 });

@@ -14,7 +14,8 @@ import { readStuckNotificationMinutes } from "./OnCallSentLine";
  * all (OnCallEmptyLevel). What a provider says later changed nothing: an
  * SMS the carrier reported undelivered (Twilio 30003, 30034), a call that
  * ended failed, a push Expo said it could not deliver, a WhatsApp message
- * Meta reported failed. The level waited out its whole wait for people none
+ * Meta reported failed, an email the mail service reported bounced
+ * (#13086). The level waited out its whole wait for people none
  * of whose pages arrived, often 15 or 30 minutes, while the next level heard
  * nothing.
  *
@@ -35,7 +36,9 @@ import { readStuckNotificationMinutes } from "./OnCallSentLine";
  * to its wait, as it always did:
  *
  *   - a notification still Sending, or Sent and not reported otherwise -
- *     an email, until a bounce is read back, is Sent;
+ *     an email is Sent until the server's own mail service reports it
+ *     bounced (EmailEventRecorder, #13086); one sent through a project's
+ *     own SMTP server is never reported on, and stays Sent;
  *   - a call Not Answered: it rang their phone. The wait is the time to
  *     pick it up, or to see it and answer the page another way;
  *   - a notification acknowledged, or escalated from;

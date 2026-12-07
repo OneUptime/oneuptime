@@ -321,9 +321,9 @@ export const BREAK_SENTENCES: Readonly<{
     [WhoIsToldPersonProblem.ChannelsOff]: translationKey(
       "{{name}} is reached only by channels that are off in this project.",
     ),
-    // As On-Call Readiness counts such a number: reaching nobody (#13085).
+    // As On-Call Readiness counts such a number or address: reaching nobody (#13085, #13086).
     [WhoIsToldPersonProblem.PagesNotDelivered]: translationKey(
-      "{{name}} is paged only on numbers whose last pages were not delivered.",
+      "{{name}} is paged only where their last pages were not delivered.",
     ),
   },
   channelOff: translationKey(

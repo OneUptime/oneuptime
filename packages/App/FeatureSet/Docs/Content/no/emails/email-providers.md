@@ -239,6 +239,7 @@ At en e-posttjeneste tar imot en e-post, betyr ikke at e-posten kommer frem: En 
 - Raden for e-posten i prosjektets **E-postlogg** går fra **Suksess** til **Levert**, **Returnert**, med det mottakerens e-postserver svarte, eller **Merket som spam**.
 - En returnert adresse kommer med i **Adresser e-postserveren avviste** på **Innstillinger > Varslinger > E-poster**, og forsvinner derfra når en e-post til den blir levert.
 - **OneUptime-tilstand > Levering** teller hver returnerte e-post som en e-post som ikke ble levert, med SMTP-svarkoden.
+- Når e-posten for en vakttilkalling blir returnert, skrives tilkallingen som ikke levert: vaktpolicyen kan da varsle neste nivå med en gang, og en adresse der de siste tilkallingene ble returnert, regnes ikke lenger som en vei til personen. Se [Slik varsler nivåene folk](/docs/on-call/escalation-rules#slik-varsler-nivåene-folk).
 - Kortet **Returnerte e-poster og spamklager** på **Innstillinger > Varslinger > E-poster** viser andelen returnerte e-poster og spamklager de siste 24 timene. OneUptime-tilstand advarer når klageandelen passerer 0,1 % eller returandelen når 5 % (minst fem returnerte), andelene Amazon SES vurderer en konto ved, og sier at det må rettes ved 0,5 % og 10 %, der SES kan sette kontoen på pause og hver e-post feiler.
 
 Bare serverens egen e-posttjeneste leses. En e-post som ble sendt gjennom et prosjekts egen e-postserver, gjennom Microsoft Graph, eller før dette ble satt opp, beholder **Suksess**. En midlertidig retur, for eksempel en full postboks, leses ikke: E-posttjenesten prøver igjen.

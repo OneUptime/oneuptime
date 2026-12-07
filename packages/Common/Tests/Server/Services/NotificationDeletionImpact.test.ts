@@ -1746,13 +1746,37 @@ describe("reachability after the deletion", () => {
       // The number is still verified, and still paged.
       expect(impact.verifiedMethodCountAfterDeletion).toBe(1);
       expect(
-        warningsMatching(impact, "numbers whose last pages were not delivered"),
+        warningsMatching(impact, "ones whose last pages were not delivered"),
       ).toEqual([
-        "After this, the only verified methods left on this account are numbers whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those numbers.",
+        "After this, the only verified methods left on this account are ones whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those.",
       ]);
       expect(
         warningsMatching(impact, "last verified notification method"),
       ).toHaveLength(0);
+    });
+
+    // An email address whose last pages bounced counts so too (#13086).
+    test("deleting the number when only an email address whose last pages bounced is left: NotReachable, and says why", async () => {
+      readinessRows = [
+        readiness({
+          status: ReadinessStatus.PartiallyReady,
+          methods: [
+            method(ReadinessMethodType.SMS, true, SMS_METHOD_ID),
+            undelivered(ReadinessMethodType.Email),
+          ],
+        }),
+      ];
+
+      const impact: NotificationDeletionImpact = await methodDeletionImpact(
+        ReadinessMethodType.SMS,
+        SMS_METHOD_ID,
+      );
+
+      expect(impact.reachability).toBe(PostDeletionReachability.NotReachable);
+      expect(impact.verifiedMethodCountAfterDeletion).toBe(1);
+      expect(
+        warningsMatching(impact, "ones whose last pages were not delivered"),
+      ).toHaveLength(1);
     });
 
     test("of two numbers, deleting the one still delivered leaves the one that is not: NotReachable", async () => {
@@ -1796,7 +1820,7 @@ describe("reachability after the deletion", () => {
         PostDeletionReachability.DependsOnProjectSettings,
       );
       expect(
-        warningsMatching(impact, "numbers whose last pages were not delivered"),
+        warningsMatching(impact, "ones whose last pages were not delivered"),
       ).toHaveLength(0);
     });
 

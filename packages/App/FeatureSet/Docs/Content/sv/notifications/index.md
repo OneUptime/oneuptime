@@ -69,7 +69,7 @@ Varje metod som du verifierar senare får samma regler: en regel för varje allv
 
 | Avsnitt | Vad det kontrollerar |
 | --- | --- |
-| **So we can reach you** | Du har en metod, varje metod du har lagt till är verifierad, minst en av dem ligger på en kanal som projektet har slagit på, och ingen är ett nummer vars senaste larm inte levererades |
+| **So we can reach you** | Du har en metod, varje metod du har lagt till är verifierad, minst en av dem ligger på en kanal som projektet har slagit på, och ingen är ett nummer eller en e-postadress vars senaste larm inte levererades |
 | **How you want to be paged** | Varje allvarlighetsgrad har en regel, på var och en av de fyra flikarna i **Så når man mig** |
 | **Staying informed** | Du får veta när ett jourpass börjar, och bakom varje kanal som du har slagit på i **Aviseringsinställningar** finns en verifierad metod |
 | **Nice to have** | Ett nummer för inkommande samtal, dina Slack- och Microsoft Teams-konton, en kalenderlänk och dina profilfält |
@@ -82,7 +82,7 @@ Varje metod som du verifierar senare får samma regler: en regel för varje allv
 | --- | --- |
 | **Allt är klart** | Larm når dig, och det finns inget kvar att göra |
 | **Några saker behöver fortfarande konfigureras** | En allvarlighetsgrad saknar regel, eller ett steg är inte gjort än |
-| **Inget kan nå dig än** | Ingen av dina metoder kan användas: ingen är verifierad, eller varje verifierad metod ligger på en kanal som det här projektet har stängt av eller är ett nummer vars senaste larm inte levererades |
+| **Inget kan nå dig än** | Ingen av dina metoder kan användas: ingen är verifierad, eller varje verifierad metod ligger på en kanal som det här projektet har stängt av eller är ett nummer eller en e-postadress vars senaste larm inte levererades |
 | **Du är konfigurerad och har inte jour just nu** | Allt är klart för den dag en policy nämner dig |
 
 Så länge ett steg återstår öppnas **Användarinställningar** på den här checklistan, och på **Aviseringsmetoder** när inget väsentligt återstår. En länk till en annan sida i **Användarinställningar** öppnar fortfarande den sidan.
