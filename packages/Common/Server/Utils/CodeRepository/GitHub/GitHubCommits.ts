@@ -582,34 +582,6 @@ export default class GitHubCommits {
   }
 
   /*
-   * Reads a single commit with per-file unified diff patches (up to MAX_FILES).
-   * Needs contents: read.
-   */
-  @CaptureSpan()
-  public static async getCommitWithPatches(data: {
-    token: string;
-    owner: string;
-    repository: string;
-    sha: string;
-  }): Promise<{
-    commit: GitHubCommitSummary;
-    files: Array<GitHubChangedFileWithPatch>;
-  }> {
-    const json: JSONObject = await GitHubCommits.get(
-      data.token,
-      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/commits/${encodeURIComponent(data.sha)}`,
-    );
-
-    return {
-      commit: GitHubCommits.parseCommit(json),
-      files: GitHubCommits.parseFilesWithPatches(json["files"]).slice(
-        0,
-        MAX_FILES,
-      ),
-    };
-  }
-
-  /*
    * Lists recent inline review comments, review summaries, and conversation
    * comments on a pull request. Each sub-read is individually guarded so a
    * missing issues:read permission still returns pull_requests:read review
