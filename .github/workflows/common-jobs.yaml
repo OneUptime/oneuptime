@@ -146,10 +146,47 @@ jobs:
       - name: Test the repository's own lint rules
         run: npm run test-lint-rules
       - run: npm run lint
-      - name: Validate locale files (key parity + placeholders)
-        run: npm run i18n:validate
-      - name: Validate docs anchor links resolve to a heading
-        run: npm run docs:check-anchors
       - name: Show how to fix lint
         if: ${{ failure() }}
-        run: echo "Please run 'npm run fix-lint:changed' to auto-fix lint in the files your branch changed (or 'npm run fix' for the whole repository), 'npm run i18n:validate' to see any missing/extra locale keys or broken placeholders, and 'npm run docs:check-anchors' to see any in-page doc links pointing at a heading that does not exist."
+        run: echo "Please run 'npm run fix-lint:changed' to auto-fix lint in the files your branch changed (or 'npm run fix' for the whole repository)."
+
+
+  # Dedicated translation sync & mistranslation gate across every translated
+  # surface in the repository (Dashboard, AdminDashboard, StatusPage, Accounts,
+  # PublicDashboard, Docs locales/nav/views/Markdown pages, API Reference
+  # locales/templates, Server locales, and Dashboard setup-guide
+  # DocumentationTranslations). Runs in parallel with js-lint so lint failures
+  # never hide translation drift, and continues past individual check failures
+  # so one run reports every translation problem at once.
+  translation-sync:
+    name: Translation Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - id: install-root
+        name: Install root dependencies
+        uses: ./.github/actions/npm-install
+      - name: Test the translation sync validator
+        if: ${{ !cancelled() && steps.install-root.outcome == 'success' }}
+        run: npm run test-i18n-validator
+      - name: Validate translations (locales, frontend keys, docs, API reference & setup guides)
+        if: ${{ !cancelled() && steps.install-root.outcome == 'success' }}
+        run: npm run i18n:validate
+      - name: Validate server locales match source and email templates
+        if: ${{ !cancelled() && steps.install-root.outcome == 'success' }}
+        run: npm run i18n:server-check
+      - name: Validate docs anchor links resolve to a heading
+        if: ${{ !cancelled() && steps.install-root.outcome == 'success' }}
+        run: npm run docs:check-anchors
+      - name: Show how to fix translation sync failures
+        if: ${{ failure() }}
+        run: echo "Run 'npm run i18n:validate' to see locale, frontend key, Docs, API Reference, or setup-guide translation sync/mistranslation failures; 'npm run i18n:server-check' (fix with 'npm run i18n:server-sync') for server locales; and 'npm run docs:check-anchors' for broken in-page doc anchors."

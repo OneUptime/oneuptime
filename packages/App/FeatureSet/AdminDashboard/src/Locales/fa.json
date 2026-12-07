@@ -2085,7 +2085,7 @@
   "{{itemName}} ID": "شناسهٔ {{itemName}}",
   "Go to API Docs": "رفتن به مستندات API",
   "ID of this {{itemName}}:": "شناسهٔ این مورد ({{itemName}}):",
-  "You can use this ID to interact with {{itemName}} via the OneUptime API. Click the button below to go to API Reference.": "می‌توانید با این شناسه از طریق API وان‌آپ‌تایم با {{itemName}} کار کنید. برای رفتن به مرجع API روی دکمهٔ زیر کلیک کنید.",
+  "You can use this ID to interact with {{itemName}} via the OneUptime API. Click the button below to go to API Reference.": "می‌توانید با این شناسه از طریق API OneUptime با {{itemName}} کار کنید. برای رفتن به مرجع API روی دکمهٔ زیر کلیک کنید.",
   "This {{itemName}} has no ID.": "این مورد ({{itemName}}) شناسه ندارد.",
   "Copy to clipboard": "کپی در کلیپ‌بورد",
   "Copied": "کپی شد",
