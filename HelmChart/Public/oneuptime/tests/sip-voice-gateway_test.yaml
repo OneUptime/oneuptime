@@ -212,3 +212,56 @@ tests:
         equal:
           path: stringData.GLOBAL_CALL_PROVIDER_SECRETS_JSON
           value: '{"sharedSecret":"sip-shared-secret"}'
+
+  - it: exposes inbound SIP UDP and TCP ports and incoming call webhook env when inbound is enabled
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.inbound.enabled: true
+      sipVoiceGateway.inbound.listenPort: 5060
+      sipVoiceGateway.inbound.transport: "both"
+      sipVoiceGateway.inbound.allowedIps: "10.0.0.10,10.0.0.11"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: sip-udp
+            containerPort: 5060
+            protocol: UDP
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: sip-tcp
+            containerPort: 5060
+            protocol: TCP
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INCOMING_CALL_WEBHOOK_URL
+            value: "http://oneuptime-app:3002/notification/incoming-call/voice"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_INBOUND_ALLOWED_IPS
+            value: "10.0.0.10,10.0.0.11"
+        documentIndex: 0
+      - contains:
+          path: spec.ports
+          content:
+            name: sip-udp
+            port: 5060
+            targetPort: sip-udp
+            protocol: UDP
+        documentIndex: 1
+      - contains:
+          path: spec.ports
+          content:
+            name: sip-tcp
+            port: 5060
+            targetPort: sip-tcp
+            protocol: TCP
+        documentIndex: 1

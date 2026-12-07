@@ -139,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 هر نمونهٔ OneUptime اسکریپت نصب نسخهٔ خودش را ارائه می‌دهد: فرمان زیر آن را از `https://oneuptime.com` دانلود می‌کند، بنابراین در OneUptime خودمیزبان آن را با نشانی خودتان جایگزین کنید. اسکریپت نصب اول با نام `install.sh` ذخیره می‌شود تا بتوانید پیش از اجرا آن را بخوانید.
@@ -161,7 +161,7 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 وقتی یک عامل نسخه‌ای قدیمی‌تر از OneUptime شما را اجرا می‌کند، در صفحه‌اش کنار **نسخه Runner** آن یک نشان هشدار نمایش داده می‌شود. آن را انتخاب کنید تا روش ارتقا را ببینید: ایمیج تازه را pull کنید، کانتینر را حذف کنید، سپس دستور نصب گام ۲ را دوباره اجرا کنید. عاملی که chart عامل Kubernetes نصب کرده، به‌جای این با همان chart ارتقا می‌یابد.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 

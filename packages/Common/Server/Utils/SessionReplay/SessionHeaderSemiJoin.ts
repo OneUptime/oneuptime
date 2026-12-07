@@ -1,4 +1,5 @@
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
+import { matchUserKeys } from "./UserKeyMatch";
 import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import ObjectID from "../../../Types/ObjectID";
@@ -87,13 +88,19 @@ export interface SessionHeaderWindow {
 }
 
 /* Exact equality on a bloom-indexed key. */
-export type SessionHeaderKeyColumn = "visitorId" | "identifiedUserKey";
+export type SessionHeaderKeyColumn = "visitorId";
 
 /* Membership in a bloom-indexed array. */
 export type SessionHeaderArrayColumn = "routes" | "customSignalNames";
 
 export type SessionHeaderMatch =
   | { kind: "equals"; column: SessionHeaderKeyColumn; value: string }
+  /*
+   * A person, by identifiedUserKey (bloom-indexed too): equal to their key,
+   * or one of their keys while a rotation keeps ENCRYPTION_SECRET_PREVIOUS
+   * (UserKeyMatch, #13027).
+   */
+  | { kind: "userKeys"; identifiedUserKeys: Array<string> }
   | { kind: "has"; column: SessionHeaderArrayColumn; value: string }
   | { kind: "hasError" };
 
@@ -171,6 +178,12 @@ function toMatchPredicate(match: SessionHeaderMatch): Statement {
           value: match.value,
         }}`,
       );
+      return predicate;
+    }
+    case "userKeys": {
+      const predicate: Statement = new Statement([""], []);
+      predicate.append("\n            AND identifiedUserKey");
+      predicate.append(matchUserKeys(match.identifiedUserKeys));
       return predicate;
     }
     case "has": {

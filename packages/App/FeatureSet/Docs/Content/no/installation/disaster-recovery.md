@@ -37,11 +37,11 @@ Chartet lagrer hvert datalager på et PersistentVolumeClaim, der `<release>` er 
 
 | Volum | Hva det inneholder | Hva det koster å miste det | Slik gjenoppretter du | Sier OneUptime fra? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | Den innebygde PostgreSQL: alt du konfigurerer, som på Docker Compose. | Alt. OneUptime starter på nytt som en ny server, uten kontoer. | Gjenopprett den siste sikkerhetskopien: skyleverandørens øyeblikksbilde av volumet, en dump (se [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), eller Enterprise Editions sikkerhetskopi (se [Gjenopprett en sikkerhetskopi](/docs/installation/backups#gjenopprett-en-sikkerhetskopi)). | Nei, som på Docker Compose. Mens PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
+| `data-<release>-postgresql-0` | Den innebygde PostgreSQL: alt du konfigurerer, som på Docker Compose. | Alt. OneUptime starter på nytt som en ny server, uten kontoer. | Gjenopprett den siste sikkerhetskopien: skyleverandørens øyeblikksbilde av volumet, en dump (se [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), eller Enterprise Editions sikkerhetskopi (se [Gjenopprett en sikkerhetskopi](/docs/installation/backups#gjenopprett-en-sikkerhetskopi)). | Nei, som på Docker Compose. Mens PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
 | `data-<release>-clickhouse-shard0-0` | Den innebygde ClickHouse: telemetrien, og Keeperens oversikt over tabellene. | Telemetrihistorikken. | Gjenopprett en ClickHouse-sikkerhetskopi: Enterprise Editions, eller ClickHouses egen (se [Gjenopprett ClickHouse på Kubernetes](/docs/installation/move#gjenopprett-clickhouse-på-kubernetes)). Eller start med tomme tabeller, som migrate-jobben oppretter ved neste `helm upgrade`. | Nei. Mens ClickHouse ikke svarer: **ClickHouse** (`clickhouse`). Når disken fylles: **ClickHouse-disk** (`clickhouse-disk`). |
 | `data-<release>-valkey-queue-0` | Med `valkey.queue.enabled`: køene, i en append-only-fil. | Jobbene som venter på å kjøre, og telemetrien som er mottatt, men ikke lagret ennå. | Ingenting å gjenopprette. | Nei. Mens den ikke svarer: **Kø-Valkey** (`queue-valkey`). Når den ikke kan skrive filen sin: **Valkey-persistens** (`valkey-persistence-failed`). |
 | `data-<release>-valkey-0` | Bare med `valkey.master.persistence.enabled`: hurtigbufferen, og køene med mindre kø-Valkey kjører. | Arbeidet i kø som den inneholder, som ovenfor. | Ingenting å gjenopprette. | Nei. Mens den ikke svarer: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Med CloudNativePG: én kopi av PostgreSQL for hver instans. | Ett av dem: ingenting, siden de andre har de samme dataene. Å miste primærens volum kan miste de siste skrivingene som standby-instansene ikke hadde mottatt ennå. Alle sammen: alt. | Ett av dem: CloudNativePG bygger instansen på nytt fra de andre. Alle sammen: Gjenopprett et volum-øyeblikksbilde (se [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nei. Mens PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Med CloudNativePG: én kopi av PostgreSQL for hver instans. | Ett av dem: ingenting, siden de andre har de samme dataene. Å miste primærens volum kan miste de siste skrivingene som standby-instansene ikke hadde mottatt ennå. Alle sammen: alt. | Ett av dem: CloudNativePG bygger instansen på nytt fra de andre. Alle sammen: Gjenopprett et volum-øyeblikksbilde (se [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nei. Mens PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
 | `data-volume-template-chi-…`, ett for hver ClickHouse-replika | Med Altinity-operatoren: én kopi av telemetrien for hver replika. | Ett av dem: ingenting, så lenge den andre replikaen har de samme dataene. Alle sammen: telemetrihistorikken. | Ett av dem: Når replikaen kjører på et nytt volum, sjekker du på **OneUptime-tilstand > ClickHouse** at den har tatt igjen de andre. Alle sammen: som for den innebygde ClickHouse. | **OneUptime-tilstand > ClickHouse** lister opp en replika som ligger etter eller mangler (Enterprise Edition). |
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Med Altinity-operatoren: ClickHouse Keeper, som holder oversikten over de replikerte tabellene. | Ett av dem: ingenting, siden de to andre fortsatt er enige. Mer enn ett: ClickHouses tabeller kan bli skrivebeskyttet, og ny telemetri lagres ikke. | Ett av dem: Den nye henter inn det den mangler fra de to andre. Mer enn ett: Når Keeper kjører, kjører du [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) på hver tabell som er skrivebeskyttet. | **OneUptime-tilstand > ClickHouse** viser de skrivebeskyttede replikaene og Keeper-tilkoblingen (Enterprise Edition). |
 
@@ -123,16 +123,12 @@ Sett deretter `DATABASE_RESTORE_NAME` i `config.env` tilbake til `oneuptimedb`, 
 
 ### Øv på Enterprise Editions sikkerhetskopier
 
-Øv på en staging-installasjon, aldri på produksjon: En gjenoppretting erstatter dataene til installasjonen den kjører på. En gjenopprettet database tar også med seg sikkerhetskopiinnstillingene til installasjonen som laget den, så trinnene nedenfor holder staging-installasjonen unna produksjonens sikkerhetskopier. Mellom øvelsene dine gjenoppretter den ukentlige [gjenopprettingsøvelsen](/docs/installation/backups#gjenopprettingsøvelser) den nyeste sikkerhetskopien til midlertidige databaser ved siden av de aktive, og Serveroppsett viser når en sist besto.
+Øv på en staging-installasjon, aldri på produksjon: En gjenoppretting erstatter dataene til installasjonen den kjører på. Staging gjenoppretter sikkerhetskopien fra egen lagring, så den beholder sine egne sikkerhetskopiinnstillinger og tar aldri sikkerhetskopier til produksjonens lagring. Mellom øvelsene dine gjenoppretter den ukentlige [gjenopprettingsøvelsen](/docs/installation/backups#gjenopprettingsøvelser) den nyeste sikkerhetskopien til midlertidige databaser ved siden av de aktive, og Serveroppsett viser når en sist besto.
 
 :::steps
-#### Ta en sikkerhetskopi med tidsplanen slått av
+#### Kopier en sikkerhetskopi til egen lagring
 
-På produksjon, i **Innstillinger → Sikkerhetskopier**, klikker du **Slå av planlagte sikkerhetskopier** i statuskortets meny, og deretter **Sikkerhetskopier nå**. Når den er ferdig, klikker du **Slå på**. En staging-installasjon som gjenoppretter denne sikkerhetskopien, lager ingen egne sikkerhetskopier.
-
-#### Kopier den til egen lagring
-
-Kopier sikkerhetskopiens mappe, `oneuptime/backups/<backup>/` med alt i den, fra målet ditt til en bøtte eller container som ikke brukes til noe annet, på samme sti. Staging-installasjonen leser og skriver da der, aldri i produksjonens sikkerhetskopier.
+Velg en sikkerhetskopi på produksjon, for eksempel den nyeste i **Innstillinger → Sikkerhetskopier**, og kopier mappen dens, `oneuptime/backups/<backup>/` med alt i den, fra målet ditt til en bøtte eller container som ikke brukes til noe annet, på samme sti. Staging-installasjonen leser og skriver da der, aldri i produksjonens sikkerhetskopier.
 
 #### Installer en OneUptime for staging
 
@@ -144,13 +140,13 @@ I **Innstillinger → Sikkerhetskopier** på staging setter du opp den egne bøt
 
 #### Sjekk staging, og fjern den så
 
-Logg på med en konto fra produksjon, finn monitorene dine, og åpne **OneUptime-tilstand**: Den viser ikke noe funn for **Krypteringshemmelighet**. Ikke ta sikkerhetskopi, gjenopprett eller slett sikkerhetskopier på staging lenger: Sikkerhetskopiinnstillingene der er nå produksjonens. Avinstaller den, og slett bøtta dens.
+Logg på med en konto fra produksjon, finn monitorene dine, og åpne **OneUptime-tilstand**: Den viser ikke noe funn for **Krypteringshemmelighet**. Gjenopprettingen beholdt stagings egne sikkerhetskopiinnstillinger, så staging tok aldri sikkerhetskopier til produksjonens lagring. Avinstaller den, og slett bøtta dens.
 :::
 
 ### Øv på Kubernetes
 
-- **Den innebygde PostgreSQL:** Gjenopprett en dump til en ny database ved siden av OneUptimes, som fortsetter å kjøre: Kjør trinn 2 og 3 i [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), sjekk radene, og slett så den nye databasen.
-- **CloudNativePG:** Gjenopprett et volum-øyeblikksbilde til en egen klynge, ved siden av OneUptimes: Kjør trinn 1 og 2 i [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), sammenlign dataene med OneUptimes, og slett så den klyngen: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **Den innebygde PostgreSQL:** Gjenopprett en dump til en ny database ved siden av OneUptimes, som fortsetter å kjøre: Kjør trinn 2 og 3 i [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), sjekk radene, og slett så den nye databasen.
+- **CloudNativePG:** Gjenopprett et volum-øyeblikksbilde til en egen klynge, ved siden av OneUptimes: Kjør trinn 1 og 2 i [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), sammenlign dataene med OneUptimes, og slett så den klyngen: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
 ## Oppbevar disse utenfor serveren
 
@@ -173,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 Valkey skriver da en append-only-fil til volumet sitt, høyst ett sekund på etterskudd, som tar diskplass opptil omtrent `VALKEY_MAX_MEMORY`, og minne til kopien den lager når den skriver filen på nytt. Legg volumet på en SSD: Hver batch i køen skrives til det etter hvert som telemetrien kommer inn. Å slå den på starter Valkey på nytt én gang, noe som mister det den har i det øyeblikket, så gjør det mens **OneUptime-tilstand > Bakgrunnskøer** viser korte køer.
 
-På Kubernetes gir du køene en egen Valkey, som har en append-only-fil på et volum: `valkey.queue.enabled: true`. Den er på som standard for en ny installasjon med `scale` satt til `medium`, `large` eller `petabyte`, eller med `highAvailability`. Se [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
+På Kubernetes gir du køene en egen Valkey, som har en append-only-fil på et volum: `valkey.queue.enabled: true`. Den er på som standard for en ny installasjon med `scale` satt til `medium`, `large` eller `petabyte`, eller med `highAvailability`. Se [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
 
 Når Valkey ikke kan skrive filen sin, lister **OneUptime-tilstand** opp **Valkey-persistens** (`valkey-persistence-failed`).
 

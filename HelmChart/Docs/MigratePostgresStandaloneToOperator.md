@@ -128,11 +128,16 @@ reason; with `allowDatabaseLayoutChange: true` it goes back the same way.
 
 ### GitOps (Argo CD, Flux)
 
-The steps are values, so `helm template` renders them the same: Argo CD runs the
-copy as a `PreSync` hook in step 2, and the cluster joins the desired state in
-step 3. Without a live cluster to look at, the chart cannot refuse a cutover
-before the operator runs, so the Job fails with that message instead. Argo CD
-has no `helm rollback`: to go back after step 2, set the values of step 1 again.
+Argo CD renders the chart with `helm template`. The steps are values, so it
+renders them the same: Argo CD runs the copy as a `PreSync` hook in step 2, and
+the cluster joins the desired state in step 3. Without a live cluster to look
+at, the chart cannot refuse a cutover before the operator runs, so the Job fails
+with that message instead. Argo CD has no `helm rollback`: to go back after step
+2, set the values of step 1 again.
+
+Flux installs the chart through Helm, so each step runs as its `helm upgrade`
+above does, the chart's checks included: set the step's values in Git, and
+give the `HelmRelease` a `timeout` as long as step 2's `--timeout`.
 
 ### What does not come along
 

@@ -1605,6 +1605,8 @@
   "While it restores": "Mens den gendanner",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime kører videre på de aktuelle data og skifter derefter til de gendannede data på et øjeblik. Hvert trin vises på denne side.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "Du bliver muligvis logget ud bagefter: log ind med en konto, der findes i sikkerhedskopien.",
+  "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "Denne installation beholder sine egne indstillinger for sikkerhedskopier, når sikkerhedskopien blev lavet på en anden destination. En sikkerhedskopi, der blev lavet på denne destination, bringer de indstillinger for sikkerhedskopier tilbage, som den blev lavet med.",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "Uanset hvad beholder gendannelsen denne installations loginoplysninger: dem, der læste sikkerhedskopien.",
   "Choose what to restore.": "Vælg, hvad der skal gendannes.",
   "Needs a valid Enterprise license that includes backups.": "Kræver en gyldig Enterprise-licens, der omfatter sikkerhedskopier.",
   "Enterprise license required: no new backups are made.": "Enterprise-licens påkrævet: der laves ingen nye sikkerhedskopier.",

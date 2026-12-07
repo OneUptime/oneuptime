@@ -1605,6 +1605,8 @@
   "While it restores": "Во время восстановления",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime продолжает работать на текущих данных, а затем за мгновение переключается на восстановленные. Каждый шаг отображается на этой странице.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "После этого может потребоваться снова войти: используйте учётную запись, которая есть в резервной копии.",
+  "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "Эта установка сохраняет свои настройки резервного копирования, если резервная копия была сделана в другом месте назначения. Резервная копия, сделанная в этом месте назначения, возвращает настройки резервного копирования, с которыми она была сделана.",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "В обоих случаях восстановление сохраняет учётные данные этой установки: те, которыми была прочитана резервная копия.",
   "Choose what to restore.": "Выберите, что восстановить.",
   "Needs a valid Enterprise license that includes backups.": "Нужна действующая лицензия Enterprise, включающая резервное копирование.",
   "Enterprise license required: no new backups are made.": "Требуется лицензия Enterprise: новые резервные копии не создаются.",

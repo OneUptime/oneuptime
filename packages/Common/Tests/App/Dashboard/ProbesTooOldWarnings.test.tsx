@@ -102,8 +102,9 @@ const CODES_HEADING: string =
   "These probes are too old to make one-time codes, so this monitor's check fails on them:";
 const BODY_HEADING: string =
   "These probes are too old to send a request body that is a JSON array, a single value or text, so this monitor's check fails on them:";
+// The image of the release this OneUptime runs, never the latest (#13061).
 const HOW_TO_UPDATE: string =
-  "To update a probe, start it again with the latest probe image.";
+  "To update a probe, start it again with the image of the release this OneUptime runs.";
 
 interface ListRead {
   modelType: { new (): unknown };

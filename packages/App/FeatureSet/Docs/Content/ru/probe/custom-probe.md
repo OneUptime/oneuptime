@@ -597,7 +597,7 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 - Верните зонду его старый ключ. Выберите **Показать ID и ключ** в старой строке, задайте этот ключ как `PROBE_KEY` зонда (`key` зонда в значениях Helm-чарта или `GLOBAL_PROBE_1_KEY` в `config.env`), перезапустите зонд, затем удалите новую строку.
 - Или выберите **Переместить мониторы** в старой строке и укажите новый зонд. Все мониторы старого зонда во всех проектах переходят на него за один шаг. Монитор, который уже работает на обоих, сохраняет оба. Затем удалите старую строку.
 
-Закрепите ключ, чтобы он больше не менялся: в Helm-чарте задайте `key` или `existingSecret` зонда либо `gitops: argocd` (см. раздел чарта [Argo CD и `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
+Закрепите ключ, чтобы он больше не менялся: в Helm-чарте задайте `key` или `existingSecret` зонда либо `gitops: argocd` (см. раздел чарта [Argo CD и `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)).
 :::
 
 :::details Монитор сообщает, что не может достучаться до частного адреса

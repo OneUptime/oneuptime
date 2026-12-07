@@ -85,7 +85,7 @@ export enum SettingOwner {
   Platform = "platform",
   /*
    * Set for each container by OneUptime's compose files and Helm chart
-   * themselves: APP_ROLE, ENVIRONMENT. Not for config.env.
+   * themselves: APP_ROLE, NODE_ENV. Not for config.env.
    */
   Internal = "internal",
 }
@@ -158,6 +158,15 @@ export interface SettingDefinition {
   restart?: SettingRestart | undefined;
   // What reads it: the app image when not given.
   readBy?: ReadonlyArray<SettingReader> | undefined;
+  /*
+   * A switch for one run of a command on the Docker Compose server, read
+   * from the shell that command runs in and never from config.env, as in
+   * ONEUPTIME_UPDATE_TO=18.3.0 npm run update: the command ("npm run
+   * update"). In config.env it does nothing, and npm run config -- check,
+   * npm start and npm run doctor say so (Scripts/Install/ConfigSettings.js,
+   * #13036).
+   */
+  forOneRunOf?: string | undefined;
   /*
    * The Helm chart's value that sets it ("logLevel"), or each of them
    * ("app.nodeMaxHeapMb"...). null: the chart has no value of its own for

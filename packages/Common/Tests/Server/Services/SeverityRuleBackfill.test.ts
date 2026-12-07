@@ -6,6 +6,7 @@ import UserNotificationRuleService from "../../../Server/Services/UserNotificati
 import logger from "../../../Server/Utils/Logger";
 import JobDeadline from "../../../Server/Utils/JobDeadline";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
@@ -825,6 +826,54 @@ describe("the sweep stops between severities at the run's deadline", () => {
     expect(IncidentSeverityService.findAllBy).toHaveBeenCalledTimes(1);
     expect(ruleCreateSpy).not.toHaveBeenCalled();
     expect(releaseSpy).toHaveBeenCalledWith(mutex);
+  });
+
+  test("a sweep already in flight skips the run quietly: nothing read, nothing released", async () => {
+    const runFunction: (deadline?: JobDeadline) => Promise<void> = (
+      RunCron as unknown as jest.Mock
+    ).mock.calls[0]![2] as (deadline?: JobDeadline) => Promise<void>;
+
+    jest
+      .spyOn(Semaphore, "lock")
+      .mockRejectedValue(new SemaphoreLockTimeoutError("held") as never);
+    const releaseSpy: jest.SpyInstance = jest
+      .spyOn(Semaphore, "release")
+      .mockResolvedValue(undefined as never);
+    const readSpy: jest.SpyInstance = jest.spyOn(
+      IncidentSeverityService,
+      "findAllBy",
+    );
+
+    await expect(runFunction(new JobDeadline())).resolves.toBeUndefined();
+
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(ruleCreateSpy).not.toHaveBeenCalled();
+    expect(releaseSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Valkey not answering is no sweep in flight: the run backfilled nothing,
+   * and ends as failed rather than as one that went fine (#13050).
+   */
+  test("a lock that cannot be taken for any other reason fails the run, naming the job and its lock", async () => {
+    const runFunction: (deadline?: JobDeadline) => Promise<void> = (
+      RunCron as unknown as jest.Mock
+    ).mock.calls[0]![2] as (deadline?: JobDeadline) => Promise<void>;
+
+    jest
+      .spyOn(Semaphore, "lock")
+      .mockRejectedValue(new Error("Redis client is not connected") as never);
+    const readSpy: jest.SpyInstance = jest.spyOn(
+      IncidentSeverityService,
+      "findAllBy",
+    );
+
+    await expect(runFunction(new JobDeadline())).rejects.toThrow(
+      `${EXPECTED_JOB_NAME}: could not take the sweep lock in Valkey, so this run did none of its work: Redis client is not connected`,
+    );
+
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(ruleCreateSpy).not.toHaveBeenCalled();
   });
 });
 

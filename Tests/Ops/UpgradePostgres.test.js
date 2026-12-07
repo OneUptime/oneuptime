@@ -41,7 +41,15 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
+const { fullDisk } = require("./Utils/ConfigFileSystems");
+
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
+// The copies of config.env in an install's folder (WriteConfig.js, #13029).
+const copiesIn = (dir) => {
+  return fs.readdirSync(dir).filter((name) => {
+    return name.startsWith("config.env.");
+  });
+};
 const read = (file) => {
   return fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
 };
@@ -269,12 +277,14 @@ const fakeDocker = (given) => {
   return { state: state, runCommand: runCommand };
 };
 
-const runUpgrade = (config, dockerOptions) => {
+const runUpgrade = (config, dockerOptions, fileSystem) => {
   const cwd = installFolder(config === undefined ? BEFORE_CONFIG : config);
   const docker = fakeDocker(dockerOptions);
   const said = [];
   const code = upgradePostgres({
     cwd: cwd,
+    // A disk that fills up as config.env is written (#13029), or fs.
+    fileSystem: fileSystem,
     env: { PATH: "/usr/bin" },
     runCommand: docker.runCommand,
     sleep: () => {},
@@ -351,6 +361,38 @@ describe("npm run upgrade-postgres moves PostgreSQL 15's data to 17", () => {
     expect(result.lines).not.toContain(`docker volume rm ${OLD_VOLUME}`);
     expect(result.output).toContain(
       `remove the volume with docker volume rm ${OLD_VOLUME}`,
+    );
+
+    // A copy of config.env as it was, naming PostgreSQL 15, should it be wanted back (#13029).
+    const copies = copiesIn(result.cwd);
+
+    expect(copies).toHaveLength(1);
+    expect(fs.readFileSync(path.join(result.cwd, copies[0]), "utf8")).toBe(
+      BEFORE_CONFIG,
+    );
+    expect(result.output).toContain(
+      `and npm start starts OneUptime on it. ${copies[0]} holds config.env as it was before.`,
+    );
+  });
+
+  test("a disk that fills up as config.env is written: config.env as it was, nothing of the write left, and PostgreSQL 15 started again (#13029)", () => {
+    const disk = fullDisk();
+    const result = runUpgrade(undefined, undefined, disk);
+
+    expect(result.code).toBe(1);
+    expect(disk.failed).toBe(1);
+    expect(result.config).toBe(BEFORE_CONFIG);
+    expect(copiesIn(result.cwd)).toEqual([]);
+    expect(result.output).toContain(
+      "config.env could not be written, so it is as it was: the disk it is on is full (ENOSPC).",
+    );
+    expect(result.docker.postgres).toEqual({
+      version: "15",
+      volume: OLD_VOLUME,
+    });
+    expect(result.docker.volumes.get(OLD_VOLUME)).toEqual(ROWS);
+    expect(result.output).toContain(
+      "Nothing changed: OneUptime runs on PostgreSQL 15 and the oneuptime_postgres volume again, as config.env says.",
     );
   });
 
@@ -602,7 +644,7 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
       },
       config: options.config || config("17"),
       settings: new Map(options.settings || [["DATABASE_HOST", "postgres"]]),
-      fileSystem: fs,
+      fileSystem: options.fileSystem || fs,
       configPath: path.join(dir, "config.env"),
     });
 
@@ -666,6 +708,26 @@ describe("npm start sets POSTGRES_VERSION: 17 for a new install, the data's own 
         volume: false,
       }).config,
     ).toBe(`POSTGRES_VERSION=${TARGET_VERSION}\n`);
+  });
+
+  test("a new install on a disk that fills up as config.env is written: config.env as it was, and the line says it starts on 15 (#13029)", () => {
+    const disk = fullDisk();
+    const result = check({
+      contents: "HOST=oneuptime.example.com\n",
+      config: config(DEFAULT_VERSION),
+      volume: false,
+      fileSystem: disk,
+    });
+
+    expect(disk.failed).toBe(1);
+    expect(result.config).toBe("HOST=oneuptime.example.com\n");
+    expect(result.findings).toEqual([
+      {
+        id: "postgres-new-install-version",
+        level: "warn",
+        message: `A new install starts on PostgreSQL ${TARGET_VERSION}, but config.env could not be written (ENOSPC: no space left on device, write), so it starts on ${DEFAULT_VERSION}. For ${TARGET_VERSION}, set POSTGRES_VERSION=${TARGET_VERSION} in config.env before OneUptime first starts.`,
+      },
+    ]);
   });
 
   test("a new install whose images come from the registry IMAGE_REGISTRY names runs the stock image there, so config.env says 17 the same (#12978)", () => {

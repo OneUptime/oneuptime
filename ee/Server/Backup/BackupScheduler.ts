@@ -1,6 +1,8 @@
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import BackupRunService from "Common/Server/Services/BackupRunService";
@@ -69,6 +71,13 @@ import { deleteBackupPrefix } from "./Storage/BackupStorage";
 
 export const BACKUP_LOCK_NAMESPACE: string = "backups";
 export const BACKUP_LOCK_KEY: string = "runner";
+
+/*
+ * The job that runs the tick (Jobs/RunBackups' RUN_BACKUPS_JOB_NAME, which
+ * this module cannot import: that module registers the job). A lock Valkey
+ * could not be asked for fails its run, named (#13242).
+ */
+const RUN_BACKUPS_JOB: string = "Backup:RunBackups";
 const LOCK_TIMEOUT_IN_MS: number = 60 * 1000;
 const LOCK_REFRESH_INTERVAL_IN_MS: number = 20 * 1000;
 
@@ -106,7 +115,10 @@ export interface BackupSchedulerDependencies {
   restoreDrill?: RestoreDrill | undefined;
   now?: (() => Date) | undefined;
   isBackupsActive?: (() => boolean) | undefined;
-  // Takes the instance's backup lock, or answers null when another worker holds it.
+  /*
+   * Takes the instance's backup lock, or answers null when another worker
+   * holds it. Throws when Valkey could not be asked (#13242).
+   */
   lock?: (() => Promise<{ release: () => Promise<void> } | null>) | undefined;
   notifyFailure?: typeof BackupNotifications.notifyFailure | undefined;
 }
@@ -165,8 +177,22 @@ export default class BackupScheduler {
           );
         },
       });
-    } catch {
-      return null;
+    } catch (error) {
+      // Another worker holds it, and runs the tick.
+      if (error instanceof SemaphoreLockTimeoutError) {
+        return null;
+      }
+
+      /*
+       * Valkey could not be asked (#13242): no stale run was failed, no
+       * scheduled backup or drill queued and no queued run started, so the
+       * run fails, saying why, rather than end as one that went fine.
+       */
+      throw new RunLockUnavailableError({
+        jobName: RUN_BACKUPS_JOB,
+        lock: "the backup lock",
+        error: error,
+      });
     }
 
     return {
@@ -213,6 +239,8 @@ export default class BackupScheduler {
       }
     } catch (error) {
       logger.error(`Backups: the tick failed: ${errorText(error)}`);
+      // The lock is given back first (finally), then the run fails (#13242).
+      throw error;
     } finally {
       if (!handedOff) {
         await lock.release();

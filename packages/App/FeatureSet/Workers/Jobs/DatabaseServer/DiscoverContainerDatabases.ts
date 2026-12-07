@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import AutoCreateBudget from "./AutoCreateBudget";
 import logger from "Common/Server/Utils/Logger";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
@@ -2121,7 +2122,15 @@ async function discoverContainerHost(data: {
 
 // ---- the run ------------------------------------------------------------------
 
-async function discoverDatabases(jobDeadline: JobDeadline): Promise<void> {
+/*
+ * A platform that could not be listed, and a cluster or host whose discovery
+ * failed, are told to the run's report: the run ends as failed once every
+ * other was worked on (#13052). Each is logged where it failed.
+ */
+async function discoverDatabases(
+  jobDeadline: JobDeadline,
+  report: CronRunReport,
+): Promise<void> {
   const startedAt: number = Date.now();
   const deadline: number = startedAt + RUN_BUDGET_MS;
   // Rotates which namespaces / workloads a cap leaves out, run to run.
@@ -2148,6 +2157,7 @@ async function discoverDatabases(jobDeadline: JobDeadline): Promise<void> {
       logger.error(
         `${JOB_NAME}: listing connected ${parentKindLabel(platform)} failed: ${errorMessage(err)}`,
       );
+      report.failed(err);
     }
   }
 
@@ -2178,6 +2188,7 @@ async function discoverDatabases(jobDeadline: JobDeadline): Promise<void> {
   let visited: number = 0;
   let cursorWritable: boolean = true;
   let stoppedAtDeadline: boolean = false;
+  let firstParentError: unknown = undefined;
 
   for (const parent of ordered) {
     /*
@@ -2224,6 +2235,10 @@ async function discoverDatabases(jobDeadline: JobDeadline): Promise<void> {
         });
       }
     } catch (err) {
+      if (stats.failedParents === 0) {
+        firstParentError = err;
+      }
+
       stats.failedParents++;
       logger.error(
         `${JOB_NAME}: discovery failed for ${parentLabel(parent)}: ${errorMessage(err)}`,
@@ -2255,6 +2270,13 @@ async function discoverDatabases(jobDeadline: JobDeadline): Promise<void> {
       `${JOB_NAME}: upserted ${stats.databases} database workload(s) (${stats.created} new, ${stats.deferred} waiting to prove they are long-lived, ${stats.scaledToZero} scaled to zero) across ${stats.parents} connected cluster(s) / host(s); ${stats.failedParents} failed`,
     );
   }
+
+  report.partial({
+    failed: stats.failedParents,
+    done: stats.parents - stats.failedParents,
+    what: "connected clusters and hosts",
+    error: firstParentError,
+  });
 }
 
 RunCron(
@@ -2264,7 +2286,10 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: JOB_TIMEOUT_MS,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     /*
      * One run at a time, fleet-wide: RunCron runs every scheduled job under
      * a lease of its own (CronLock), so the Redis lock this job took - from
@@ -2277,7 +2302,7 @@ RunCron(
      * zeroing an unseen workload is the same write twice.
      */
     try {
-      await discoverDatabases(deadline);
+      await discoverDatabases(deadline, report);
     } catch (err) {
       logger.error(`${JOB_NAME}: discovery failed: ${errorMessage(err)}`);
       throw err;

@@ -165,6 +165,28 @@ npm run config -- check --kubernetes --namespace {{ .Release.Namespace }}, run
 in a OneUptime checkout, names the setting each probably means.
 {{- end }}
 {{- /*
+  A LOG_LEVEL in extraEnv, which wins over logLevel and the service's own
+  logLevel, where it is another level than those give (#13019,
+  templates/_log-level.tpl).
+*/}}
+{{- $hiddenLogLevels := (include "oneuptime.logLevel.inExtraEnv" . | fromJson).lines }}
+{{- if $hiddenLogLevels }}
+
+ACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel for some pods.
+
+{{ join "\n" $hiddenLogLevels }}
+
+The chart gives each pod one LOG_LEVEL, and where extraEnv sets one, it is
+extraEnv's, as it always was: changing logLevel or a service's own logLevel
+does nothing for those pods. To set their level with the values, put it in
+logLevel or in the service's own logLevel (app.logLevel, worker.logLevel,
+criticalWorker.logLevel, telemetryWriter.logLevel, ingest.logLevel,
+globalRunner.logLevel, probes.<name>.logLevel), take LOG_LEVEL out of
+extraEnv, and run helm upgrade. To log more for a while without a rollout,
+raise a service's level in the Admin Dashboard: OneUptime Health > Diagnostic
+Logs.
+{{- end }}
+{{- /*
   The shared Runner (`runner:`) is gone: the bundled global Runner does its AI
   code fixes. values.schema.json still accepts the block, so an old values
   file keeps upgrading, and this says that nothing in it is read
@@ -686,10 +708,10 @@ Helm before 3.14:
   controller of yours fronts the gateway: the note above says what matters
   then. Nor while the gateway takes the PROXY protocol
   (nginx.proxyProtocol.enabled, #12980), which names each visitor whatever
-  the policy.
+  the policy. oneuptime.gateway.visitorsAtNode (templates/_edge.tpl) says
+  when, for the chart's findings too.
 */}}
-{{- $proxyProtocolOn := eq (toString (dig "enabled" false (.Values.nginx.proxyProtocol | default (dict)))) "true" }}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) (not $proxyProtocolOn) }}
+{{- if include "oneuptime.gateway.visitorsAtNode" . }}
 
 ACTION RECOMMENDED -- OneUptime sees visitors at a node's address.
 

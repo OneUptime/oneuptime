@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import Probe from "Common/Models/DatabaseModels/Probe";
@@ -1077,7 +1078,10 @@ class AssignedProbes {
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const result: StalePollSweepResult = await checkStalePolls({
         now: OneUptimeDate.getCurrentDate(),
@@ -1087,6 +1091,19 @@ RunCron(
       logger.debug(
         `${JOB_NAME}: read ${result.devicesRead} device(s) whose polls may have stopped, ${result.staleDevices} stale; ${result.waitingForProbe} waiting for a probe that is behind (${result.probesTold} probe(s)' owners told), ${result.probeUnread} left for the next run as their probe could not be read; evaluated ${result.evaluated} monitor(s), ${result.alreadyReported} already evaluated for their spell, ${result.refused} no longer monitored, ${result.failed} failed${result.stoppedAtDeadline ? ", stopped at the job's deadline" : ""}.`,
       );
+
+      /*
+       * A monitor whose evaluation failed is evaluated again next run, and
+       * this run ends as failed (#13052): a stale poll that can never be
+       * evaluated is not a job that runs fine. Each failure is logged where
+       * it happened. One refused because it is no longer monitored is not a
+       * failure.
+       */
+      report.partial({
+        failed: result.failed,
+        done: result.evaluated + result.refused,
+        what: "monitors of devices whose polls stopped",
+      });
     } catch (err) {
       logger.error(`Error in ${JOB_NAME}`);
       throw err;

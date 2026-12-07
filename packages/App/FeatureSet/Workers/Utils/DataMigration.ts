@@ -27,15 +27,15 @@ import PostgresDatabase, {
 } from "Common/Server/Infrastructure/PostgresDatabase";
 
 /*
- * Deterministic 64-bit Postgres session advisory lock ID (`0x6f6e657500000001`,
- * "oneu" namespace + runner #1) that serializes data migrations across
- * concurrent pod boots (Docker Compose app + worker, or Helm deploys with
+ * Deterministic 64-bit Postgres session advisory lock ID
+ * (`0x6f6e64e2_94998001`: pg_locks lists it with classid 1869505762 and
+ * objid 2493087745) that serializes data migrations across concurrent pod
+ * boots (Docker Compose app + worker, or Helm deploys with
  * `migrate.enabled=false`). Distinct from STARTUP_MIGRATION_ADVISORY_LOCK_ID
- * so data migrations and startup migrations never block each other.
+ * and SCHEMA_MIGRATION_ADVISORY_LOCK_ID (...002 and ...003) so the three
+ * never block each other.
  */
 export const DATA_MIGRATION_ADVISORY_LOCK_ID: string = "8029466109966647297";
-
-const DATA_MIGRATION_LOCK_NAME: string = "oneuptime:data-migration-runner";
 
 /*
  * The names of the data migrations that ran (#12164): one read, where a boot
@@ -116,11 +116,15 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
   }
 
   /*
-   * Serialize the entire data-migration loop across processes on a dedicated
-   * pinned QueryRunner connection so concurrent boots under Docker Compose or
+   * Serialize the entire data-migration loop across processes, under a lock
+   * on a connection of its own, so concurrent boots under Docker Compose or
    * `migrate.enabled=false` never race on the same migration or insert
-   * duplicate `DataMigrations` rows. The lock is always unlocked and the
-   * connection released in `finally` before re-throwing any failure.
+   * duplicate `DataMigrations` rows. That connection is set never to end for
+   * being idle, however long the migrations run, and a process that waits
+   * tries the lock once a second rather than waiting in Postgres, which
+   * logged an error every lock_timeout (withPostgresAdvisoryLock, #13032).
+   * The lock is always given up and its connection closed before any
+   * failure is re-thrown.
    */
   let firstFailure: { name: string; error: unknown } | null = null;
 
@@ -147,7 +151,8 @@ const RunDatabaseMigrations: PromiseVoidFunction = async (): Promise<void> => {
     dataSource,
     {
       lockId: DATA_MIGRATION_ADVISORY_LOCK_ID,
-      lockName: DATA_MIGRATION_LOCK_NAME,
+      lock: "the data migration lock",
+      work: "the data migrations",
     },
     async (): Promise<void> => {
       for (const migration of pendingMigrations) {

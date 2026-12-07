@@ -11,6 +11,10 @@ import SchemaMigrationRunner, {
   SchemaMigrationLockPolicy,
   SchemaMigrationLockTimeoutError,
 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationRunner";
+import {
+  PostgresAdvisoryLockOptions,
+  withPostgresAdvisoryLock,
+} from "../../../../Server/Utils/Database/PostgresAdvisoryLock";
 import logger, { OPERATOR_NOTICE } from "../../../../Server/Utils/Logger";
 import ObjectID from "../../../../Types/ObjectID";
 import {
@@ -65,6 +69,9 @@ import {
  * CI runs it in .github/workflows/postgres-schema-drift.yaml. Everything it
  * creates lives in a uniquely named schema that is dropped afterwards; it
  * needs no migrated tables.
+ *
+ * The last part holds the data migrations' lock as the data and startup
+ * migrations take it (withPostgresAdvisoryLock, #13032).
  */
 // describe.skip's type is the one both branches share.
 const describePostgres: typeof describe.skip =
@@ -1057,6 +1064,170 @@ describePostgres(
       carryOn();
       await first;
       expect(await lockHolders()).toEqual([]);
+    });
+  },
+);
+
+/*
+ * #13032. The data and startup migrations take their turns as the schema
+ * migrations do. Their lock sat on a connection of the app's pool, which
+ * Postgres ends after 5 idle minutes (DATABASE_IDLE_SESSION_TIMEOUT_MS), and
+ * a long run of migrations lost it to the next process; and a process that
+ * found it held waited in pg_advisory_lock, which the pool's lock_timeout
+ * cancelled every 3 s, each time with an error in Postgres's log.
+ */
+describePostgres(
+  "The data migrations take their turns under a lock that holds, against Postgres (#13032)",
+  () => {
+    // As pg_locks lists the data migrations' key, 0x6f6e64e2_94998001.
+    const DATA_MIGRATION_LOCK_CLASS_ID: number = 0x6f6e64e2;
+    const DATA_MIGRATION_LOCK_OBJ_ID: number = 0x94998001;
+
+    // A try every 100 ms, a word every second.
+    const DATA_MIGRATION_LOCK: PostgresAdvisoryLockOptions = {
+      lockId: "8029466109966647297",
+      lock: "the data migration lock",
+      work: "the data migrations",
+      acquireTimeoutMs: 20_000,
+      pollIntervalMs: 100,
+      logIntervalMs: 1000,
+    };
+
+    let admin: Client;
+    let app: DataSource;
+    let said: Array<string>;
+
+    /* The sessions holding the lock, or waiting in Postgres for it. */
+    async function lockSessions(granted: boolean): Promise<Array<number>> {
+      return (
+        await admin.query(
+          `SELECT pid FROM pg_locks
+            WHERE locktype = 'advisory' AND granted = $3 AND objsubid = 1
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND classid = $1 AND objid = $2`,
+          [DATA_MIGRATION_LOCK_CLASS_ID, DATA_MIGRATION_LOCK_OBJ_ID, granted],
+        )
+      ).rows.map((row: { pid: number }) => {
+        return row.pid;
+      });
+    }
+
+    beforeAll(async () => {
+      admin = new Client(CONNECTION);
+      await admin.connect();
+
+      /*
+       * The app's connection, as PostgresDatabase.getDataSource() has it:
+       * its idle_session_timeout of 5 minutes scaled down to 1 s, its
+       * lock_timeout of 3 s to 300 ms.
+       */
+      app = new DataSource({
+        type: "postgres",
+        host: CONNECTION.host,
+        port: CONNECTION.port,
+        username: CONNECTION.user,
+        password: CONNECTION.password,
+        database: CONNECTION.database,
+        entities: [],
+        synchronize: false,
+        extra: {
+          options: "-c idle_session_timeout=1000 -c lock_timeout=300",
+        },
+      } as DataSourceOptions);
+      await app.initialize();
+    });
+
+    afterAll(async () => {
+      if (app?.isInitialized) {
+        await app.destroy();
+      }
+      if (admin) {
+        await admin.end();
+      }
+    });
+
+    beforeEach(() => {
+      said = [];
+      for (const level of ["debug", "warn", "error"] as const) {
+        jest.spyOn(logger, level).mockImplementation(() => {
+          return undefined as never;
+        });
+      }
+      jest.spyOn(logger, "info").mockImplementation((message: unknown) => {
+        said.push(String(message));
+        return undefined as never;
+      });
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("the lock outlives the idle_session_timeout of the app's connections, while the migrations run", async () => {
+      await withPostgresAdvisoryLock(app, DATA_MIGRATION_LOCK, async () => {
+        await new Promise((resolve: (value: unknown) => void) => {
+          setTimeout(resolve, 2500);
+        });
+        // Still held, by the session that took it.
+        expect((await lockSessions(true)).length).toBe(1);
+      });
+
+      // Given up in its session: nothing to warn of.
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(await lockSessions(true)).toEqual([]);
+    });
+
+    test("a process that finds it held tries it rather than wait in Postgres, says whose it is, and takes its turn once it is free", async () => {
+      // Another process, running the data migrations.
+      const holder: Client = new Client(CONNECTION);
+      await holder.connect();
+
+      try {
+        await holder.query("SELECT pg_advisory_lock($1::bigint)", [
+          DATA_MIGRATION_LOCK.lockId,
+        ]);
+        const holderPid: number = (
+          await holder.query("SELECT pg_backend_pid() AS pid")
+        ).rows[0].pid;
+
+        let ran: boolean = false;
+        const turn: Promise<void> = withPostgresAdvisoryLock(
+          app,
+          DATA_MIGRATION_LOCK,
+          async () => {
+            ran = true;
+          },
+        );
+
+        await until(() => {
+          return said.some((message: string) => {
+            return message.startsWith(
+              "Waiting for another OneUptime process to finish the data migrations",
+            );
+          });
+        });
+        expect(said[0]).toContain(`Postgres session ${holderPid}`);
+
+        // Past several of the app's lock timeouts, no session waits in Postgres for it.
+        for (let sample: number = 0; sample < 10; sample++) {
+          expect(await lockSessions(false)).toEqual([]);
+          await new Promise((resolve: (value: unknown) => void) => {
+            setTimeout(resolve, 100);
+          });
+        }
+        expect(ran).toBe(false);
+
+        await holder.query("SELECT pg_advisory_unlock($1::bigint)", [
+          DATA_MIGRATION_LOCK.lockId,
+        ]);
+        await turn;
+
+        expect(ran).toBe(true);
+        expect(await lockSessions(true)).toEqual([]);
+      } finally {
+        await holder.end();
+      }
     });
   },
 );

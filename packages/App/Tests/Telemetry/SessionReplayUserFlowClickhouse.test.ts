@@ -1012,7 +1012,7 @@ integration("User Flows journeys against ClickHouse", () => {
     test("a user's key finds their session in this application and window, and nobody else's", async () => {
       const response: UserFlowJourneysResponseDto = await read({
         kind: "user",
-        identifiedUserKey: JANE_KEY,
+        identifiedUserKeys: [JANE_KEY],
       });
 
       expect(sessionIdsOf(response)).toEqual([SESSIONS.journey]);
@@ -1037,7 +1037,7 @@ integration("User Flows journeys against ClickHouse", () => {
 
     test("a wider window reaches their older session, and the newest label wins", async () => {
       const response: UserFlowJourneysResponseDto = await read(
-        { kind: "user", identifiedUserKey: JANE_KEY },
+        { kind: "user", identifiedUserKeys: [JANE_KEY] },
         { startTime: new Date(now - 7 * 24 * 60 * 60 * 1000) },
       );
 
@@ -1052,7 +1052,7 @@ integration("User Flows journeys against ClickHouse", () => {
     test("a person is judged on the newest header, never on a superseded one", async () => {
       const response: UserFlowJourneysResponseDto = await read({
         kind: "user",
-        identifiedUserKey: FORMER_KEY,
+        identifiedUserKeys: [FORMER_KEY],
       });
 
       expect(response.sessions).toEqual([]);
@@ -1070,7 +1070,7 @@ integration("User Flows journeys against ClickHouse", () => {
     test("a key nobody has answers empty, not with everyone", async () => {
       const response: UserFlowJourneysResponseDto = await read({
         kind: "user",
-        identifiedUserKey: "f".repeat(64),
+        identifiedUserKeys: ["f".repeat(64)],
       });
 
       expect(response.sessions).toEqual([]);
@@ -1128,7 +1128,7 @@ integration("User Flows journeys against ClickHouse", () => {
 
     test("the label is read only for a role that may read it", async () => {
       const response: UserFlowJourneysResponseDto = await read(
-        { kind: "user", identifiedUserKey: JANE_KEY },
+        { kind: "user", identifiedUserKeys: [JANE_KEY] },
         { includeIdentifiedUserLabel: false },
       );
 
@@ -1151,7 +1151,7 @@ integration("User Flows journeys against ClickHouse", () => {
         sessionId: SESSIONS.blank,
       });
       const lost: UserFlowJourneysResponseDto = await read(
-        { kind: "user", identifiedUserKey: JANE_KEY },
+        { kind: "user", identifiedUserKeys: [JANE_KEY] },
         { startTime: new Date(now - 7 * 24 * 60 * 60 * 1000) },
       );
 

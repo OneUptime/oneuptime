@@ -32,13 +32,19 @@
  * other install scripts.
  */
 
-const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const { spawnSync } = require("child_process");
 const { setSetting } = require("./EditConfig");
+const {
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { commandOf, operatorLogOf } = require("./OneUptimeCommand");
+// Whose config.env is, when the user running this may not read it (#13237).
+const { readConfigFile } = require("./ConfigFileAccess");
 
 const CONFIG_FILE = "config.env";
 // How to put OneUptime behind a reverse proxy, as the installer links it.
@@ -232,8 +238,9 @@ const defaultStart = (cwd, env) => {
 /*
  * Runs the questions. given: { cwd, env, argv, log, ask (a question to a
  * person, resolving the answer), interactive (whether one is there to
- * ask), start (OneUptime started with the change: its exit code) }.
- * Resolves the exit code.
+ * ask), start (OneUptime started with the change: its exit code), and
+ * fileSystem, uid and platform, config.env as a user sees it
+ * (ConfigFileAccess.js) }. Resolves the exit code.
  */
 const run = async (givenOptions) => {
   const given = givenOptions || {};
@@ -255,17 +262,22 @@ const run = async (givenOptions) => {
   const start = given.start || defaultStart;
   const command = commandOf(env) || "./oneuptime";
   const file = path.resolve(cwd, CONFIG_FILE);
-  let contents;
+  const read = readConfigFile(
+    file,
+    `${command} configure`,
+    `There is no ${CONFIG_FILE} in ${cwd}: run this in the folder OneUptime is installed in. A new installation gets its ${CONFIG_FILE} from the installer, or from config.example.env.`,
+    { fileSystem: given.fileSystem, uid: given.uid, platform: given.platform },
+  );
 
-  try {
-    contents = fs.readFileSync(file, "utf8");
-  } catch (_error) {
-    log(
-      `There is no ${CONFIG_FILE} in ${cwd}: run this in the folder OneUptime is installed in. A new installation gets its ${CONFIG_FILE} from the installer, or from config.example.env.`,
-    );
+  if (read.said) {
+    for (const line of read.said) {
+      log(line);
+    }
+
     return 2;
   }
 
+  const contents = read.contents;
   const settings = readSettings(contents);
   const answers = {};
   const flags = {
@@ -402,12 +414,21 @@ const run = async (givenOptions) => {
     return 0;
   }
 
-  fs.writeFileSync(
-    file,
-    changes.reduce((text, change) => {
-      return setSetting(text, change[0], change[1]);
-    }, contents),
-  );
+  // Whole or not at all: a full disk leaves config.env as it was (#13029).
+  try {
+    writeFileAtomically(
+      file,
+      changes.reduce((text, change) => {
+        return setSetting(text, change[0], change[1]);
+      }, contents),
+    );
+  } catch (error) {
+    log("");
+    log(
+      `${CONFIG_FILE} could not be changed, so it is as it was: ${notWrittenReasonOf(error)}. ${notWrittenFixOf(error, `${command} configure`)}`,
+    );
+    return 1;
+  }
 
   log("");
   changes.forEach((change) => {

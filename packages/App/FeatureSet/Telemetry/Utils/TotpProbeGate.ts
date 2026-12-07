@@ -1,7 +1,9 @@
+import { AppVersion } from "Common/Server/EnvironmentConfig";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import ProbeImage from "Common/Types/Probe/ProbeImage";
 import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import {
   ProbeFailureCause,
@@ -32,15 +34,36 @@ export type { ItemForProbe };
  * ProbeCapability.TotpCodes, so such a probe is not handed a step that
  * carries code parameters: its result is written for it, a failed check
  * whose error says the probe is too old to make one-time codes and to
- * update it to the latest release
- * (ProbeFailureCause.ProbeTooOldForOneTimeCodes). How a step is kept and
- * its result written is ProbeStepGate's, shared with the request bodies
- * only a newer probe sends (RequestBodyProbeGate, #10737).
+ * update it to the release this OneUptime runs
+ * (ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease, #13061).
+ * How a step is kept and its result written is ProbeStepGate's, shared
+ * with the request bodies only a newer probe sends (RequestBodyProbeGate,
+ * #10737).
  */
+
+/*
+ * The error a step kept from a probe too old to make one-time codes says on
+ * a OneUptime that runs `serverVersion`: to update the probe to that
+ * release, which every way to start or update a probe starts (#12960) and
+ * which makes them. A OneUptime that runs no release, a development build,
+ * says the latest release (ProbeImage.isRelease).
+ */
+export function getOneTimeCodeStepNotRunMessage(
+  serverVersion: unknown,
+): string {
+  if (!ProbeImage.isRelease(serverVersion)) {
+    return writeProbeFailureCause(ProbeFailureCause.ProbeTooOldForOneTimeCodes);
+  }
+
+  return writeProbeFailureCause(
+    ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease,
+    { version: ProbeImage.getTag(serverVersion) },
+  );
+}
 
 // The error a step kept from a probe too old to make one-time codes says.
 export const ONE_TIME_CODE_STEP_NOT_RUN_MESSAGE: string =
-  writeProbeFailureCause(ProbeFailureCause.ProbeTooOldForOneTimeCodes);
+  getOneTimeCodeStepNotRunMessage(AppVersion);
 
 /*
  * A step needs a probe that makes one-time codes when the server handed it

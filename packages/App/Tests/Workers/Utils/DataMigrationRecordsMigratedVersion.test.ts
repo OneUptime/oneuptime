@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  APP_CONNECTION_OPTIONS,
+  standInForLockConnection,
+} from "../../Helpers/MigrationLockConnection";
 
 /*
  * The data migrations record the version whose migrations completed
@@ -22,21 +26,8 @@ jest.mock("../../../FeatureSet/Workers/DataMigrations/Index", () => {
   return { __esModule: true, default: dataMigrations };
 });
 
-const runner: any = {
-  connect: jest.fn(async (): Promise<void> => {}),
-  query: jest.fn(async (sql: string): Promise<unknown> => {
-    return sql.includes("pg_advisory_unlock")
-      ? [{ pg_advisory_unlock: true }]
-      : [{}];
-  }),
-  release: jest.fn(async (): Promise<void> => {}),
-};
-
-const dataSource: unknown = {
-  createQueryRunner: (): unknown => {
-    return runner;
-  },
-};
+// The lock's connection is opened with its options (standInForLockConnection).
+const dataSource: unknown = { options: APP_CONNECTION_OPTIONS };
 
 jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
   return {
@@ -136,6 +127,7 @@ describe("the data migrations record the version whose migrations completed", ()
     findBy.mockResolvedValue([]);
     findOneBy.mockResolvedValue(null);
     create.mockResolvedValue(undefined);
+    standInForLockConnection();
   });
 
   test("when nothing is pending, on the connected database", async () => {

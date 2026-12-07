@@ -1,6 +1,8 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runMonitorSweep, {
   MONITOR_SWEEP_CONCURRENCY,
+  MonitorSweepPageContext,
   shouldDispatchSweepToQueue,
 } from "../../Utils/MonitorSweep";
 import { forEachWithConcurrency } from "../../Utils/BatchedWork";
@@ -16,10 +18,14 @@ import ObjectID from "Common/Types/ObjectID";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import MonitorService from "Common/Server/Services/MonitorService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MonitorHeartbeatState from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
-import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import {
+  isNonActionableIngestError,
+  logMonitorEvaluationError,
+} from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ProjectService from "Common/Server/Services/ProjectService";
@@ -29,7 +35,10 @@ const SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES: number = 3;
 RunCron(
   "ServerMonitor:CheckOnlineStatus",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       /*
        * Three minutes of silence while OneUptime was receiving (#12027):
@@ -44,6 +53,7 @@ RunCron(
 
       await runMonitorSweep({
         jobName: "ServerMonitor:CheckOnlineStatus",
+        report: report,
         queries: [
           {
             monitorType: MonitorType.Server,
@@ -72,7 +82,7 @@ RunCron(
         },
         onPage: async (
           monitors: Array<Monitor>,
-          context: { isAcquired: () => boolean },
+          context: MonitorSweepPageContext,
         ): Promise<void> => {
           const candidates: Array<Monitor> = monitors.filter(
             (monitor: Monitor): boolean => {
@@ -181,6 +191,14 @@ RunCron(
           }>({
             items: duePayloads,
             concurrency: MONITOR_SWEEP_CONCURRENCY,
+            /*
+             * A monitor whose evaluation failed fails the run, once the
+             * others were evaluated (#13052); one refused because it
+             * stopped being monitored mid-check does not.
+             */
+            report: context.report,
+            what: "monitors",
+            isExpected: isNonActionableIngestError,
             work: async (entry: {
               monitor: Monitor;
               response: ServerMonitorResponse;

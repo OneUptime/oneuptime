@@ -1,4 +1,5 @@
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
 import {
   IsBillingEnabled,
@@ -145,14 +146,15 @@ RunCron(
         logger.debug(
           `${METERED_REPORT_JOB_NAME}: a run is already reporting usage; skipping this one.`,
         );
-      } else {
-        logger.warn(
-          `${METERED_REPORT_JOB_NAME}: could not take the run's lock; skipping this one.`,
-        );
-        logger.warn(err);
+        return;
       }
 
-      return;
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: METERED_REPORT_JOB_NAME,
+        lock: "the run's lock",
+        error: err,
+      });
     }
 
     try {

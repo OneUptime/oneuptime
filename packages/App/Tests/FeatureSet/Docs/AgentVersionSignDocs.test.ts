@@ -10,6 +10,8 @@ import {
   getDockerSwarmAgentInstallScriptCommand,
 } from "../../../FeatureSet/Dashboard/src/Pages/DockerSwarm/Utils/DocumentationMarkdown";
 import { getRunnerUpgradeCommand } from "../../../FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
+import DocsPlaceholders from "../../../FeatureSet/Docs/Utils/Placeholders";
+import { AppVersion } from "Common/Server/EnvironmentConfig";
 import {
   AgentKind,
   DOCKER_SWARM_AGENT_COLLECTOR_VERSION,
@@ -168,7 +170,7 @@ describe("the agents' guides say an outdated version shows a sign, in every lang
       const guide: string = readGuide(language, "runbooks/agents.md") as string;
       const note: string = paragraphBefore(
         guide,
-        "docker pull oneuptime/runner:release",
+        "docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}",
       );
       /*
        * The Runner guide was translated again with the other runbook pages,
@@ -176,8 +178,12 @@ describe("the agents' guides say an outdated version shows a sign, in every lang
        * Persian included (RunbookDocsTranslations).
        */
       expect(note).toContain(`**${drawnLabelIn(language, "Runner Version")}**`);
-      expect(guide).toContain(
-        "```bash\n" + getRunnerUpgradeCommand() + "\n```",
+      /*
+       * The release of the OneUptime that serves the guide, as the dialog
+       * shows the release it runs (#13062).
+       */
+      expect(DocsPlaceholders.render(guide, language)).toContain(
+        "```bash\n" + getRunnerUpgradeCommand(AppVersion) + "\n```",
       );
       // A fifth install step, after the fourth.
       expect(

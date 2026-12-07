@@ -258,20 +258,42 @@ spec:
     spec:
       accessModes:
         - ReadWriteOnce
-      {{- if .Values.vllm.persistence.storageClass }}
+      {{- /*
+        volumeClaimTemplates cannot be changed on a live StatefulSet, so an
+        install that already has this StatefulSet keeps the storage class its
+        cache volumes were created with -- including none at all -- and their
+        size, as the databases' StatefulSets do; a bigger size set explicitly
+        grows each replica's claim in place instead
+        (oneuptime.persistence.state, templates/storage-grow.yaml). Without
+        this, changing global.storageClass or vllm.persistence.size on upgrade
+        failed with "updates to statefulset spec ... are forbidden" (#13033).
+        lookup returns nothing under `helm template`, so fresh installs take
+        the values; under gitops: argocd the storage-sync hook makes the
+        StatefulSet again in the cluster.
+      */}}
+      {{- $existingStatefulSet := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-vllm" .Release.Name) }}
+      {{- $existingClaim := dict }}
+      {{- range (dig "spec" "volumeClaimTemplates" list $existingStatefulSet) }}
+      {{- if eq (dig "metadata" "name" "" .) "data" }}
+      {{- $existingClaim = . }}
+      {{- end }}
+      {{- end }}
+      {{- if $existingClaim }}
+      {{- if hasKey ($existingClaim.spec | default dict) "storageClassName" }}
+      storageClassName: {{ $existingClaim.spec.storageClassName | quote }}
+      {{- end }}
+      {{- else if .Values.vllm.persistence.storageClass }}
       {{- if eq .Values.vllm.persistence.storageClass "-" }}
       storageClassName: ""
       {{- else }}
       storageClassName: {{ .Values.vllm.persistence.storageClass }}
       {{- end }}
-      {{- else }}
-      {{- if .Values.global.storageClass }}
+      {{- else if .Values.global.storageClass }}
       storageClassName: {{ .Values.global.storageClass }}
-      {{- end }}
       {{- end }}
       resources:
         requests:
-          storage: {{ .Values.vllm.persistence.size }}
+          storage: {{ (include "oneuptime.persistence.state" (dict "Root" $ "Service" "vllm") | fromYaml).render }}
   {{- end }}
 
 ---

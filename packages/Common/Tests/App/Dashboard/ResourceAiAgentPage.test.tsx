@@ -2432,7 +2432,9 @@ describe("What AI may do, set by the agent", () => {
     );
     expect(
       within(dialog).getByTestId("agent-ai-settings-installer-note"),
-    ).toHaveTextContent("it pulls the newer agent");
+    ).toHaveTextContent(
+      "it pulls the agent of the release this OneUptime runs",
+    );
   });
 
   test("chosen here, with an agent that reports them: Show how only restarts it", async () => {

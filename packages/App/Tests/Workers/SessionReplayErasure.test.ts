@@ -226,6 +226,7 @@ import {
   ERASURE_JOB_SCHEDULE,
   eraseSessionBatch,
   getErasedSessionsKey,
+  getErasureUserKeysKey,
   MAX_ERASURE_ATTEMPTS,
   MAX_SESSION_IDS_PER_MUTATION,
   MAX_SESSION_IDS_PER_REQUEST_PER_RUN,
@@ -256,6 +257,9 @@ import RumSessionService from "Common/Server/Services/RumSessionService";
 import RumProductAnalyticsSessionService from "Common/Server/Services/RumProductAnalyticsSessionService";
 import RumProductAnalyticsEventService from "Common/Server/Services/RumProductAnalyticsEventService";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import SessionReplayIdentity from "Common/Server/Utils/SessionReplay/SessionReplayIdentity";
+import PreviousEncryptionSecret from "Common/Server/Utils/EncryptionSecretRotation/PreviousEncryptionSecret";
+import crypto from "crypto";
 
 const projectId: ObjectID = new ObjectID("6600000000000000000000a1");
 const rumApplicationId: ObjectID = new ObjectID("6600000000000000000000b2");
@@ -1627,5 +1631,228 @@ describe("Rum:ProcessSessionErasureRequests removes pins", () => {
     } finally {
       jest.restoreAllMocks();
     }
+  });
+});
+
+/*
+ * An ENCRYPTION_SECRET rotation leaves the keys stored in ClickHouse as they
+ * are (#13027): a person's sessions from before it carry the key the
+ * previous secret made, those after it the new one, and an erasure by user
+ * names one of them. It must find both - and the ones an earlier rotation
+ * left - or it leaves recordings of the person behind and says Completed.
+ */
+describe("Rum:ProcessSessionErasureRequests finds a person under every key of theirs", () => {
+  const previousSecret: string = "the-old-key-9d8c7b6a5f4e3d2c1b0a";
+  const reference: string = "jane@example.com";
+  // A key from before an earlier rotation: only the reference beside it ties it to Jane.
+  const keyLongBefore: string = "e".repeat(64);
+  const requestId: ObjectID = new ObjectID("6600000000000000000000d4");
+
+  function keyNow(): string {
+    return SessionReplayIdentity.buildUserKey({
+      projectId: projectId,
+      userRef: reference,
+    });
+  }
+
+  function keyBefore(): string {
+    return crypto
+      .createHmac("sha256", `${previousSecret}:${projectId.toString()}`)
+      .update(reference)
+      .digest("hex");
+  }
+
+  function userRequest(targetValue: string): RumSessionErasureRequest {
+    const request: RumSessionErasureRequest = new RumSessionErasureRequest();
+
+    request.id = requestId;
+    request.projectId = projectId;
+    request.requestType = RumSessionErasureRequestType.ByIdentifiedUserKey;
+    request.targetValue = targetValue;
+    request.attempts = 0;
+
+    return request;
+  }
+
+  /*
+   * The session headers, answered by what each read asks: the reference
+   * stored beside the keys (while `withReference`), the keys stored beside
+   * the reference, and the sessions. Every read is kept.
+   */
+  function answerHeaders(data: { withReference: boolean }): Array<Statement> {
+    const reads: Array<Statement> = [];
+
+    sessionService.executeQuery = (statement: Statement): Promise<unknown> => {
+      reads.push(statement);
+
+      if (statement.query.includes("AS subjectLabel")) {
+        return Promise.resolve(
+          resultSetOf(data.withReference ? [{ subjectLabel: reference }] : []),
+        );
+      }
+
+      if (statement.query.includes("AS subjectKey")) {
+        return Promise.resolve(
+          resultSetOf([
+            { subjectKey: keyLongBefore },
+            { subjectKey: keyNow() },
+          ]),
+        );
+      }
+
+      return Promise.resolve(
+        resultSetOf([{ sessionId: "session-0" }, { sessionId: "session-1" }]),
+      );
+    };
+
+    return reads;
+  }
+
+  function sessionLookupOf(reads: Array<Statement>): Statement {
+    return reads.find((statement: Statement): boolean => {
+      return statement.query.includes("AS sessionId");
+    })!;
+  }
+
+  function keysBoundBy(statement: Statement): Array<unknown> {
+    return Object.values(statement.query_params).flat();
+  }
+
+  beforeEach(() => {
+    jest
+      .spyOn(PreviousEncryptionSecret, "get")
+      .mockReturnValue(new ObjectID(previousSecret));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("a request with the key from after the rotation also finds the sessions from before it", async () => {
+    const reads: Array<Statement> = answerHeaders({ withReference: true });
+
+    const targets: ResolvedErasureTargets = await resolveTargetSessionIds({
+      databaseName: databaseName,
+      request: userRequest(keyNow()),
+    });
+
+    const lookup: Statement = sessionLookupOf(reads);
+
+    expect(lookup.query).toMatch(
+      /identifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
+    );
+    expect(keysBoundBy(lookup)).toEqual(
+      expect.arrayContaining([keyNow(), keyBefore(), keyLongBefore]),
+    );
+    expect(targets.sessionIds).toEqual(["session-0", "session-1"]);
+    // The request's own key first: product analytics erases by the same keys.
+    expect(targets.userKeys?.[0]).toBe(keyNow());
+    expect(targets.userKeys).toEqual(
+      expect.arrayContaining([keyBefore(), keyLongBefore]),
+    );
+  });
+
+  test("a request with the key from before the rotation also finds the sessions after it", async () => {
+    const reads: Array<Statement> = answerHeaders({ withReference: true });
+
+    await resolveTargetSessionIds({
+      databaseName: databaseName,
+      request: userRequest(keyBefore()),
+    });
+
+    expect(keysBoundBy(sessionLookupOf(reads))).toEqual(
+      expect.arrayContaining([keyBefore(), keyNow(), keyLongBefore]),
+    );
+  });
+
+  test("the reference is read beside the request's key, and sent back kept out of ClickHouse's records", async () => {
+    const reads: Array<Statement> = answerHeaders({ withReference: true });
+
+    await resolveTargetSessionIds({
+      databaseName: databaseName,
+      request: userRequest(keyNow()),
+    });
+
+    const byReference: Statement = reads.find(
+      (statement: Statement): boolean => {
+        return statement.query.includes("AS subjectKey");
+      },
+    )!;
+
+    expect(byReference.query).toContain("identifiedUserLabel IN");
+
+    for (const statement of reads) {
+      expect(JSON.stringify(statement.query_params)).not.toContain(reference);
+      expect(statement.query).not.toContain(reference);
+    }
+  });
+
+  test("a later run erases under every key, though no session is left to read the reference from", async () => {
+    answerHeaders({ withReference: true });
+
+    await resolveTargetSessionIds({
+      databaseName: databaseName,
+      request: userRequest(keyNow()),
+    });
+
+    // Remembered for the request as one-way keys, never the reference, and only for a while.
+    const remembered: Array<string> = Array.from(
+      mockRedis.sets.get(getErasureUserKeysKey(requestId.toString())) || [],
+    );
+
+    expect(remembered).toEqual(
+      expect.arrayContaining([keyNow(), keyBefore(), keyLongBefore]),
+    );
+    expect(remembered).not.toContain(reference);
+    expect(
+      mockRedis.expires.get(getErasureUserKeysKey(requestId.toString())),
+    ).toBeGreaterThan(0);
+
+    const later: Array<Statement> = answerHeaders({ withReference: false });
+
+    await resolveTargetSessionIds({
+      databaseName: databaseName,
+      request: userRequest(keyNow()),
+    });
+
+    expect(keysBoundBy(sessionLookupOf(later))).toEqual(
+      expect.arrayContaining([keyNow(), keyBefore(), keyLongBefore]),
+    );
+  });
+
+  test("a person with one key is looked up by it alone, as before", async () => {
+    sessionService.executeQuery = (statement: Statement): Promise<unknown> => {
+      return Promise.resolve(
+        resultSetOf(
+          statement.query.includes("AS sessionId")
+            ? [{ sessionId: "session-0" }]
+            : [],
+        ),
+      );
+    };
+    jest.spyOn(PreviousEncryptionSecret, "get").mockReturnValue(null);
+
+    const targets: ResolvedErasureTargets = await resolveTargetSessionIds({
+      databaseName: databaseName,
+      request: userRequest(keyNow()),
+    });
+
+    expect(targets.userKeys).toEqual([keyNow()]);
+    expect(
+      mockRedis.sets.has(getErasureUserKeysKey(requestId.toString())),
+    ).toBe(false);
+  });
+
+  test("an empty key is refused before anything is read: it is every session nobody signed in to", async () => {
+    const reads: Array<Statement> = answerHeaders({ withReference: true });
+
+    await expect(
+      resolveTargetSessionIds({
+        databaseName: databaseName,
+        request: userRequest("   "),
+      }),
+    ).rejects.toThrow("no user key");
+
+    expect(reads).toEqual([]);
   });
 });

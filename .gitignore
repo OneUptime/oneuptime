@@ -136,9 +136,11 @@ IronBank/**/*.deb
 config.env
 config.env.tmp
 config.env.temp
-# What npm run doctor -- --fix keeps of config.env, and a write it did not finish (Scripts/Install/WriteConfig.js).
+# What npm run doctor -- --fix, npm run update and npm run upgrade-postgres keep of config.env, and a write one did not finish (Scripts/Install/WriteConfig.js).
 config.env.bak-*
 config.env.tmp-*
+# What npm run rotate-encryption-secret keeps of config.env: every key it held (Scripts/Install/RotateEncryptionSecret.js).
+config.env.before-*
 # What npm run export-helm-values writes: the chart's values, config.env's keys in them (Scripts/Install/ExportHelmValues.js).
 oneuptime-values.yaml
 logs.txt

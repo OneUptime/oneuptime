@@ -8,6 +8,9 @@ or eSpeak-NG TTS. Off by default (sipVoiceGateway.enabled: false).
 {{- $sip := $gw.sip | default dict -}}
 {{- $tts := $gw.tts | default dict -}}
 {{- $rtp := $gw.rtp | default dict -}}
+{{- $inbound := $gw.inbound | default dict -}}
+{{- $inboundPort := int (default 5060 $inbound.listenPort) -}}
+{{- $inboundTransport := default "both" $inbound.transport -}}
 {{- $existing := $gw.existingSecret | default dict -}}
 {{- $secretName := trim (toString (default "" $existing.name)) -}}
 {{- $gwSecretKey := trim (toString (default "" $existing.gatewaySecretKey)) | default "gatewaySecret" -}}
@@ -70,6 +73,18 @@ spec:
         - name: http
           containerPort: {{ $port }}
           protocol: TCP
+        {{- if $inbound.enabled }}
+        {{- if or (eq $inboundTransport "udp") (eq $inboundTransport "both") }}
+        - name: sip-udp
+          containerPort: {{ $inboundPort }}
+          protocol: UDP
+        {{- end }}
+        {{- if or (eq $inboundTransport "tcp") (eq $inboundTransport "both") }}
+        - name: sip-tcp
+          containerPort: {{ $inboundPort }}
+          protocol: TCP
+        {{- end }}
+        {{- end }}
         env:
         - name: PORT
           value: {{ $port | toString | quote }}
@@ -81,6 +96,18 @@ spec:
           value: {{ default 10000 $rtp.portMin | toString | quote }}
         - name: RTP_PORT_MAX
           value: {{ default 10200 $rtp.portMax | toString | quote }}
+        {{- if $inbound.enabled }}
+        - name: INCOMING_CALL_WEBHOOK_URL
+          value: {{ default (printf "http://%s-app:3002/notification/incoming-call/voice" .Release.Name) $inbound.webhookUrl | quote }}
+        - name: SIP_LISTEN_PORT
+          value: {{ $inboundPort | toString | quote }}
+        - name: SIP_LISTEN_TRANSPORT
+          value: {{ $inboundTransport | quote }}
+        {{- if trim (toString (default "" $inbound.allowedIps)) }}
+        - name: SIP_INBOUND_ALLOWED_IPS
+          value: {{ include "oneuptime.envValue" $inbound.allowedIps }}
+        {{- end }}
+        {{- end }}
         {{- if trim (toString (default "" $sip.pbxHost)) }}
         - name: SIP_PBX_HOST
           value: {{ include "oneuptime.envValue" $sip.pbxHost }}
@@ -182,4 +209,18 @@ spec:
     port: {{ $port }}
     targetPort: http
     protocol: TCP
+  {{- if $inbound.enabled }}
+  {{- if or (eq $inboundTransport "udp") (eq $inboundTransport "both") }}
+  - name: sip-udp
+    port: {{ $inboundPort }}
+    targetPort: sip-udp
+    protocol: UDP
+  {{- end }}
+  {{- if or (eq $inboundTransport "tcp") (eq $inboundTransport "both") }}
+  - name: sip-tcp
+    port: {{ $inboundPort }}
+    targetPort: sip-tcp
+    protocol: TCP
+  {{- end }}
+  {{- end }}
 {{- end }}
