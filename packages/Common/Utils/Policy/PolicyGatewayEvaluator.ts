@@ -1211,24 +1211,43 @@ export default class PolicyGatewayEvaluator {
         if (context.errorBudgetFreeze?.isFrozen === true) {
           const eb: NonNullable<PolicyEvaluationContext["errorBudgetFreeze"]> =
             context.errorBudgetFreeze;
+          const targetServiceIds: Array<string> = [
+            ...(target.serviceId ? [target.serviceId] : []),
+            ...(Array.isArray(target.serviceIds) ? target.serviceIds : []),
+          ]
+            .map((id: string): string => {
+              return id.trim().toLowerCase();
+            })
+            .filter(Boolean);
           const ebMatchesService: boolean =
             !eb.serviceId ||
-            !target.serviceId ||
-            eb.serviceId.trim().toLowerCase() ===
-              target.serviceId.trim().toLowerCase();
+            targetServiceIds.length === 0 ||
+            targetServiceIds.includes(eb.serviceId.trim().toLowerCase());
 
           if (ebMatchesService) {
             const ebExempts: boolean =
               eb.exemptReliabilityFixes ?? defaultExemptReliability;
-            if (isReliabilityFix && ebExempts) {
+            const isExemptForErrorBudget: boolean =
+              isReliabilityFix ||
+              request.category === PolicyActionCategory.SecurityFix ||
+              Boolean(eb.requestExemptedReason);
+
+            if (isExemptForErrorBudget && ebExempts) {
               reasons.push({
                 code: PolicyDecisionReasonCode.ReliabilityFixExemptedFromFreeze,
                 effect: PolicyDecisionEffect.Allow,
-                message:
-                  "Reliability fix exempted from SLO error-budget freeze.",
+                message: eb.requestExemptedReason
+                  ? `Reliability/fix change exempted from SLO error-budget policy (${eb.requestExemptedReason}).`
+                  : "Reliability fix exempted from SLO error-budget freeze.",
                 details: {
                   ...(eb.sloId ? { sloId: eb.sloId } : {}),
                   ...(eb.sloName ? { sloName: eb.sloName } : {}),
+                  ...(eb.activeTierName
+                    ? { activeTierName: eb.activeTierName }
+                    : {}),
+                  ...(eb.tighteningMode
+                    ? { tighteningMode: eb.tighteningMode }
+                    : {}),
                 },
               });
             } else {
@@ -1246,6 +1265,18 @@ export default class PolicyGatewayEvaluator {
                   ...(eb.sloId ? { sloId: eb.sloId } : {}),
                   ...(eb.sloName ? { sloName: eb.sloName } : {}),
                   ...(eb.serviceId ? { serviceId: eb.serviceId } : {}),
+                  ...(eb.activeTierName
+                    ? { activeTierName: eb.activeTierName }
+                    : {}),
+                  ...(eb.highestBurnRate !== undefined
+                    ? { highestBurnRate: eb.highestBurnRate }
+                    : {}),
+                  ...(eb.deploymentsAllowed !== undefined
+                    ? { deploymentsAllowed: eb.deploymentsAllowed }
+                    : {}),
+                  ...(eb.tighteningMode
+                    ? { tighteningMode: eb.tighteningMode }
+                    : {}),
                 },
               });
             }

@@ -86,9 +86,11 @@ import {
   ProductionReviewPointJSON,
   ProductionReviewReport,
   ProductionReviewSection,
+  ProductionReviewSloFreezeCheckEnforcement,
   ProductionReviewTrigger,
   ProductionReviewUtil,
 } from "../../../../Types/CodeRepository/ProductionReview";
+import { resolveSloFreezeCheckEnforcement } from "../../Policy/SloBudgetPolicyCheck";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import ServerProducts from "../../ServerProducts/ServerProducts";
@@ -308,6 +310,10 @@ export default class ProductionReviewRunner {
             productionReviewPullRequestContent: true,
             productionReviewLlmProviderId: true,
             isProductionReviewFailOnLeakEnabled: true,
+            labels: {
+              name: true,
+              slug: true,
+            },
           },
           props: { isRoot: true },
         })
@@ -406,6 +412,24 @@ export default class ProductionReviewRunner {
             unread: [],
           };
 
+    const repositoryLabelNames: Array<string> = (repository.labels || [])
+      .flatMap(
+        (label: { name?: string | undefined; slug?: string | undefined }) => {
+          return [label?.name || "", label?.slug || ""];
+        },
+      )
+      .filter((name: string): boolean => {
+        return name.trim().length > 0;
+      });
+
+    const sloFreezeCheckEnforcement: ProductionReviewSloFreezeCheckEnforcement =
+      resolveSloFreezeCheckEnforcement({
+        repositoryLabels: repositoryLabelNames,
+        pullRequestLabels: pullRequest.labels,
+        pullRequestBody: pullRequest.body,
+        taskContextEnforcement: review.enforceSloDeployFreeze,
+      });
+
     const findings: ProductionReviewFindingsResult =
       await ProductionReviewFindings.find({
         projectId,
@@ -414,6 +438,13 @@ export default class ProductionReviewRunner {
         touched,
         profile,
         now,
+        pullRequest: {
+          title: pullRequest.title,
+          branchName: pullRequest.headRefName,
+          ...(pullRequest.labels ? { labels: pullRequest.labels } : {}),
+          ...(pullRequest.body ? { body: pullRequest.body } : {}),
+        },
+        sloFreezeCheckEnforcement,
         commitReader: host.getCommitReader ? host.getCommitReader() : null,
         baseCommitSha: pullRequest.diffRefs?.baseSha,
         baseRefName: pullRequest.baseRefName,
