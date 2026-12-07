@@ -3173,20 +3173,27 @@ judge_visitor_hops() {
   local backend="$1" entries="$2" front="$3" yours="$4" the_proxy="$5" \
     described="$6" sets_from="$7" area="$8"
 
-  local hops
-  hops=$(kc get deployment "${RELEASE}-app" \
-    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")].value}' \
-    2>/dev/null)
-  case "$hops" in
-    ""|*[!0-9]*) hops="" ;;
-  esac
+  # Each read keeps kubectl's error (#13100): what does not exist is said,
+  # and what could not be read is a check that could not run.
+  local why
 
   # The gateway's own Service, when the proxy forwards to it.
   local through_gateway="" exposed="" gateway_type="" gateway_ips=""
   if [ "$backend" = "${RELEASE}-nginx" ]; then
     through_gateway=1
     local gateway
-    gateway=$(kc get service "${RELEASE}-nginx" -o jsonpath='{.spec.type}|{.spec.externalIPs}' 2>/dev/null)
+    if ! gateway=$(kc get service "${RELEASE}-nginx" -o jsonpath='{.spec.type}|{.spec.externalIPs}' 2>"$KUBE_ERR_FILE"); then
+      why=$(kube_error)
+      case "$why" in
+        *NotFound*|*"not found"*)
+          info "No Service ${RELEASE}-nginx, which ${front} forwards to, so this does not check TRUSTED_PROXY_HOPS"
+          ;;
+        *)
+          could_not_read "trusted-proxy-hops-unchecked" "$area" "the Service ${RELEASE}-nginx ${front} forwards to, so TRUSTED_PROXY_HOPS was not checked" "$why"
+          ;;
+      esac
+      return
+    fi
     gateway_type="${gateway%%|*}"
     gateway_ips="${gateway#*|}"
     case "$gateway_type" in
@@ -3197,11 +3204,50 @@ judge_visitor_hops() {
     fi
   fi
 
+  # TRUSTED_PROXY_HOPS as the app runs with it, a line an entry, VALUE|VALUE
+  # FROM: the last entry, which Kubernetes takes when it is set twice.
+  # Unset, blank or no whole number, OneUptime uses 1 (EnvironmentConfig's
+  # TrustedProxyHops). Empty when it is not known: then no value is stated.
+  local hops="" entries_read last value from
+  if ! entries_read=$(kc get deployment "${RELEASE}-app" \
+    -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")]}{.value}|{.valueFrom}{"\n"}{end}' \
+    2>"$KUBE_ERR_FILE"); then
+    why=$(kube_error)
+    case "$why" in
+      *NotFound*|*"not found"*)
+        info "No Deployment ${RELEASE}-app, so TRUSTED_PROXY_HOPS is not known"
+        ;;
+      *)
+        could_not_read "trusted-proxy-hops-unchecked" "$area" "TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app, so it was not checked" "$why"
+        ;;
+    esac
+  else
+    last=$(printf '%s\n' "$entries_read" | grep -v '^$' | tail -n 1)
+    value="${last%%|*}"
+    from="${last#*|}"
+    if [ -z "$value" ] && [ -n "$from" ]; then
+      info "TRUSTED_PROXY_HOPS comes from a Secret or ConfigMap (valueFrom), which this does not read, so it is not known"
+    elif [ -z "$value" ]; then
+      hops=1
+      info "The Deployment ${RELEASE}-app sets no TRUSTED_PROXY_HOPS, so OneUptime uses its default, 1"
+    else
+      hops=$(printf '%s\n' "$value" | awk '/^[[:space:]]*[0-9]+(\.0*)?[[:space:]]*$/ { printf "%d\n", $0 + 0 }')
+      if [ -z "$hops" ]; then
+        hops=1
+        info "TRUSTED_PROXY_HOPS is \"${value}\", not a whole number, so OneUptime uses its default, 1"
+      fi
+    fi
+  fi
+
   local close_it="Point DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters at ${yours}. Then run helm upgrade with nginx.service.type=ClusterIP and without nginx.service.externalIPs: the chart then sets trustedProxyHops ${sets_from}."
-  if [ -n "$through_gateway" ] && [ -z "$gateway_type" ]; then
-    info "Could not read the Service ${RELEASE}-nginx ${front} forwards to, so this does not check TRUSTED_PROXY_HOPS"
-  elif [ -n "$exposed" ]; then
-    if [ -n "$hops" ] && [ "$hops" -ge 2 ]; then
+  if [ -n "$exposed" ]; then
+    if [ -z "$hops" ]; then
+      # Past 1 hop it would be critical, at 1 a warning: said without either.
+      warn "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}"
+      add_finding "WARN" "gateway-exposed-around-proxy" "$area" \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}. With TRUSTED_PROXY_HOPS above 1, whoever connects to it directly chooses the address OneUptime sees; at 1, OneUptime sees everyone who comes through ${the_proxy} at one address." \
+        "$close_it"
+    elif [ "$hops" -ge 2 ]; then
       crit "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}, and TRUSTED_PROXY_HOPS is ${hops}"
       add_finding "CRIT" "trusted-proxy-hops-spoofable" "$area" \
         "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, and with TRUSTED_PROXY_HOPS at ${hops} whoever connects to it directly chooses the address OneUptime sees: IP allowlists and sign-in limits stop meaning anything." \
@@ -3209,7 +3255,7 @@ judge_visitor_hops() {
     else
       warn "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}"
       add_finding "WARN" "gateway-exposed-around-proxy" "$area" \
-        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, so TRUSTED_PROXY_HOPS stays at ${hops:-1} and OneUptime sees everyone who comes through ${the_proxy} at one address." \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, so TRUSTED_PROXY_HOPS stays at ${hops} and OneUptime sees everyone who comes through ${the_proxy} at one address." \
         "$close_it"
     fi
   else
@@ -3220,7 +3266,8 @@ judge_visitor_hops() {
     fi
     needed=$((entries + ${through_gateway:-0}))
     if [ -z "$hops" ]; then
-      info "Could not read TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app"
+      # Said above: not known, or could not be read.
+      :
     elif [ "$hops" -lt "$needed" ]; then
       warn "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} ${front} needs"
       add_finding "WARN" "trusted-proxy-hops-too-low" "$area" \
