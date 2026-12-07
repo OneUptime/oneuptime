@@ -319,7 +319,12 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   ja: ["App ID", "Enterprise"],
   ko: ["Enterprise"],
-  "zh-CN": ["Bot Token", "Facebook App Secret"],
+  "zh-CN": [
+    "Bot Token",
+    "Facebook App Secret",
+    // Where outage notifications go: the zh-CN Dashboard writes Webhook too.
+    "Webhook",
+  ],
   "zh-TW": [
     "OAuth Client ID",
     "OAuth Scope",
