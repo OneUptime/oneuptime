@@ -69150,5 +69150,9 @@
   "Turn all on": "すべてオンにする",
   "No cloud account": "クラウドアカウントなし",
   "Filter by category": "カテゴリで絞り込む",
-  "Sends alerts": "アラートを送信"
+  "Sends alerts": "アラートを送信",
+  "Copy file location": "ファイルの場所をコピー",
+  "Frame {{number}}": "フレーム {{number}}",
+  "Innermost frame": "最も内側のフレーム",
+  "{{file}} in {{function}}": "{{function}} 内の {{file}}"
 }

@@ -69150,5 +69150,9 @@
   "Turn all on": "Включить все",
   "No cloud account": "Нет облачного аккаунта",
   "Filter by category": "Фильтровать по категории",
-  "Sends alerts": "Отправляет оповещения"
+  "Sends alerts": "Отправляет оповещения",
+  "Copy file location": "Скопировать расположение файла",
+  "Frame {{number}}": "Фрейм {{number}}",
+  "Innermost frame": "Самый внутренний фрейм",
+  "{{file}} in {{function}}": "{{file}} в {{function}}"
 }
