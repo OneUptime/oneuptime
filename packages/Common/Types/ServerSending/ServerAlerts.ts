@@ -129,12 +129,17 @@ import ServerSendingStatusUtil, {
  * cannot send through right now, and never to anyone but the master admins:
  * no project member is ever paged.
  *
- * Only a change is told (and a reminder, below), and at most one message about a thing an hour
- * (SERVER_ALERT_MIN_INTERVAL_MS): a change while that hour runs waits for
- * it, and is said then only if it still holds, so email that flaps says
- * what it last settled on, once. The first look at a thing - a new server,
- * or the first run after an upgrade - notes where it stands, and tells one
- * already failing once (#12787; getFirstLook). A change
+ * Only a change is told (and a reminder, below). The all-clear of a thing
+ * master admins were told stopped goes out on the next look (#13065): it
+ * also closes what the alert destinations opened - PagerDuty's and
+ * Opsgenie's incidents, a OneUptime project's alert - which stayed open,
+ * and kept escalating, for the hour the all-clear waited. Anything else
+ * waits until an hour after the last message about the thing
+ * (SERVER_ALERT_MIN_INTERVAL_MS), and is said then only if it still holds,
+ * so email that flaps is told at most twice an hour - that it stopped and
+ * that it works again - in the state it settled on. The first look at a
+ * thing - a new server, or the first run after an upgrade - notes where it
+ * stands, and tells one already failing once (#12787; getFirstLook). A change
  * no channel can carry is not told, nothing is thrown, and it goes out once
  * a channel can carry it. A thing master admins were told stopped, and
  * that fails still, is told again a day after it was last told
@@ -279,7 +284,10 @@ export enum ServerAlertChannel {
   MasterAdmins = "masterAdmins",
 }
 
-// At most one message about a thing in this long.
+/*
+ * At most one message about a thing in this long, but for the all-clear
+ * after a failing message, which goes out on the next look (#13065).
+ */
 export const SERVER_ALERT_MIN_INTERVAL_MS: number = 60 * 60 * 1000;
 
 /*
@@ -1190,7 +1198,7 @@ export default class ServerAlertsUtil {
         continue;
       }
 
-      if (!ServerAlertsUtil.isDue(told, data.now)) {
+      if (!ServerAlertsUtil.isMessageDue(told, condition, data.now)) {
         continue;
       }
 
@@ -1304,6 +1312,50 @@ export default class ServerAlertsUtil {
     );
 
     return now.getTime() - last >= SERVER_ALERT_MIN_INTERVAL_MS;
+  }
+
+  /*
+   * Whether a message that the thing is `condition` now can go out (#13065):
+   * the all-clear after a message that it stopped - the change, or a
+   * reminder - on the next look, which is its first try since; anything
+   * else an hour after the thing was last told or tried (isDue). An
+   * all-clear that no channel took waits for the hour then, as any message,
+   * so it is not tried again on every look.
+   */
+  public static isMessageDue(
+    told: ServerAlertSubjectState,
+    condition: ServerAlertCondition,
+    now: Date,
+  ): boolean {
+    return (
+      ServerAlertsUtil.isFirstAllClear(told, condition) ||
+      ServerAlertsUtil.isDue(told, now)
+    );
+  }
+
+  /*
+   * Whether `condition` is the all-clear of a thing master admins were told
+   * stopped, not yet tried since: a thing only noted failing at the first
+   * look, which nobody was told of, is not.
+   */
+  private static isFirstAllClear(
+    told: ServerAlertSubjectState,
+    condition: ServerAlertCondition,
+  ): boolean {
+    if (
+      condition !== ServerAlertCondition.Working ||
+      told.told !== ServerAlertCondition.Failing ||
+      !told.toldAt
+    ) {
+      return false;
+    }
+
+    const toldAt: number = Date.parse(told.toldAt);
+    const triedAt: number = told.triedAt ? Date.parse(told.triedAt) : NaN;
+
+    return (
+      !Number.isNaN(toldAt) && (Number.isNaN(triedAt) || triedAt <= toldAt)
+    );
   }
 
   /*

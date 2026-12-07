@@ -407,6 +407,8 @@ Antes de publicar para cualquier proyecto, el bot inicia sesión en Microsoft En
 
 Cualquier otro código se muestra con la primera frase de Entra. El hallazgo se resuelve con el siguiente inicio de sesión que funcione: la siguiente publicación o la siguiente comprobación horaria.
 
+Cuando Estado de OneUptime dice que Bot Framework ha rechazado el bot de Microsoft Teams, Entra inició la sesión del bot, pero Bot Framework rechazó sus publicaciones con `401` o `BotNotRegistered`: el Azure Bot no acepta la app que indican estos ajustes. Abre el Azure Bot en Azure Portal: su **Configuration** debe mostrar `MICROSOFT_TEAMS_APP_CLIENT_ID` como **Microsoft App ID** y `MICROSOFT_TEAMS_APP_TENANT_ID` como **App Tenant ID**, y su tipo de aplicación debe ser **Single Tenant**, como en el [Paso 4](#paso-4-crea-un-bot-service); sus **Channels** deben incluir **Microsoft Teams**, como en el [Paso 5](#paso-5-añade-el-canal-de-microsoft-teams-al-bot). Todos los proyectos publican como este único bot, así que no se marca la tarjeta de Microsoft Teams de ningún proyecto por ello: volver a conectar no ayudaría. El hallazgo desaparece con la siguiente publicación que salga.
+
 Cuando Configuración del servidor dice que OneUptime no pudo comprobar la aplicación de Microsoft Teams, no llegó ninguna respuesta de Entra: el proxy de salida o la red rechazaron la solicitud, o Entra no estaba disponible. Eso no dice nada de las credenciales. Comprueba que el servidor puede llegar a `login.microsoftonline.com` (`login.microsoftonline.us` en una nube del Gobierno de EE. UU.), a través del proxy de salida cuando lo tiene: el bot pide sus tokens por la ruta del proxy.
 
 ### La conexión no terminó

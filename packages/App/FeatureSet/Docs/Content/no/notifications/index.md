@@ -93,7 +93,7 @@ Når du står i en vaktpolicy og oppsettet ditt ikke er ferdig, viser bjellen ø
 
 En tilkalling kan nå deg for en type og en alvorlighetsgrad du ikke har noen regel for, for eksempel en alvorlighetsgrad som ble lagt til etter at du ble medlem. OneUptime tilkaller deg likevel, via det du har verifisert:
 
-1. Hver gratis metode du har: push-enheter, e-postadresser, Slack, Microsoft Teams og Mattermost.
+1. Hver gratis metode du har: push-enheter, e-postadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams brukes bare mens prosjektets tilkobling til dem fungerer.
 2. Har du ingen av dem, én betalt metode, i denne rekkefølgen: SMS, et telefonanrop, WhatsApp, Telegram. Det er den første du har verifisert, på en kanal prosjektet har slått på.
 3. Har du heller ingen av dem, en webhook.
 

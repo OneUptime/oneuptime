@@ -264,7 +264,7 @@ När serverns e-post slutar fungera, ingen global sond rapporterar längre, en g
 - **Admin-notifierings-e-post** får veta om allt utom e-posten själv.
 - När ingen av dessa tar emot ett meddelande, till exempel på en ny server vars push inte når någon enhet än, får varje huvudadministratörs egen e-postadress det, om det inte gäller e-post.
 
-Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. En ändring meddelas högst en gång i timmen för var och en, och något som förblir trasigt en gång om dagen, med hur länge. Projektmedlemmar meddelas aldrig.
+Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. Att något fungerar igen meddelas vid OneUptimes nästa kontroll, inom 5 minuter. Varje annan ändring väntar tills en timme har gått sedan det senaste meddelandet om samma sak, och något som förblir trasigt meddelas en gång om dagen, med hur länge. Projektmedlemmar meddelas aldrig.
 
 Ett meddelande om App-replikerna nämner dem, säger hur länge de har avvisat sondernas arbete, och hur många sonder. Att de delar ut arbetet igen meddelas först när ingen har avvisat på en halvtimme, så en replik som om och om igen stannar och startar meddelas bara en gång. OneUptime-hälsa i Administratörspanelen visar dem under **Arbetsfördelning till sonder**, med när det började, i din tidszon och i ditt tidsformat.
 

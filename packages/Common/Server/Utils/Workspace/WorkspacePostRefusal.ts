@@ -36,14 +36,18 @@ import WorkspaceRefusal, {
  *   - neither: Slack could not answer now (SLACK_UNAVAILABLE_ERRORS, an
  *     HTTP 5xx or 429), and any code not listed. Nothing is marked for it.
  *
- * Microsoft Teams answers with an HTTP status and a code: a 401, or a 403
- * that is no single conversation's - the app turned off by a Teams admin,
- * a permission it lacks - is the connection's; a team the app is not in,
- * a chat whose person blocked the bot, a channel that is gone (404) is that
- * channel's. Microsoft Entra refusing the server's own app credentials
- * (AADSTS7000222: its client secret expired) is neither: it stops every
- * project at once, and is the server's to put right (#12944), not each
- * project's to reconnect.
+ * Microsoft Teams answers with an HTTP status and a code: a 401 from
+ * Microsoft Graph, or a 403 that is no single conversation's - the app
+ * turned off by a Teams admin (BotDisabledByAdmin), a permission it lacks -
+ * is the connection's; a team the app is not in, a chat whose person
+ * blocked the bot, a channel that is gone (404) is that channel's.
+ * Microsoft Entra refusing the server's own app credentials (AADSTS7000222:
+ * its client secret expired) is neither: it stops every project at once,
+ * and is the server's to put right (#12944), not each project's to
+ * reconnect. So is the Bot Framework refusing the bot itself, with a 401
+ * or BotNotRegistered (#13054): every project posts as the one bot the
+ * server's settings name, so it is the server's app's (App), which
+ * OneUptime Health says, and no project's connection is marked for it.
  *
  * Mattermost and anything else: nothing, as before.
  */
@@ -53,6 +57,8 @@ export enum WorkspacePostRefusalScope {
   Connection = "connection",
   // One channel or chat: the connection still works elsewhere.
   Channel = "channel",
+  // The server's own app: every project's posts fail, and no project can put it right (#13054).
+  App = "app",
 }
 
 export interface WorkspacePostRefusal {
@@ -190,12 +196,22 @@ export default class WorkspacePostRefusalUtil {
       return null;
     }
 
+    /*
+     * The Bot Framework refusing the bot itself - a 401, BotNotRegistered:
+     * an app ID that is not the Azure Bot's, an Azure Bot deleted or of
+     * another type - is the server's app's, whichever project's post found
+     * it out (#13054). Microsoft Graph's 401, with the project's own token,
+     * stays the connection's.
+     */
     const scope: WorkspacePostRefusalScope | null =
-      MICROSOFT_TEAMS_CONNECTION_REFUSALS.includes(family)
-        ? WorkspacePostRefusalScope.Connection
-        : MICROSOFT_TEAMS_CHANNEL_REFUSALS.includes(family)
-          ? WorkspacePostRefusalScope.Channel
-          : null;
+      family === MICROSOFT_TEAMS_NOT_CONNECTED_REFUSAL &&
+      MicrosoftTeamsRefusal.isBotFrameworkRefusal(error)
+        ? WorkspacePostRefusalScope.App
+        : MICROSOFT_TEAMS_CONNECTION_REFUSALS.includes(family)
+          ? WorkspacePostRefusalScope.Connection
+          : MICROSOFT_TEAMS_CHANNEL_REFUSALS.includes(family)
+            ? WorkspacePostRefusalScope.Channel
+            : null;
 
     if (!scope) {
       return null;

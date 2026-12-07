@@ -93,7 +93,7 @@ Quand vous êtes dans une politique d'astreinte et que votre configuration n'est
 
 Une alerte peut vous parvenir pour un type et une gravité pour lesquels vous n'avez pas de règle : une gravité ajoutée après votre arrivée, par exemple. OneUptime vous alerte quand même, par ce que vous avez vérifié :
 
-1. Chaque méthode gratuite que vous avez : appareils push, adresses e-mail, Slack, Microsoft Teams et Mattermost.
+1. Chaque méthode gratuite que vous avez : appareils push, adresses e-mail, Slack, Microsoft Teams et Mattermost. Slack et Microsoft Teams ne sont utilisés que tant que la connexion du projet à ceux-ci fonctionne.
 2. Si vous n'en avez aucune, une seule méthode payante, dans cet ordre : SMS, appel téléphonique, WhatsApp, Telegram. C'est la première que vous avez vérifiée, sur un canal que le projet a activé.
 3. Si vous n'en avez aucune non plus, un webhook.
 

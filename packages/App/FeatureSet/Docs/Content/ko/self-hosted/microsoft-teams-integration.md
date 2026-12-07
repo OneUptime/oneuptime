@@ -407,6 +407,8 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 그 밖의 코드는 Entra 자체 메시지의 첫 문장과 함께 표시됩니다. 다음 로그인이 성공하면, 즉 다음 게시나 다음 매시간 확인에서 이 발견 사항이 사라집니다.
 
+Bot Framework가 Microsoft Teams 봇을 거부했다고 OneUptime 상태에 표시되면, Entra는 봇을 로그인시켰지만 Bot Framework가 봇의 게시를 `401` 또는 `BotNotRegistered`로 거부한 것입니다. Azure Bot이 이 설정이 가리키는 앱을 받아들이지 않습니다. Azure Portal에서 Azure Bot을 여세요. **Configuration**에는 **Microsoft App ID**로 `MICROSOFT_TEAMS_APP_CLIENT_ID`가, **App Tenant ID**로 `MICROSOFT_TEAMS_APP_TENANT_ID`가 표시되어야 하고, 앱 유형은 [4단계](#4단계-bot-service-만들기)처럼 **Single Tenant**여야 하며, [5단계](#5단계-봇에-microsoft-teams-채널-추가)처럼 **Channels**에 **Microsoft Teams**가 있어야 합니다. 모든 프로젝트가 이 하나의 봇으로 게시하므로, 이 때문에 프로젝트의 Microsoft Teams 카드가 표시되지는 않습니다. 다시 연결해도 도움이 되지 않습니다. 다음 게시가 전송되면 이 발견 사항은 사라집니다.
+
 서버 설정에 OneUptime이 Microsoft Teams 앱을 확인할 수 없었다고 표시되면 Entra에서 응답이 오지 않은 것입니다. 아웃바운드 프록시나 네트워크가 요청을 거부했거나 Entra를 사용할 수 없었던 경우입니다. 이것은 자격 증명에 대해서는 아무것도 알려 주지 않습니다. 서버가 `login.microsoftonline.com`(US Government 클라우드에서는 `login.microsoftonline.us`)에 연결할 수 있는지, 아웃바운드 프록시가 있다면 프록시를 거쳐 연결할 수 있는지 확인하세요. 봇은 프록시 경로로 토큰을 요청합니다.
 
 ### 연결이 완료되지 않음
