@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import AIInsightEvidence, {
+  AIInsightImpactPriorityEvidence,
   DeployRegressionInsightEvidence,
   ExceptionInsightEvidence,
   ExceptionStackTraceInsightEvidence,
@@ -23,7 +24,7 @@ import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
  * section survives a JSON round trip with its real numbers intact.
  */
 
-type EvidenceSection = keyof AIInsightEvidence;
+type EvidenceSection = Exclude<keyof AIInsightEvidence, "impactPriority">;
 
 /*
  * The compiler rejects this map if an AIInsightType is added without deciding
@@ -571,5 +572,44 @@ describe("AIInsightEvidence", () => {
     expect(roundTrip({ deployRegression: withResponse })).toEqual({
       deployRegression: withResponse,
     });
+  });
+
+  test("impactPriority metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const impactPriority: AIInsightImpactPriorityEvidence = {
+      score: 86.5,
+      band: "Critical",
+      explanation:
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+      explanationSentences: [
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+        "Affects 420 unique users.",
+        "Burning SLO error budget at 12x.",
+      ],
+      availableFactorCount: 4,
+      totalFactorCount: 7,
+      factors: [
+        {
+          key: "affectedUsers",
+          label: "Affected Users",
+          rawScore: 87.4,
+          normalizedWeight: 0.3235,
+          contribution: 28.3,
+          summary: "420 affected users",
+        },
+      ],
+      affectedUsers: 420,
+      sloBurnRate: 12,
+      serviceTier: "Tier 1 (Critical)",
+      connectedServiceCount: 5,
+      dependentServiceCount: 3,
+      scoredAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      impactPriority,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
   });
 });

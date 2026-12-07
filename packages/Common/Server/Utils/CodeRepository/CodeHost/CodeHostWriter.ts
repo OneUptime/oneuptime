@@ -21,6 +21,7 @@ import {
   CodeHostFileVersion,
   CodeHostFileWrite,
   CodeHostOpenedPullRequest,
+  CodeHostReviewerRequestResult,
 } from "./CodeHostTypes";
 import { CodeHostHttpError } from "./CodeHostHttp";
 import ArrayUtil from "../../../../Utils/Array";
@@ -58,6 +59,8 @@ export interface CodeHostWriter {
   provider: CodeRepositoryType;
   // The host's word for a pull request: "merge request" on GitLab.
   pullRequestTerm: PullRequestTerm;
+  // Who the token acts as on the host, when known (excluded from auto-requested reviewers).
+  accountLogin?: string | null | undefined;
   // The branch the host itself says is the default, not a stored copy.
   getDefaultBranchName(): Promise<string>;
   // A branch's head and protection, or null when it is not there.
@@ -100,6 +103,12 @@ export interface CodeHostWriter {
     title: string;
     body: string;
   }): Promise<CodeHostOpenedPullRequest>;
+  // Best-effort request for pull (or merge) request reviewers (never throws).
+  requestPullRequestReviewers?(data: {
+    pullRequestNumber: number;
+    reviewers?: ReadonlyArray<string> | undefined;
+    teamReviewers?: ReadonlyArray<string> | undefined;
+  }): Promise<CodeHostReviewerRequestResult>;
 }
 
 /*
@@ -340,6 +349,18 @@ export default class CodeHostWriters {
           state: pullRequest.state,
         };
       },
+      requestPullRequestReviewers: async (args: {
+        pullRequestNumber: number;
+        reviewers?: ReadonlyArray<string> | undefined;
+        teamReviewers?: ReadonlyArray<string> | undefined;
+      }): Promise<CodeHostReviewerRequestResult> => {
+        return await GitHubUtil.requestPullRequestReviewers({
+          ...repository,
+          pullRequestNumber: args.pullRequestNumber,
+          reviewers: args.reviewers,
+          teamReviewers: args.teamReviewers,
+        });
+      },
     };
   }
 
@@ -353,6 +374,7 @@ export default class CodeHostWriters {
     return {
       provider: CodeRepositoryType.GitLab,
       pullRequestTerm: "merge request",
+      accountLogin: api.accountLogin,
       getDefaultBranchName: async (): Promise<string> => {
         return await api.call(() => {
           return gitLab.getDefaultBranchName(project);
@@ -433,6 +455,19 @@ export default class CodeHostWriters {
             `${CodeHostUrl.trimTrailingSlashes(api.webUrl)}/-/merge_requests/${opened.number}`,
         };
       },
+      requestPullRequestReviewers: async (args: {
+        pullRequestNumber: number;
+        reviewers?: ReadonlyArray<string> | undefined;
+        teamReviewers?: ReadonlyArray<string> | undefined;
+      }): Promise<CodeHostReviewerRequestResult> => {
+        return await api.call(() => {
+          return gitLab.requestPullRequestReviewers({
+            project,
+            iid: args.pullRequestNumber,
+            reviewers: args.reviewers || [],
+          });
+        });
+      },
     };
   }
 
@@ -447,6 +482,7 @@ export default class CodeHostWriters {
     return {
       provider: CodeRepositoryType.Forgejo,
       pullRequestTerm: "pull request",
+      accountLogin: api.accountLogin,
       getDefaultBranchName: async (): Promise<string> => {
         return await api.call(() => {
           return forgejo.getDefaultBranchName(owner, name);
@@ -532,6 +568,21 @@ export default class CodeHostWriters {
             opened.htmlUrl ||
             `${CodeHostUrl.trimTrailingSlashes(api.webUrl)}/pulls/${opened.number}`,
         };
+      },
+      requestPullRequestReviewers: async (args: {
+        pullRequestNumber: number;
+        reviewers?: ReadonlyArray<string> | undefined;
+        teamReviewers?: ReadonlyArray<string> | undefined;
+      }): Promise<CodeHostReviewerRequestResult> => {
+        return await api.call(() => {
+          return forgejo.requestPullRequestReviewers({
+            owner,
+            name,
+            number: args.pullRequestNumber,
+            reviewers: args.reviewers,
+            teamReviewers: args.teamReviewers,
+          });
+        });
       },
     };
   }

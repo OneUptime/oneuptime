@@ -1,5 +1,6 @@
 import { IncidentAlertAiSubjectKind } from "./IncidentAlertAiLogs";
 import FixProductionStatus from "./FixProductionStatus";
+import { FixReproductionEvidence } from "./FixReproductionStatus";
 
 /*
  * What a merged fix's production check measured before the fix
@@ -369,6 +370,12 @@ export interface FixProductionBaseline {
   verdictComment?: FixProductionVerdictCommentEvidence | undefined;
   revert?: FixProductionRevertEvidence | undefined;
   round2FollowUp?: FixProductionFollowUpEvidence | undefined;
+  /*
+   * Pre-PR Red-to-Green reproduction verification evidence recorded when the
+   * pull request opens (issue #13198). Preserved when a post-merge production
+   * baseline is written alongside it.
+   */
+  reproduction?: FixReproductionEvidence | undefined;
 }
 
 export default FixProductionBaseline;
