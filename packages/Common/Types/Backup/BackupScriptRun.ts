@@ -87,14 +87,24 @@ export enum BackupScriptRefusal {
  * backup of does not survive the loss of that disk, so the checklist tells
  * a backup copied off the server from one on it only. A copy that failed is
  * said apart from the backup, which succeeded.
+ *
+ * The dump's ClickHouse folder goes with it (#13028): the export, each of
+ * its files checked, and a copy of it that failed is a failed copy. A native
+ * ClickHouse backup is where ClickHouse wrote it, which the copy does not
+ * reach: File(...) is ClickHouse's own volume, on this server.
  */
 export enum BackupScriptOffsiteOutcome {
-  // The dump was copied, and the copy is its size.
+  // The dump was copied, and the copy is its size; and its ClickHouse export, when the run made one.
   Ok = "ok",
   // A destination is set, and the copy failed.
   Failed = "failed",
   // Nothing was copied: no destination is set, or there was no dump to copy.
   Skipped = "skipped",
+  /*
+   * The dump was copied, and ClickHouse's native backup was not: it stays
+   * where ClickHouse wrote it, File(...) or Disk(...) (#13028).
+   */
+  ClickhouseNotCopied = "clickhouse-not-copied",
 }
 
 // What made the backups a check-in reports (#12904).
@@ -208,8 +218,9 @@ const clickhouseOutcomeOf: (value: unknown) => {
 };
 
 /*
- * `offsite`, to spread into a record, when the value is ok, failed or
- * skipped; nothing otherwise, so a record that never said it has no key.
+ * `offsite`, to spread into a record, when the value is ok, failed,
+ * skipped or clickhouse-not-copied; nothing otherwise, so a record that
+ * never said it has no key.
  */
 const offsiteOutcomeOf: (value: unknown) => {
   offsite?: BackupScriptOffsiteOutcome;

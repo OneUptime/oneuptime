@@ -5767,6 +5767,8 @@
   "Failing: the last backup failed on {{time}} for lack of disk space.": "失敗：上次備份於 {{time}} 因磁碟空間不足而失敗。",
   "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.": "沒有足夠的可用磁碟空間進行下一次備份，因此沒有寫入任何內容。請釋放一些空間，或減少保留備份的天數（config.env 中的 BACKUP_KEEP_DAYS）。在伺服器上執行 npm run backup 以查看它需要多少空間。",
   "Backed up with npm run backup, and copied off the server.": "已用 npm run backup 備份，並複製到伺服器外。",
+  "Backed up with npm run backup, and copied off the server, except its ClickHouse part.": "已用 npm run backup 備份，並複製到伺服器外，但不包括其 ClickHouse 部分。",
+  "ClickHouse's native backup is not copied with it: it stays where CLICKHOUSE_BACKUP_DESTINATION put it, and File(...) is ClickHouse's volume, on this server. To have it off the server too, back ClickHouse up to S3(...), or with --with-clickhouse, whose export is copied with each backup.": "ClickHouse 的原生備份不會隨之複製：它會留在 CLICKHOUSE_BACKUP_DESTINATION 放置它的位置，而 File(...) 是 ClickHouse 在這台伺服器上的磁碟區。若要讓它也位於伺服器外，請把 ClickHouse 備份到 S3(...)，或使用 --with-clickhouse 備份，其匯出會隨每份備份一起複製。",
   "Backed up with npm run backup, on this server only.": "已用 npm run backup 備份，但只存放在此伺服器上。",
   "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.": "與資料庫位於同一個磁碟上的備份，在該磁碟遺失時無法倖存。請在 config.env 中設定 BACKUP_OFFSITE_DESTINATION，將每份備份複製到伺服器外。",
   "Failing: the last backup, on {{time}}, was not copied off the server.": "失敗：{{time}} 的上次備份沒有複製到伺服器外。",

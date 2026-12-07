@@ -5767,6 +5767,8 @@
   "Failing: the last backup failed on {{time}} for lack of disk space.": "실패: 디스크 공간이 부족해 마지막 백업이 {{time}}에 실패했습니다.",
   "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.": "다음 백업에 필요한 여유 디스크 공간이 부족해 아무것도 쓰지 않았습니다. 공간을 확보하거나 백업을 보관하는 일수를 줄이세요(config.env의 BACKUP_KEEP_DAYS). 필요한 공간을 보려면 서버에서 npm run backup을 실행하세요.",
   "Backed up with npm run backup, and copied off the server.": "npm run backup으로 백업했으며 서버 밖으로 복사했습니다.",
+  "Backed up with npm run backup, and copied off the server, except its ClickHouse part.": "npm run backup으로 백업했으며 ClickHouse 부분을 제외하고 서버 밖으로 복사했습니다.",
+  "ClickHouse's native backup is not copied with it: it stays where CLICKHOUSE_BACKUP_DESTINATION put it, and File(...) is ClickHouse's volume, on this server. To have it off the server too, back ClickHouse up to S3(...), or with --with-clickhouse, whose export is copied with each backup.": "ClickHouse의 네이티브 백업은 함께 복사되지 않습니다. CLICKHOUSE_BACKUP_DESTINATION이 둔 곳에 남으며, File(...)은 이 서버에 있는 ClickHouse의 볼륨입니다. 이 백업도 서버 밖에 두려면 ClickHouse를 S3(...)에 백업하거나, 내보내기가 각 백업과 함께 복사되는 --with-clickhouse로 백업하세요.",
   "Backed up with npm run backup, on this server only.": "npm run backup으로 백업했으며 이 서버에만 있습니다.",
   "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.": "데이터베이스와 같은 디스크에 있는 백업은 그 디스크를 잃으면 함께 사라집니다. 각 백업을 서버 밖으로 복사하려면 config.env에서 BACKUP_OFFSITE_DESTINATION을 설정하세요.",
   "Failing: the last backup, on {{time}}, was not copied off the server.": "실패: {{time}}의 마지막 백업이 서버 밖으로 복사되지 않았습니다.",

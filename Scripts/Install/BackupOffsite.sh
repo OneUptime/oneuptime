@@ -44,9 +44,22 @@
 # made with, writes it as config-<the dump's time and version>.env.enc, and
 # BACKUP_OFFSITE_DECRYPT says how to read it.
 #
+# The dump's ClickHouse folder goes with it (#13028), when the run made one:
+# the export of --with-clickhouse, which restore.sh --with-clickhouse reads,
+# or the record of a native backup, native-backup.txt. rclone copies it to a
+# folder of the same name there, clickhouse-<the dump's time and version>;
+# each of its files is checked against its size here; and it is deleted
+# there with its dump, by the time in its name. It used to stay behind: the
+# run said the backup was copied, and a restore from the copy found no
+# export. A native backup itself is where ClickHouse wrote it, which no copy
+# here reaches: File(...) is ClickHouse's own volume, on this server.
+# backup.sh says so, and tells OneUptime (--offsite=clickhouse-not-copied).
+#
 # A copy that fails changes nothing here: the backup stays in its folder,
 # backup.sh tells OneUptime that the backup succeeded and its copy failed
-# (--offsite=failed), and ends with an error.
+# (--offsite=failed), and ends with an error. So does a ClickHouse folder
+# that is not there whole: what of it was copied is deleted, so that nothing
+# there passes for a whole export, and no older copy there is deleted.
 #
 # NO KEY IS SHOWN
 #
@@ -86,6 +99,11 @@ BACKUP_OFFSITE_DECRYPT="openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600
 # of the same time and version was made (db-2026-12-04T0215Z-v18.3.0.backup),
 # encrypted. Year, month, day, hour, minute and version.
 BACKUP_OFFSITE_CONFIG_NAME='^config-([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2})([0-9]{2})Z-v([0-9A-Za-z][0-9A-Za-z._+-]*)\.env\.enc$'
+
+# clickhouse-2026-12-04T0215Z-v18.3.0: the ClickHouse folder of the dump of
+# the same time and version (#13028), as backup_dump_clickhouse_folder names
+# it. Year, month, day, hour, minute and version.
+BACKUP_OFFSITE_CLICKHOUSE_NAME='^clickhouse-([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2})([0-9]{2})Z-v([0-9A-Za-z][0-9A-Za-z._+-]*)$'
 
 # <text> without its slashes at the end.
 backup_offsite_without_end_slashes() {
@@ -521,15 +539,162 @@ $listing
 EOF
 }
 
+# When the ClickHouse folder <name> there was made, written YYYY-MM-DDTHHMM
+# in UTC, from its name (#13028); nothing for any other folder.
+backup_offsite_folder_made_at() {
+    if [[ "$1" =~ $BACKUP_OFFSITE_CLICKHOUSE_NAME ]]; then
+        printf '%s-%s-%sT%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "${BASH_REMATCH[5]}"
+    fi
+}
+
+# Every file in the folder <path> here, a line each as rclone lsf -R
+# --files-only --format=ps lists those there: <its path in the folder>;<size>.
+backup_offsite_files_here() {
+    local folder="$1" path
+
+    find "$folder" -type f | LC_ALL=C sort | while IFS= read -r path; do
+        printf '%s;%s\n' "${path#"$folder"/}" "$(backup_dump_size "$path")"
+    done
+}
+
+# Deletes the ClickHouse folder <name> there, and what is in it, when
+# anything is: what a copy that failed left of it (#13028). Says what it did.
+backup_offsite_forget_clickhouse() {
+    local name="$1" folder="$2" there
+
+    if ! there="$(backup_offsite_rclone -- lsf -R --files-only "$(backup_offsite_path_of "$name")" </dev/null 2>/dev/null)" || [ -z "$there" ]; then
+        return 0
+    fi
+
+    if backup_offsite_rclone -- purge "$(backup_offsite_path_of "$name")" </dev/null; then
+        echo "Deleted what was copied of it there, so that it does not pass for a whole one. It is still in $folder."
+    else
+        echo "What was copied of it is not whole: delete $(backup_offsite_shown_of "$name") there (what rclone said is above). It is still in $folder."
+    fi
+}
+
+# Copies the dump's ClickHouse folder <name> in <folder> - its export, or the
+# record of its native backup - to a folder of the same name there
+# (#13028), and checks that each of its files is there at its size here.
+# Says what it did; returns 1 when it is not there whole, after deleting
+# what of it was copied.
+backup_offsite_copy_clickhouse() {
+    local folder="$1" name="$2"
+    local here there file path size copied count=0 total=0 failure=""
+
+    if ! [[ "$name" =~ $BACKUP_OFFSITE_CLICKHOUSE_NAME ]] || [ ! -d "$folder/$name" ]; then
+        echo "ClickHouse's part of the backup was not copied off this server: $folder/$name is not a ClickHouse folder backup.sh made."
+        return 1
+    fi
+
+    here="$(backup_offsite_files_here "$folder/$name")"
+
+    if [ -z "$here" ]; then
+        echo "ClickHouse's part of the backup was not copied off this server: $folder/$name holds no file."
+        return 1
+    fi
+
+    echo "Copying $name, ClickHouse's part of the backup, off this server, to $BACKUP_OFFSITE_SHOWN...."
+
+    if ! backup_offsite_rclone "--volume=$folder:/backups:ro" -- copy "/backups/$name" "$(backup_offsite_path_of "$name")" </dev/null; then
+        failure="rclone could not write it to $BACKUP_OFFSITE_SHOWN (what it said is above)"
+    elif ! there="$(backup_offsite_rclone -- lsf -R --files-only --format=ps --separator=";" "$(backup_offsite_path_of "$name")" </dev/null)"; then
+        failure="rclone could not list $(backup_offsite_shown_of "$name") to check the copy (what it said is above)"
+    else
+        while IFS= read -r file; do
+            path="${file%;*}"
+            size="${file##*;}"
+            copied="$(backup_offsite_size_in "$there" "$path")"
+
+            if [ -z "$copied" ]; then
+                failure="rclone wrote it, but $(backup_offsite_shown_of "$name/$path") is not there"
+                break
+            fi
+
+            if [ "$copied" != "$size" ]; then
+                failure="$(backup_offsite_shown_of "$name/$path") is $copied bytes, and the file here $size"
+                break
+            fi
+
+            count=$((count + 1))
+            total=$((total + size))
+        done <<EOF
+$here
+EOF
+    fi
+
+    if [ -n "$failure" ]; then
+        echo "Copying ClickHouse's part of the backup off this server failed: $failure."
+        backup_offsite_forget_clickhouse "$name" "$folder/$name"
+        return 1
+    fi
+
+    echo "Copied off this server: $(backup_offsite_shown_of "$name"), $count files, $(backup_dump_human_size "$total"), each its size here."
+}
+
+# Deletes there the ClickHouse folders (#13028) made more than <days> days
+# before the dump <kept>, by the times in their names, as
+# backup_offsite_prune deletes the dumps they go with: never <kept>'s, and
+# never a folder backup.sh did not name. Says what it deleted.
+backup_offsite_prune_clickhouse() {
+    local kept="$1" days="$2"
+    local folders kept_folder cutoff line name made_at
+
+    if ! folders="$(backup_offsite_rclone -- lsf --dirs-only "$BACKUP_OFFSITE_TARGET" </dev/null)"; then
+        echo "Could not list the folders at $BACKUP_OFFSITE_SHOWN, so no ClickHouse part of a backup from more than BACKUP_KEEP_DAYS ($days) days before this one was deleted there (what rclone said is above)."
+        return 0
+    fi
+
+    kept_folder="$(backup_dump_clickhouse_folder "$kept")"
+    cutoff=$(($(backup_dump_day_of "$(backup_offsite_made_at "$kept")") - days))
+
+    while IFS= read -r line; do
+        name="${line%/}"
+        made_at="$(backup_offsite_folder_made_at "$name")"
+
+        if [ -z "$name" ] || [ "$name" = "$kept_folder" ] || [ -z "$made_at" ] ||
+            [ "$(backup_dump_day_of "$made_at")" -gt "$cutoff" ]; then
+            continue
+        fi
+
+        if backup_offsite_rclone -- purge "$(backup_offsite_path_of "$name")" </dev/null; then
+            echo "Deleted $(backup_offsite_shown_of "$name"), a backup's ClickHouse part: from more than BACKUP_KEEP_DAYS ($days) days before this backup."
+        else
+            echo "Could not delete $(backup_offsite_shown_of "$name"), a backup's ClickHouse part from more than BACKUP_KEEP_DAYS ($days) days before this backup."
+        fi
+    done <<EOF
+$folders
+EOF
+}
+
+# Whether the native ClickHouse backup made to <destination> stays where
+# ClickHouse wrote it, which no copy here reaches (#13028): File(...), in
+# ClickHouse's own volume on this server, or Disk(...), a disk ClickHouse
+# declares. Says so when it does.
+backup_offsite_native_stays() {
+    case "$1" in
+        File\(*)
+            echo "ClickHouse's native backup was not copied off this server: ClickHouse wrote it to $1, in its own volume, on this server, and npm run backup copies only what is in the backup folder. To have it off the server too, set CLICKHOUSE_BACKUP_DESTINATION to S3(...), or back ClickHouse up with --with-clickhouse, whose export is copied with each backup."
+            ;;
+        Disk\(*)
+            echo "ClickHouse's native backup was not copied off this server: ClickHouse wrote it to $1, a disk of its own, and npm run backup copies only what is in the backup folder. To have it off the server too, set CLICKHOUSE_BACKUP_DESTINATION to S3(...), or back ClickHouse up with --with-clickhouse, whose export is copied with each backup."
+            ;;
+        *) return 1 ;;
+    esac
+}
+
 # Copies the dump <name> in <folder> off this server, to
 # BACKUP_OFFSITE_DESTINATION; checks that the copy there is the dump's size;
-# copies config.env too, encrypted, when BACKUP_OFFSITE_INCLUDE_CONFIG is
-# true; then deletes the copies there made more than <days> days before the
-# dump (none for 0). Says what it did, and returns 0 when the dump - and
-# config.env, when it was asked for - is there, 1 when not.
+# copies its ClickHouse folder <clickhouse> in <folder> too, when one is
+# given (#13028), and config.env, encrypted, when
+# BACKUP_OFFSITE_INCLUDE_CONFIG is true; then deletes the copies there made
+# more than <days> days before the dump (none for 0), and the ClickHouse
+# folders with them, unless its ClickHouse folder's copy failed. Says what
+# it did, and returns 0 when the dump - and its ClickHouse folder and
+# config.env, when they were asked for - is there, 1 when not.
 backup_offsite_copy() {
-    local folder="$1" name="$2" days="${3:-0}"
-    local size listing copied status=0
+    local folder="$1" name="$2" days="${3:-0}" clickhouse="${4:-}"
+    local size listing copied status=0 is_clickhouse_copied="true"
 
     if ! backup_offsite_read_destination "$folder"; then
         echo "The backup was not copied off this server. It is still in $folder."
@@ -564,13 +729,22 @@ backup_offsite_copy() {
 
     echo "Copied off this server: $(backup_offsite_shown_of "$name"), $(backup_dump_human_size "$size"), the backup's size."
 
+    if [ -n "$clickhouse" ] && ! backup_offsite_copy_clickhouse "$folder" "$clickhouse"; then
+        status=1
+        is_clickhouse_copied="false"
+    fi
+
     if backup_offsite_includes_config && ! backup_offsite_copy_config "$name"; then
         status=1
     fi
 
-    # Older copies, by the rule the dumps here go by, once this one is there.
-    if [[ "$days" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$days))" -gt 0 ]; then
+    # Older copies, by the rule the dumps here go by, once this one is there,
+    # and their ClickHouse folders with them. None while this one's
+    # ClickHouse folder is not there whole: the older ones are then the
+    # last whole backups there, as they are when the dump's copy fails.
+    if [ "$is_clickhouse_copied" = "true" ] && [[ "$days" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$days))" -gt 0 ]; then
         backup_offsite_prune "$listing" "$name" "$((10#$days))"
+        backup_offsite_prune_clickhouse "$name" "$((10#$days))"
     fi
 
     return "$status"
