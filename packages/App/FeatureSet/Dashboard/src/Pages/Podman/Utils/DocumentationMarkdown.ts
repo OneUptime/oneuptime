@@ -12,6 +12,11 @@ import {
   translateTemplate,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import {
+  getResourceAiAgentImage,
+  getResourceAiAgentImageMoveCommand,
+  joinCommandLines,
+} from "Common/Types/AI/ResourceAiAgentImage";
 
 /*
  * The Podman agent install guide. The agent is one container
@@ -36,9 +41,20 @@ export const PODMAN_AGENT_CONTAINER_NAME: string = "oneuptime-podman-agent";
  */
 export const PODMAN_AGENT_MEMORY_LIMIT: string = "640m";
 
-// The OneUptime AI agent, which runs beside the collector.
+/*
+ * The OneUptime AI agent, which runs beside the collector: the newest
+ * release, which the agent's install.sh starts unless ONEUPTIME_AI_AGENT_IMAGE
+ * names another. The guide's commands start the release this OneUptime runs
+ * (getPodmanAiAgentImage, #13276).
+ */
 export const PODMAN_AI_AGENT_IMAGE: string =
   "oneuptime/resource-ai-agent:release";
+
+// The AI agent's image of the release this OneUptime runs (APP_VERSION), the newest without one.
+export function getPodmanAiAgentImage(serverVersion?: unknown): string {
+  return getResourceAiAgentImage(serverVersion);
+}
+
 export const PODMAN_AI_AGENT_CONTAINER_NAME: string =
   "oneuptime-podman-ai-agent";
 
@@ -108,6 +124,8 @@ export interface PodmanSetupGuideOptions {
    * the product pages, where the guide suggests a name instead.
    */
   hostName?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION): the AI agent's image (#13276).
+  serverVersion?: unknown;
 }
 
 interface HostName {
@@ -133,6 +151,7 @@ interface GuideData {
   apiKey: string;
   method: PodmanInstallMethod;
   hostName: HostName;
+  serverVersion: unknown;
 }
 
 function isCli(data: GuideData): boolean {
@@ -168,6 +187,7 @@ export function getPodmanComposeFile(data: {
   oneuptimeUrl: string;
   apiKey: string;
   hostName: string;
+  serverVersion?: unknown;
 }): string {
   return `services:
   ${PODMAN_AGENT_CONTAINER_NAME}:
@@ -203,14 +223,21 @@ ${getPodmanAiAgentComposeService(data)}`;
  */
 export function getPodmanAgentUpgradeCommand(
   method: PodmanInstallMethod,
+  // The release this OneUptime runs (APP_VERSION): the AI agent's image (#13276).
+  serverVersion?: unknown,
 ): string {
   if (method === "podman-cli") {
     return `podman pull ${PODMAN_AGENT_IMAGE}
-podman pull ${PODMAN_AI_AGENT_IMAGE}
+podman pull ${getPodmanAiAgentImage(serverVersion)}
 podman stop ${PODMAN_AGENT_CONTAINER_NAME} ${PODMAN_AI_AGENT_CONTAINER_NAME}
 podman rm ${PODMAN_AGENT_CONTAINER_NAME} ${PODMAN_AI_AGENT_CONTAINER_NAME}`;
   }
-  return "podman compose pull\npodman compose up -d";
+  // Compose pulls the image the file names: the AI agent's moves to that release first.
+  return joinCommandLines([
+    getResourceAiAgentImageMoveCommand(serverVersion),
+    "podman compose pull",
+    "podman compose up -d",
+  ]);
 }
 
 // The OneUptime AI agent, started beside the collector with the same values.
@@ -218,6 +245,7 @@ export function getPodmanAiAgentRunCommand(data: {
   oneuptimeUrl: string;
   apiKey: string;
   hostName: string;
+  serverVersion?: unknown;
 }): string {
   return [
     "podman run -d",
@@ -230,7 +258,7 @@ export function getPodmanAiAgentRunCommand(data: {
     `  -e ONEUPTIME_INGESTION_KEY="${data.apiKey}"`,
     "  -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman",
     `  -e PODMAN_HOST_NAME="${data.hostName}"`,
-    `  ${PODMAN_AI_AGENT_IMAGE}`,
+    `  ${getPodmanAiAgentImage(data.serverVersion)}`,
   ].join(" \\\n");
 }
 
@@ -239,9 +267,10 @@ export function getPodmanAiAgentComposeService(data: {
   oneuptimeUrl: string;
   apiKey: string;
   hostName: string;
+  serverVersion?: unknown;
 }): string {
   return `  ${PODMAN_AI_AGENT_CONTAINER_NAME}:
-    image: ${PODMAN_AI_AGENT_IMAGE}
+    image: ${getPodmanAiAgentImage(data.serverVersion)}
     container_name: ${PODMAN_AI_AGENT_CONTAINER_NAME}
     user: "0:0"
     restart: unless-stopped
@@ -322,10 +351,16 @@ function getInstallSteps(data: GuideData): Array<SetupGuideStep> {
     getHostNameNote(data.hostName),
     ...getKeyNotes(data.apiKey),
   ];
-  const values: { oneuptimeUrl: string; apiKey: string; hostName: string } = {
+  const values: {
+    oneuptimeUrl: string;
+    apiKey: string;
+    hostName: string;
+    serverVersion: unknown;
+  } = {
     oneuptimeUrl: data.oneuptimeUrl,
     apiKey: data.apiKey,
     hostName: data.hostName.name,
+    serverVersion: data.serverVersion,
   };
 
   if (isCli(data)) {
@@ -481,7 +516,7 @@ ${
       markdown: cli
         ? `**Upgrade** — pull the latest image and remove the running agent:
 
-${codeBlock("bash", getPodmanAgentUpgradeCommand("podman-cli"))}
+${codeBlock("bash", getPodmanAgentUpgradeCommand("podman-cli", data.serverVersion))}
 
 Then run both \`podman run\` commands from step 2 again.
 
@@ -494,7 +529,7 @@ podman rm -f ${PODMAN_AI_AGENT_CONTAINER_NAME}`,
 )}`
         : `**Upgrade** — in the folder that holds docker-compose.yml, pull the latest images and recreate the containers:
 
-${codeBlock("bash", getPodmanAgentUpgradeCommand("podman-compose"))}
+${codeBlock("bash", getPodmanAgentUpgradeCommand("podman-compose", data.serverVersion))}
 
 **Uninstall** — stop and remove everything the file started:
 
@@ -664,6 +699,7 @@ export function getPodmanSetupGuide(
     apiKey: options.apiKey,
     method: options.method,
     hostName: resolveHostName(options.hostName),
+    serverVersion: options.serverVersion,
   };
 
   return {

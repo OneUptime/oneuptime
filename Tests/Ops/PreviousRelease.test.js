@@ -419,6 +419,7 @@ describe(`${RELEASE}: ${JOB}`, () => {
         "ReplacePlaceholderSecrets.js",
         "StartOutput.js",
         "VapidKeys.js",
+        "WriteConfig.js",
       ]) {
         fs.mkdirSync(path.join(dir, "Scripts", "Install"), { recursive: true });
         fs.copyFileSync(

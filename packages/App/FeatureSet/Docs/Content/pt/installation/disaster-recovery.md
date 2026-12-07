@@ -37,11 +37,11 @@ O chart guarda cada armazenamento de dados em um PersistentVolumeClaim, em que `
 
 | Volume | O que guarda | O que perdê-lo custa | Como recuperar | O OneUptime avisa você? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | O PostgreSQL embutido: tudo o que você configura, como no Docker Compose. | Tudo. O OneUptime recomeça como um servidor novo, sem nenhuma conta. | Restaure o último backup: o snapshot do volume na sua nuvem, um dump (veja [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), ou o backup da Enterprise Edition (veja [Restaurar um backup](/docs/installation/backups#restaurar-um-backup)). | Não, como no Docker Compose. Enquanto o PostgreSQL não responde: **PostgreSQL** (`postgres`). |
+| `data-<release>-postgresql-0` | O PostgreSQL embutido: tudo o que você configura, como no Docker Compose. | Tudo. O OneUptime recomeça como um servidor novo, sem nenhuma conta. | Restaure o último backup: o snapshot do volume na sua nuvem, um dump (veja [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), ou o backup da Enterprise Edition (veja [Restaurar um backup](/docs/installation/backups#restaurar-um-backup)). | Não, como no Docker Compose. Enquanto o PostgreSQL não responde: **PostgreSQL** (`postgres`). |
 | `data-<release>-clickhouse-shard0-0` | O ClickHouse embutido: a telemetria, e os registros das tabelas do Keeper dele. | O histórico da telemetria. | Restaure um backup do ClickHouse: o da Enterprise Edition, ou o do próprio ClickHouse (veja [Restaurar o ClickHouse no Kubernetes](/docs/installation/move#restaurar-o-clickhouse-no-kubernetes)). Ou comece com tabelas vazias, que o Job de migração cria no próximo `helm upgrade`. | Não. Enquanto o ClickHouse não responde: **ClickHouse** (`clickhouse`). Quando o disco dele enche: **Disco do ClickHouse** (`clickhouse-disk`). |
 | `data-<release>-valkey-queue-0` | Com `valkey.queue.enabled`: as filas, em um arquivo append-only. | As tarefas esperando para rodar, e a telemetria aceita, mas ainda não salva. | Nada a restaurar. | Não. Enquanto ele não responde: **Valkey de filas** (`queue-valkey`). Quando ele não consegue gravar o arquivo: **Persistência do Valkey** (`valkey-persistence-failed`). |
 | `data-<release>-valkey-0` | Só com `valkey.master.persistence.enabled`: o cache, e as filas, a menos que o Valkey de filas rode. | O trabalho na fila que ele guarda, como acima. | Nada a restaurar. | Não. Enquanto ele não responde: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Com o CloudNativePG: uma cópia do PostgreSQL para cada instância. | Um: nada, já que os outros guardam os mesmos dados. Perder o do primário pode perder as últimas gravações que os standbys ainda não tinham recebido. Todos: tudo. | Um: o CloudNativePG reconstrói a instância a partir das outras. Todos: restaure um snapshot de volume (veja [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Não. Enquanto o PostgreSQL não responde: **PostgreSQL** (`postgres`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Com o CloudNativePG: uma cópia do PostgreSQL para cada instância. | Um: nada, já que os outros guardam os mesmos dados. Perder o do primário pode perder as últimas gravações que os standbys ainda não tinham recebido. Todos: tudo. | Um: o CloudNativePG reconstrói a instância a partir das outras. Todos: restaure um snapshot de volume (veja [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Não. Enquanto o PostgreSQL não responde: **PostgreSQL** (`postgres`). |
 | `data-volume-template-chi-…`, um para cada réplica do ClickHouse | Com o operador Altinity: uma cópia da telemetria para cada réplica. | Um: nada, enquanto a outra réplica guarda os mesmos dados. Todos: o histórico da telemetria. | Um: depois que a réplica rodar em um volume novo, verifique em **Integridade do OneUptime > ClickHouse** se ela alcançou a outra. Todos: como para o ClickHouse embutido. | **Integridade do OneUptime > ClickHouse** lista uma réplica atrasada ou ausente (Enterprise Edition). |
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Com o operador Altinity: o ClickHouse Keeper, que guarda os registros das tabelas replicadas. | Um: nada, já que os outros dois ainda concordam. Mais de um: as tabelas do ClickHouse podem ficar somente leitura, e a telemetria nova não é salva. | Um: o novo alcança os outros dois. Mais de um: depois que o Keeper rodar, execute [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) em cada tabela somente leitura. | **Integridade do OneUptime > ClickHouse** mostra as réplicas somente leitura e a conexão com o Keeper (Enterprise Edition). |
 
@@ -123,16 +123,12 @@ Uma vez por ano, ensaie a perda do servidor inteiro: em outro servidor, siga [Do
 
 ### Ensaiar os backups da Enterprise Edition
 
-Ensaie em uma instalação de staging, nunca em produção: uma restauração substitui os dados da instalação em que roda. Um banco de dados restaurado também traz as configurações de backup da instalação que o fez, então as etapas abaixo mantêm a instalação de staging longe dos seus backups de produção. Entre os ensaios, o [teste de restauração](/docs/installation/backups#testes-de-restauração) semanal restaura o backup mais recente em bancos de dados temporários ao lado dos que estão em uso, e a Configuração do servidor mostra quando um passou pela última vez.
+Ensaie em uma instalação de staging, nunca em produção: uma restauração substitui os dados da instalação em que roda. O staging restaura o backup a partir de um armazenamento próprio, então mantém as próprias configurações de backup e nunca faz backup no seu armazenamento de produção. Entre os ensaios, o [teste de restauração](/docs/installation/backups#testes-de-restauração) semanal restaura o backup mais recente em bancos de dados temporários ao lado dos que estão em uso, e a Configuração do servidor mostra quando um passou pela última vez.
 
 :::steps
-#### Faça um backup com o agendamento desligado
+#### Copie um backup para um armazenamento próprio
 
-Na produção, em **Configurações → Backups**, clique em **Desativar backups agendados** no menu do cartão de status, depois em **Fazer backup agora**. Quando ele terminar, clique em **Ativar**. Uma instalação de staging que restaura esse backup não faz backups próprios.
-
-#### Copie-o para um armazenamento próprio
-
-Copie a pasta do backup, `oneuptime/backups/<backup>/` com tudo o que há nela, do seu destino para um bucket ou contêiner que não é usado para mais nada, no mesmo caminho. A instalação de staging então lê e grava ali, nunca nos seus backups de produção.
+Escolha um backup na produção, como o mais recente em **Configurações → Backups**, e copie a pasta dele, `oneuptime/backups/<backup>/` com tudo o que há nela, do seu destino para um bucket ou contêiner que não é usado para mais nada, no mesmo caminho. A instalação de staging então lê e grava ali, nunca nos seus backups de produção.
 
 #### Instale um OneUptime de staging
 
@@ -144,13 +140,13 @@ Em **Configurações → Backups** no staging, configure o bucket próprio dele 
 
 #### Verifique o staging e depois remova-o
 
-Entre com uma conta da produção, encontre os seus monitores e abra a **Integridade do OneUptime**: ela não lista nenhuma descoberta **Segredo de criptografia**. Não faça mais backup, restauração nem exclusão de backups no staging: as configurações de backup dele agora são as da produção. Desinstale-o e exclua o bucket dele.
+Entre com uma conta da produção, encontre os seus monitores e abra a **Integridade do OneUptime**: ela não lista nenhuma descoberta **Segredo de criptografia**. A restauração manteve as próprias configurações de backup do staging, então o staging nunca fez backup no seu armazenamento de produção. Desinstale-o e exclua o bucket dele.
 :::
 
 ### Ensaiar no Kubernetes
 
-- **O PostgreSQL embutido:** restaure um dump em um banco de dados novo ao lado do banco do OneUptime, que continua rodando: execute as etapas 2 e 3 de [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), verifique as linhas e depois exclua o banco de dados novo.
-- **CloudNativePG:** restaure um snapshot de volume em um cluster próprio, ao lado do cluster do OneUptime: execute as etapas 1 e 2 de [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), compare os dados dele com os do OneUptime e depois exclua esse cluster: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **O PostgreSQL embutido:** restaure um dump em um banco de dados novo ao lado do banco do OneUptime, que continua rodando: execute as etapas 2 e 3 de [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), verifique as linhas e depois exclua o banco de dados novo.
+- **CloudNativePG:** restaure um snapshot de volume em um cluster próprio, ao lado do cluster do OneUptime: execute as etapas 1 e 2 de [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), compare os dados dele com os do OneUptime e depois exclua esse cluster: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
 ## Guarde isto fora do servidor
 
@@ -173,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 O Valkey então grava um arquivo append-only no volume dele, no máximo um segundo atrasado, que ocupa espaço em disco até cerca de `VALKEY_MAX_MEMORY`, e memória para a cópia que ele faz quando reescreve o arquivo. Coloque o volume em um SSD: cada lote na fila é gravado nele à medida que a telemetria chega. Ativá-lo reinicia o Valkey uma vez, o que perde o que ele guarda naquele momento, então faça isso enquanto **Integridade do OneUptime > Filas em segundo plano** mostra filas curtas.
 
-No Kubernetes, dê às filas um Valkey próprio, que guarda um arquivo append-only em um volume: `valkey.queue.enabled: true`. Ele vem ativado por padrão em uma instalação nova com `scale` definido como `medium`, `large` ou `petabyte`, ou com `highAvailability`. Veja [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
+No Kubernetes, dê às filas um Valkey próprio, que guarda um arquivo append-only em um volume: `valkey.queue.enabled: true`. Ele vem ativado por padrão em uma instalação nova com `scale` definido como `medium`, `large` ou `petabyte`, ou com `highAvailability`. Veja [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
 
 Quando o Valkey não consegue gravar o arquivo dele, a **Integridade do OneUptime** lista **Persistência do Valkey** (`valkey-persistence-failed`).
 

@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import { EVERY_HOUR } from "Common/Utils/CronTime";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import StoredLogScreenshots, {
@@ -28,10 +29,31 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: CLEAR_TIME_BUDGET_MS + 2 * 60 * 1000,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const summary: StoredLogScreenshotsSummary =
         await StoredLogScreenshots.run({ deadline: deadline });
+
+      /*
+       * A table or a row that failed is tried again next run, and the run
+       * ends as failed once the rest was worked on (#13052). Each is logged
+       * where it failed. The logs done are the ones cleared or left as too
+       * big to read: a log read whose clearing failed is among rowsRead,
+       * and counted once, as failed.
+       */
+      report.partial({
+        failed: summary.failedTables,
+        done: summary.tables - summary.failedTables,
+        what: "tables",
+      });
+      report.partial({
+        failed: summary.failedRows,
+        done: summary.rowsCleared + summary.rowsTooBigToRead,
+        what: "stored logs",
+      });
 
       if (
         summary.rowsCleared === 0 &&

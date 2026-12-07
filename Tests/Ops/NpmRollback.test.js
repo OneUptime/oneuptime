@@ -44,6 +44,7 @@ const {
 } = require("../../Scripts/Install/ReleaseBundle");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
+const { USERS, othersConfig } = require("./Utils/ConfigFileSystems");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const ROOT_PACKAGE = JSON.parse(
@@ -332,6 +333,9 @@ async function stubbed(script, directory, options) {
     },
     argv: [],
     env: given.env || {},
+    // A config.env as another user sees it (#13038): a file system and a user of the test's own.
+    fileSystem: given.fileSystem,
+    uid: given.uid,
   });
 
   return {
@@ -765,6 +769,32 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
       // No stop on an estimate of the disk on the way back (#12845).
       expect(result.diskChecks).toEqual([]);
     });
+  });
+
+  // #13038: run by a user who cannot read config.env, whose it is comes first.
+  test("another user's config.env: says whose it is and what to run, with nothing read, restored or moved", () => {
+    return inInstall(
+      "18.3.0",
+      { previous: "17.3.0", backups: ["db-17.3.0-2026-12-01.backup"] },
+      async (directory) => {
+        const result = await stubbed(runRollback, directory, {
+          running: "18.3.0",
+          fileSystem: othersConfig(directory),
+          uid: USERS.bob,
+          env: { ONEUPTIME_ROLLBACK_RESTORE: "db-17.3.0-2026-12-01.backup" },
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines).toEqual([
+          "Rolling OneUptime back:",
+          "  ✗ config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it. Nothing was changed.",
+          "    Run npm run rollback as alice, or make config.env yours: sudo chown bob config.env",
+        ]);
+        expect(result.git.calls).toEqual([]);
+        expect(result.restores).toEqual([]);
+        expect(appTagIn(directory)).toBe("release");
+      },
+    );
   });
 
   test("ONEUPTIME_ROLLBACK_TO names the release instead, held to the same check", () => {

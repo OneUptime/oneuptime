@@ -16,6 +16,7 @@ const {
   readSettings,
 } = require("./ReplacePlaceholderSecrets");
 const { composeEnvOf } = require("./ComposeFiles");
+const { writeFileAtomically } = require("./WriteConfig");
 
 /*
  * WHY
@@ -609,7 +610,7 @@ const run = (options = {}) => {
   }
 
   if (updated !== contents) {
-    fs.writeFileSync(path, updated);
+    writeFileAtomically(path, updated);
   }
 
   if (decision === "generate") {

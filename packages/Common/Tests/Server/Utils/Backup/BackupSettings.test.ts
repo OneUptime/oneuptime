@@ -6,7 +6,12 @@ import BackupSettingsUtil, {
 } from "../../../../Server/Utils/Backup/BackupSettings";
 import { AuditLogExportAzureAuthentication } from "../../../../Types/AuditLog/Export/AuditLogExportDestinationCatalog";
 import BackupDestinationType from "../../../../Types/Backup/BackupDestinationType";
-import { BackupProvider } from "../../../../Types/Backup/BackupDestinationCatalog";
+import {
+  BackupDestinationCatalog,
+  BackupDestinationDefinition,
+  BackupDestinationField,
+  BackupProvider,
+} from "../../../../Types/Backup/BackupDestinationCatalog";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
 import { startEachTestOnSelfHostedEgressPolicy } from "../EgressPolicyEnvironment";
@@ -524,6 +529,76 @@ describe("BackupSettingsUtil readings", () => {
         /^[0-9a-f]{64}$/,
       );
     });
+  });
+
+  /*
+   * What a restore of a backup made at this installation's destination
+   * keeps of this installation's (#13277): the parts of the config that
+   * sign in, which the fingerprint leaves out.
+   */
+  describe("CREDENTIAL_CONFIG_KEYS", () => {
+    test("are the access key's id and which Azure credential signs in", () => {
+      expect([...BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS].sort()).toEqual([
+        "accessKeyId",
+        "authentication",
+      ]);
+    });
+
+    test("each is a field of some destination's config, never a secret", () => {
+      for (const key of BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS) {
+        const fields: Array<string> = BackupDestinationCatalog.flatMap(
+          (definition: BackupDestinationDefinition): Array<string> => {
+            return definition.configFields.map(
+              (field: BackupDestinationField): string => {
+                return field.key;
+              },
+            );
+          },
+        );
+        const secrets: Array<string> = BackupDestinationCatalog.flatMap(
+          (definition: BackupDestinationDefinition): Array<string> => {
+            return definition.secretFields.map(
+              (field: BackupDestinationField): string => {
+                return field.key;
+              },
+            );
+          },
+        );
+
+        expect(fields).toContain(key);
+        expect(secrets).not.toContain(key);
+      }
+    });
+
+    test.each<[string, BackupDestinationType, JSONObject]>([
+      ["Amazon S3", BackupDestinationType.AmazonS3, S3],
+      ["an S3-compatible storage", BackupDestinationType.S3Compatible, MINIO],
+      ["Cloud Storage", BackupDestinationType.GoogleCloudStorage, GCS],
+      [
+        "Azure",
+        BackupDestinationType.AzureBlobStorage,
+        {
+          ...AZURE,
+          authentication: AuditLogExportAzureAuthentication.SasToken,
+        },
+      ],
+    ])(
+      "never change %s's fingerprint: a rotated credential is the same destination",
+      (_case: string, type: BackupDestinationType, config: JSONObject) => {
+        const rotated: JSONObject = { ...config };
+
+        for (const key of BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS) {
+          rotated[key] = `rotated-${key}`;
+        }
+
+        expect(
+          BackupSettingsUtil.getDestinationFingerprint({
+            type,
+            config: rotated,
+          }),
+        ).toBe(BackupSettingsUtil.getDestinationFingerprint({ type, config }));
+      },
+    );
   });
 });
 

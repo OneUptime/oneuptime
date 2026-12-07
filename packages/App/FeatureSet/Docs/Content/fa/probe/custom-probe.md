@@ -597,7 +597,7 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 - کلید قدیمی پراب را به آن برگردانید. در ردیف قدیمی **نمایش شناسه و کلید** را انتخاب کنید، آن کلید را به‌عنوان `PROBE_KEY` پراب تنظیم کنید (`key` پراب در مقادیر چارت Helm، یا `GLOBAL_PROBE_1_KEY` در `config.env`)، پراب را دوباره راه‌اندازی کنید، سپس ردیف تازه را حذف کنید.
 - یا در ردیف قدیمی **جابه‌جایی مانیتورها** را انتخاب کنید و پراب تازه را برگزینید. هر مانیتور پراب قدیمی، در هر پروژه، در یک گام به آن منتقل می‌شود. مانیتوری که از پیش روی هر دو اجرا می‌شود هر دو را نگه می‌دارد. سپس ردیف قدیمی را حذف کنید.
 
-کلید را ثابت کنید تا دوباره تغییر نکند: با چارت Helm، `key` یا `existingSecret` پراب را تنظیم کنید، یا `gitops: argocd` را (بخش [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) چارت را ببینید).
+کلید را ثابت کنید تا دوباره تغییر نکند: با چارت Helm، `key` یا `existingSecret` پراب را تنظیم کنید، یا `gitops: argocd` را (بخش [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) چارت را ببینید).
 :::
 
 :::details یک مانیتور می‌گوید نمی‌تواند به نشانی خصوصی برسد

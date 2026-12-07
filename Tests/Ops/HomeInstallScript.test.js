@@ -65,6 +65,8 @@ const REAL_TOOLS = [
   "mktemp",
   "rm",
   "cp",
+  "mv",
+  "readlink",
   "mkdir",
   "chmod",
   "dirname",
@@ -112,6 +114,9 @@ function writeStub(directory, name, body) {
  *   npmExit       what npm start exits with (0)
  *   finishExit    what npm run finish-setup exits with (0)
  *   finishScript  whether the release has npm run finish-setup (true)
+ *   before        a function run with the sandbox before the script runs
+ *   after         a function run with the sandbox once the script has run:
+ *                 what it returns is the run's `after`
  */
 function sandbox(options) {
   const given = Object.assign(
@@ -352,6 +357,10 @@ function run(options, env) {
   const box = sandbox(options);
 
   try {
+    if (box.given.before) {
+      box.given.before(box);
+    }
+
     const result = spawnSync("/bin/bash", [SCRIPT], {
       cwd: box.home,
       env: Object.assign(
@@ -383,6 +392,7 @@ function run(options, env) {
         ? fs.statSync(configPath).mode & 0o777
         : null,
       home: box.home,
+      after: box.given.after ? box.given.after(box) : undefined,
     };
   } finally {
     fs.rmSync(box.root, { recursive: true, force: true });
@@ -612,6 +622,161 @@ describe("run again on an earlier install", () => {
     );
     expect(callsOf(result, "git")).toEqual([]);
     expect(callsOf(result, "npm")).toEqual([]);
+  });
+});
+
+/*
+ * config.env is written whole or not at all (#13235), as npm start's
+ * scripts write it (Scripts/Install/WriteConfig.js): each change goes to a
+ * draft beside it, which is renamed over it. Rewritten in place, it was
+ * emptied first, so a write stopped or failed partway - Ctrl-C, a dropped
+ * SSH session, a full disk - left it cut short or empty, and on an install
+ * run again it holds ENCRYPTION_SECRET.
+ */
+describe("config.env is written whole or not at all (#13235)", () => {
+  // A new address, and the admin account: both of the script's writers.
+  const CHANGES = {
+    ONEUPTIME_HOST: "status.example.com",
+    ONEUPTIME_FIRST_ADMIN_EMAIL: "ops@example.com",
+    ONEUPTIME_FIRST_ADMIN_PASSWORD: "violet river lantern",
+  };
+
+  // The earlier install's config.env, as the sandbox makes it.
+  const earlierConfig = () => {
+    return fs
+      .readFileSync(TEMPLATE, "utf8")
+      .replace("HOST=localhost", "HOST=oneuptime.example.com");
+  };
+
+  // What is left beside config.env: no draft.
+  const besideConfig = (folder) => {
+    return fs.readdirSync(folder).filter((name) => {
+      return name.startsWith("config.env.");
+    });
+  };
+
+  test("each change replaces config.env whole: a link made to the file before still holds the old text, and config.env keeps its mode", () => {
+    const result = run(
+      {
+        existing: "clone",
+        answers: null,
+        before: (box) => {
+          const configPath = path.join(box.home, "oneuptime", "config.env");
+
+          fs.chmodSync(configPath, 0o640);
+          fs.linkSync(configPath, path.join(box.root, "before.env"));
+        },
+        after: (box) => {
+          return {
+            before: fs.readFileSync(path.join(box.root, "before.env"), "utf8"),
+            beside: besideConfig(path.join(box.home, "oneuptime")),
+          };
+        },
+      },
+      CHANGES,
+    );
+
+    expect(result.status).toBe(0);
+    expect(hostIn(result.config)).toBe("HOST=status.example.com");
+    expect(result.config).toContain(
+      "\nONEUPTIME_FIRST_ADMIN_PASSWORD=violet river lantern\n",
+    );
+    // Rewritten in place, the file the link names would hold the new text too.
+    expect(result.after.before).toBe(earlierConfig());
+    expect(result.configMode).toBe(0o640);
+    expect(result.after.beside).toEqual([]);
+  });
+
+  test("a disk that fills up as the change is written: it stops, saying config.env is as it was, leaves nothing beside it, and starts nothing", () => {
+    const result = run(
+      {
+        existing: "clone",
+        answers: null,
+        before: (box) => {
+          // sed writes config.env's new text: half of it fits, then the disk is full.
+          writeStub(
+            box.bin,
+            "sed",
+            [
+              'for argument in "$@"; do last="$argument"; done',
+              'if [ "$last" = "config.env" ]; then',
+              `  "${box.tools}/sed" "$@" | "${box.tools}/head" -c 2000`,
+              '  echo "sed: couldn\'t flush stdout: No space left on device" >&2',
+              "  exit 4",
+              "fi",
+              `exec "${box.tools}/sed" "$@"`,
+            ].join("\n"),
+          );
+        },
+        after: (box) => {
+          return besideConfig(path.join(box.home, "oneuptime"));
+        },
+      },
+      CHANGES,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      "config.env could not be written, so it is as it was: the error above says why. Free up space on its disk",
+    );
+    expect(result.config).toBe(earlierConfig());
+    expect(result.after).toEqual([]);
+    expect(callsOf(result, "npm")).toEqual([]);
+  });
+
+  test("a config.env that is a link to a file elsewhere: that file gets the change, and config.env stays a link", () => {
+    const result = run(
+      {
+        existing: "clone",
+        answers: null,
+        before: (box) => {
+          const configPath = path.join(box.home, "oneuptime", "config.env");
+
+          fs.mkdirSync(path.join(box.root, "settings"));
+          fs.renameSync(
+            configPath,
+            path.join(box.root, "settings", "config.env"),
+          );
+          fs.symlinkSync(
+            path.join("..", "..", "settings", "config.env"),
+            configPath,
+          );
+        },
+        after: (box) => {
+          return {
+            link: fs
+              .lstatSync(path.join(box.home, "oneuptime", "config.env"))
+              .isSymbolicLink(),
+            beside: besideConfig(path.join(box.root, "settings")).concat(
+              besideConfig(path.join(box.home, "oneuptime")),
+            ),
+          };
+        },
+      },
+      CHANGES,
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.after.link).toBe(true);
+    // Read through the link: the file it points to.
+    expect(hostIn(result.config)).toBe("HOST=status.example.com");
+    expect(result.config).toContain(
+      "\nONEUPTIME_FIRST_ADMIN_EMAIL=ops@example.com\n",
+    );
+    expect(result.after.beside).toEqual([]);
+  });
+
+  test("a new install's config.env is made whole beside it, then renamed in: its owner's alone, and nothing left beside it", () => {
+    const result = run({
+      answers: "203.0.113.5\n",
+      after: (box) => {
+        return besideConfig(path.join(box.home, "oneuptime"));
+      },
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.configMode).toBe(0o600);
+    expect(result.after).toEqual([]);
   });
 });
 

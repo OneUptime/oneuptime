@@ -139,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 हर OneUptime अपनी रिलीज़ की इंस्टॉल स्क्रिप्ट ख़ुद देता है: नीचे दिया कमांड उसे `https://oneuptime.com` से डाउनलोड करता है, इसलिए सेल्फ़-होस्टेड OneUptime पर इस पते को अपने URL से बदलें। इंस्टॉल स्क्रिप्ट पहले `install.sh` के रूप में सहेजी जाती है, ताकि आप उसे चलाने से पहले पढ़ सकें।
@@ -161,7 +161,7 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 जब कोई एजेंट आपके OneUptime से पुराना संस्करण चला रहा होता है, तो उसके पेज पर उसके **Runbook एजेंट संस्करण** के बगल में एक चेतावनी चिह्न दिखता है। अपग्रेड का तरीक़ा देखने के लिए उसे चुनें: नई इमेज पुल करें, कंटेनर हटाएँ, फिर चरण 2 का इंस्टॉल कमांड दोबारा चलाएँ। जो एजेंट Kubernetes एजेंट के चार्ट ने इंस्टॉल किया है, उसे चार्ट से अपग्रेड किया जाता है।
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 

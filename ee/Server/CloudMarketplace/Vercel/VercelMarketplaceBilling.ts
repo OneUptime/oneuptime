@@ -16,13 +16,18 @@ import VercelInstallationStatus from "Common/Types/Marketplace/VercelInstallatio
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import MarketplaceUsageReportService from "Common/Server/Services/MarketplaceUsageReportService";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import VercelMarketplaceInstallationService from "Common/Server/Services/VercelMarketplaceInstallationService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
-import JobRotation, { JobRun } from "Common/Server/Utils/JobRotation";
+import JobRotation, {
+  JobRotationResult,
+  JobRun,
+} from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import QueryDeepPartialEntity from "Common/Types/Database/PartialEntity";
 import MarketplaceApiError from "../MarketplaceApiError";
@@ -89,6 +94,18 @@ export interface ResourceUsage {
   reports: Array<MarketplaceUsageReport>;
 }
 
+/*
+ * How a run of runAll went (#13242): the installations whose billing was
+ * started, how many of them an error stopped - Valkey not reached for one's
+ * lock (RunLockUnavailableError), the database, Vercel - and the first of
+ * the errors. The job's run ends as failed, saying how many.
+ */
+export interface VercelBillingRunResult {
+  started: number;
+  failed: number;
+  firstError: unknown;
+}
+
 export default class VercelMarketplaceBilling {
   private static api: VercelMarketplaceAPI | null = null;
 
@@ -116,8 +133,13 @@ export default class VercelMarketplaceBilling {
    * resources wait for a run that has time left for them. Called without a
    * job's run (by a test, say), it goes through every installation in the
    * order read, and keeps no place.
+   *
+   * An installation whose billing failed does not stop the others; the run
+   * is told how many failed, and ends as failed (#13242).
    */
-  public static async runAll(jobRun?: JobRun | undefined): Promise<void> {
+  public static async runAll(
+    jobRun?: JobRun | undefined,
+  ): Promise<VercelBillingRunResult> {
     const installations: Array<VercelMarketplaceInstallation> =
       await VercelMarketplaceInstallationService.findBy({
         query: {
@@ -132,7 +154,12 @@ export default class VercelMarketplaceBilling {
         props: { isRoot: true },
       });
 
-    await JobRotation.forEach({
+    const failures: { first: unknown; count: number } = {
+      first: undefined,
+      count: 0,
+    };
+
+    const rotation: JobRotationResult = await JobRotation.forEach({
       jobName: jobRun?.jobName || "VercelMarketplaceBilling",
       keepPlace: Boolean(jobRun),
       deadline: jobRun?.deadline,
@@ -160,6 +187,11 @@ export default class VercelMarketplaceBilling {
         installation: VercelMarketplaceInstallation,
         err: unknown,
       ): void => {
+        if (failures.count === 0) {
+          failures.first = err;
+        }
+
+        failures.count++;
         logger.error(
           `Vercel billing failed for installation ${installation.installationId}.`,
         );
@@ -167,13 +199,21 @@ export default class VercelMarketplaceBilling {
       },
     });
 
+    const result: VercelBillingRunResult = {
+      started: rotation.started,
+      failed: rotation.failed,
+      firstError: failures.first,
+    };
+
     if (jobRun?.deadline.hasPassed()) {
-      return;
+      return result;
     }
 
     await VercelMarketplaceResources.deleteProjectsOfEndedResources(
       jobRun?.deadline,
     );
+
+    return result;
   }
 
   /*
@@ -1026,11 +1066,23 @@ export default class VercelMarketplaceBilling {
         lockTimeout: 10 * 60_000,
         acquireTimeout: 30_000,
       });
-    } catch {
-      logger.debug(
-        `Vercel billing of installation ${installation.installationId} is already running.`,
-      );
-      return;
+    } catch (error) {
+      if (error instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          `Vercel billing of installation ${installation.installationId} is already running.`,
+        );
+        return;
+      }
+
+      /*
+       * Valkey could not be asked (#13242): nobody bills the team now, which
+       * "already running" would have said.
+       */
+      throw new RunLockUnavailableError({
+        lock: `the billing lock of Vercel installation ${installation.installationId}`,
+        left: "it was not billed this run",
+        error: error,
+      });
     }
 
     try {

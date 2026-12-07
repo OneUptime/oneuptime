@@ -121,6 +121,22 @@ const RUNNER_WORDS: Record<MigrationRunRunner, string> = {
   [MigrationRunRunner.AppBoot]: "OneUptime, as it started",
 };
 
+/*
+ * What to do about a run that stopped saying it goes on, by what applied
+ * it. The migrate Job runs again once it is deleted and helm upgrade runs.
+ * A run OneUptime applied as it started had no Job: the app applies the
+ * migrations that are left when it starts again, on Docker Compose and on
+ * Kubernetes with migrate.enabled: false alike.
+ */
+const STOPPED_WORDS: Record<MigrationRunRunner, string> = {
+  [MigrationRunRunner.MigrateJob]: translationKey(
+    "It stopped saying it goes on: what applied it was killed, or lost the database, before it could say how it ended. On Kubernetes, see why with kubectl describe job on the migrate Job, then delete the Job and run helm upgrade again.",
+  ),
+  [MigrationRunRunner.AppBoot]: translationKey(
+    "It stopped saying it goes on: OneUptime was killed, or lost the database, before it could say how the run ended. OneUptime applied these migrations as it started, and applies the ones left when it starts again: see why it stopped in the app's log, then restart the app. On Docker Compose: npm run logs --services=app, then npm stop and npm start. On Kubernetes: kubectl describe pod on the pod under Applied by, then kubectl rollout restart on the app's Deployment.",
+  ),
+};
+
 const Row: FunctionComponent<{
   label: string;
   children: ReactNode;
@@ -298,9 +314,7 @@ const MigrationRunBlock: FunctionComponent<{ run: unknown }> = (props: {
           className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
           data-testid="migration-run-stopped"
         >
-          {text(
-            "It stopped saying it goes on: what applied it was killed, or lost the database, before it could say how it ended. On Kubernetes, see why with kubectl describe job on the migrate Job, then delete the Job and run helm upgrade again.",
-          )}
+          {text(STOPPED_WORDS[run.runner])}
         </div>
       ) : (
         <></>

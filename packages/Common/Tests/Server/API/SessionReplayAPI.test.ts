@@ -12,6 +12,7 @@ import ExceptionInstanceService from "../../../Server/Services/ExceptionInstance
 import TelemetryExceptionService from "../../../Server/Services/TelemetryExceptionService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import SessionReplayIdentity from "../../../Server/Utils/SessionReplay/SessionReplayIdentity";
+import PreviousEncryptionSecret from "../../../Server/Utils/EncryptionSecretRotation/PreviousEncryptionSecret";
 import SessionReplayReadService, {
   DEFAULT_SESSION_REPLAY_USERS_LIMIT,
   MAX_SESSION_REPLAY_SESSION_ID_LENGTH,
@@ -60,6 +61,7 @@ import {
   isTestBillingEnabled,
   setTestBillingEnabled,
 } from "../Enterprise/TestBillingFlag";
+import crypto from "crypto";
 import zlib from "zlib";
 import {
   afterEach,
@@ -1861,6 +1863,69 @@ describe("Session replay playback API", () => {
     });
 
     /*
+     * An ENCRYPTION_SECRET rotation leaves the keys stored in ClickHouse as
+     * they are (#13027): the person's sessions from before it carry the key
+     * the previous secret made. While ENCRYPTION_SECRET_PREVIOUS is set, the
+     * search matches it too, so those sessions are found - and an erasure by
+     * user, which starts with this search, can name them.
+     */
+    test("during an ENCRYPTION_SECRET rotation, a reference matches the key of the sessions from before it too", async () => {
+      const previousSecret: string = "the-old-key-9d8c7b6a5f4e3d2c1b0a";
+
+      jest
+        .spyOn(PreviousEncryptionSecret, "get")
+        .mockReturnValue(new ObjectID(previousSecret));
+
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = buildPrincipal({
+        projectId: projectId,
+        userId: userId,
+        permissions: [Permission.ProjectOwner],
+      });
+
+      mockProps(principal.databaseProps);
+      mockApplication({ id: applicationAId, labelIds: [] });
+
+      await callRoute({
+        uri: LIST_ROUTE,
+        request: principal.request,
+        body: {
+          rumApplicationId: applicationAId.toString(),
+          filters: { identifiedUserRef: " jane@example.com " },
+        },
+      });
+
+      // What ingest wrote after the rotation, and what it wrote before it.
+      const keyNow: string = SessionReplayIdentity.buildUserKey({
+        projectId: projectId,
+        userRef: "jane@example.com",
+      });
+      const keyBefore: string = crypto
+        .createHmac("sha256", `${previousSecret}:${projectId.toString()}`)
+        .update("jane@example.com")
+        .digest("hex");
+
+      expect(keyBefore).not.toBe(keyNow);
+
+      const statement: Statement = headerQuerySpy.mock
+        .calls[0]![0] as Statement;
+      const bound: string = JSON.stringify(statement.query_params);
+
+      expect(bound).toContain(keyNow);
+      expect(bound).toContain(keyBefore);
+      expect(bound).not.toContain("jane@example.com");
+      /* Over the newest version, and in the semi-join's narrow read. */
+      expect(statement.query).toMatch(
+        /aggIdentifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
+      );
+      expect(statement.query).toMatch(
+        /AND identifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
+      );
+    });
+
+    /*
      * The identity FILTER is gated by the same ACL as the identity COLUMN.
      *
      * Without this, a caller deliberately denied the label could still ask
@@ -1912,9 +1977,10 @@ describe("Session replay playback API", () => {
 
         /*
          * aggIdentifiedUserKey is always a SELECT alias; what must be absent
-         * is the HAVING predicate over it.
+         * is the HAVING predicate over it, with one key or several.
          */
         expect(statement.query).not.toContain("aggIdentifiedUserKey =");
+        expect(statement.query).not.toContain("aggIdentifiedUserKey IN");
       }
     });
 
@@ -4731,6 +4797,51 @@ describe("Session replay playback API", () => {
       expect(result.jsonBody?.["scope"]).toEqual({
         kind: "user",
         identifiedUserKey: expectedKey,
+        visitorId: "",
+        sessionId: "",
+        identifiedUserLabel: "",
+      });
+    });
+
+    // As the list's user filter: the person's journeys from before an ENCRYPTION_SECRET rotation are theirs too (#13027).
+    test("during a rotation, a reference reaches every statement as both of the person's keys, and the scope names the new one", async () => {
+      const previousSecret: string = "the-old-key-9d8c7b6a5f4e3d2c1b0a";
+
+      jest
+        .spyOn(PreviousEncryptionSecret, "get")
+        .mockReturnValue(new ObjectID(previousSecret));
+
+      const result: CallResult = await readBody(
+        principalWith([Permission.ProjectOwner]),
+        { identifiedUserRef: "jane@example.com" },
+      );
+
+      const keyNow: string = SessionReplayIdentity.buildUserKey({
+        projectId: projectId,
+        userRef: "jane@example.com",
+      });
+      const keyBefore: string = crypto
+        .createHmac("sha256", `${previousSecret}:${projectId.toString()}`)
+        .update("jane@example.com")
+        .digest("hex");
+
+      expect(statements()).toHaveLength(3);
+
+      for (const statement of statements()) {
+        expect(statement.query).toMatch(
+          /HAVING argMax\(identifiedUserKey, version\) IN \(\{p\d+:Array\(String\)\}\)/,
+        );
+
+        const bound: string = JSON.stringify(statement.query_params);
+
+        expect(bound).toContain(keyNow);
+        expect(bound).toContain(keyBefore);
+        expect(bound).not.toContain("jane@example.com");
+      }
+
+      expect(result.jsonBody?.["scope"]).toEqual({
+        kind: "user",
+        identifiedUserKey: keyNow,
         visitorId: "",
         sessionId: "",
         identifiedUserLabel: "",

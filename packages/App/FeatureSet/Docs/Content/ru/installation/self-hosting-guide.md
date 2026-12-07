@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Сработало, если** `kubectl get pods` показывает каждый под в состоянии `Running`, а адрес, который вывел `helm install`, открывает OneUptime. В [руководстве по установке чарта](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) есть все подробности.
+**Сработало, если** `kubectl get pods` показывает каждый под в состоянии `Running`, а адрес, который вывел `helm install`, открывает OneUptime. В [руководстве по установке чарта](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) есть все подробности.
 :::
 
 ## Включите HTTPS
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Чтобы вместо этого завершать TLS на своём ingress-контроллере, оставьте `ssl.provision` выключенным, задайте `httpProtocol: https` и задайте `ingress.enabled: true` с `ingress.className` вашего контроллера. Тогда чарт делает Service своего шлюза внутренним и задаёт `trustedProxyHops`, чтобы OneUptime видел собственный адрес каждого посетителя.
 
-Чтобы вместо этого отдавать сертификат, который у вас уже есть, оставьте `ssl.provision` выключенным и укажите в `ssl.certificate.existingSecret` Secret типа `kubernetes.io/tls`, который его хранит: см. [Ваш собственный сертификат](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+Чтобы вместо этого отдавать сертификат, который у вас уже есть, оставьте `ssl.provision` выключенным и укажите в `ssl.certificate.existingSecret` Secret типа `kubernetes.io/tls`, который его хранит: см. [Ваш собственный сертификат](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Сработало, если** `https://oneuptime.example.com` открывается без предупреждения о сертификате. Первый сертификат обычно приходит в течение нескольких минут. Пробуете OneUptime на `localhost`? Пропустите этот шаг: сертификату нужно доменное имя. С этого момента «Состояние OneUptime» в Admin Dashboard проверяет сертификат, который люди получают по этому адресу, кто бы его ни отдавал, и пишет главным администраторам, когда браузеры его отклоняют или срок его действия скоро истечёт. Сервер, который не может открыть собственный адрес, находясь за hairpin NAT или split DNS, сообщает, что не смог проверить: тогда сертификат снаружи отслеживает монитор SSL-сертификата на этом адресе, созданный в любом проекте.
@@ -146,7 +146,7 @@ npm run doctor
 
 Он проверяет каждый контейнер, `config.env`, что `HOST` доходит до этого сервера, сертификат и свободное место на диске, и спрашивает OneUptime, что тот видит о себе, например почту и зонды. Для каждой проблемы он называет исправление: см. [Проверка установки](/docs/installation/docker-compose#проверка-установки).
 @tab Kubernetes
-Запустите диагностический скрипт чарта на своём кластере, как показано в [руководстве по устранению неполадок чарта](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it). Он только читает и заканчивается сводкой найденного, самое серьёзное первым.
+Скачайте диагностический скрипт чарта со своего OneUptime и запустите его на своём кластере, как показано в разделе [Проверьте установку](/docs/installation/kubernetes#проверьте-установку). Он только читает и заканчивается сводкой найденного, самое серьёзное первым.
 :::
 
 **Сработало, если** doctor заканчивается строкой **Everything looks right.** и завершается с кодом `0`. Он завершается с кодом `1`, когда что-то нужно исправить, и с кодом `2`, когда не смог выполнить проверки. В Kubernetes диагностический скрипт завершается так же: с кодом `0`, когда в его сводке нет ни одной находки `CRITICAL` и все проверки выполнены, с кодом `1`, когда что-то нужно исправить, и с кодом `2`, когда он не смог выполнить какую-либо проверку; такие проверки сводка перечисляет под `COULD NOT CHECK`.

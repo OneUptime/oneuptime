@@ -3509,7 +3509,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       "With a `scale` profile, `keda.enabled` alone is enough for the workers, the critical workers, the telemetry writer and the ingest tier the profile runs: their own `keda.enabled` ships unset, and `false` keeps one off KEDA.",
     );
     expect(page).toContain(
-      "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",
+      "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md).",
     );
     expect(page).not.toContain("extra pass");
   });
@@ -3654,7 +3654,7 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
         exists: sourceExists(`HelmChart/Docs/${guide}`),
       }).toEqual({ guide, exists: true });
       expect(page).toContain(
-        `https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/${guide}`,
+        `https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/${guide}`,
       );
     }
   });

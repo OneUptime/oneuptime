@@ -8,7 +8,9 @@ import MarketplaceSubscriptionStatus from "Common/Types/Marketplace/MarketplaceS
 import VercelInstallationStatus from "Common/Types/Marketplace/VercelInstallationStatus";
 import ObjectID from "Common/Types/ObjectID";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
-import Semaphore from "Common/Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreLockTimeoutError,
+} from "Common/Server/Infrastructure/Semaphore";
 import MarketplaceUsageReportService from "Common/Server/Services/MarketplaceUsageReportService";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import VercelMarketplaceInstallationService from "Common/Server/Services/VercelMarketplaceInstallationService";
@@ -21,8 +23,10 @@ import VercelMarketplaceAPI, {
 } from "../../../../Server/CloudMarketplace/Vercel/VercelMarketplaceAPI";
 import VercelMarketplaceBilling, {
   ResourceUsage,
+  VercelBillingRunResult,
 } from "../../../../Server/CloudMarketplace/Vercel/VercelMarketplaceBilling";
 import VercelMarketplaceResources from "../../../../Server/CloudMarketplace/Vercel/VercelMarketplaceResources";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { JOB_ROTATION_CURSOR_NAMESPACE } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
@@ -55,6 +59,7 @@ jest.mock("Common/Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
     default: { lock: jest.fn(), release: jest.fn() },
+    SemaphoreLockTimeoutError: class extends Error {},
   };
 });
 
@@ -714,10 +719,33 @@ describe("VercelMarketplaceBilling.billInstallation", () => {
 
   it("bills nobody while another run holds the installation", async () => {
     setNow("2026-11-01T03:15:00.000Z");
-    mocked(Semaphore.lock).mockRejectedValue(new Error("locked"));
+    mocked(Semaphore.lock).mockRejectedValue(
+      new SemaphoreLockTimeoutError("locked"),
+    );
 
     await VercelMarketplaceBilling.billInstallation(installation());
 
+    expect(api.submitInvoice).not.toHaveBeenCalled();
+    expect(api.submitBillingData).not.toHaveBeenCalled();
+  });
+
+  // Not another run: nobody bills the team now (#13242).
+  it("fails, saying so, when Valkey could not be asked for the installation's lock", async () => {
+    setNow("2026-11-01T03:15:00.000Z");
+    mocked(Semaphore.lock).mockRejectedValue(
+      new Error("Redis client is not connected"),
+    );
+
+    const failure: unknown = await VercelMarketplaceBilling.billInstallation(
+      installation(),
+    ).catch((error: unknown) => {
+      return error;
+    });
+
+    expect(failure).toBeInstanceOf(RunLockUnavailableError);
+    expect((failure as Error).message).toBe(
+      `could not take the billing lock of Vercel installation ${installation().installationId} in Valkey, so it was not billed this run: Redis client is not connected`,
+    );
     expect(api.submitInvoice).not.toHaveBeenCalled();
     expect(api.submitBillingData).not.toHaveBeenCalled();
   });
@@ -964,13 +992,56 @@ describe("VercelMarketplaceBilling.runAll", () => {
     );
     mocked(MarketplaceUsageReportService.findBy).mockResolvedValue([]);
 
-    await VercelMarketplaceBilling.runAll();
+    const run: VercelBillingRunResult = await VercelMarketplaceBilling.runAll();
 
     expect(api.submitBillingData).toHaveBeenCalledTimes(1);
     expect(api.finalizeBilling).toHaveBeenCalledTimes(1);
     expect(
       VercelMarketplaceResources.deleteProjectsOfEndedResources,
     ).toHaveBeenCalledTimes(1);
+    expect(run).toEqual({ started: 2, failed: 0, firstError: undefined });
+  });
+
+  /*
+   * A run while Valkey is down bills nobody: every installation's lock
+   * fails. The run is told how many, and ends as failed; it used to end as
+   * one that went fine (#13242). A lock another run holds is still skipped
+   * quietly: that run bills the team.
+   */
+  describe("a run whose installations' locks could not be taken", () => {
+    beforeEach(() => {
+      setNow("2026-10-18T10:15:00.000Z");
+      mocked(VercelMarketplaceInstallationService.findBy).mockResolvedValue([
+        installation({ installationId: "icfg_active" }),
+      ]);
+      mocked(MarketplaceUsageReportService.findBy).mockResolvedValue([]);
+    });
+
+    it("counts each installation as failed when Valkey could not be asked", async () => {
+      mocked(Semaphore.lock).mockRejectedValue(
+        new Error("Redis client is not connected"),
+      );
+
+      const run: VercelBillingRunResult =
+        await VercelMarketplaceBilling.runAll();
+
+      expect(run.started).toBe(1);
+      expect(run.failed).toBe(1);
+      expect(run.firstError).toBeInstanceOf(RunLockUnavailableError);
+      expect(api.submitBillingData).not.toHaveBeenCalled();
+    });
+
+    it("counts nothing as failed while another run holds an installation's lock", async () => {
+      mocked(Semaphore.lock).mockRejectedValue(
+        new SemaphoreLockTimeoutError("locked"),
+      );
+
+      const run: VercelBillingRunResult =
+        await VercelMarketplaceBilling.runAll();
+
+      expect(run).toEqual({ started: 1, failed: 0, firstError: undefined });
+      expect(api.submitBillingData).not.toHaveBeenCalled();
+    });
   });
 
   /*

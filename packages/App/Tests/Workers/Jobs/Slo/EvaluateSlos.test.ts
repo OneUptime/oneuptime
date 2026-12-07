@@ -121,6 +121,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 jest.mock("Common/Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
+    SemaphoreLockTimeoutError: class SemaphoreLockTimeoutError extends Error {},
     default: {
       lock: jest.fn(),
       release: jest.fn(),
@@ -399,6 +400,7 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
 });
 
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
@@ -6055,8 +6057,10 @@ describe("Slo:EvaluateSlos worker", () => {
       expect(historyService.insertHistoryRows).toHaveBeenCalledTimes(1);
     });
 
-    test("a tick that cannot acquire the lock evaluates NOTHING and returns", async () => {
-      semaphore.lock.mockRejectedValue(new Error("acquire-timeout"));
+    test("a tick that finds the lock held evaluates NOTHING and returns", async () => {
+      semaphore.lock.mockRejectedValue(
+        new SemaphoreLockTimeoutError("acquire-timeout"),
+      );
       sloService.getDueSlos.mockResolvedValue([makeSlo()]);
       stubTimelines({ [MONITOR_A_ID.toString()]: [up(daysAgo(10))] });
 
@@ -6069,6 +6073,25 @@ describe("Slo:EvaluateSlos worker", () => {
       expect(historyService.insertHistoryRows).not.toHaveBeenCalled();
       expect(alertService.create).not.toHaveBeenCalled();
       // nothing was acquired, so nothing may be released.
+      expect(semaphore.release).not.toHaveBeenCalled();
+    });
+
+    /*
+     * Valkey not answering is no sweep in flight: the tick evaluated no SLO,
+     * and its run ends as failed rather than as one that went fine (#13050).
+     */
+    test("a tick whose lock cannot be taken for any other reason evaluates nothing and fails, naming the job and its lock", async () => {
+      semaphore.lock.mockRejectedValue(
+        new Error("Redis client is not connected"),
+      );
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+
+      await expect(runWorkerTick()).rejects.toThrow(
+        "Slo:EvaluateSlos: could not take the sweep lock in Valkey, so this run did none of its work: Redis client is not connected",
+      );
+
+      expect(sloService.getDueSlos).not.toHaveBeenCalled();
+      expect(historyService.insertHistoryRows).not.toHaveBeenCalled();
       expect(semaphore.release).not.toHaveBeenCalled();
     });
 

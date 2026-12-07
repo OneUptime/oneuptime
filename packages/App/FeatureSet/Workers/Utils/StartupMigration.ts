@@ -17,15 +17,14 @@ import PostgresDatabase, {
 } from "Common/Server/Infrastructure/PostgresDatabase";
 
 /*
- * Deterministic 64-bit Postgres session advisory lock ID (`0x6f6e657500000002`,
- * "oneu" namespace + runner #2) that serializes startup migrations across
- * concurrent worker boots. Distinct from DATA_MIGRATION_ADVISORY_LOCK_ID so
- * startup migrations and data migrations never contend on the same lock.
+ * Deterministic 64-bit Postgres session advisory lock ID
+ * (`0x6f6e64e2_94998002`: pg_locks lists it with classid 1869505762 and
+ * objid 2493087746) that serializes startup migrations across concurrent
+ * worker boots. Distinct from DATA_MIGRATION_ADVISORY_LOCK_ID and
+ * SCHEMA_MIGRATION_ADVISORY_LOCK_ID (...001 and ...003) so the three never
+ * contend on the same lock.
  */
 export const STARTUP_MIGRATION_ADVISORY_LOCK_ID: string = "8029466109966647298";
-
-const STARTUP_MIGRATION_LOCK_NAME: string =
-  "oneuptime:startup-migration-runner";
 
 const STARTUP_MIGRATION_LOCK_TIMEOUT_MS: number = 2 * 60 * 1000;
 
@@ -59,7 +58,8 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
       dataSource,
       {
         lockId: STARTUP_MIGRATION_ADVISORY_LOCK_ID,
-        lockName: STARTUP_MIGRATION_LOCK_NAME,
+        lock: "the startup migration lock",
+        work: "the startup migrations",
         acquireTimeoutMs: STARTUP_MIGRATION_LOCK_TIMEOUT_MS,
       },
       async (): Promise<void> => {

@@ -64,6 +64,8 @@ const BUILT_AT_RUN_TIME = {
     "the HELP_AND_SUPPORT_... settings, each in the app's environment",
   "ServerEmailEnvironment.ts":
     "the GLOBAL_EMAIL_... settings, each in the app's environment",
+  "ServerCallAndSmsEnvironment.ts":
+    "the GLOBAL_SMS_PROVIDER... and GLOBAL_CALL_PROVIDER... settings, each in the app's environment",
   // The ClickHouse page's settings, which a new server starts with (#12783).
   "ClickhouseCapacitySeed.ts":
     "the CLICKHOUSE_CAPACITY_NOTIFICATION_... and CLICKHOUSE_DATA_PRUNING_... settings, each in the app's environment",
@@ -102,7 +104,7 @@ const NOT_READ_IN_COMPOSE_APP = {
   "ProbeDeployment.ts":
     "the probes' PROBE_DEPLOYED_BY, PROBE_HELM_VALUES_PATH, PROBE_AUTOSCALER and PROBE_AUTOSCALER_MAX_REPLICAS, which the Helm chart sets on each probe: the probe reads them (Probe/Config.ts) and reports them to the app (#12962)",
   "MigratedVersion.ts":
-    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrations (App/Migrate.ts), which the Helm chart's migrate Job runs, and on Docker Compose npm run upgrade's one-off app container, which npm run upgrade hands it from its own environment (docker compose run -e, Upgrade.js's MIGRATE_COMMAND, #13238), as Update.js reads it there (#12864): no app container that serves reads it",
+    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrations (App/Migrate.ts), which the Helm chart's migrate Job runs, and on Docker Compose npm run upgrade's one-off app container, which npm run upgrade hands it from its own environment (docker compose run -e, Upgrade.js's MIGRATE_COMMAND, #13238), as npm run update reads it, from the shell it runs in (#12864): no app container that serves reads it",
 };
 
 const readOnlyOutsideComposeApp = (name) => {
@@ -183,6 +185,32 @@ describe("every setting the server reads reaches the app container on Docker Com
     expect(
       readOnlyOutsideComposeApp("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW"),
     ).toBe(false);
+  });
+
+  /*
+   * #13036: the server runs as development or test from ENVIRONMENT, not
+   * NODE_ENV (Common/Server/EnvironmentConfig.ts), and the ingress reads it
+   * too. Compose handed the containers NODE_ENV alone, and the list said
+   * only Compose read ENVIRONMENT, so the test above counted it as kept
+   * out on purpose.
+   */
+  test("ENVIRONMENT in config.env reaches the app and the ingress, beside the NODE_ENV made from it (#13036)", () => {
+    expect(reads.names.has("ENVIRONMENT")).toBe(true);
+    expect(keptOutOfApp("ENVIRONMENT")).toBe(false);
+
+    for (const service of ["app", "ingress"]) {
+      const environment = BASE.services[service].environment;
+
+      expect({
+        service,
+        ENVIRONMENT: environment.ENVIRONMENT,
+        NODE_ENV: environment.NODE_ENV,
+      }).toEqual({
+        service,
+        ENVIRONMENT: "${ENVIRONMENT}",
+        NODE_ENV: "${ENVIRONMENT}",
+      });
+    }
   });
 
   test("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW in config.env reaches the app, by name alone", () => {

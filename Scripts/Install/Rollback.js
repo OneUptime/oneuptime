@@ -19,6 +19,7 @@ const {
   versionOfBackup,
   backupsFolderOf,
 } = require("./RollbackCheck");
+const { unreadableFindingOf } = require("./ConfigFileAccess");
 
 /*
  * WHY
@@ -174,6 +175,26 @@ const run = async (options) => {
 
   log("Rolling OneUptime back:");
 
+  /*
+   * A config.env this user cannot read (#13038), before the release that
+   * runs is read with its settings: whose it is, and what to run.
+   */
+  const unreadable = unreadableFindingOf(
+    path.join(cwd, "config.env"),
+    ROLLBACK_COMMAND,
+    {
+      fileSystem: given.fileSystem,
+      uid: given.uid,
+      platform: given.platform,
+    },
+  );
+
+  if (unreadable) {
+    log(stop(`${unreadable.message} Nothing was changed.`));
+    log(`    ${unreadable.fix}`);
+    return 1;
+  }
+
   const running = await Update.runningVersionOf(given, cwd, env);
 
   if (!running.version) {
@@ -291,6 +312,8 @@ const run = async (options) => {
     log: log,
     command: ROLLBACK_COMMAND,
     fileSystem: given.fileSystem,
+    uid: given.uid,
+    platform: given.platform,
     runGit: runGit,
     env: Object.assign({}, env, overrides),
     argv: [],

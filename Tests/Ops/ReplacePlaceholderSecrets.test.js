@@ -41,6 +41,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const { execFileSync, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
@@ -112,8 +113,9 @@ function valueOf(contents, key) {
 
 /**
  * Copies the script, the module that marks its lines
- * (Scripts/Install/StartOutput.js) and the one that makes a browser push key
- * pair (Scripts/Install/VapidKeys.js), into a directory shaped like the
+ * (Scripts/Install/StartOutput.js), the one that makes a browser push key
+ * pair (Scripts/Install/VapidKeys.js) and the one that writes config.env
+ * (Scripts/Install/WriteConfig.js), into a directory shaped like the
  * repository root.
  */
 function copyScript(dir) {
@@ -122,7 +124,7 @@ function copyScript(dir) {
     SCRIPT_PATH,
     path.join(dir, "Scripts", "Install", "ReplacePlaceholderSecrets.js"),
   );
-  for (const file of ["StartOutput.js", "VapidKeys.js"]) {
+  for (const file of ["StartOutput.js", "VapidKeys.js", "WriteConfig.js"]) {
     fs.copyFileSync(
       path.join(path.dirname(SCRIPT_PATH), file),
       path.join(dir, "Scripts", "Install", file),
@@ -975,7 +977,8 @@ describe("a config.env it cannot read or write", () => {
         fileSystem.contents = newContents;
       },
     };
-    return fileSystem;
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(fileSystem);
   }
 
   function output() {
@@ -1262,6 +1265,72 @@ describe("the Let's Encrypt account key, the server's to make and keep (#13274)"
 
   test("adds no LETS_ENCRYPT_ACCOUNT_KEY to a config.env without one", () => {
     const input = "HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\n";
+    const result = replacePlaceholderSecrets(input, fakeSecret);
+
+    expect(result.replaced).toEqual([]);
+    expect(result.contents).toBe(input);
+  });
+
+  /*
+   * A config.env saved on Windows, or with no final newline, keeps its line
+   * endings and its final newline, or its lack of one (#13236): a file left
+   * with an LF among its CRLFs, or a lone CR at its end, is one its editor
+   * flags or rewrites. npm start adds no LETS_ENCRYPT_ACCOUNT_KEY line to it
+   * any more (#13274), so it comes back as it was; where npm start still
+   * writes it, clearing a shipped placeholder key, the line keeps its own
+   * ending.
+   */
+  test.each([
+    [
+      "saved on Windows, with a final newline",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\n",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<placeholder>\r\n",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=\r\n",
+    ],
+    [
+      "saved on Windows, with no final newline",
+      "HOST=example.com\r\nPROVISION_SSL=true",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<placeholder>",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=",
+    ],
+    [
+      "saved on Windows, its last line ending in half of CRLF",
+      "HOST=example.com\r\nPROVISION_SSL=true\r",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<placeholder>\r",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=\r",
+    ],
+    [
+      "with LF line endings, with no final newline",
+      "HOST=example.com\nPROVISION_SSL=true",
+      "HOST=example.com\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=<placeholder>",
+      "HOST=example.com\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=",
+    ],
+  ])(
+    "a config.env %s gets no LETS_ENCRYPT_ACCOUNT_KEY, and keeps its line endings where a placeholder key is cleared",
+    (_how, withoutKey, withPlaceholder, cleared) => {
+      const untouched = replacePlaceholderSecrets(withoutKey, fakeSecret);
+
+      expect(untouched.replaced).toEqual([]);
+      expect(untouched.cleared).toEqual([]);
+      expect(untouched.contents).toBe(withoutKey);
+
+      const result = replacePlaceholderSecrets(
+        withPlaceholder.replace("<placeholder>", PLACEHOLDER),
+        fakeSecret,
+      );
+
+      expect(result.cleared).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+      expect(result.contents).toBe(cleared);
+
+      // A second run changes nothing.
+      expect(
+        replacePlaceholderSecrets(result.contents, fakeSecret).contents,
+      ).toBe(result.contents);
+    },
+  );
+
+  test("leaves LETS_ENCRYPT_ACCOUNT_KEY untouched when PROVISION_SSL=false", () => {
+    const input = "PROVISION_SSL=false\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
     const result = replacePlaceholderSecrets(input, fakeSecret);
 
     expect(result.replaced).toEqual([]);
@@ -1578,7 +1647,8 @@ describe("a browser push key pair of the install's own (#12843)", () => {
         fileSystem.contents = newContents;
       },
     };
-    return fileSystem;
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(fileSystem);
   }
 
   // npm start's step on `fileSystem`, with what it returned, logged and warned.

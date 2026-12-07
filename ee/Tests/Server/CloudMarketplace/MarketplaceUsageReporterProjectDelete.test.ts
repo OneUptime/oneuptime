@@ -11,7 +11,9 @@ import CloudMarketplace from "Common/Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus from "Common/Types/Marketplace/MarketplaceSubscriptionStatus";
 import MarketplaceUsageReportStatus from "Common/Types/Marketplace/MarketplaceUsageReportStatus";
 import ObjectID from "Common/Types/ObjectID";
-import Semaphore from "Common/Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreLockTimeoutError,
+} from "Common/Server/Infrastructure/Semaphore";
 import MarketplaceChargeService, {
   ClaimedMarketplaceCharge,
 } from "Common/Server/Services/MarketplaceChargeService";
@@ -70,6 +72,7 @@ jest.mock("Common/Server/Infrastructure/Semaphore", () => {
   return {
     __esModule: true,
     default: { lock: jest.fn(), release: jest.fn() },
+    SemaphoreLockTimeoutError: class extends Error {},
   };
 });
 
@@ -1107,7 +1110,9 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
 
   describe("a delete the report must never stop", () => {
     it("says loudly that the usage was not billed when another report of the purchase holds its lock", async () => {
-      mocked(Semaphore.lock).mockRejectedValue(new Error("lock is held"));
+      mocked(Semaphore.lock).mockRejectedValue(
+        new SemaphoreLockTimeoutError("lock is held"),
+      );
 
       await expect(
         MarketplaceUsageReporter.reportFinalUsageOfProject(PROJECT_ID),
@@ -1115,6 +1120,27 @@ describe("MarketplaceUsageReporter.reportFinalUsageOfProject", () => {
 
       expect(store.reports).toHaveLength(0);
       expect(errorLogged("was NOT billed")).toBe(true);
+      expect(errorLogged("another report of purchase")).toBe(true);
+    });
+
+    // Not another report: the lock could not be asked for at all (#13242).
+    it("says that Valkey could not be reached, and that the usage was not billed, when the lock could not be asked for", async () => {
+      mocked(Semaphore.lock).mockRejectedValue(
+        new Error("Redis client is not connected"),
+      );
+
+      await expect(
+        MarketplaceUsageReporter.reportFinalUsageOfProject(PROJECT_ID),
+      ).resolves.toBeUndefined();
+
+      expect(store.reports).toHaveLength(0);
+      expect(
+        errorLogged(
+          `Marketplace usage of project ${PROJECT_ID.toString()} since its last report was NOT billed: Valkey could not be reached for the report lock of purchase`,
+        ),
+      ).toBe(true);
+      expect(errorLogged("Redis client is not connected")).toBe(true);
+      expect(errorLogged("another report of purchase")).toBe(false);
     });
 
     it("never throws when the database fails while the report is priced", async () => {

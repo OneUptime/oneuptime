@@ -23,9 +23,9 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `encryptionSecret` | Value used for `ENCRYPTION_SECRET`. Set to a long random string in production.                   | `nil`           |    |
 | `gitops`           | `argocd` when Argo CD installs the chart: a hook Job makes the keys and database passwords in the cluster, and the migrate Job is an Argo CD `Sync` hook. See [Argo CD and `helm template`](#argo-cd-and-helm-template). | `""`            | 🚨 with Argo CD |
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
-| `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
+| `nodeEnvironment`  | `NODE_ENV` and `ENVIRONMENT` of every OneUptime pod. Leave as `production` unless doing local development. | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
-| `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
+| `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. A `LOG_LEVEL` in `extraEnv` or the service's own `extraEnv` wins over it, and over `logLevel`: the notes and **OneUptime Health** name the pods where it does. | `nil`           |    |
 | `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |
 
 ## Application secrets
@@ -302,13 +302,13 @@ gitops: argocd
     When a claim cannot grow, the sync stops before anything changes, and the
     Job's log says what to do;
   - when the data volume template of the built-in PostgreSQL, ClickHouse or
-    Valkey StatefulSet changes (its size, its storage class, or Valkey's
-    `persistence.enabled`), it deletes that StatefulSet with
-    `--cascade=orphan`, and the sync creates it again with the new template.
-    Its pod keeps running and its claim keeps its data; a claim that exists
-    keeps its size and storage class, and the new template applies to claims
-    made from then on. It deletes no pod and no claim, and no StatefulSet
-    whose template stays the same.
+    Valkey StatefulSet, ClickHouse Keeper's or vLLM's changes (its size, its
+    storage class, or Valkey's or vLLM's `persistence.enabled`), it deletes
+    that StatefulSet with `--cascade=orphan`, and the sync creates it again
+    with the new template. Its pods keep running and their claims keep their
+    data; a claim that exists keeps its size and storage class, and the new
+    template applies to claims made from then on. It deletes no pod and no
+    claim, and no StatefulSet whose template stays the same.
 
 The Jobs run the chart's `kubectl` image, the release's Runner image, which
 carries a pinned kubectl (`image.overrides.kubectl` replaces it). The keys Job
@@ -1425,26 +1425,32 @@ to apply to just that one:
 | `extraEnv`                       | Extra environment variables added to every workload.                             | `[]`    |
 | `extraVolumes`                   | Extra pod volumes added to every workload.                                       | `[]`    |
 | `extraVolumeMounts`              | Extra container volume mounts added to every workload.                           | `[]`    |
-| `<service>.extraEnv`             | Extra environment variables for one service. Replaces the chart-wide list.        | `[]`    |
-| `<service>.extraVolumes`         | Extra pod volumes for one service. Replaces the chart-wide list.                  | `[]`    |
-| `<service>.extraVolumeMounts`    | Extra container volume mounts for one service. Replaces the chart-wide list.      | `[]`    |
+| `<service>.extraEnv`             | Extra environment variables for one service, added to the chart-wide list. One of the same `name` replaces the chart-wide entry. | `[]`    |
+| `<service>.extraVolumes`         | Extra pod volumes for one service, added to the chart-wide list. One of the same `name` replaces the chart-wide entry. | `[]`    |
+| `<service>.extraVolumeMounts`    | Extra container volume mounts for one service, added to the chart-wide list. One at the same `mountPath` replaces the chart-wide entry. | `[]`    |
 
 `<service>` is any of `app`, `worker`, `criticalWorker`, `probes.<name>`,
 `home`, `telemetryWriter`, `nginx`, `pgbouncer`, `testServer`, `migrate`,
 `vllm` or `cronJobs.e2e`. The bundled global Runner (`globalRunner`) takes only its own
 lists, never the chart-wide ones: see [Global Runner](#global-runner).
 
-A service's list **replaces** the chart-wide one — the two are not merged. That
-is the precedence the chart already uses for `hostAliases`, `nodeSelector` and
-the security contexts, and for volumes it is the only safe one: concatenating
-would produce two volumes with the same `name` as soon as you narrowed a
-chart-wide volume for one service, and the API server rejects that pod outright.
-Setting a service's list to `[]` inherits the chart-wide list rather than
-clearing it, so a service cannot opt out of a chart-wide entry — scope the entry
-per-service instead of chart-wide when only some services should get it.
+A service's list is **merged** with the chart-wide one: the entries of both are
+kept. An entry in the service's list with the same `name` as a chart-wide one
+(the same `mountPath`, for a mount) replaces it, so the pod never gets two
+volumes of one name, which the API server would refuse. A service cannot drop a
+chart-wide entry, only replace it by name: a service's list set to `[]` keeps
+the chart-wide list. When only some services should get an entry, set it under
+each of them rather than chart-wide. The chart's own test,
+`tests/extra-env-volumes-precedence_test.yaml`, holds the rule.
 
 `extraEnv` entries are appended after the variables the chart sets itself, so
-Kubernetes — which applies the last entry for a repeated name — uses yours. Two
+Kubernetes — which applies the last entry for a repeated name — uses yours. Of
+`LOG_LEVEL`, `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, `HTTPS_PROXY`, `HTTP_PROXY`
+and `NO_PROXY`, the chart then writes no entry of its own, so the pod has one.
+A `LOG_LEVEL` there, the way to give one service its own level before
+`<service>.logLevel`, still wins over `logLevel` and the service's own; the
+notes and **OneUptime Health** name the pods where it does, and moving the level
+to those values lets them set it again. Two
 names are worth not repeating: `DISABLE_QUEUE_WORKERS` is what makes a pod a
 `worker` rather than an API pod (and the reverse on `telemetryWriter`), so
 setting it chart-wide silently changes what those tiers do. `WORKER_QUEUES`
@@ -1483,7 +1489,8 @@ browsers of synthetic monitors included: see
 Before that value, these lists were the way, and an install that uses them
 keeps working: an entry of the same name, or a mount at the same path, wins
 over the one `ssl.trustedCaBundle` adds. They also reach the pods that
-`ssl.trustedCaBundle` leaves out: pgbouncer, test-server and the e2e cron.
+`ssl.trustedCaBundle` leaves out, which do not run OneUptime's code:
+pgbouncer and vLLM.
 
 OneUptime's services are Node.js, so pointing `NODE_EXTRA_CA_CERTS` at a
 mounted bundle is enough for every outbound TLS call — webhooks, SMTP, custom
@@ -1915,10 +1922,12 @@ outboundProxy:
 ```
 
 The chart then sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` on every pod
-that runs OneUptime's code: the app, worker, telemetry writer, ingest, nginx,
-home, the migrate Job, the global Runner and the probes. Email and SMS
+that runs OneUptime's code: the app, worker, critical worker, telemetry writer,
+ingest, nginx, home, the test server, the migrate Job, the `ENCRYPTION_SECRET`
+rotation Job, the e2e cron, the global Runner and the probes. Email and SMS
 providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt
-are reached through the proxy.
+are reached through the proxy; so is the webhook the e2e cron calls when its
+tests fail (`cronJobs.e2e.failedWebhookUrl`).
 
 OneUptime's own services are always reached directly, whatever `NO_PROXY`
 says. `NO_PROXY` is `noProxy`, then `localhost`, `127.0.0.1`, `::1`, `.svc`
@@ -2031,10 +2040,11 @@ ssl:
 
 Then run `helm upgrade`. The chart mounts the certificates, read-only, in
 every pod that runs OneUptime's code: the app, worker, telemetry writer,
-ingest, nginx, home, the migrate Job, the global Runner and the probes. It
-points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your certificate
-authorities besides the public ones: for email, single sign-on, webhooks, AI
-providers, Let's Encrypt or your own ACME server (see
+ingest, nginx, home, the test server, the migrate Job, the
+`ENCRYPTION_SECRET` rotation Job, the e2e cron, the global Runner and the
+probes. It points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your
+certificate authorities besides the public ones: for email, single sign-on,
+webhooks, AI providers, Let's Encrypt or your own ACME server (see
 [Order certificates from another ACME server, or over DNS](#order-certificates-from-another-acme-server-or-over-dns)),
 and every monitor. As they start, the probes also give them to the browsers
 of synthetic monitors.

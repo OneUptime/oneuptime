@@ -37,11 +37,11 @@ Docker Compose हर डेटा स्टोर को प्रोजेक�
 
 | वॉल्यूम | इसमें क्या होता है | इसे खोने की कीमत | रिकवर कैसे करें | क्या OneUptime आपको बताता है? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | बिल्ट-इन PostgreSQL: वह सब जो आपने सेट अप किया है, जैसे Docker Compose पर। | सब कुछ। OneUptime एक नए सर्वर की तरह फिर से शुरू होता है, बिना किसी खाते के। | आख़िरी बैकअप रीस्टोर करें: आपके क्लाउड का वॉल्यूम स्नैपशॉट, एक डंप ([Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) देखें), या Enterprise Edition का बैकअप ([बैकअप रीस्टोर करें](/docs/installation/backups#बैकअप-रीस्टोर-करें) देखें)। | नहीं, जैसे Docker Compose पर। जब तक PostgreSQL जवाब नहीं देता: **PostgreSQL** (`postgres`)। |
+| `data-<release>-postgresql-0` | बिल्ट-इन PostgreSQL: वह सब जो आपने सेट अप किया है, जैसे Docker Compose पर। | सब कुछ। OneUptime एक नए सर्वर की तरह फिर से शुरू होता है, बिना किसी खाते के। | आख़िरी बैकअप रीस्टोर करें: आपके क्लाउड का वॉल्यूम स्नैपशॉट, एक डंप ([Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) देखें), या Enterprise Edition का बैकअप ([बैकअप रीस्टोर करें](/docs/installation/backups#बैकअप-रीस्टोर-करें) देखें)। | नहीं, जैसे Docker Compose पर। जब तक PostgreSQL जवाब नहीं देता: **PostgreSQL** (`postgres`)। |
 | `data-<release>-clickhouse-shard0-0` | बिल्ट-इन ClickHouse: टेलीमेट्री, और टेबल के बारे में उसके Keeper के रिकॉर्ड। | टेलीमेट्री का इतिहास। | ClickHouse का बैकअप रीस्टोर करें: Enterprise Edition का, या ClickHouse का अपना ([Kubernetes पर ClickHouse रीस्टोर करें](/docs/installation/move#kubernetes-पर-clickhouse-रीस्टोर-करें) देखें)। या खाली टेबल के साथ शुरू करें, जिन्हें माइग्रेट Job अगले `helm upgrade` पर बनाता है। | नहीं। जब तक ClickHouse जवाब नहीं देता: **ClickHouse** (`clickhouse`)। जब उसकी डिस्क भर जाती है: **ClickHouse डिस्क** (`clickhouse-disk`)। |
 | `data-<release>-valkey-queue-0` | `valkey.queue.enabled` के साथ: क्यू, एक append-only फ़ाइल में। | चलने की प्रतीक्षा कर रहे जॉब, और स्वीकार की गई पर अभी तक सहेजी न गई टेलीमेट्री। | रीस्टोर करने को कुछ नहीं। | नहीं। जब तक यह जवाब नहीं देता: **क्यू Valkey** (`queue-valkey`)। जब यह अपनी फ़ाइल नहीं लिख पाता: **Valkey पर्सिस्टेंस** (`valkey-persistence-failed`)। |
 | `data-<release>-valkey-0` | केवल `valkey.master.persistence.enabled` के साथ: कैश, और क्यू भी, जब तक क्यू Valkey नहीं चलता। | इसमें रखा क्यू का काम, जैसा ऊपर है। | रीस्टोर करने को कुछ नहीं। | नहीं। जब तक यह जवाब नहीं देता: **Valkey** (`valkey`)। |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | CloudNativePG के साथ: हर इंस्टेंस के लिए PostgreSQL की एक कॉपी। | एक: कुछ नहीं, क्योंकि बाकी में वही डेटा है। प्राइमरी का वॉल्यूम खोने पर वे आख़िरी लिखे गए बदलाव खो सकते हैं जो स्टैंडबाय तक अभी नहीं पहुँचे थे। सभी: सब कुछ। | एक: CloudNativePG बाकी से इंस्टेंस फिर से बनाता है। सभी: वॉल्यूम स्नैपशॉट रीस्टोर करें ([Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) देखें)। | नहीं। जब तक PostgreSQL जवाब नहीं देता: **PostgreSQL** (`postgres`)। |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | CloudNativePG के साथ: हर इंस्टेंस के लिए PostgreSQL की एक कॉपी। | एक: कुछ नहीं, क्योंकि बाकी में वही डेटा है। प्राइमरी का वॉल्यूम खोने पर वे आख़िरी लिखे गए बदलाव खो सकते हैं जो स्टैंडबाय तक अभी नहीं पहुँचे थे। सभी: सब कुछ। | एक: CloudNativePG बाकी से इंस्टेंस फिर से बनाता है। सभी: वॉल्यूम स्नैपशॉट रीस्टोर करें ([Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) देखें)। | नहीं। जब तक PostgreSQL जवाब नहीं देता: **PostgreSQL** (`postgres`)। |
 | `data-volume-template-chi-…`, हर ClickHouse रेप्लिका के लिए एक | Altinity ऑपरेटर के साथ: हर रेप्लिका के लिए टेलीमेट्री की एक कॉपी। | एक: कुछ नहीं, जब तक दूसरी रेप्लिका में वही डेटा है। सभी: टेलीमेट्री का इतिहास। | एक: जब रेप्लिका नए वॉल्यूम पर चलने लगे, तो **OneUptime स्वास्थ्य > ClickHouse** पर जाँचें कि वह बराबरी पर आ गई है। सभी: जैसे बिल्ट-इन ClickHouse के लिए। | **OneUptime स्वास्थ्य > ClickHouse** पीछे रह गई या गायब रेप्लिका को सूचीबद्ध करता है (Enterprise Edition)। |
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Altinity ऑपरेटर के साथ: ClickHouse Keeper, जो रेप्लिकेटेड टेबल के रिकॉर्ड रखता है। | एक: कुछ नहीं, क्योंकि बाकी दो अब भी सहमत हैं। एक से ज़्यादा: ClickHouse की टेबल केवल-पढ़ने वाली हो सकती हैं, और नई टेलीमेट्री सहेजी नहीं जाती। | एक: नया बाकी दो से बराबरी पर आ जाता है। एक से ज़्यादा: Keeper चलने के बाद, हर केवल-पढ़ने वाली टेबल पर [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) चलाएँ। | **OneUptime स्वास्थ्य > ClickHouse** केवल-पढ़ने वाली रेप्लिका और Keeper कनेक्शन दिखाता है (Enterprise Edition)। |
 
@@ -123,16 +123,12 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### Enterprise Edition के बैकअप का अभ्यास करें
 
-स्टेजिंग इंस्टॉलेशन पर अभ्यास करें, प्रोडक्शन पर कभी नहीं: रीस्टोर उस इंस्टॉलेशन का डेटा बदल देता है जिस पर वह चलता है। रीस्टोर किया गया डेटाबेस उस इंस्टॉलेशन की बैकअप सेटिंग्स भी साथ लाता है जिसने उसे बनाया, इसलिए नीचे के चरण स्टेजिंग इंस्टॉलेशन को आपके प्रोडक्शन बैकअप से दूर रखते हैं। अभ्यासों के बीच, साप्ताहिक [रीस्टोर ड्रिल](/docs/installation/backups#रीस्टोर-ड्रिल) सबसे नया बैकअप लाइव डेटाबेस के बगल में अस्थायी डेटाबेस में रीस्टोर करती है, और सर्वर सेटअप दिखाता है कि पिछली बार कोई ड्रिल कब सफल हुई।
+स्टेजिंग इंस्टॉलेशन पर अभ्यास करें, प्रोडक्शन पर कभी नहीं: रीस्टोर उस इंस्टॉलेशन का डेटा बदल देता है जिस पर वह चलता है। स्टेजिंग बैकअप को अपने अलग स्टोरेज से रीस्टोर करता है, इसलिए वह अपनी बैकअप सेटिंग्स रखता है और आपके प्रोडक्शन स्टोरेज में कभी बैकअप नहीं लेता। अभ्यासों के बीच, साप्ताहिक [रीस्टोर ड्रिल](/docs/installation/backups#रीस्टोर-ड्रिल) सबसे नया बैकअप लाइव डेटाबेस के बगल में अस्थायी डेटाबेस में रीस्टोर करती है, और सर्वर सेटअप दिखाता है कि पिछली बार कोई ड्रिल कब सफल हुई।
 
 :::steps
-#### शेड्यूल बंद करके बैकअप लें
+#### बैकअप को अलग स्टोरेज में कॉपी करें
 
-प्रोडक्शन पर, **सेटिंग्स → बैकअप** में, स्टेटस कार्ड के मेनू में **शेड्यूल किए गए बैकअप बंद करें** पर क्लिक करें, फिर **अभी बैकअप लें** पर। बैकअप पूरा होने के बाद, **चालू करें** पर क्लिक करें। इस बैकअप को रीस्टोर करने वाला स्टेजिंग इंस्टॉलेशन अपने कोई बैकअप नहीं बनाता।
-
-#### इसे अलग स्टोरेज में कॉपी करें
-
-बैकअप का फ़ोल्डर, `oneuptime/backups/<backup>/`, उसमें मौजूद हर चीज़ के साथ, अपने गंतव्य से ऐसे बकेट या कंटेनर में उसी पाथ पर कॉपी करें जो किसी और काम में इस्तेमाल न होता हो। तब स्टेजिंग इंस्टॉलेशन वहीं पढ़ता और लिखता है, आपके प्रोडक्शन बैकअप में कभी नहीं।
+प्रोडक्शन पर कोई बैकअप चुनें, जैसे **सेटिंग्स → बैकअप** में सबसे नया, और उसका फ़ोल्डर, `oneuptime/backups/<backup>/`, उसमें मौजूद हर चीज़ के साथ, अपने गंतव्य से ऐसे बकेट या कंटेनर में उसी पाथ पर कॉपी करें जो किसी और काम में इस्तेमाल न होता हो। तब स्टेजिंग इंस्टॉलेशन वहीं पढ़ता और लिखता है, आपके प्रोडक्शन बैकअप में कभी नहीं।
 
 #### स्टेजिंग OneUptime इंस्टॉल करें
 
@@ -144,13 +140,13 @@ Enterprise Edition को किसी दूसरे सर्वर या �
 
 #### स्टेजिंग जाँचें, फिर उसे हटाएँ
 
-प्रोडक्शन के किसी खाते से साइन इन करें, अपने मॉनिटर ढूँढें, और **OneUptime स्वास्थ्य** खोलें: उसमें **एन्क्रिप्शन सीक्रेट** का कोई निष्कर्ष नहीं होता। स्टेजिंग पर अब बैकअप न लें, रीस्टोर न करें और बैकअप न हटाएँ: उसकी बैकअप सेटिंग्स अब प्रोडक्शन की हैं। उसे अनइंस्टॉल करें, और उसका बकेट हटाएँ।
+प्रोडक्शन के किसी खाते से साइन इन करें, अपने मॉनिटर ढूँढें, और **OneUptime स्वास्थ्य** खोलें: उसमें **एन्क्रिप्शन सीक्रेट** का कोई निष्कर्ष नहीं होता। रीस्टोर ने स्टेजिंग की अपनी बैकअप सेटिंग्स रखीं, इसलिए स्टेजिंग ने आपके प्रोडक्शन स्टोरेज में कभी बैकअप नहीं लिया। उसे अनइंस्टॉल करें, और उसका बकेट हटाएँ।
 :::
 
 ### Kubernetes पर अभ्यास करें
 
-- **बिल्ट-इन PostgreSQL:** OneUptime के डेटाबेस के बगल में, जो चलता रहता है, एक नए डेटाबेस में डंप रीस्टोर करें: [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) के चरण 2 और 3 चलाएँ, पंक्तियाँ जाँचें, फिर नया डेटाबेस हटाएँ।
-- **CloudNativePG:** OneUptime के क्लस्टर के बगल में, एक अलग क्लस्टर में वॉल्यूम स्नैपशॉट रीस्टोर करें: [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) के चरण 1 और 2 चलाएँ, उसके डेटा की तुलना OneUptime के डेटा से करें, फिर उस क्लस्टर को हटाएँ: `kubectl delete cluster <release>-postgresql-check -n <namespace>`।
+- **बिल्ट-इन PostgreSQL:** OneUptime के डेटाबेस के बगल में, जो चलता रहता है, एक नए डेटाबेस में डंप रीस्टोर करें: [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) के चरण 2 और 3 चलाएँ, पंक्तियाँ जाँचें, फिर नया डेटाबेस हटाएँ।
+- **CloudNativePG:** OneUptime के क्लस्टर के बगल में, एक अलग क्लस्टर में वॉल्यूम स्नैपशॉट रीस्टोर करें: [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) के चरण 1 और 2 चलाएँ, उसके डेटा की तुलना OneUptime के डेटा से करें, फिर उस क्लस्टर को हटाएँ: `kubectl delete cluster <release>-postgresql-check -n <namespace>`।
 
 ## इन्हें सर्वर से बाहर रखें
 
@@ -173,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 तब Valkey अपने वॉल्यूम पर एक append-only फ़ाइल लिखता है, ज़्यादा से ज़्यादा एक सेकंड पीछे, जो लगभग `VALKEY_MAX_MEMORY` तक डिस्क स्पेस लेती है, और फ़ाइल को फिर से लिखते समय बनने वाली कॉपी के लिए मेमोरी। वॉल्यूम को SSD पर रखें: टेलीमेट्री आते ही क्यू का हर बैच उस पर लिखा जाता है। इसे चालू करने से Valkey एक बार रीस्टार्ट होता है, जिससे उस पल उसमें रखा सब खो जाता है, इसलिए यह तब करें जब **OneUptime स्वास्थ्य > बैकग्राउंड क्यू** छोटी क्यू दिखाए।
 
-Kubernetes पर, क्यू को उनका अपना Valkey दें, जो एक वॉल्यूम पर append-only फ़ाइल रखता है: `valkey.queue.enabled: true`। `scale` को `medium`, `large` या `petabyte` पर सेट करने वाले, या `highAvailability` वाले नए इंस्टॉलेशन के लिए यह डिफ़ॉल्ट रूप से चालू है। [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey) देखें।
+Kubernetes पर, क्यू को उनका अपना Valkey दें, जो एक वॉल्यूम पर append-only फ़ाइल रखता है: `valkey.queue.enabled: true`। `scale` को `medium`, `large` या `petabyte` पर सेट करने वाले, या `highAvailability` वाले नए इंस्टॉलेशन के लिए यह डिफ़ॉल्ट रूप से चालू है। [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey) देखें।
 
 जब Valkey अपनी फ़ाइल नहीं लिख पाता, तो **OneUptime स्वास्थ्य** **Valkey पर्सिस्टेंस** (`valkey-persistence-failed`) सूचीबद्ध करता है।
 

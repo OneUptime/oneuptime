@@ -128,34 +128,24 @@ const ACCEPTED: ReadonlyArray<AcceptedParameter> = [
       "An LLM provider's names as its SDKs store them (getLlmProviderStoredValues): no person's.",
   },
   {
-    file: "packages/Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsErasure.ts",
-    value: "`${PRODUCT_ANALYTICS_IDENTIFIED_PREFIX}${userKey}`",
-    reason: IDENTIFIED_USER_KEY,
-  },
-  {
-    file: "packages/Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsErasure.ts",
-    value: "userKey",
-    reason: IDENTIFIED_USER_KEY,
-  },
-  {
-    file: "packages/Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsErasure.ts",
-    value: "identifiedUserKey",
-    reason: IDENTIFIED_USER_KEY,
-  },
-  {
     file: "packages/Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsReadService.ts",
     value:
       "new Includes( identified.map((person: ProductAnalyticsPersonDto): string => { return person.identifiedUserKey; }), )",
     reason: IDENTIFIED_USER_KEY,
   },
+  /*
+   * A person's keys, as the session list, User Flows and an erasure compare
+   * them (UserKeyMatch, #13027): their reference's under each
+   * ENCRYPTION_SECRET a rotation keeps, and those an erasure found them under.
+   */
   {
-    file: "packages/Common/Server/Utils/SessionReplay/SessionReplayReadService.ts",
-    value: "filters.identifiedUserKey",
+    file: "packages/Common/Server/Utils/SessionReplay/UserKeyMatch.ts",
+    value: "identifiedUserKeys[0] as string",
     reason: IDENTIFIED_USER_KEY,
   },
   {
-    file: "packages/Common/Server/Utils/SessionReplay/SessionReplayUserFlowReadService.ts",
-    value: "request.scope.identifiedUserKey",
+    file: "packages/Common/Server/Utils/SessionReplay/UserKeyMatch.ts",
+    value: "new Includes(identifiedUserKeys)",
     reason: IDENTIFIED_USER_KEY,
   },
 ];

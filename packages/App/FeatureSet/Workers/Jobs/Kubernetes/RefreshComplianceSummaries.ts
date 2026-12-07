@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import OneUptimeDate from "Common/Types/Date";
@@ -28,7 +29,10 @@ import KubernetesClusterComplianceSummary, {
 RunCron(
   "Kubernetes:RefreshComplianceSummaries",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const result: ComplianceSummaryRefreshResult =
         await KubernetesClusterComplianceSummary.refreshDueClusters({
@@ -41,6 +45,16 @@ RunCron(
           `RefreshComplianceSummaries: scored ${result.refreshed} cluster(s), ${result.failed} failed, ${result.left} left for the next run`,
         );
       }
+
+      /*
+       * A cluster that failed is tried again next run, and the run ends as
+       * failed (#13052); one left for the next run is not a failure.
+       */
+      report.partial({
+        failed: result.failed,
+        done: result.refreshed,
+        what: "Kubernetes clusters",
+      });
     } catch (err) {
       logger.error(
         `RefreshComplianceSummaries cron failed: ${err instanceof Error ? err.message : String(err)}`,

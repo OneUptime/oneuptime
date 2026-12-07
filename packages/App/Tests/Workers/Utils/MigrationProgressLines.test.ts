@@ -7,6 +7,10 @@ import {
   test,
 } from "@jest/globals";
 import { messageOfPrintedLine } from "Common/Tests/Helpers/PrintedLogLine";
+import {
+  APP_CONNECTION_OPTIONS,
+  standInForLockConnection,
+} from "../../Helpers/MigrationLockConnection";
 
 /*
  * WHAT THE DATA AND STARTUP MIGRATIONS SAY, AT LOG_LEVEL=ERROR (#12884).
@@ -47,17 +51,8 @@ jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
     __esModule: true,
     default: {
       getDataSource: (): unknown => {
-        return {
-          createQueryRunner: () => {
-            return {
-              connect: async (): Promise<void> => {},
-              query: async (): Promise<Array<unknown>> => {
-                return [{ pg_advisory_unlock: true }];
-              },
-              release: async (): Promise<void> => {},
-            };
-          },
-        };
+        // The lock's connection is opened with its options (standInForLockConnection).
+        return { options: APP_CONNECTION_OPTIONS };
       },
     },
   };
@@ -170,6 +165,7 @@ beforeEach(() => {
   findBy.mockResolvedValue([]);
   findOneBy.mockResolvedValue(null);
   create.mockResolvedValue({});
+  standInForLockConnection();
 
   jest.spyOn(logger, "getLogLevel").mockReturnValue(ConfigLogLevel.ERROR);
 

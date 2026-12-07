@@ -255,6 +255,7 @@ import {
   forEachKeysetPage,
   forEachWithConcurrency,
 } from "../../Utils/BatchedWork";
+import CronRunReport from "../../Utils/CronRunReport";
 import TelemetryQueueService, {
   TelemetryMonitorEvaluationJobData,
 } from "../../../Telemetry/Services/Queue/TelemetryQueueService";
@@ -471,12 +472,16 @@ const waitUntil: (data: {
 /*
  * Queues one step's evaluations: stamps its monitors (those another run
  * has queued since are left out), queues the evaluation of each one
- * stamped, and makes due again any whose job the queue refused.
+ * stamped, and makes due again any whose job the queue refused. Those are
+ * told to the run's report: the run ends as failed (#13052), and a queue
+ * that refuses every evaluation is not a scheduler that runs fine.
  */
 const dispatchTelemetryStep: (
   step: Array<TelemetryDispatch>,
+  report: CronRunReport,
 ) => Promise<number> = async (
   step: Array<TelemetryDispatch>,
+  report: CronRunReport,
 ): Promise<number> => {
   const dispatchedAt: Date = OneUptimeDate.getCurrentDate();
 
@@ -568,6 +573,8 @@ const dispatchTelemetryStep: (
     await forEachWithConcurrency<TelemetryDispatch>({
       items: toQueue,
       concurrency: TELEMETRY_SCHEDULE_ENQUEUE_CONCURRENCY,
+      report: report,
+      what: "telemetry monitor evaluations to queue",
       work: (entry: TelemetryDispatch): Promise<void> => {
         return TelemetryQueueService.addTelemetryMonitorEvaluationJob({
           monitorId: entry.monitor.id!,
@@ -639,8 +646,10 @@ const dispatchTelemetryStep: (
  */
 export const enqueueDueTelemetryMonitorEvaluationJobs: (
   deadline?: JobDeadline,
+  report?: CronRunReport,
 ) => Promise<void> = async (
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<void> => {
   logger.debug("Checking TelemetryMonitor:MonitorTelemetryMonitor", {
     service: "workers",
@@ -758,7 +767,7 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
         readyNow.sort((a: TelemetryDispatch, b: TelemetryDispatch): number => {
           return a.queueAtMs - b.queueAtMs;
         });
-        queued += await dispatchTelemetryStep(readyNow);
+        queued += await dispatchTelemetryStep(readyNow, report);
         steps++;
       }
     },
@@ -808,7 +817,7 @@ export const enqueueDueTelemetryMonitorEvaluationJobs: (
       break;
     }
 
-    queued += await dispatchTelemetryStep(step);
+    queued += await dispatchTelemetryStep(step, report);
     steps++;
   }
 

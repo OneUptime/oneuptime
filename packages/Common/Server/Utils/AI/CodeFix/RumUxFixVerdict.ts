@@ -120,7 +120,7 @@ export function formatRumUxVitalValue(
     return safe.toFixed(3);
   }
 
-  return `${formatCount(safe)} ms`;
+  return `${formatCount(safe)}\u00A0ms`;
 }
 
 export function formatRumUxConversionRate(percent: number): string {

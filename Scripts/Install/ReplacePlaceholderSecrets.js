@@ -4,6 +4,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const { ok, warn: warnLine, listed } = require("./StartOutput");
+const { writeFileAtomically } = require("./WriteConfig");
 const {
   VAPID_PUBLIC_KEY_SETTING,
   VAPID_PRIVATE_KEY_SETTING,
@@ -640,7 +641,7 @@ const init = (options = {}) => {
   }
 
   try {
-    fileSystem.writeFileSync(path, vapid.contents);
+    writeFileAtomically(path, vapid.contents, { fileSystem: fileSystem });
   } catch (error) {
     if (result.replaced.length > 0) {
       warn(describeUnchangedConfig("written", error));

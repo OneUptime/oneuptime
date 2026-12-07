@@ -597,7 +597,7 @@ Syslog 接收器每分鐘最多轉送 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 則�
 - 把舊金鑰還給探測器。在舊的那一列選擇 **顯示 ID 和金鑰**，將該金鑰設為探測器的 `PROBE_KEY`（Helm chart values 中探測器的 `key`，或 `config.env` 中的 `GLOBAL_PROBE_1_KEY`），重新啟動探測器，然後刪除新的那一列。
 - 或者在舊的那一列選擇 **移動監測器**，並選擇新的探測器。舊探測器在每個專案中的每個監測器都會一次移到新探測器。已在兩者上執行的監測器會保留兩者。然後刪除舊的那一列。
 
-固定金鑰，避免它再次變更：使用 Helm chart 時，設定探測器的 `key` 或 `existingSecret`，或設定 `gitops: argocd`（請參閱 chart 的 [Argo CD 與 `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)）。
+固定金鑰，避免它再次變更：使用 Helm chart 時，設定探測器的 `key` 或 `existingSecret`，或設定 `gitops: argocd`（請參閱 chart 的 [Argo CD 與 `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)）。
 :::
 
 :::details 監測器提示無法連到私有位址

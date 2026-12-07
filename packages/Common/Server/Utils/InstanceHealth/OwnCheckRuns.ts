@@ -1,5 +1,6 @@
-import GlobalCache from "../../Infrastructure/GlobalCache";
-import Redis from "../../Infrastructure/Redis";
+import QueueValkeyCache, {
+  ValkeyStringStore,
+} from "../../Infrastructure/QueueValkeyCache";
 import logger from "../Logger";
 import QueueWorkersHealthUtil, {
   InstallationHealthOwnChecks,
@@ -20,6 +21,12 @@ import QueueWorkersHealthUtil, {
  * restart of any of them. With none recorded - a Valkey that was emptied,
  * or a job that never ran - a check is late once the server that reads it
  * has run for 15 minutes without one.
+ *
+ * It is kept in every Valkey OneUptime uses (QueueValkeyCache): with the
+ * queues on a Valkey of their own, these jobs go on while the cache Valkey
+ * is down, and the standby timer (ServerAlertsStandby) has to read it while
+ * the queue Valkey is down instead (#13051). The newest record that any of
+ * them gives is the last run.
  */
 
 export enum OwnCheck {
@@ -40,51 +47,107 @@ const PROCESS_STARTED_AT: Date = new Date(
 );
 
 export default class OwnCheckRuns {
-  // Records that `check` ran just now. Never throws: a run is never failed by its record.
+  /*
+   * Records that `check` ran just now, in every Valkey that takes it. Never
+   * throws: a run is never failed by its record. Says so only when no
+   * Valkey took it, as one that did is read.
+   */
   public static async record(
     check: OwnCheck,
     at: Date = new Date(),
   ): Promise<void> {
-    try {
-      await GlobalCache.setString(
-        OWN_CHECK_RUNS_NAMESPACE,
-        check,
-        at.toISOString(),
-        { expiresInSeconds: OWN_CHECK_RUN_TTL_IN_SECONDS },
-      );
-    } catch (err) {
+    const stores: Array<ValkeyStringStore> =
+      QueueValkeyCache.getStoresQueueFirst();
+
+    const failures: Array<string> = [];
+
+    for (const store of stores) {
+      try {
+        await store.setString(
+          OWN_CHECK_RUNS_NAMESPACE,
+          check,
+          at.toISOString(),
+          { expiresInSeconds: OWN_CHECK_RUN_TTL_IN_SECONDS },
+        );
+      } catch (err) {
+        failures.push(describeFailure(stores, store, err));
+      }
+    }
+
+    if (failures.length === stores.length) {
       logger.warn(
-        `Could not record that OneUptime's own check ${check} ran: ${(err as Error)?.message || String(err)}`,
+        `Could not record that OneUptime's own check ${check} ran: ${failures.join("; ")}`,
       );
     }
   }
 
-  // When `check` last ran; null when no run is recorded. Throws when Valkey cannot be read.
+  /*
+   * When `check` last ran: the newest record any Valkey gives; null when
+   * none is recorded. Throws when no Valkey could be read.
+   */
   public static async getLastRun(check: OwnCheck): Promise<Date | null> {
-    const value: string | null = await GlobalCache.getString(
-      OWN_CHECK_RUNS_NAMESPACE,
-      check,
-    );
+    const stores: Array<ValkeyStringStore> =
+      QueueValkeyCache.getStoresQueueFirst();
 
-    if (!value) {
-      return null;
+    const reads: Array<PromiseSettledResult<string | null>> =
+      await Promise.allSettled(
+        stores.map((store: ValkeyStringStore): Promise<string | null> => {
+          return store.getString(OWN_CHECK_RUNS_NAMESPACE, check);
+        }),
+      );
+
+    const records: Array<string | null> = [];
+    const failures: Array<string> = [];
+
+    for (let index: number = 0; index < reads.length; index++) {
+      const read: PromiseSettledResult<string | null> = reads[index]!;
+
+      if (read.status === "fulfilled") {
+        records.push(read.value);
+      } else {
+        failures.push(describeFailure(stores, stores[index]!, read.reason));
+      }
     }
 
-    const at: Date = new Date(value);
+    if (records.length === 0) {
+      const onlyRead: PromiseSettledResult<string | null> | undefined =
+        reads.length === 1 ? reads[0] : undefined;
 
-    return Number.isNaN(at.getTime()) ? null : at;
+      // One Valkey: its own error, as before. More: why each could not be read.
+      throw onlyRead?.status === "rejected"
+        ? onlyRead.reason
+        : new Error(failures.join("; "));
+    }
+
+    let lastRun: Date | null = null;
+
+    for (const record of records) {
+      const at: Date | null = parseRecord(record);
+
+      if (at && (!lastRun || at.getTime() > lastRun.getTime())) {
+        lastRun = at;
+      }
+    }
+
+    return lastRun;
   }
 
   /*
    * Which of OneUptime's own checks are late, for OneUptime Health; null
-   * while Valkey is not connected, so the check is not counted as made. A
-   * read that fails throws, so OneUptime Health says why it could not
-   * check (#12759).
+   * while no Valkey is connected, so the check is not counted as made. A
+   * read that fails everywhere throws, so OneUptime Health says why it
+   * could not check (#12759).
    */
   public static async getOwnChecks(
     data: { now?: Date | undefined; watchingSince?: Date | undefined } = {},
   ): Promise<InstallationHealthOwnChecks | null> {
-    if (!Redis.isConnected()) {
+    const isAnyConnected: boolean = QueueValkeyCache.getStoresQueueFirst().some(
+      (store: ValkeyStringStore): boolean => {
+        return store.isConnected();
+      },
+    );
+
+    if (!isAnyConnected) {
       return null;
     }
 
@@ -101,4 +164,25 @@ export default class OwnCheckRuns {
       now: data.now || new Date(),
     });
   }
+}
+
+function parseRecord(value: string | null): Date | null {
+  if (!value) {
+    return null;
+  }
+
+  const at: Date = new Date(value);
+
+  return Number.isNaN(at.getTime()) ? null : at;
+}
+
+// Why a Valkey did not take or give a record; which Valkey, when there are more.
+function describeFailure(
+  stores: Array<ValkeyStringStore>,
+  store: ValkeyStringStore,
+  error: unknown,
+): string {
+  const message: string = (error as Error)?.message || String(error);
+
+  return stores.length > 1 ? `${store.name}: ${message}` : message;
 }

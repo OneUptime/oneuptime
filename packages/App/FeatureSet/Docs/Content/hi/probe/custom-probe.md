@@ -597,7 +597,7 @@ OneUptime सर्वर की तरफ़ भी, जिस प्रोब 
 - प्रोब को उसकी पुरानी कुंजी वापस दें। पुरानी पंक्ति पर **ID और कुंजी दिखाएं** चुनें, वह कुंजी प्रोब की `PROBE_KEY` के रूप में सेट करें (Helm चार्ट की वैल्यू में प्रोब की `key`, या `config.env` में `GLOBAL_PROBE_1_KEY`), प्रोब को रीस्टार्ट करें, फिर नई पंक्ति हटाएँ।
 - या पुरानी पंक्ति पर **मॉनिटर स्थानांतरित करें** चुनें और नया प्रोब चुनें। पुराने प्रोब का हर मॉनिटर, हर प्रोजेक्ट में, एक ही चरण में उस पर चला जाता है। जो मॉनिटर पहले से दोनों पर चलता है, वह दोनों रखता है। फिर पुरानी पंक्ति हटाएँ।
 
-कुंजी को पिन करें ताकि वह फिर न बदले: Helm चार्ट के साथ, प्रोब की `key` या `existingSecret` सेट करें, या `gitops: argocd` (चार्ट का [Argo CD और `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) देखें)।
+कुंजी को पिन करें ताकि वह फिर न बदले: Helm चार्ट के साथ, प्रोब की `key` या `existingSecret` सेट करें, या `gitops: argocd` (चार्ट का [Argo CD और `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) देखें)।
 :::
 
 :::details कोई मॉनिटर कहता है कि वह किसी निजी पते तक नहीं पहुँच सकता

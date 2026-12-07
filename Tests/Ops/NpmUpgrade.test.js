@@ -304,7 +304,7 @@ describe("before anything changes", () => {
     expect(backingUp.updates[0].heading).toBe(false);
   });
 
-  // What Update.js says to run again names npm run upgrade (#13098).
+  // What Update.js says to run again names npm run upgrade (#13098, #13038).
   test("hands Update.js its command, npm run upgrade", async () => {
     const result = await upgrade({});
 

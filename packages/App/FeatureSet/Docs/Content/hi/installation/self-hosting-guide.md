@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**काम कर गया जब** `kubectl get pods` हर पॉड को `Running` दिखाए और `helm install` का दिखाया पता OneUptime खोले। [चार्ट की इंस्टॉलेशन गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) में हर ब्योरा है।
+**काम कर गया जब** `kubectl get pods` हर पॉड को `Running` दिखाए और `helm install` का दिखाया पता OneUptime खोले। [चार्ट की इंस्टॉलेशन गाइड](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) में हर ब्योरा है।
 :::
 
 ## HTTPS चालू करें
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 इसके बजाय TLS को अपने किसी इनग्रेस कंट्रोलर पर समाप्त करने के लिए, `ssl.provision` बंद रखें, `httpProtocol: https` सेट करें, और अपने कंट्रोलर के `ingress.className` के साथ `ingress.enabled: true` सेट करें। तब चार्ट अपने गेटवे की Service को आंतरिक बना देता है और `trustedProxyHops` सेट करता है, ताकि OneUptime हर विज़िटर का अपना पता देख सके।
 
-इसके बजाय पहले से मौजूद प्रमाणपत्र देने के लिए, `ssl.provision` बंद रखें और `ssl.certificate.existingSecret` में उस `kubernetes.io/tls` Secret का नाम दें जिसमें वह है: देखें [अपना खुद का प्रमाणपत्र इस्तेमाल करें](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)।
+इसके बजाय पहले से मौजूद प्रमाणपत्र देने के लिए, `ssl.provision` बंद रखें और `ssl.certificate.existingSecret` में उस `kubernetes.io/tls` Secret का नाम दें जिसमें वह है: देखें [अपना खुद का प्रमाणपत्र इस्तेमाल करें](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)।
 :::
 
 **काम कर गया जब** `https://oneuptime.example.com` बिना सर्टिफ़िकेट चेतावनी के खुले। पहला सर्टिफ़िकेट आमतौर पर कुछ मिनटों में आ जाता है। OneUptime को `localhost` पर आज़मा रहे हैं? यह चरण छोड़ दें: सर्टिफ़िकेट के लिए डोमेन नाम चाहिए। उसके बाद से, Admin Dashboard में OneUptime स्वास्थ्य उस सर्टिफ़िकेट की जाँच करता है जो लोगों को इस पते पर मिलता है, चाहे उसे कोई भी परोसे, और जब ब्राउज़र उसे अस्वीकार करें या वह समाप्त होने वाला हो, तो मास्टर एडमिन को ईमेल करता है। जो सर्वर अपना ही पता नहीं खोल सकता, जैसे हेयरपिन NAT या स्प्लिट DNS के पीछे, वह बताता है कि वह जाँच नहीं कर सका: तब किसी भी प्रोजेक्ट में उस पते पर एक SSL प्रमाणपत्र मॉनिटर बाहर से सर्टिफ़िकेट पर नज़र रखता है।
@@ -146,7 +146,7 @@ npm run doctor
 
 यह हर कंटेनर, `config.env`, कि `HOST` इस सर्वर तक पहुँचता है, सर्टिफ़िकेट और ख़ाली डिस्क जाँचता है, और OneUptime से पूछता है कि वह अपने बारे में क्या देखता है, जैसे ईमेल और प्रोब। हर समस्या के साथ उसका समाधान आता है: देखें [अपना इंस्टॉलेशन जाँचें](/docs/installation/docker-compose#अपना-इंस्टॉलेशन-जाँचें)।
 @tab Kubernetes
-चार्ट की डायग्नोस्टिक स्क्रिप्ट अपने क्लस्टर पर चलाएँ, जैसा [चार्ट की समस्या निवारण गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) में बताया गया है। वह सिर्फ़ पढ़ती है, और जो मिला उसके सारांश के साथ ख़त्म होती है, सबसे गंभीर पहले।
+चार्ट की डायग्नोस्टिक स्क्रिप्ट अपने OneUptime से डाउनलोड करें और अपने क्लस्टर पर चलाएँ, जैसा [अपने इंस्टॉलेशन की जाँच करें](/docs/installation/kubernetes#अपने-इंस्टॉलेशन-की-जाँच-करें) में बताया गया है। वह सिर्फ़ पढ़ती है, और जो मिला उसके सारांश के साथ ख़त्म होती है, सबसे गंभीर पहले।
 :::
 
 **काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.

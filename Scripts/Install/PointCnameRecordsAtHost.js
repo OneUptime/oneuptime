@@ -5,6 +5,7 @@ const fs = require("fs");
 const { assignedKeyOf, readSettings } = require("./ReplacePlaceholderSecrets");
 const { isIpAddress, splitHost } = require("./Preflight");
 const { ok, listed } = require("./StartOutput");
+const { writeFileAtomically } = require("./WriteConfig");
 
 /*
  * WHY
@@ -157,7 +158,7 @@ const init = (options) => {
       return [];
     }
 
-    fileSystem.writeFileSync(path, result.contents);
+    writeFileAtomically(path, result.contents, { fileSystem: fileSystem });
     log(describePointed(result.pointed, result.target));
 
     return result.pointed;

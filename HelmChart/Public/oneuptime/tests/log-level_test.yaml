@@ -1,11 +1,16 @@
 # A service's own logLevel (#12835): app.logLevel, worker.logLevel,
-# telemetryWriter.logLevel, ingest.logLevel, globalRunner.logLevel and each
-# probe's logLevel set that service's LOG_LEVEL, and an empty one follows the
-# chart-wide logLevel. One LOG_LEVEL entry a container: before these, the way
-# to give one service its own level was a LOG_LEVEL in its extraEnv, which
-# rendered a second entry ('INFO', then 'DEBUG') that Kubernetes resolved with
-# a "hides previous definition" warning. The others keep the chart-wide level,
-# so DEBUG for the worker rolls the worker alone.
+# criticalWorker.logLevel, telemetryWriter.logLevel, ingest.logLevel,
+# globalRunner.logLevel and each probe's logLevel set that service's
+# LOG_LEVEL, and an empty one follows the chart-wide logLevel. The others keep
+# the chart-wide level, so DEBUG for the worker rolls the worker alone.
+#
+# One LOG_LEVEL entry a container, with a LOG_LEVEL in extraEnv too (#13019).
+# That was the way to give one service its own level before these values, and
+# it still wins, as it did; the chart now leaves its own entry out rather than
+# render a second one ahead of it ('INFO', then 'DEBUG'), which Kubernetes
+# resolved with a "hides previous definition" warning. The notes and the
+# chart findings name the pods where it hides the level logLevel or the
+# service's own gives.
 suite: log level
 release:
   name: oneuptime
@@ -220,6 +225,303 @@ tests:
           content:
             name: LOG_LEVEL
             value: DEBUG
+
+  # --- A LOG_LEVEL in extraEnv (#13019) ---------------------------------------
+  - it: a LOG_LEVEL in the worker's extraEnv is its one LOG_LEVEL, not a second after the chart's
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.logLevel: WARN
+      worker.extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  - it: the worker's own extraEnv wins over the chart-wide one, still in one entry
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+      worker.extraEnv:
+        - name: LOG_LEVEL
+          value: ERROR
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: ERROR
+
+  - it: a LOG_LEVEL in the chart-wide extraEnv is the one LOG_LEVEL of every Deployment that runs OneUptime's code
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/home.yaml
+      - templates/nginx.yaml
+      - templates/test-server.yaml
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      testServer.enabled: true
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  - it: and of the migrate Job and the encryption secret rotation Job
+    templates:
+      - templates/migrate-job.yaml
+      - templates/rotate-encryption-secret-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+      matchMany: true
+    set:
+      encryptionSecretRotation.runJob: true
+      encryptionSecretRotation.previousSecret.existingSecret.name: previous-encryption-secret
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  - it: and of the e2e cron, whose own extraEnv wins
+    templates:
+      - templates/e2e-cron.yml
+    set:
+      cronJobs.e2e.enabled: true
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+      cronJobs.e2e.extraEnv:
+        - name: LOG_LEVEL
+          value: ERROR
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: ERROR
+
+  - it: a LOG_LEVEL in a probe's extraEnv is its one
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.logLevel: WARN
+      probes.one.extraEnv:
+        - name: LOG_LEVEL
+          value: ERROR
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: ERROR
+
+  - it: so is one in globalRunner.extraEnv, read with valueFrom as well
+    templates:
+      - templates/global-runner.yaml
+    set:
+      globalRunner.logLevel: WARN
+      globalRunner.extraEnv:
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: runner-log-level
+              key: level
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            valueFrom:
+              configMapKeyRef:
+                name: runner-log-level
+                key: level
+
+  - it: the chart-wide extraEnv never reaches the global Runner, which keeps the chart's LOG_LEVEL
+    templates:
+      - templates/global-runner.yaml
+    set:
+      extraEnv:
+        - name: LOG_LEVEL
+          value: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: INFO
+
+  - it: says in the notes and the chart findings which pods a LOG_LEVEL in extraEnv keeps from their logLevel
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      worker.enabled: true
+      worker.logLevel: WARN
+      worker.extraEnv:
+        - name: LOG_LEVEL
+          value: ERROR
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel for some pods\.\n\nworker logs at ERROR, from the LOG_LEVEL in worker\.extraEnv, not at WARN, which worker\.logLevel gives it\.\n\nThe chart gives each pod one LOG_LEVEL, '
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: 'take LOG_LEVEL out of\nextraEnv, and run helm upgrade\.'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|log-level-in-extra-env\|A LOG_LEVEL in extraEnv overrides logLevel for some pods, so changing logLevel or a service''s own logLevel does nothing for them: worker logs at ERROR, from the LOG_LEVEL in worker\.extraEnv, not at WARN, which worker\.logLevel gives it\.\|Put the level in logLevel, or in the service''s own logLevel \([^|\n]*\), take LOG_LEVEL out of extraEnv, and run helm upgrade\. '
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.json"]
+          pattern: '"id":"log-level-in-extra-env","setting":"worker\.extraEnv","severity":"warn"'
+
+  - it: names together the pods a chart-wide LOG_LEVEL reaches, the chart-wide setting first
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      extraEnv:
+        - name: LOG_LEVEL
+          value: debug
+      worker.enabled: true
+      worker.extraEnv:
+        - name: LOG_LEVEL
+          value: ERROR
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n\napp, nginx, migrate and probes\.one log at DEBUG, from the LOG_LEVEL in extraEnv, not at INFO, which logLevel gives them\.\nworker logs at ERROR, from the LOG_LEVEL in worker\.extraEnv, not at INFO, which logLevel gives it\.\n\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.json"]
+          pattern: '"id":"log-level-in-extra-env","setting":"extraEnv",'
+
+  - it: says a LOG_LEVEL read with valueFrom hides the level too, without guessing what it reads
+    templates:
+      - templates/NOTES.txt
+    set:
+      globalRunner.extraEnv:
+        - name: LOG_LEVEL
+          valueFrom:
+            secretKeyRef:
+              name: runner-settings
+              key: logLevel
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nglobalRunner logs at the level the LOG_LEVEL in globalRunner\.extraEnv reads with valueFrom, not at INFO, which logLevel gives it\.\n\n'
+
+  - it: says nothing where extraEnv names the level the values give, as OneUptime reads it
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      logLevel: WARN
+      extraEnv:
+        - name: LOG_LEVEL
+          value: " warning "
+      worker.enabled: true
+      worker.logLevel: DEBUG
+      worker.extraEnv:
+        - name: LOG_LEVEL
+          value: debug
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'LOG_LEVEL in extraEnv'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.json"]
+          pattern: 'log-level-in-extra-env'
 
   # --- The schema -------------------------------------------------------------
   - it: rejects a service logLevel that names no level

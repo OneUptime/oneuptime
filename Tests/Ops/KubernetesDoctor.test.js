@@ -1107,6 +1107,78 @@ describe("the migrate Job, the claims, the autoscalers and the chart", () => {
     );
   });
 
+  /*
+   * The migrate Job refuses an upgrade that skips a major version before it
+   * migrates anything (#12864), the same way each time it runs: its fix
+   * takes the major versions in turn, as diagnose.sh's and OneUptime
+   * Health's do (#13116), not the same chart again.
+   */
+  test("one that refused the upgrade as it skips a major version says to take the major versions in turn, not to run it again", () => {
+    const refused = [
+      "INFO OneUptime migrate: checking the version this database is migrated to",
+      "ERROR Migrate failed:",
+      "ERROR MajorVersionSkipError: Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.5.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with helm upgrade --version, and let its migrate Job finish between steps. Nothing was migrated.",
+    ];
+    const steps =
+      "Upgrade one major version at a time (v16 -> v17 -> v18), with the latest chart of each in turn: helm upgrade oneuptime oneuptime/oneuptime -n oneuptime --version <chart version> --reset-then-reuse-values, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade.";
+
+    const [failed] = jobFindings(
+      {
+        startTime: minutesAgo(5),
+        failed: 7,
+        conditions: [
+          { type: "Failed", status: "True", reason: "BackoffLimitExceeded" },
+        ],
+      },
+      refused,
+    );
+
+    expect(failed.id).toBe("migrate-job-failed");
+    expect(failed.level).toBe("fix");
+    expect(failed.message).toContain(
+      "Its log says: ERROR MajorVersionSkipError: Refusing to skip multiple major versions in one upgrade",
+    );
+    expect(failed.fix).toBe(
+      `It refused the upgrade before it migrated anything, as it skips a major version, and refuses it again each time it runs. ${steps}`,
+    );
+    expect(failed.fix).not.toContain("delete job");
+
+    const [retrying] = jobFindings(
+      { startTime: minutesAgo(5), failed: 2, conditions: [] },
+      refused,
+    );
+
+    expect(retrying.id).toBe("migrate-job-retrying");
+    expect(retrying.fix).toBe(
+      `It refuses the upgrade before it migrates anything, as it skips a major version, and each of its tries, up to migrate.backoffLimit, refuses it again. ${steps}`,
+    );
+
+    // With --context, its helm upgrade names that context.
+    const [inContext] = migrateJobFindings({
+      jobs: {
+        items: [
+          job({
+            startTime: minutesAgo(5),
+            failed: 7,
+            conditions: [{ type: "Failed", status: "True" }],
+          }),
+        ],
+      },
+      now: NOW,
+      namespace: "oneuptime",
+      release: "oneuptime",
+      kubectl: "kubectl --context staging",
+      context: "staging",
+      readLog: () => {
+        return refused;
+      },
+    });
+
+    expect(inContext.fix).toContain(
+      "--reset-then-reuse-values --kube-context staging, and let its migrate Job finish before the next.",
+    );
+  });
+
   test("a slow one, and one that tries again, are worth a look", () => {
     expect(
       jobFindings({ startTime: minutesAgo(20), conditions: [] })[0].id,

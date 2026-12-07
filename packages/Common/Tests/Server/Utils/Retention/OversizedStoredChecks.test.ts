@@ -628,6 +628,7 @@ describe("OversizedStoredChecks - a run, over a stand-in database", () => {
 
     expect(yields).toBe(3);
     expect(summary).toEqual({
+      tables: OVERSIZED_CHECK_TABLES.length,
       rowsTrimmed: 3,
       rowsReplacedByMarkers: 0,
       storedBytesBefore: BIG * 2 + CANDIDATE_MIN_STORED_BYTES,
@@ -830,6 +831,8 @@ describe("OversizedStoredChecks - a run, over a stand-in database", () => {
       await OversizedStoredChecks.run();
 
     expect(summary.failedTables).toBe(1);
+    // Of the tables the run worked on: the job says "1 of N tables failed" (#13052).
+    expect(summary.tables).toBe(OVERSIZED_CHECK_TABLES.length);
     expect(summary.finishedTables).not.toContain(
       StoredLogTable.AlertStateTimeline,
     );

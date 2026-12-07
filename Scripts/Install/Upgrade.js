@@ -385,7 +385,7 @@ const run = async (options) => {
     argv: [],
     log: log,
     fileSystem: given.fileSystem,
-    // Its "Updating OneUptime:" heading: this is npm run upgrade.
+    // Its "Updating OneUptime:" heading, and the command it names: this is npm run upgrade.
     heading: false,
     /*
      * What it says to run again names npm run upgrade, not npm run update,
