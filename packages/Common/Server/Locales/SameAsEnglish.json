@@ -11,7 +11,7 @@
     "{{count}} minutes",
     "{{count}} minutes_one"
   ],
-  "es": ["Monitor: {{monitorName}}", "No"],
+  "es": ["Monitor: {{monitorName}}", "No", "Valkey"],
   "it": ["Monitor: {{monitorName}}", "No", "Offline", "Single sign-on:"],
   "pt": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:"],
   "nl": [
