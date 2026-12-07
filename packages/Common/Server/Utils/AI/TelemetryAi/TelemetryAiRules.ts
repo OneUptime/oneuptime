@@ -114,10 +114,15 @@ function readIds(value: unknown): Array<string> {
     });
 }
 
-// The project columns the lanes read: Enable AI and each lane's switch.
+// The project columns the lanes read: Enable AI and each lane's two switches.
 export const TELEMETRY_AI_PROJECT_SELECT: {
   _id: true;
   enableAi: true;
+  enableProfileInsights: true;
+  enableTraceInsights: true;
+  enableExceptionInsights: true;
+  enableLogInsights: true;
+  enableMetricInsights: true;
   enableAutomaticProfileRemediation: true;
   enableAutomaticTraceRemediation: true;
   enableAutomaticExceptionRemediation: true;
@@ -126,6 +131,11 @@ export const TELEMETRY_AI_PROJECT_SELECT: {
 } = {
   _id: true,
   enableAi: true,
+  enableProfileInsights: true,
+  enableTraceInsights: true,
+  enableExceptionInsights: true,
+  enableLogInsights: true,
+  enableMetricInsights: true,
   enableAutomaticProfileRemediation: true,
   enableAutomaticTraceRemediation: true,
   enableAutomaticExceptionRemediation: true,
@@ -134,27 +144,52 @@ export const TELEMETRY_AI_PROJECT_SELECT: {
 };
 
 export default class TelemetryAiRules {
-  // Whether the project has the lane's switch on.
-  public static isLaneOn(project: Project, lane: TelemetryAiLane): boolean {
+  // Whether the project has the lane's read-only insights switch on.
+  public static isInsightsOn(project: Project, lane: TelemetryAiLane): boolean {
     return (
       (project as unknown as Record<string, unknown>)[
-        TELEMETRY_AI_LANES[lane].switchColumn
+        TELEMETRY_AI_LANES[lane].insightsSwitchColumn
       ] === true
     );
   }
 
-  // The lanes whose switch is on for the project.
-  public static getLanesOn(project: Project): Array<TelemetryAiLane> {
+  // Whether the project has the lane's fix switch itself turned on.
+  public static isFixSwitchOn(
+    project: Project,
+    lane: TelemetryAiLane,
+  ): boolean {
+    return (
+      (project as unknown as Record<string, unknown>)[
+        TELEMETRY_AI_LANES[lane].fixSwitchColumn
+      ] === true
+    );
+  }
+
+  /*
+   * Whether the project has automatic pull requests on for the lane: requires
+   * BOTH the lane's insights switch and its fix switch to be on.
+   */
+  public static isFixOn(project: Project, lane: TelemetryAiLane): boolean {
+    return (
+      TelemetryAiRules.isInsightsOn(project, lane) &&
+      TelemetryAiRules.isFixSwitchOn(project, lane)
+    );
+  }
+
+  // The lanes whose read-only insights switch is on for the project.
+  public static getLanesWithInsightsOn(
+    project: Project,
+  ): Array<TelemetryAiLane> {
     return TELEMETRY_AI_LANE_LIST.filter((lane: TelemetryAiLane): boolean => {
-      return TelemetryAiRules.isLaneOn(project, lane);
+      return TelemetryAiRules.isInsightsOn(project, lane);
     });
   }
 
   /*
    * The lane that works on an insight of this type in the project: its
    * lane - unless AI Insights shares the type (new and spiking exceptions)
-   * and the lane's switch is off, when AI Insights works on it as it always
-   * did (null). The project row must carry every lane's switch
+   * and the lane's insights switch is off, when AI Insights works on it as
+   * it always did (null). The project row must carry every lane's switches
    * (TELEMETRY_AI_PROJECT_SELECT, or the scanner's own select).
    */
   public static getLaneWorkingOn(
@@ -164,21 +199,37 @@ export default class TelemetryAiRules {
     return getTelemetryAiLaneWorkingOn(
       insightType,
       (lane: TelemetryAiLane): boolean => {
-        return TelemetryAiRules.isLaneOn(project, lane);
+        return TelemetryAiRules.isInsightsOn(project, lane);
       },
     );
   }
 
   /*
-   * The insight types the lanes work on in the project: AI Insights' own
-   * sweeps leave these alone.
+   * The insight types the lanes investigate in the project: AI Insights'
+   * untriaged sweep leaves these alone.
    */
   public static getInsightTypesWorkedOn(
     project: Project,
   ): Array<AIInsightType> {
     return getTelemetryAiInsightTypesWorkedOn(
       (lane: TelemetryAiLane): boolean => {
-        return TelemetryAiRules.isLaneOn(project, lane);
+        return TelemetryAiRules.isInsightsOn(project, lane);
+      },
+    );
+  }
+
+  /*
+   * The insight types the lanes fix on their own in the project: AI
+   * Insights' own fix sweep leaves these alone so a project with Exceptions
+   * insights on and Exceptions PR fixing off still honors its explicit AI
+   * Insights fix setting if it opted in there.
+   */
+  public static getInsightTypesFixedByLanes(
+    project: Project,
+  ): Array<AIInsightType> {
+    return getTelemetryAiInsightTypesWorkedOn(
+      (lane: TelemetryAiLane): boolean => {
+        return TelemetryAiRules.isFixOn(project, lane);
       },
     );
   }
@@ -233,7 +284,8 @@ export default class TelemetryAiRules {
     return (
       TelemetryAiRules.decideForServices({
         isAiEnabled: data.project.enableAi !== false,
-        isLaneOn: TelemetryAiRules.isLaneOn(data.project, lane),
+        isInsightsOn: TelemetryAiRules.isInsightsOn(data.project, lane),
+        isFixOn: TelemetryAiRules.isFixOn(data.project, lane),
         rules,
         serviceIds: [serviceId],
         services,
@@ -346,7 +398,8 @@ export default class TelemetryAiRules {
   @RuleEvaluation()
   public static decideForServices(data: {
     isAiEnabled: boolean;
-    isLaneOn: boolean;
+    isInsightsOn: boolean;
+    isFixOn: boolean;
     rules: Array<AutoRemediationRule> | null;
     serviceIds: Array<string>;
     services: Map<string, TelemetryAiRuleService>;
@@ -373,7 +426,8 @@ export default class TelemetryAiRules {
         serviceId,
         decideTelemetryAiWork({
           isAiEnabled: data.isAiEnabled,
-          isLaneOn: data.isLaneOn,
+          isInsightsOn: data.isInsightsOn,
+          isFixOn: data.isFixOn,
           rules: data.rules
             ? {
                 rulesSetUp: data.rules.length > 0,
