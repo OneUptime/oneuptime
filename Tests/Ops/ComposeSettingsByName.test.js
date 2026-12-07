@@ -103,7 +103,7 @@ const NOT_READ_IN_COMPOSE_APP = {
   "ProbeDeployment.ts":
     "the probes' PROBE_DEPLOYED_BY, PROBE_HELM_VALUES_PATH, PROBE_AUTOSCALER and PROBE_AUTOSCALER_MAX_REPLICAS, which the Helm chart sets on each probe: the probe reads them (Probe/Config.ts) and reports them to the app (#12962)",
   "MigratedVersion.ts":
-    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrate Job (App/Migrate.ts), which only the Helm chart runs: on Docker Compose, npm run update reads it from config.env (#12864)",
+    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrate Job (App/Migrate.ts), which only the Helm chart runs: on Docker Compose, npm run update reads it, from the shell it runs in (#12864)",
 };
 
 const readOnlyOutsideComposeApp = (name) => {
@@ -184,6 +184,32 @@ describe("every setting the server reads reaches the app container on Docker Com
     expect(
       readOnlyOutsideComposeApp("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW"),
     ).toBe(false);
+  });
+
+  /*
+   * #13036: the server runs as development or test from ENVIRONMENT, not
+   * NODE_ENV (Common/Server/EnvironmentConfig.ts), and the ingress reads it
+   * too. Compose handed the containers NODE_ENV alone, and the list said
+   * only Compose read ENVIRONMENT, so the test above counted it as kept
+   * out on purpose.
+   */
+  test("ENVIRONMENT in config.env reaches the app and the ingress, beside the NODE_ENV made from it (#13036)", () => {
+    expect(reads.names.has("ENVIRONMENT")).toBe(true);
+    expect(keptOutOfApp("ENVIRONMENT")).toBe(false);
+
+    for (const service of ["app", "ingress"]) {
+      const environment = BASE.services[service].environment;
+
+      expect({
+        service,
+        ENVIRONMENT: environment.ENVIRONMENT,
+        NODE_ENV: environment.NODE_ENV,
+      }).toEqual({
+        service,
+        ENVIRONMENT: "${ENVIRONMENT}",
+        NODE_ENV: "${ENVIRONMENT}",
+      });
+    }
   });
 
   test("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW in config.env reaches the app, by name alone", () => {

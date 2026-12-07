@@ -155,6 +155,8 @@ npm run export-helm-values
 
 它會寫出 `oneuptime-values.yaml`：其中包含 `config.env` 相對於 `config.example.env` 變更過的每個設定所對應的 chart 值，而且一定包含位址、`ENCRYPTION_SECRET`、`ONEUPTIME_SECRET`、探測器和 Runner 的金鑰，以及資料庫密碼。OneUptime 會讀取、但 chart 沒有對應值的設定會放進 `extraEnv`。它會印出每個設定變成的值，並列出它沒有帶過去的每個設定及原因：請閱讀這份清單。這個檔案保存著你的金鑰，因此請像保護 `config.env` 一樣妥善保管它。把它複製到你執行 `helm` 的電腦上。
 
+仍停留在舊版 `config.example.env` 所附預設值上的設定（例如 `VAPID_SUBJECT=mailto:support@oneuptime.com`）並不是你選的。如果 `npm run update` 會自行變更這個預設值，匯出會把該設定交給 chart 的預設值。如果 `npm run update` 把決定留給你，匯出會把它帶過去。無論哪種情況，匯出都會列出該設定並說明原因。`ONEUPTIME_KEEP_OLD_DEFAULTS` 中列出的設定會當作你的設定帶過去。
+
 由 `DATABASE_HOST`、`CLICKHOUSE_HOST` 或 `VALKEY_HOST` 指定的你自己的 PostgreSQL、ClickHouse 或 Valkey，會放進 `externalPostgres`、`externalClickhouse` 或 `externalValkey`，而 chart 自己的那一個會被關閉。你的資料已經在那裡：請略過下面對它的備份和還原。
 
 ### 安裝相同版本的 chart

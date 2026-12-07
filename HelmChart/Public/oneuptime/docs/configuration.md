@@ -23,7 +23,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `encryptionSecret` | Value used for `ENCRYPTION_SECRET`. Set to a long random string in production.                   | `nil`           |    |
 | `gitops`           | `argocd` when Argo CD installs the chart: a hook Job makes the keys and database passwords in the cluster, and the migrate Job is an Argo CD `Sync` hook. See [Argo CD and `helm template`](#argo-cd-and-helm-template). | `""`            | 🚨 with Argo CD |
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
-| `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
+| `nodeEnvironment`  | `NODE_ENV` and `ENVIRONMENT` of every OneUptime pod. Leave as `production` unless doing local development. | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
 | `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
 | `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |

@@ -288,6 +288,13 @@ describe("before anything changes", () => {
     expect(skipping.updates[0].env.ONEUPTIME_RUN_BACKUP).toBeUndefined();
     expect(backingUp.updates[0].heading).toBe(false);
   });
+
+  // What Update.js tells the operator to run again names npm run upgrade (#13038).
+  test("hands Update.js its own name, for the lines that say what to run", async () => {
+    const result = await upgrade({});
+
+    expect(result.updates[0].command).toBe("npm run upgrade");
+  });
 });
 
 describe("the upgrade, in order", () => {

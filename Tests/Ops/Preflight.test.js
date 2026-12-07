@@ -3614,6 +3614,117 @@ describe("a start, from the first line to the last", () => {
     },
   );
 
+  /*
+   * #13036: the Settings Reference puts every setting in config.env, and
+   * ONEUPTIME_SKIP_PREFLIGHT=true there ran every check anyway.
+   */
+  test.each(["true", "1", "yes"])(
+    "%s=%s in config.env skips every check, says where it is set, and changes nothing (#13036)",
+    async (value) => {
+      const config = `${TEMPLATE}\nONEUPTIME_SKIP_PREFLIGHT=${value}\n`;
+      const directory = workspace(config);
+      const docker = commands({});
+      const lines = [];
+      let code;
+
+      try {
+        code = await run({
+          cwd: directory,
+          env: {},
+          log: (line) => {
+            lines.push(line);
+          },
+          runCommand: docker.runCommand,
+        });
+
+        expect(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).toBe(config);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+
+      expect(code).toBe(0);
+      expect(lines).toEqual([
+        "Not checking this server before OneUptime starts: ONEUPTIME_SKIP_PREFLIGHT is set in config.env. Delete it from config.env to have each start checked again.",
+      ]);
+      expect(docker.calls).toEqual([]);
+    },
+  );
+
+  test("ONEUPTIME_SKIP_PREFLIGHT=false, empty or commented out in config.env skips nothing (#13036)", async () => {
+    for (const config of [
+      `${TEMPLATE}\nONEUPTIME_SKIP_PREFLIGHT=false\n`,
+      `${TEMPLATE}\nONEUPTIME_SKIP_PREFLIGHT=\n`,
+      `${TEMPLATE}\n# ONEUPTIME_SKIP_PREFLIGHT=true\n`,
+    ]) {
+      const directory = workspace(config);
+      const lines = [];
+
+      try {
+        await run({
+          cwd: directory,
+          env: {},
+          log: (line) => {
+            lines.push(line);
+          },
+          runCommand: commands({}).runCommand,
+          isPortInUse: portsInUse([]).isPortInUse,
+          lookupHost: () => {
+            return Promise.resolve(null);
+          },
+          interfaces: INTERFACES,
+        });
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+
+      expect({ config: config.slice(-40), first: lines[0] }).toEqual({
+        config: config.slice(-40),
+        first: "Checking this server before OneUptime starts:",
+      });
+    }
+  });
+
+  // Root reads every file, so only another user can run this.
+  (typeof process.getuid === "function" && process.getuid() === 0
+    ? test.skip
+    : test)(
+    "ONEUPTIME_SKIP_PREFLIGHT=true in a config.env this user cannot read skips nothing: the checks say whose it is (#13036)",
+    async () => {
+      const directory = workspace(
+        `${TEMPLATE}\nONEUPTIME_SKIP_PREFLIGHT=true\n`,
+      );
+      const configPath = path.join(directory, "config.env");
+
+      try {
+        fs.chmodSync(configPath, 0o000);
+
+        const lines = [];
+
+        await run({
+          cwd: directory,
+          env: {},
+          log: (line) => {
+            lines.push(line);
+          },
+          runCommand: commands({}).runCommand,
+          isPortInUse: portsInUse([]).isPortInUse,
+          lookupHost: () => {
+            return Promise.resolve(null);
+          },
+          interfaces: INTERFACES,
+        });
+
+        expect(lines[0]).toBe("Checking this server before OneUptime starts:");
+        expect(lines.join("\n")).toContain("config.env");
+      } finally {
+        fs.chmodSync(configPath, 0o600);
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("the lines are printed as they are found, the heading first", async () => {
     const order = [];
     const directory = workspace(TEMPLATE);

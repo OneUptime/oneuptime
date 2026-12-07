@@ -22,6 +22,11 @@ x-common-variables: &common-variables
   LOG_FORMAT: ${LOG_FORMAT:-text}
 
   NODE_ENV: ${ENVIRONMENT}
+  # The server runs as development or test from ENVIRONMENT, not NODE_ENV
+  # (IsDevelopment and IsTest, Common/Server/EnvironmentConfig.ts): without
+  # it, npm run dev's ENVIRONMENT=development ran every container as
+  # production (#13036).
+  ENVIRONMENT: ${ENVIRONMENT}
   BILLING_ENABLED: ${BILLING_ENABLED:-false}
   # Deprecated (see config.example.env): the edition is the image APP_TAG
   # pulls, and true on the Community image makes the App refuse to start. Deliberately no ONEUPTIME_EDITION here: an empty value
