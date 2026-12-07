@@ -3226,8 +3226,13 @@ describe("npm run update", () => {
         output: expect.any(String),
       });
       expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
-      // npm start's preflight, then the images the compose files name, for the removal of old ones (#12845).
+      /*
+       * npm start's preflight, the services it starts, for the containers
+       * of those it no longer does (#13069), then the images the compose
+       * files name, for the removal of old ones (#12845).
+       */
       expect(compose("config")).toEqual([
+        `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
       ]);

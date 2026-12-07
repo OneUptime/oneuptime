@@ -192,6 +192,8 @@ describe("npm run upgrade's script", () => {
       "node ./Scripts/Install/ReplacePlaceholderSecrets.js",
       "node ./Scripts/Install/FollowIngressPort.js",
       "node ./Scripts/Install/PointCnameRecordsAtHost.js",
+      // Stops the containers of services config.env turns off (#13069).
+      "node ./Scripts/Install/StopTurnedOffServices.js",
       "node ./Scripts/Install/CheckIngressPorts.js",
     ]);
     expect(steps.from[0]).toContain("docker compose up --remove-orphans -d");
