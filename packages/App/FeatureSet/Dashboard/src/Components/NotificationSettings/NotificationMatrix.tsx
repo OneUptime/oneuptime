@@ -778,17 +778,13 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
                 }
                 data-event-type={event.type}
                 data-highlighted={isHighlighted ? "true" : undefined}
-                className={
-                  isHighlighted
-                    ? "group bg-indigo-50/70 transition-colors hover:bg-indigo-50"
-                    : "group transition-colors hover:bg-gray-50/60"
-                }
+                className="group transition-colors"
               >
                 <th
                   scope="row"
                   className={
                     isHighlighted
-                      ? "sticky left-0 z-0 border-l-2 border-indigo-500 bg-indigo-50/70 py-4 pl-3 pr-4 text-left align-top font-normal transition-colors group-hover:bg-indigo-50"
+                      ? "sticky left-0 z-0 border-l-2 border-indigo-500 bg-indigo-50 py-4 pl-3 pr-4 text-left align-top font-normal transition-colors"
                       : "sticky left-0 z-0 bg-white py-4 pr-4 text-left align-top font-normal transition-colors group-hover:bg-gray-50/60"
                   }
                 >
@@ -798,7 +794,11 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
                   return (
                     <td
                       key={channel.definition.key}
-                      className="px-2 py-4 text-center align-middle"
+                      className={
+                        isHighlighted
+                          ? "bg-indigo-50 px-2 py-4 text-center align-middle transition-colors"
+                          : "px-2 py-4 text-center align-middle transition-colors group-hover:bg-gray-50/60"
+                      }
                     >
                       <div className="flex justify-center">
                         {renderCellSwitch({
@@ -888,7 +888,7 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
             data-highlighted={isHighlighted ? "true" : undefined}
             className={
               isHighlighted
-                ? "-mx-2 rounded-md border-l-2 border-indigo-500 bg-indigo-50/70 px-3 py-4"
+                ? "-mx-2 rounded-md border-l-2 border-indigo-500 bg-indigo-50 px-3 py-4"
                 : "py-4 last:pb-0"
             }
             data-testid={NOTIFICATION_MATRIX_EVENT_TEST_ID}
