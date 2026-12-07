@@ -122,7 +122,7 @@ syslog در قالب RFC 3164 و RFC 5424 و Common Event Format (CEF) از هر
 | `PROBE_SYSLOG_RECEIVER_PORT` | پورت، برای UDP و TCP | `5140` |
 | `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` | پیام‌های فرستاده‌شده در دقیقه، روی همهٔ دستگاه‌ها | `600` |
 
-On `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, set the first two in `config.env` as `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` and `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT`, then run `npm start`. It uses the server's own network and has no privilege for a port below 1024, such as 514.
+برای `probe-1`، پرابی که یک OneUptime خودمیزبان با Docker Compose اجرا می‌کند، دو متغیر نخست را در `config.env` با نام‌های `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED` و `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` تنظیم کنید، سپس `npm start` را اجرا کنید. این پراب از شبکهٔ خود سرور استفاده می‌کند و دسترسی لازم برای پورتی پایین‌تر از 1024، مانند 514، را ندارد.
 
 پس از گذشتن از حد، پراب همچنان پیام‌هایی را که به‌صورت رویداد شبکه می‌خواند می‌فرستد، تا همان اندازهٔ دیگر، تا سیلی از خط‌های روزمره جای آن خطی را نگیرد که می‌گوید یک لینک قطع شده است. پرابی که از این قابلیت قدیمی‌تر است فقط وقتی گوش می‌دهد که با `PROBE_SYSLOG_RECEIVER_ENABLED=true` راه‌اندازی شود، و فقط با UDP: آن را به‌روز کنید.
 

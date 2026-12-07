@@ -7,7 +7,7 @@
 - [پیامک](#پیامک): در حال ارسال، سپس ارسال‌شده، سپس تحویل‌شده، همان‌طور که اپراتور گزارش می‌دهد.
 - [تماس‌ها](#تماسها): در حال تماس، و سپس اینکه تماس چگونه تمام شد.
 - [WhatsApp و Telegram](#whatsapp-و-telegram): آنچه هر برنامه پس از پذیرفتن یک پیام گزارش می‌دهد.
-- [Email, push, webhooks and workspaces](#ایمیل-پوش-وبهوکها-و-فضاهای-کاری): Success, or Error and why, and whether an email bounced.
+- [ایمیل، پوش، وب‌هوک‌ها و فضاهای کاری](#ایمیل-پوش-وبهوکها-و-فضاهای-کاری): موفق، یا خطا و دلیلش، و اینکه آیا ایمیلی برگشت خورد.
 - [وقتی پیامکی روی ارسال‌شده می‌ماند](#وقتی-پیامکی-روی-ارسالشده-میماند): اپراتورهایی که هرگز پاسخ نمی‌دهند، و گزارش‌هایی که هرگز نمی‌رسند.
 :::
 
@@ -99,11 +99,11 @@ Telegram پس از پذیرفتن یک پیام چیزی گزارش نمی‌د�
 
 ## ایمیل، پوش، وب‌هوک‌ها و فضاهای کاری
 
-These tabs say **Success** or **Error**, and an email can say more, as below. **Success** means the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked, and a push notification changes to **Error** if the push service reports later that it was not delivered.
+این زبانه‌ها **موفق** یا **خطا** می‌گویند، و یک ایمیل می‌تواند بیشتر بگوید، چنان‌که در ادامه آمده است. **موفق** یعنی سرور ایمیل ایمیل را پذیرفت، سرویس پوش اعلان را پذیرفت، نشانی وب‌هوک پاسخ داد که درخواست را گرفته است، یا فضای کاری آنچه را خواسته شده بود انجام داد، و اعلان پوش اگر سرویس پوش بعداً گزارش دهد که تحویل داده نشد به **خطا** تغییر می‌کند.
 
-Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
+جایی که سرور ایمیل‌های برگشتی و شکایت‌های هرزنامهٔ سرویس ایمیل خود را می‌خواند ([خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه](/docs/emails/email-providers#خواندن-ایمیلهای-برگشتی-و-شکایتهای-هرزنامه) را ببینید)، ایمیلی که با تنظیمات خود سرور فرستاده شده از **موفق** پیش‌تر می‌رود: به **تحویل‌شده** وقتی سرور ایمیل گیرنده آن را بپذیرد، به **برگشت‌خورده** اگر آن سرور آن را برای همیشه رد کرده باشد، یا به **علامت‌خورده به‌عنوان هرزنامه** اگر گیرنده آن را چنین علامت زده باشد. در جاهای دیگر، و برای ایمیلی که با سرور ایمیل خود پروژه‌تان فرستاده شده است، **موفق** آخرین وضعیت آن است.
 
-**View Status Message** says why a message is **Error** or **Bounced**, as **Reason** does on the **Workspace** tab.
+**مشاهده پیام وضعیت** می‌گوید چرا پیامی **خطا** یا **برگشت‌خورده** است، همان‌طور که **دلیل** در زبانهٔ **فضای کاری** می‌گوید.
 
 ## وقتی پیامکی روی ارسال‌شده می‌ماند
 

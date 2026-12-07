@@ -10,9 +10,9 @@ OneUptime هر ۵ دقیقه خودش را بررسی می‌کند: پایگا�
 - [سلامت ClickHouse](#سلامت-clickhouse): درج‌های ردشده، جهش‌ها، بخش‌ها، دیسک و طرح‌وارهٔ آن.
 - [تله‌متری و ساعت‌ها](#تلهمتری-و-ساعتها): تله‌متری ردشده، و ساعت‌هایی که هم‌خوان نیستند.
 - [پراب‌ها](#پرابها): دسته‌بندی، پینگ‌ها، مرورگر شبیه‌سازی و رپلیکاها.
-- [Address and certificates](#نشانی-و-گواهیها): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [نشانی و گواهی‌ها](#نشانی-و-گواهیها): نشانی بازدیدکنندگان، به‌روزرسانی‌های زنده، پراکسی جلوی OneUptime، TLS، مرجع صدور گواهی خودتان و گواهی‌های دامنه‌های سفارشی.
 - [تنظیمات، پروانه و پیام‌رسانی](#تنظیمات-پروانه-و-پیامرسانی): متغیرهای محیطی، مهاجرت‌های هنگام راه‌اندازی، احراز هویت دو مرحله‌ای مدیران ارشد، پروانهٔ Enterprise، کانال‌های پیام‌رسانی و سفارشی، و Slack و Microsoft Teams.
-- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
+- [از دید میزبان و خوشه](#از-دید-میزبان-و-خوشه): آنچه doctor زمان‌بندی‌شده روی سرور یا در خوشه یافت، و وقتی گزارش‌هایش قطع می‌شوند.
 - [بررسی‌هایی که نتوانستند اجرا شوند](#بررسیهایی-که-نتوانستند-اجرا-شوند): وقتی OneUptime نتوانست آنچه را بررسی می‌کند بخواند.
 - [یافته‌هایی با راهنمای جداگانه](#یافتههایی-با-راهنمای-جداگانه): مهاجرت‌ها و ارتقاها، کارهای پس‌زمینه و زمان‌بندی‌شده، فرایندها و نسخه‌ها، درج‌های ردشده و دورهٔ نگهداری ClickHouse، رازها، ضربان، شبکه، callbackهای Twilio و به‌روزرسانی‌ها.
 :::
@@ -50,7 +50,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200
 
 PostgreSQL پروژه‌ها، مانیتورها، حوادث، صفحه‌های وضعیت و کاربران را نگه می‌دارد. تا وقتی پاسخ نمی‌دهد، OneUptime نمی‌تواند چیزی بخواند یا ذخیره کند. علت‌های معمول، محتمل‌ترین اول: کانتینر یا پادش متوقف شده یا پیوسته دوباره راه‌اندازی می‌شود، دیسکش پر است، رمز عبوری که OneUptime با آن وصل می‌شود رمز عبور PostgreSQL نیست، حافظه‌اش تمام شده، یا همهٔ اتصال‌ها گرفته شده‌اند.
 
-When the finding says PostgreSQL's disk is full, see [PostgreSQL disk](#postgresql-disk). When it says OneUptime's pool is full while PostgreSQL answers, PostgreSQL runs: see [PostgreSQL connection pool](#postgresql-connection-pool).
+وقتی یافته می‌گوید دیسک PostgreSQL پر است، [دیسک PostgreSQL](#دیسک-postgresql) را ببینید. وقتی می‌گوید استخر اتصال OneUptime پر است در حالی که PostgreSQL پاسخ می‌دهد، PostgreSQL در حال اجراست: [استخر اتصال PostgreSQL](#استخر-اتصال-postgresql) را ببینید.
 
 :::tabs
 @tab Docker Compose
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL به `max_connections` نزدیک است. وقتی همهٔ اتصال‌ها گرفته شوند، اتصال‌های تازه را رد می‌کند، و درخواست‌ها و کارهای پس‌زمینه ناموفق می‌شوند.
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+سلامت OneUptime هر اتصال را در برابر تعدادی که نقش OneUptime می‌تواند باز کند می‌شمارد، و آن را با یک قاعده می‌سنجد، در یافته‌هایش، در **سلامت ← ظرفیت** و ایمیل‌هایش، و در اعلان‌های قطعی. از ۸۰٪ ارزش نگاه کردن دارد: ظرفیت آن را نزدیک سقف نشان می‌دهد و به مدیران ارشد ایمیل می‌زند. از ۹۰٪ چیزی است که باید رفع شود: ایمیل ظرفیت بحرانی علامت می‌خورد، و یک اعلان قطعی فرستاده می‌شود. وقتی شمار اتصال‌ها دوباره به زیر ۸۰٪ برگردد، اعلان می‌گوید که مشکل تمام شده است.
 
 :::tabs
 @tab Docker Compose
@@ -149,27 +149,27 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 `pgbouncer.enabled: true` را در مقادیر Helm خود تنظیم کنید. یا `max_connections` در PostgreSQL را بالا ببرید و `deployment.databaseMaxOpenConnections` را پایین بیاورید، یعنی اتصال‌هایی که هر پاد باز می‌کند. سپس `helm upgrade` را اجرا کنید.
 :::
 
-### PostgreSQL connection pool
+### استخر اتصال PostgreSQL
 
-Each OneUptime process opens at most a set number of connections to PostgreSQL, its pool: 50 by default. The pool was full as the check began and as it ended, and queries waited for a connection. A query that waits too long fails. Slow or blocked queries that hold their connections are the usual cause: **PostgreSQL lock waits** and **PostgreSQL long transactions** name the sessions in their way, so fix those first. When the queries of a process wait until they fail, its **PostgreSQL** finding says the pool is full while PostgreSQL answers, and this fix holds for it too.
+هر فرایند OneUptime حداکثر تعداد معینی اتصال به PostgreSQL باز می‌کند، یعنی استخر خود را: به‌طور پیش‌فرض ۵۰. استخر هم هنگام شروع بررسی و هم هنگام پایان آن پر بود، و پرس‌وجوها منتظر یک اتصال ماندند. پرس‌وجویی که بیش از حد منتظر بماند ناموفق می‌شود. علت معمول، پرس‌وجوهای کند یا مسدودی است که اتصال‌هایشان را نگه می‌دارند: **انتظار قفل در PostgreSQL** و **تراکنش‌های طولانی PostgreSQL** نشست‌هایی را که سد راهشان هستند نام می‌برند، پس اول آن‌ها را رفع کنید. وقتی پرس‌وجوهای یک فرایند آن‌قدر منتظر می‌مانند که ناموفق شوند، یافتهٔ **PostgreSQL** آن می‌گوید استخر پر است در حالی که PostgreSQL پاسخ می‌دهد، و این راه‌حل برای آن هم کارساز است.
 
 :::tabs
 @tab Docker Compose
-See which containers hold connections, in what state, and the queries that have run longest:
+ببینید کدام کانتینرها اتصال‌ها را در اختیار دارند، در چه وضعیتی، و کدام پرس‌وجوها طولانی‌ترین زمان را در حال اجرا بوده‌اند:
 
 ```bash
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If OneUptime needs more connections, set `DATABASE_MAX_OPEN_CONNECTIONS` in `config.env` higher than 50, its default, keeping every container's pool within PostgreSQL's `max_connections` (`POSTGRES_MAX_CONNECTIONS`). Then run `npm start`.
+اگر OneUptime به اتصال‌های بیشتری نیاز دارد، `DATABASE_MAX_OPEN_CONNECTIONS` را در `config.env` بالاتر از ۵۰، مقدار پیش‌فرضش، تنظیم کنید، طوری که استخر همهٔ کانتینرها روی هم در حد `max_connections` در PostgreSQL (`POSTGRES_MAX_CONNECTIONS`) بماند. سپس `npm start` را اجرا کنید.
 @tab Kubernetes
-See which pods hold connections, in what state, and the queries that have run longest:
+ببینید کدام پادها اتصال‌ها را در اختیار دارند، در چه وضعیتی، و کدام پرس‌وجوها طولانی‌ترین زمان را در حال اجرا بوده‌اند:
 
 ```bash
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If OneUptime needs more connections, raise `deployment.databaseMaxOpenConnections` in your Helm values, or a component's own `databaseMaxOpenConnections`, keeping every pod's pool within PostgreSQL's `max_connections`. Then run `helm upgrade`.
+اگر OneUptime به اتصال‌های بیشتری نیاز دارد، `deployment.databaseMaxOpenConnections` را در مقادیر Helm خود بالا ببرید، یا `databaseMaxOpenConnections` خود یک جزء را، طوری که استخر همهٔ پادها روی هم در حد `max_connections` در PostgreSQL بماند. سپس `helm upgrade` را اجرا کنید.
 :::
 
 ### انتظار قفل در PostgreSQL
@@ -207,76 +207,76 @@ echo "SELECT pg_terminate_backend(<blocking_pid>);" | kubectl exec -i my-oneupti
 ```
 :::
 
-### PostgreSQL long transactions
+### تراکنش‌های طولانی PostgreSQL
 
-A transaction has been open for more than an hour, so vacuum cannot remove the rows it may still see: tables and their indexes grow, and queries slow down. OneUptime's own sessions cannot hold one open that long. Another client of its database can: a `psql` left open after `BEGIN`, a long `pg_dump`, a reporting tool, a prepared transaction nobody committed, or a replication slot whose standby or consumer fell behind. The finding names which: the session, with its process ID; the prepared transaction, with its gid; or the replication slot. Past 6 hours, or once it holds vacuum back by more than 100 million transaction IDs, it is something to fix. Let a backup or a restore finish unless it is stuck, and never end a session that runs a OneUptime migration: one ended halfway starts over on the next start.
+یک تراکنش بیش از یک ساعت است که باز مانده، پس vacuum نمی‌تواند ردیف‌هایی را که آن تراکنش ممکن است هنوز ببیند پاک کند: جدول‌ها و ایندکس‌هایشان بزرگ‌تر می‌شوند، و پرس‌وجوها کند می‌شوند. نشست‌های خود OneUptime نمی‌توانند تراکنشی را این‌قدر باز نگه دارند. کلاینت دیگری از پایگاه داده‌اش می‌تواند: یک `psql` که پس از `BEGIN` باز مانده، یک `pg_dump` طولانی، یک ابزار گزارش‌گیری، یک تراکنش آماده‌شده (prepared) که هیچ‌کس آن را commit نکرده، یا یک اسلات تکثیر که گره آماده‌به‌کار یا مصرف‌کننده‌اش عقب افتاده است. یافته می‌گوید کدام: نشست، با شناسهٔ فرایندش؛ تراکنش آماده‌شده، با gid آن؛ یا اسلات تکثیر. از ۶ ساعت به بعد، یا وقتی vacuum را بیش از ۱۰۰ میلیون شناسهٔ تراکنش عقب نگه دارد، چیزی است که باید رفع شود. بگذارید پشتیبان‌گیری یا بازیابی تمام شود، مگر آنکه گیر کرده باشد، و هرگز نشستی را که یک مهاجرت OneUptime را اجرا می‌کند پایان ندهید: مهاجرتی که نیمه‌کاره پایان یابد، در راه‌اندازی بعدی از نو شروع می‌شود.
 
 :::tabs
 @tab Docker Compose
-List the transactions open longest, and the prepared transactions:
+تراکنش‌هایی را که طولانی‌ترین زمان باز مانده‌اند، و تراکنش‌های آماده‌شده را فهرست کنید:
 
 ```bash
 echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+نشستی را که یافته نام می‌برد با شناسهٔ فرایندش پایان دهید، که تراکنش آن را برمی‌گرداند. یک تراکنش آماده‌شده را با gid آن commit کنید یا برگردانید، همان کاری که برنامه‌ای که آن را آماده کرده بود می‌کرد:
 
 ```bash
 echo "SELECT pg_terminate_backend(<pid>);" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 echo "ROLLBACK PREPARED '<gid>';" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+اسلات تکثیری را که گره آماده‌به‌کار یا مصرف‌کننده‌اش دیگر وجود ندارد، همان‌طور که [اسلات تکثیر PostgreSQL](#اسلات-تکثیر-postgresql) نشان می‌دهد حذف کنید.
 @tab Kubernetes
-List the transactions open longest, and the prepared transactions:
+تراکنش‌هایی را که طولانی‌ترین زمان باز مانده‌اند، و تراکنش‌های آماده‌شده را فهرست کنید:
 
 ```bash
 echo "SELECT pid, now() - xact_start AS open_for, usename, application_name, client_addr, state, left(query, 100) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY 2 DESC LIMIT 5; SELECT gid, prepared, owner FROM pg_prepared_xacts;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-End the session the finding names with its process ID, which rolls back its transaction. Commit or roll back a prepared transaction with its gid, as the application that prepared it would:
+نشستی را که یافته نام می‌برد با شناسهٔ فرایندش پایان دهید، که تراکنش آن را برمی‌گرداند. یک تراکنش آماده‌شده را با gid آن commit کنید یا برگردانید، همان کاری که برنامه‌ای که آن را آماده کرده بود می‌کرد:
 
 ```bash
 echo "SELECT pg_terminate_backend(<pid>);" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 echo "ROLLBACK PREPARED '<gid>';" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop a replication slot whose standby or consumer is gone as [PostgreSQL replication slot](#postgresql-replication-slot) shows.
+اسلات تکثیری را که گره آماده‌به‌کار یا مصرف‌کننده‌اش دیگر وجود ندارد، همان‌طور که [اسلات تکثیر PostgreSQL](#اسلات-تکثیر-postgresql) نشان می‌دهد حذف کنید.
 :::
 
-### PostgreSQL table bloat
+### تورم جدول در PostgreSQL
 
-A table holds more than a million dead rows, over a fifth of its live rows, and vacuum has not cleaned it for a day. Dead rows are what updates and deletes leave behind until vacuum removes them: until then, the table and its indexes grow, and the queries that read it slow down. When something holds vacuum back, the finding names it: end that first, as [PostgreSQL long transactions](#postgresql-long-transactions) shows, since vacuum cannot remove a row that is still held.
+یک جدول بیش از یک میلیون ردیف مرده دارد، بیش از یک‌پنجم ردیف‌های زنده‌اش، و vacuum یک روز است که آن را پاک‌سازی نکرده است. ردیف‌های مرده چیزی‌اند که به‌روزرسانی‌ها و حذف‌ها به جا می‌گذارند تا وقتی vacuum آن‌ها را پاک کند: تا آن زمان، جدول و ایندکس‌هایش بزرگ‌تر می‌شوند، و پرس‌وجوهایی که آن را می‌خوانند کند می‌شوند. وقتی چیزی vacuum را عقب نگه می‌دارد، یافته آن را نام می‌برد: همان‌طور که [تراکنش‌های طولانی PostgreSQL](#تراکنشهای-طولانی-postgresql) نشان می‌دهد، اول به آن پایان دهید، چون vacuum نمی‌تواند ردیفی را که هنوز نگه داشته شده پاک کند.
 
 :::tabs
 @tab Docker Compose
-See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+جدول‌هایی را که بیشترین ردیف مرده را دارند، آخرین باری که هر کدام vacuum شد، و اینکه autovacuum روشن است یا نه ببینید:
 
 ```bash
 echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Vacuum the table the finding names:
+جدولی را که یافته نام می‌برد vacuum کنید:
 
 ```bash
 echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+اگر دوباره رخ داد، بررسی کنید که autovacuum روشن باشد، هم برای PostgreSQL و هم برای آن جدول.
 @tab Kubernetes
-See the tables with the most dead rows, when each was last vacuumed, and whether autovacuum is on:
+جدول‌هایی را که بیشترین ردیف مرده را دارند، آخرین باری که هر کدام vacuum شد، و اینکه autovacuum روشن است یا نه ببینید:
 
 ```bash
 echo "SELECT relname, n_dead_tup, n_live_tup, last_autovacuum, last_vacuum FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10; SHOW autovacuum;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Vacuum the table the finding names:
+جدولی را که یافته نام می‌برد vacuum کنید:
 
 ```bash
 echo 'VACUUM (VERBOSE, ANALYZE) "<table>";' | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-If it happens again, check that autovacuum is on, for PostgreSQL and for that table.
+اگر دوباره رخ داد، بررسی کنید که autovacuum روشن باشد، هم برای PostgreSQL و هم برای آن جدول.
 :::
 
 ### عمر شناسهٔ تراکنش PostgreSQL
@@ -310,62 +310,62 @@ echo 'VACUUM (FREEZE, VERBOSE) "<table>";' | kubectl exec -i my-oneuptime-postgr
 ```
 :::
 
-### PostgreSQL disk
+### دیسک PostgreSQL
 
-PostgreSQL's volume is filling up, or PostgreSQL refused a write because its disk is full. Every incident, alert, monitor status change and on-call event is saved in PostgreSQL. Once its disk is full, it refuses every write, and it stops once it cannot write its WAL: OneUptime stops with it. OneUptime counts every database and the WAL against the size of the volume: worth a look from 80% used, something to fix from 90%. **Health > Capacity** emails the master admins too. A refused write is reported for 10 minutes after the last one, on any install. When a replication slot that nothing uses keeps WAL on the volume, the finding names it: see [PostgreSQL replication slot](#postgresql-replication-slot).
+ولوم PostgreSQL در حال پر شدن است، یا PostgreSQL نوشتنی را رد کرد چون دیسکش پر است. هر حادثه، هشدار، تغییر وضعیت مانیتور و رویداد آنکال در PostgreSQL ذخیره می‌شود. وقتی دیسکش پر شود، هر نوشتنی را رد می‌کند، و وقتی نتواند WAL خود را بنویسد متوقف می‌شود: OneUptime هم با آن متوقف می‌شود. OneUptime همهٔ پایگاه‌های داده و WAL را با اندازهٔ ولوم می‌سنجد: از ۸۰٪ استفاده ارزش نگاه کردن دارد، و از ۹۰٪ چیزی است که باید رفع شود. **سلامت ← ظرفیت** هم به مدیران ارشد ایمیل می‌زند. نوشتن ردشده تا ۱۰ دقیقه پس از آخرین مورد گزارش می‌شود، روی هر نصبی. وقتی یک اسلات تکثیر که هیچ چیز از آن استفاده نمی‌کند WAL را روی ولوم نگه می‌دارد، یافته آن را نام می‌برد: [اسلات تکثیر PostgreSQL](#اسلات-تکثیر-postgresql) را ببینید.
 
 :::tabs
 @tab Docker Compose
-The bundled PostgreSQL keeps its data in the `postgres` volume, on the server's own disk, which the **ClickHouse disk** finding already watches. See how full the disk is, and what takes the room:
+PostgreSQL همراه OneUptime داده‌هایش را در ولوم `postgres` نگه می‌دارد، روی دیسک خود سرور، که یافتهٔ **دیسک ClickHouse** همین حالا هم آن را زیر نظر دارد. ببینید دیسک چقدر پر است، و چه چیزی جا را گرفته است:
 
 ```bash
 df -h
 echo "SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database ORDER BY pg_database_size(datname) DESC; SELECT pg_size_pretty(sum(size)) AS wal FROM pg_ls_waldir();" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Free space on the server's disk, or grow it. When PostgreSQL has a disk of its own, set `POSTGRES_VOLUME_SIZE_BYTES` in `config.env` to its size (`500G`, `500Gi`, or bytes) and run `npm start`, so OneUptime can say how full it is. Set it again when you grow the disk.
+روی دیسک سرور فضا آزاد کنید، یا آن را بزرگ‌تر کنید. وقتی PostgreSQL دیسک جداگانهٔ خودش را دارد، `POSTGRES_VOLUME_SIZE_BYTES` را در `config.env` روی اندازهٔ آن تنظیم کنید (`500G`، `500Gi` یا بر حسب بایت) و `npm start` را اجرا کنید، تا OneUptime بتواند بگوید چقدر پر است. هر وقت دیسک را بزرگ‌تر کردید، دوباره آن را تنظیم کنید.
 @tab Kubernetes
-The chart tells OneUptime the size of PostgreSQL's volume: `postgresql.primary.persistence.size` (25Gi by default), or `postgresOperator.cnpg.persistence.size` with CloudNativePG. For a PostgreSQL of your own, set `externalPostgres.volumeSize` to the size of its disk. See how full the volume is, and whether its StorageClass can grow it:
+چارت اندازهٔ ولوم PostgreSQL را به OneUptime می‌گوید: `postgresql.primary.persistence.size` (به‌طور پیش‌فرض 25Gi)، یا با CloudNativePG، `postgresOperator.cnpg.persistence.size`. برای PostgreSQL خودتان، `externalPostgres.volumeSize` را روی اندازهٔ دیسک آن تنظیم کنید. ببینید ولوم چقدر پر است، و اینکه آیا StorageClass آن می‌تواند آن را بزرگ‌تر کند:
 
 ```bash
 kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresql/data
 kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
 ```
 
-Raise the size in your Helm values and run `helm upgrade`: the volume grows in place when its StorageClass allows volume expansion. Grow your own PostgreSQL's disk where it runs, then set `externalPostgres.volumeSize` to its new size.
+اندازه را در مقادیر Helm خود بالا ببرید و `helm upgrade` را اجرا کنید: اگر StorageClass ولوم اجازهٔ بزرگ کردن ولوم را بدهد، ولوم درجا بزرگ‌تر می‌شود. دیسک PostgreSQL خودتان را همان‌جا که اجرا می‌شود بزرگ‌تر کنید، سپس `externalPostgres.volumeSize` را روی اندازهٔ تازه‌اش تنظیم کنید.
 :::
 
-### PostgreSQL replication slot
+### اسلات تکثیر PostgreSQL
 
-A replication slot keeps every WAL segment its standby or consumer has not received yet. When nothing uses the slot any more, such as a standby that was removed or a backup or change-data-capture tool that stopped, it keeps them for good, and PostgreSQL's disk fills. The finding names a slot nothing uses that keeps more than 1 GB of WAL, and calls it something to fix past 10 GB or a fifth of the volume. Drop it only when nothing needs it any more. If a standby or a tool still needs it, bring that back so it catches up.
+یک اسلات تکثیر هر قطعهٔ WAL را که گره آماده‌به‌کار یا مصرف‌کننده‌اش هنوز دریافت نکرده نگه می‌دارد. وقتی دیگر هیچ چیز از اسلات استفاده نمی‌کند، مانند گره آماده‌به‌کاری که حذف شده یا ابزار پشتیبان‌گیری یا ثبت تغییرات داده (change data capture) که متوقف شده، اسلات آن قطعه‌ها را برای همیشه نگه می‌دارد، و دیسک PostgreSQL پر می‌شود. یافته اسلاتی را نام می‌برد که هیچ چیز از آن استفاده نمی‌کند و بیش از ۱ GB از WAL را نگه می‌دارد، و از ۱۰ GB یا یک‌پنجم ولوم به بعد آن را چیزی می‌داند که باید رفع شود. آن را فقط وقتی حذف کنید که دیگر هیچ چیز به آن نیاز ندارد. اگر یک گره آماده‌به‌کار یا یک ابزار هنوز به آن نیاز دارد، آن را دوباره راه بیندازید تا عقب‌ماندگی‌اش را جبران کند.
 
 :::tabs
 @tab Docker Compose
-List the slots, whether something uses each, and the WAL each keeps:
+اسلات‌ها را فهرست کنید، با اینکه آیا چیزی از هر کدام استفاده می‌کند، و WALی که هر کدام نگه می‌دارد:
 
 ```bash
 echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop the slot the finding names:
+اسلاتی را که یافته نام می‌برد حذف کنید:
 
 ```bash
 echo "SELECT pg_drop_replication_slot('<slot>');" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 @tab Kubernetes
-List the slots, whether something uses each, and the WAL each keeps:
+اسلات‌ها را فهرست کنید، با اینکه آیا چیزی از هر کدام استفاده می‌کند، و WALی که هر کدام نگه می‌دارد:
 
 ```bash
 echo "SELECT slot_name, slot_type, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots ORDER BY pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) DESC NULLS LAST;" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Drop the slot the finding names:
+اسلاتی را که یافته نام می‌برد حذف کنید:
 
 ```bash
 echo "SELECT pg_drop_replication_slot('<slot>');" | kubectl exec -i my-oneuptime-postgresql-0 -c postgresql -- sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-With your own PostgreSQL, run the same statements with your own client.
+با PostgreSQL خودتان، همین دستورها را با کلاینت خودتان اجرا کنید.
 :::
 
 ### نسخهٔ خواندنی PostgreSQL
@@ -470,9 +470,9 @@ Valkey چارت با `noeviction` راه‌اندازی می‌شود: اگر `v
 
 ### حافظه Valkey
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey به `maxmemory` خود نزدیک است، یا اصلاً آن را ندارد. وقتی پر شود، نوشتن‌ها را رد می‌کند: کارهای پس‌زمینه نمی‌توانند در صف قرار بگیرند، و تله‌متری رد می‌شود.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+سلامت OneUptime آن را با یک قاعده می‌سنجد، در یافته‌هایش، در **سلامت ← ظرفیت** و ایمیل‌هایش، و در اعلان‌های قطعی. از ۷۰٪ `maxmemory` ارزش نگاه کردن دارد: ظرفیت آن را نزدیک سقف نشان می‌دهد و به مدیران ارشد ایمیل می‌زند. از ۸۵٪ چیزی است که باید رفع شود: OneUptime از آنجا تله‌متری را رد می‌کند (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`، که اگر آن را پایین‌تر تنظیم کنید، از همان حد خودش چیزی است که باید رفع شود)، ایمیل ظرفیت بحرانی علامت می‌خورد، و یک اعلان قطعی فرستاده می‌شود. وقتی Valkey دوباره به زیر ۷۰٪ برگردد، اعلان می‌گوید که مشکل تمام شده است. Valkey بدون `maxmemory` هم ارزش نگاه کردن دارد: آن‌قدر بزرگ می‌شود تا حافظهٔ سرورش تمام شود، و آنگاه به‌اجبار متوقف می‌شود.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey برای باز کردن جا کلیدهایی را حذف کرده است، و با آن‌ها کارهای پس‌زمینه، شمارنده‌های محدودیت نرخ یا قفل‌ها را هم. این وقتی رخ می‌دهد که سیاست حذف کلید `noeviction` نباشد و حافظه پر باشد. هر دو را رفع کنید، همان‌طور که در [سیاست حذف کلید Valkey](#سیاست-حذف-کلید-valkey) و [حافظه Valkey](#حافظه-valkey) آمده است.
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey کلیدهایی را که حذف کرده از لحظهٔ راه‌اندازی‌اش می‌شمارد. سلامت OneUptime به شما می‌گوید در ۳۰ دقیقهٔ گذشته چند کلید حذف کرده است، همراه با شمار آن‌ها از زمان راه‌اندازی: هر چند دقیقه یک بار خوانشی از شمارنده‌های Valkey را در خود Valkey نگه می‌دارد، و خوانش‌ها را با هم مقایسه می‌کند. نیم ساعت پس از آخرین حذف، یافته از بین می‌رود، و اعلان قطعی هم پایان می‌یابد، بی‌آنکه Valkey دوباره راه‌اندازی شود. بدون خوانشی قدیمی‌تر، شماری که روی Valkeyای با کمتر از یک ساعت عمر دیده شود تازه به حساب می‌آید؛ شمار روی Valkeyای که مدت بیشتری اجرا شده گفته نمی‌شود، چون OneUptime نمی‌تواند بگوید کی رخ داده است.
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey اتصال‌هایی را رد کرد، چون به `maxclients` رسیده بود. هر اتصالی که برنامه، کارگر یا پراب باز می‌کند به حساب می‌آید.
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+مانند کلیدهای حذف‌شده، سلامت OneUptime به شما می‌گوید در ۳۰ دقیقهٔ گذشته چند اتصال را رد کرده است، و یافته نیم ساعت پس از آخرین مورد از بین می‌رود. از ۱۰۰ مورد در این مدت به بعد، چیزی است که باید رفع شود.
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 اگر ولوم پر است: `valkey.master.persistence.size` را بالا ببرید، سپس `helm upgrade` را اجرا کنید.
 :::
 
-### Valkey restarted
+### Valkey دوباره راه‌اندازی شد
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+Valkeyای که صف‌های OneUptime را نگه می‌دارد در روز گذشته دوباره راه‌اندازی شد: کانتینر یا پادش دوباره راه‌اندازی شد، به خاطر حافظه‌اش به‌اجبار متوقف شد یا به گره دیگری منتقل شد، یا سرورش دوباره راه‌اندازی شد. Valkey به‌طور پیش‌فرض چیزی روی دیسک نگه نمی‌دارد، پس خالی برمی‌گردد، و هر کاری که در آن منتظر بود از دست می‌رود: اعلان‌هایی که هنوز فرستاده نشده‌اند، مانند ایمیل‌ها، پیامک‌ها و تماس‌های حادثه‌ای که تازه باز شده، اجراهای گردش کار، تلاش‌های دوباره‌ای که منتظر نوبتشان هستند، و نتیجه‌های مانیتورها و تله‌متری‌ای که هنوز پردازش نشده‌اند. کارهای زمان‌بندی‌شده از دست نمی‌روند: هر سرور OneUptime وقتی Valkey برگردد آن‌ها را دوباره اضافه می‌کند.
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+یافته تا یک روز پس از آن می‌گوید Valkey کی دوباره راه‌اندازی شد. وقتی Valkey یک فایل append-only نگه می‌دارد، یافته می‌گوید کارهای صف نگه داشته شدند. وقتی Valkey در حالی که OneUptime اجرا می‌شود آنچه را نگه می‌داشت از دست بدهد، OneUptime این را هم ثبت می‌کند که کدام صف‌ها کار داشتند و چند تا، و یافتهٔ «تله‌متری از دست‌رفته» و کارت «زمان از کار افتادگی و تله‌متری از دست‌رفته» آن‌ها را نام می‌برند.
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+نگه داشتن کارها هزینه دارد: Valkey هر تغییری را روی دیسک می‌نویسد، در یک فایل append-only که هر ثانیه همگام می‌شود، که فضای دیسک می‌گیرد و روی دیسک کند کمی تأخیر اضافه می‌کند. در Kubernetes سقف حافظهٔ آن هم پایین‌تر تنظیم می‌شود، تا برای بازنویسی فایل جا بماند.
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+برای اینکه کارهای صف پس از راه‌اندازی دوباره نگه داشته شوند، `VALKEY_APPEND_ONLY=yes` را در `config.env` تنظیم کنید، سپس `npm start` را اجرا کنید. Valkey یک بار دوباره راه‌اندازی می‌شود تا آن را روشن کند، و همین راه‌اندازی دوباره آنچه را در خود داشت نگه نمی‌دارد.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+برای اینکه کارهای صف پس از راه‌اندازی دوباره نگه داشته شوند، صف‌ها را روی Valkey جداگانه‌ای اجرا کنید که روی دیسک نگه داشته می‌شود (`valkey.queue.enabled: true`)، یا `valkey.master.persistence.enabled: true` را تنظیم کنید، روی یک دیسک سریع، سپس `helm upgrade` را اجرا کنید. Kubernetes اجازه نمی‌دهد یک ارتقا ولومی به StatefulSet مربوط به Valkey اضافه کند، پس پیش از آن StatefulSet را حذف کنید و پادش را در حال اجرا رها کنید: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## سلامت ClickHouse
@@ -914,34 +914,34 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 :::
 
-### A global probe stopped reporting
+### یک پراب سراسری دیگر گزارش نمی‌دهد
 
-A global probe has not reported since the time the finding names, while another global probe still reports. Its monitors are checked by their other probes only, and a monitor no other probe checks is not checked at all: the finding says how many of each. The usual causes: its container or pod stopped or keeps restarting, it cannot reach OneUptime's address, or the server no longer knows its key. If you no longer run it, move its monitors to another global probe with **Move Monitors** under **Settings > Global Probes**, then delete it there.
+یک پراب سراسری از زمانی که یافته نام می‌برد گزارشی نداده است، در حالی که پراب سراسری دیگری هنوز گزارش می‌دهد. مانیتورهایش فقط با پراب‌های دیگرشان بررسی می‌شوند، و مانیتوری که هیچ پراب دیگری بررسی‌اش نمی‌کند اصلاً بررسی نمی‌شود: یافته می‌گوید از هر کدام چند تا هست. علت‌های معمول: کانتینر یا پادش متوقف شده یا پیوسته دوباره راه‌اندازی می‌شود، نمی‌تواند به نشانی OneUptime برسد، یا سرور دیگر کلیدش را نمی‌شناسد. اگر دیگر آن را اجرا نمی‌کنید، مانیتورهایش را با **جابه‌جایی مانیتورها** زیر **تنظیمات ← پراب‌های سراسری** به پراب سراسری دیگری منتقل کنید، سپس همان‌جا آن را حذف کنید.
 
 :::tabs
 @tab Docker Compose
-See whether it runs, and read why it stopped:
+ببینید در حال اجراست یا نه، و بخوانید چرا متوقف شد:
 
 ```bash
 npm run ps
 npm run logs --services=probe-1
 ```
 
-Then run `npm start` to start it again. For the second probe, use `probe-2`.
+سپس `npm start` را اجرا کنید تا دوباره راه‌اندازی شود. برای پراب دوم، `probe-2` را به کار ببرید.
 @tab Kubernetes
-See whether it runs, and read why it stopped:
+ببینید در حال اجراست یا نه، و بخوانید چرا متوقف شد:
 
 ```bash
 kubectl get pods | grep probe
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Then start it again with `kubectl rollout restart deploy/my-oneuptime-probe-one`. Each probe of the Helm values' `probes` runs as `my-oneuptime-probe-<key>`.
+سپس آن را با `kubectl rollout restart deploy/my-oneuptime-probe-one` دوباره راه‌اندازی کنید. هر پراب از `probes` در مقادیر Helm با نام `my-oneuptime-probe-<key>` اجرا می‌شود.
 :::
 
 ## نشانی و گواهی‌ها
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+**شبکه و دامنه‌ها**، زیر **سلامت OneUptime** در داشبورد مدیریت، آنچه را این بخش بررسی می‌کند در یک صفحه نشان می‌دهد، همراه با راه‌حل هر چیزی که ناموفق است: نشانی شما، همان‌گونه که بازدیدکنندگان بازش می‌کنند (نامش، نام میزبان و HTTPSی که با آن به OneUptime می‌رسد، WebSocketها، درخواست‌های ۵۰ مگابایتی، OTLP روی gRPC، HSTS و گواهی‌ای که افراد می‌گیرند)، اینکه OneUptime نشانی‌های بازدیدکنندگان را چگونه از هم تشخیص می‌دهد، دامنه‌های سفارشی هر پروژه و اینکه چرا گواهی‌هایشان تمدید نمی‌شود، و هر سرویس بیرون از سرور که تنظیمات آن به کار می‌برند، چه مستقیم و چه از راه پراکسی خروجی شما. فقط از میزبان‌هایی می‌پرسد که تنظیمات شما نام می‌برند. باز کردن صفحه نشان می‌دهد بررسی‌ها آخرین بار چه یافتند، و اگر در روز گذشته هیچ‌کدام اجرا نشده باشد، آن‌ها را اجرا می‌کند؛ **اجرای دوباره** همین حالا اجرایشان می‌کند. **کپی برای پشتیبانی** همهٔ آن را کپی می‌کند، و بستهٔ پشتیبانی همین را در `networkAndDomains` دارد.
 
 ### نشانی مشترک بازدیدکنندگان
 
@@ -961,7 +961,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) shows.
+`TRUSTED_PROXY_HOPS=2` پراکسی شما و ingress خود OneUptime را می‌شمارد: برای هر پراکسی دیگری که به `X-Forwarded-For` چیزی می‌افزاید، مانند یک CDN، یکی اضافه کنید. سپس `npm start` را اجرا کنید. اگر پراکسی روی ماشین دیگری است، با فایروال خود کاری کنید که فقط پراکسی به پورت‌های ۸۰ و ۴۴۳ برسد. [استفاده از پراکسی معکوس خودتان](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) هر گام را دارد. متعادل‌کننده باری که هر اتصال را خودش پایان می‌دهد، مانند متعادل‌کننده بار DigitalOcean یا Hetzner، هیچ سرآیند `X-Forwarded-For` اضافه نمی‌کند: کاری کنید که پروتکل PROXY را بفرستد، و همان‌طور که [پشت متعادل‌کننده باری که پروتکل PROXY می‌فرستد](/docs/installation/docker-compose#پشت-متعادلکننده-باری-که-پروتکل-proxy-میفرستد) نشان می‌دهد، `INGRESS_PROXY_PROTOCOL=true` را همراه با نشانی‌هایش در `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` تنظیم کنید.
 @tab Kubernetes
 اگر Service دروازهٔ چارت از نوع `LoadBalancer` یا `NodePort` است، نشانی هر بازدیدکننده را در راه رسیدن به دروازه نگه دارید. این را در مقادیر Helm خود تنظیم کنید، سپس `helm upgrade` را اجرا کنید:
 
@@ -973,12 +973,12 @@ nginx:
 
 پشت کنترلر ingress خودتان (`ingress.enabled`)، به‌جای آن `externalTrafficPolicy: Local` را روی Service خود کنترلر تنظیم کنید. چارت Service دروازه را داخلی می‌کند تا کنترلر تنها راه ورود باشد، و `trustedProxyHops` را برای کلاس کنترلر تنظیم می‌کند.
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+متعادل‌کننده باری که اتصال را خودش پایان می‌دهد، مانند یک AWS Classic Load Balancer، هر سیاستی هم که تنظیم شده باشد نشانی خودش را نشان می‌دهد: کاری کنید که پروتکل PROXY را بفرستد، و همان‌طور که [پشت متعادل‌کننده باری که پروتکل PROXY می‌فرستد](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) در راهنمای چارت نشان می‌دهد، `nginx.proxyProtocol.enabled: true` را همراه با نشانی‌هایش در `nginx.proxyProtocol.trustedAddresses` تنظیم کنید؛ یا یک کنترلر ingress را که پروتکل PROXY را می‌خواند در جلو بگذارید، و افراد را از راه Ingress چارت وارد کنید. برای جبران یک نشانی مشترک، `trustedProxyHops` را بالا نبرید: فراتر از پراکسی‌هایی که بازدیدکننده واقعاً از آن‌ها می‌گذرد، مدخلی را می‌خواند که خود بازدیدکننده می‌نویسد.
 :::
 
 ### به‌روزرسانی‌های زنده
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+صفحه‌ها از راه یک اتصال به `/realtime/socket` خودبه‌خود به‌روز می‌شوند. پراکسی‌ای جلوی OneUptime که سرآیندهای `Upgrade` و `Connection` را منتقل نکند، WebSocketها را متوقف می‌کند؛ پراکسی‌ای که اتصال‌های باز مانده را می‌بندد، آن‌ها را قطع می‌کند؛ و پراکسی‌ای که درخواست‌های long-polling یک صفحه را میان سرورهای App پخش می‌کند، راه جایگزین را از کار می‌اندازد. وقتی هیچ‌کدام از اتصال‌های یک روز کامل WebSocket نداشت، OneUptime می‌گوید پراکسی‌ای جلوی آن، WebSocketها را مسدود می‌کند، همراه با راه‌حل برای پراکسی‌ای که [بررسی نشانی](#پراکسی-جلوی-oneuptime) آخرین بار نام برد؛ یک اتصال WebSocket کافی است تا این یافته از بین برود.
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 دروازهٔ OneUptime اتصال‌های WebSocket را منتقل می‌کند. پشت کنترلر ingress خودتان، مهلت‌های خواندن و ارسال آن را به بیش از یک دقیقه برسانید و بگذارید اتصال‌های WebSocket را منتقل کند: [به‌روزرسانی‌های زنده به مرورگر نمی‌رسند](/docs/installation/kubernetes#بهروزرسانیهای-زنده-به-مرورگر-نمیرسند) را ببینید.
 :::
 
-### The proxy in front of OneUptime
+### پراکسی جلوی OneUptime
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` و `diagnose.sh` کاری می‌کنند که OneUptime نشانی‌ای را که مردم باز می‌کنند، از راه هر چیزی که جلوی آن قرار دارد، همان‌گونه باز کند که مرورگرها و exporterها باز می‌کنند. هر چیزی که عبور نکند یک یافته است، همراه با خطی که باید در پراکسی‌ای که پاسخ داد تغییر کند:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#through-your-own-proxy) shows.
+- **نام میزبان.** OneUptime نشانی خودش، صفحه‌های وضعیت و دامنه‌های سفارشی را با سرآیند `Host` از هم تشخیص می‌دهد، پس پراکسی باید همانی را منتقل کند که مرورگر فرستاد. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** پراکسی‌ای که TLS را پایان می‌دهد باید `X-Forwarded-Proto: https` را بفرستد، وگرنه OneUptime پیوندهای `http://` می‌نویسد و کوکی‌های ورود را روی HTTPS نگه نمی‌دارد. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSocketها.** به‌روزرسانی‌های زنده یک WebSocket روی `/realtime/` باز می‌کنند. بدون آن، صفحه‌ها به long-polling برمی‌گردند، که کندتر است و نیاز دارد درخواست‌های هر صفحه به همان سرور App برسند. Nginx: `proxy_http_version 1.1;`، `proxy_set_header Upgrade $http_upgrade;` و `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**، زیر **Network**.
+- **درخواست‌های ۵۰ مگابایتی.** OneUptime درخواست‌هایی تا ۵۰ مگابایت را می‌پذیرد: پیوست‌ها، نماگرفت‌های پراب‌ها، دسته‌های تله‌متری. Nginx بیش از ۱ مگابایت را رد می‌کند، مگر آنکه طور دیگری تنظیم شود: `client_max_body_size 50M;`. ingress-nginx: حاشیه‌نویسی `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP روی gRPC.** چیزی برای تغییر نیست، مگر آنکه exporterها OTLP را روی gRPC به این نشانی بفرستند. آنگاه پراکسی باید HTTP/2 صحبت کند و `/opentelemetry.proto.collector.` را به پورت ۴۳۱۷ منتقل کند، همان‌طور که [از راه پراکسی خودتان](/docs/installation/docker-compose#از-راه-پراکسی-خودتان) نشان می‌دهد.
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime پراکسی را از پاسخ‌هایش تشخیص می‌دهد: سرآیندهای `Server` و `Via` آن، و صفحه‌های خطایش. Nginx، ingress-nginx، Apache، Caddy، Traefik، HAProxy، Cloudflare، و متعادل‌کننده‌های بار AWS و Google Cloud هر کدام خط خودشان را می‌گیرند؛ هر پراکسی دیگری خط‌های پراکسی‌های رایج را می‌گیرد. این بررسی حدود ۵۵ مگابایت از راه پراکسی می‌فرستد، که OneUptime هیچ‌چیز از آن را نگه نمی‌دارد. اگر `HOST` نشانی خود سرور باشد، مانند `localhost`، بررسی نمی‌شود.
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#پراکسی-را-پیکربندی-کنید) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+خطی را که یک یافته نام می‌برد در پراکسی خود تغییر دهید، پراکسی را دوباره بارگذاری کنید، سپس `npm run doctor` را دوباره اجرا کنید. [پراکسی را پیکربندی کنید](/docs/installation/docker-compose#پراکسی-را-پیکربندی-کنید) پیکربندی‌هایی برای Caddy و Nginx دارد که اجازه می‌دهند همه چیز عبور کند. بدون پراکسی خودتان، ingress خود OneUptime پاسخ می‌دهد، و اجازه می‌دهد همه چیز عبور کند.
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#نصب-خود-را-بررسی-کنید) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` این بررسی را از یک پاد برنامه انجام می‌دهد، از راه هر چیزی که جلوی release قرار دارد: [نصب خود را بررسی کنید](/docs/installation/kubernetes#نصب-خود-را-بررسی-کنید) می‌گوید چگونه آن را به دست آورید. دروازهٔ چارت اجازه می‌دهد همه چیز عبور کند، و یک کنترلر ingress از کلاس `nginx` (`ingress.enabled`) نیز، با حاشیه‌نویسی‌هایی که چارت روی Ingress خود می‌گذارد، همین کار را می‌کند. برای کلاسی دیگر، آنچه کنترلرش نیاز دارد را به `ingress.annotations` در مقادیر Helm خود اضافه کنید، سپس `helm upgrade` و دوباره `diagnose.sh` را اجرا کنید. متعادل‌کننده بار یا CDN جلوی خوشه در کنسول خودش تنظیم می‌شود.
 :::
 
 ### گواهی TLS
@@ -1037,18 +1037,18 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 ### اعتبارسنجی گواهی TLS
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` بررسی گواهی را برای هر اتصال HTTPS که OneUptime برقرار می‌کند خاموش می‌کند، پس هر کسی در شبکه می‌تواند آنچه را می‌فرستد بخواند و تغییر دهد. به‌جای آن، با یک تنظیم، به مرجع صدور گواهی‌ای که شبکهٔ شما به کار می‌برد اعتماد کنید: [اعتماد به مرجع صدور گواهی خودتان](/docs/self-hosted/private-network-access#اعتماد-به-مرجع-صدور-گواهی-خودتان) هر گام را دارد.
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
+`NODE_TLS_REJECT_UNAUTHORIZED` را از فایل `docker-compose.override.yml` که آن را تنظیم می‌کند حذف کنید: `config.env` نه آن را و نه `NODE_EXTRA_CA_CERTS` را به هیچ کانتینری نمی‌دهد. گواهی مرجع صدور گواهی خود را در یک فایل PEM روی سرور بگذارید، و آن را با `TRUSTED_CA_CERTIFICATES_FILE` در `config.env` نام ببرید. سپس `npm start` را اجرا کنید.
 @tab Kubernetes
-Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
+`ssl.skipVerification` را روی `false` تنظیم کنید، و `NODE_TLS_REJECT_UNAUTHORIZED` را از هر `extraEnv` حذف کنید. گواهی مرجع صدور گواهی خود را در `ssl.trustedCaBundle` بدهید، که آن را در هر پادی که کد OneUptime را اجرا می‌کند سوار می‌کند. سپس `helm upgrade` را اجرا کنید.
 :::
 
-### Your own certificate authority
+### مرجع صدور گواهی خودتان
 
-OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+OneUptime علاوه بر مرجع‌های عمومی، به مرجع‌های صدور گواهی خودتان که به آن داده شده‌اند هم اعتماد می‌کند: برای یک رلهٔ SMTP، یک ارائه‌دهندهٔ SSO، یک وب‌هوک، یک سایت پایش‌شده یا پراکسی‌ای که TLS را بازرسی می‌کند. یافته می‌گوید که فایل آن‌ها خوانده نشد یا هیچ گواهی‌ای در خود ندارد، پس OneUptime سرورهایی را که آن‌ها امضا کرده‌اند رد می‌کند، یا اینکه یکی از آن‌ها به‌زودی منقضی می‌شود یا منقضی شده است.
 
 :::tabs
 @tab Docker Compose
@@ -1057,7 +1057,7 @@ grep TRUSTED_CA_CERTIFICATES_FILE config.env
 openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+فرمان دوم گواهی‌های فایلی را که `TRUSTED_CA_CERTIFICATES_FILE` نام می‌برد فهرست می‌کند: تاریخ انقضای هر کدام، سپس subject آن. گواهی‌های مرجع‌های صدور گواهی خود را، از جمله گواهی‌های تمدیدشده، به‌صورت PEM در آن فایل بگذارید، و اجازه دهید همه آن را بخوانند (`chmod 644`). سپس OneUptime را دوباره راه‌اندازی کنید: `npm stop`، سپس `npm start`. `npm run doctor` هم فایل را بررسی می‌کند.
 @tab Kubernetes
 ```bash
 helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
@@ -1065,10 +1065,10 @@ kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca
 openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+فرمان آخر گواهی‌های بستهٔ CA را فهرست می‌کند: تاریخ انقضای هر کدام، سپس subject آن؛ با `ssl.trustedCaBundle.pem`، خودتان آن‌ها را در `ca.pem` بگذارید؛ با کلیدی جز `ca.crt`، آن را به‌جای `ca\.crt` نام ببرید. گواهی‌های مرجع‌های صدور گواهی خود را، از جمله گواهی‌های تمدیدشده، به‌صورت PEM در بستهٔ CA بگذارید. سپس `helm upgrade` را اجرا کنید، و وقتی بستهٔ CA یک ConfigMap یا Secret از خود شماست، پادهای OneUptime را دوباره راه‌اندازی کنید: آن‌ها هنگام راه‌اندازی آن را می‌خوانند.
 :::
 
-[Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
+[اعتماد به مرجع صدور گواهی خودتان](/docs/self-hosted/private-network-access#اعتماد-به-مرجع-صدور-گواهی-خودتان) هر گام را دارد.
 
 ### گواهی‌های دامنه سفارشی
 
@@ -1254,30 +1254,30 @@ helm test my-oneuptime --logs
 ```
 :::
 
-### On-call pages failing
+### فراخوان‌های آنکالی که تحویل داده نمی‌شوند
 
-On-call pages failed to deliver in the last hour, across every project: the finding says how many, and the codes the providers answered with. **Delivery**, under **OneUptime Health** in the Admin Dashboard, lists each code with what it means, how many projects it affects, and whether those pages went through the server's settings or a project's own. Fix the settings or the provider account the code names: the server's on their page under **Settings** in the Admin Dashboard, and a project's own Twilio account, SMTP server or workspace connection in that project. Each message, and what the provider answered, is in its project's [notification logs](/docs/notifications/notification-logs).
+فراخوان‌های آنکال در ساعت گذشته، در همهٔ پروژه‌ها، تحویل داده نشدند: یافته می‌گوید چند تا، و ارائه‌دهندگان با چه کدهایی پاسخ دادند. **تحویل**، زیر **سلامت OneUptime** در داشبورد مدیریت، هر کد را با معنایش، تعداد پروژه‌هایی که درگیرشان کرده، و اینکه آن فراخوان‌ها از راه تنظیمات سرور رفتند یا از راه تنظیمات خود یک پروژه، فهرست می‌کند. تنظیمات یا حساب ارائه‌دهنده‌ای را که کد نام می‌برد اصلاح کنید: تنظیمات سرور را در صفحهٔ خودشان زیر **تنظیمات** در داشبورد مدیریت، و حساب Twilio، سرور SMTP یا اتصال فضای کاری خود یک پروژه را در همان پروژه. هر پیام، و آنچه ارائه‌دهنده پاسخ داد، در [گزارش‌های اعلان](/docs/notifications/notification-logs) پروژهٔ آن هست.
 
-The finding clears an hour after the failures stop:
+یافته یک ساعت پس از توقف این خطاها از بین می‌رود:
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` lists it until then:
+`npm run doctor` تا آن زمان آن را فهرست می‌کند:
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` lists it until then:
+`helm test` تا آن زمان آن را فهرست می‌کند:
 
 ```bash
 helm test my-oneuptime --logs
 ```
 :::
 
-### On-call policies that do not start
+### سیاست‌های آنکالی که شروع نمی‌شوند
 
-On-call policy runs could not be started in the last hour, so they paged nobody: the finding says how many. A run does not start when, for example, the database times out or its policy was deleted a moment before. The log names each run's policy, the incident, alert or episode it was for, and why, on a line with `could not be started`. That record's on-call tab shows the runs that did start: page anyone else it needs by hand. The finding clears an hour after the last run that did not start.
+اجراهایی از سیاست‌های آنکال در ساعت گذشته نتوانستند شروع شوند، پس کسی را فرا نخواندند: یافته می‌گوید چند تا. یک اجرا شروع نمی‌شود وقتی، برای نمونه، پایگاه داده در مهلت پاسخ نمی‌دهد یا سیاستش لحظه‌ای پیش‌تر حذف شده است. لاگ، در خطی با `could not be started`، سیاست هر اجرا، حادثه، هشدار یا اپیزودی که اجرا برای آن بود، و دلیلش را نام می‌برد. زبانهٔ آنکال آن رکورد اجراهایی را که شروع شدند نشان می‌دهد: هر کس دیگری را که لازم است دستی فرا بخوانید. یافته یک ساعت پس از آخرین اجرایی که شروع نشد از بین می‌رود.
 
 :::tabs
 @tab Docker Compose
@@ -1285,23 +1285,23 @@ On-call policy runs could not be started in the last hour, so they paged nobody:
 npm run logs --services=app | grep "could not be started"
 ```
 
-Read `npm run logs --services=worker` too when the `worker` containers run.
+وقتی کانتینرهای `worker` اجرا می‌شوند، `npm run logs --services=worker` را هم بخوانید.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "could not be started"
 ```
 
-Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`.
+با `worker.enabled`، `kubectl logs deploy/my-oneuptime-worker` را هم بخوانید.
 :::
 
-### Email bounces and spam complaints
+### برگشت‌های ایمیل و شکایت‌های هرزنامه
 
-The server's own mail service reported that too many of the emails the server sent in the last 24 hours bounced for good, or were marked as spam: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). Mail services review an account whose bounce rate reaches 5% or whose complaint rate passes 0.1%, and Amazon SES may pause one at 10% or 0.5%: then every email the server sends fails. Both rates are on the **Bounces and Spam Complaints** card, on **Settings > Notifications > Emails** in the Admin Dashboard.
+سرویس ایمیل خود سرور گزارش داد که سهم بیش از اندازه‌ای از ایمیل‌هایی که سرور در ۲۴ ساعت گذشته فرستاد برای همیشه برگشت خوردند، یا هرزنامه علامت خوردند: [خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه](/docs/emails/email-providers#خواندن-ایمیلهای-برگشتی-و-شکایتهای-هرزنامه) را ببینید. سرویس‌های ایمیل حسابی را که نرخ برگشتش به ۵٪ برسد یا نرخ شکایتش از ۰٫۱٪ بگذرد بازبینی می‌کنند، و Amazon SES ممکن است حسابی را در ۱۰٪ یا ۰٫۵٪ متوقف کند: آنگاه هر ایمیلی که سرور می‌فرستد ناموفق می‌شود. هر دو نرخ در کارت **برگشت‌ها و شکایت‌های هرزنامه**، در **تنظیمات ← اعلان‌ها ← ایمیل‌ها** در داشبورد مدیریت هستند.
 
-- Bounces: **Addresses the mail server refused**, on the same page, lists each address that bounced, and each project's **Email Log** marks the emails that did. Take those addresses off status page subscribers and notification methods.
-- Spam complaints: send status page emails only to subscribers who asked for them, and keep unsubscribing one click away.
+- برگشت‌ها: **نشانی‌هایی که سرور ایمیل نپذیرفت**، در همان صفحه، هر نشانی‌ای را که برگشت خورد فهرست می‌کند، و **گزارش ایمیل** هر پروژه ایمیل‌هایی را که برگشت خوردند علامت می‌زند. آن نشانی‌ها را از مشترکان صفحهٔ وضعیت و روش‌های اعلان حذف کنید.
+- شکایت‌های هرزنامه: ایمیل‌های صفحهٔ وضعیت را فقط برای مشترکانی بفرستید که آن‌ها را خواسته‌اند، و لغو اشتراک را همیشه با یک کلیک در دسترس نگه دارید.
 
-The rates count only the events the server took. A post it refused, and an event it could not save, are in the app's log:
+این نرخ‌ها فقط رویدادهایی را می‌شمارند که سرور پذیرفت. درخواست POST که سرور رد کرد، و رویدادی که نتوانست ذخیره کند، در لاگ برنامه آمده‌اند:
 
 :::tabs
 @tab Docker Compose
@@ -1314,16 +1314,16 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
-## Seen from the host and the cluster
+## از دید میزبان و خوشه
 
-OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+OneUptime خودش را از درون بررسی می‌کند، پس نمی‌تواند کانتینری از خودش را که پیوسته دوباره راه‌اندازی می‌شود، پر شدن دیسک سرور، یا پادی را که هرگز راه نمی‌افتد ببیند. doctor زمان‌بندی‌شده این‌ها را از بیرون بررسی می‌کند، و آنچه را می‌یابد به سلامت OneUptime گزارش می‌دهد: زیر **از دید میزبان** در Docker Compose، و **از دید خوشه** در Kubernetes، هر کدام با زمان آخرین گزارشش. یافته‌ای که باید رفع شود یک بار به مدیران ارشد اطلاع داده می‌شود، همان‌طور که یافته‌های خود OneUptime اطلاع داده می‌شوند. هر گزارش متن و راه‌حل هر یافته را در بر دارد، و هرگز یک خط لاگ یا یک تنظیم را.
 
-- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
-- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+- در Docker Compose، `npm start` اجرای `npm run doctor -- --report` را هر ۱۵ دقیقه زمان‌بندی می‌کند، با یک تایمر systemd، یا با یک خط cron در جایی که نمی‌تواند از systemd استفاده کند. `DOCTOR_SCHEDULE` در `config.env` می‌گوید هر چند وقت یک بار: `5m`، `10m`، `15m`، `30m` یا `1h`، یا `off`.
+- در Kubernetes، CronJob مربوط به doctor در چارت Helm هر ۱۵ دقیقه `diagnose.sh` را در فضای نام OneUptime اجرا می‌کند. نقش آن پادها، رویدادها، Jobها، Deploymentها، PersistentVolumeClaimها و مقیاس‌دهنده‌های خودکار OneUptime را در آنجا می‌خواند، و نه به رازها دسترسی دارد، نه به لاگ‌ها و نه به shell. `doctor.schedule.everyMinutes` در مقادیر Helm خود می‌گوید هر چند وقت یک بار، و `doctor.schedule.enabled: false` آن را خاموش می‌کند.
 
-### Seen from the host or the cluster
+### از دید میزبان یا خوشه
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+هر یافته می‌گوید doctor چه یافت، و راه‌حلش را. doctor را اجرا کنید تا هر کدام را کامل ببینید:
 
 :::tabs
 @tab Docker Compose
@@ -1331,23 +1331,23 @@ Each finding gives what the doctor found, and its fix. Run the doctor to see eac
 npm run doctor
 ```
 
-Fix what it says. The next report leaves out what is fixed, and the finding goes.
+آنچه را می‌گوید رفع کنید. گزارش بعدی آنچه را رفع شده کنار می‌گذارد، و یافته از بین می‌رود.
 @tab Kubernetes
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+آنچه را می‌گوید رفع کنید. گزارش بعدی CronJob آنچه را رفع شده کنار می‌گذارد، و یافته از بین می‌رود.
 :::
 
-### No report from the scheduled doctor
+### گزارشی از doctor زمان‌بندی‌شده نرسیده است
 
-OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+وقتی به اندازهٔ دو برابر بازهٔ زمان‌بندی هیچ گزارشی نرسد، سلامت OneUptime همین را می‌گوید: آنچه فقط میزبان یا خوشه می‌بیند تا رسیدن گزارشی بررسی نمی‌شود.
 
 :::tabs
 @tab Docker Compose
-See whether the schedule runs, and why a run did not report:
+ببینید زمان‌بندی اجرا می‌شود یا نه، و چرا یک اجرا گزارش نداد:
 
 ```bash
 systemctl status oneuptime-doctor.timer
@@ -1355,16 +1355,16 @@ journalctl -u oneuptime-doctor.service -n 50
 npm run doctor -- --report
 ```
 
-Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+بدون systemd، `crontab -l` خط آن را نشان می‌دهد، یا به‌عنوان root، `/etc/cron.d/oneuptime-doctor`. `npm start` زمان‌بندی را دوباره برقرار می‌کند. برای متوقف کردنش، `DOCTOR_SCHEDULE=off` را در `config.env` تنظیم کنید و `npm start` را اجرا کنید.
 @tab Kubernetes
-See the CronJob's last runs, and read one's log:
+آخرین اجراهای CronJob را ببینید، و لاگ یکی از آن‌ها را بخوانید:
 
 ```bash
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
-To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+برای متوقف کردنش، `doctor.schedule.enabled` را در مقادیر Helm خود روی `false` تنظیم کنید و `helm upgrade` را اجرا کنید. سلامت OneUptime ۷ روز پس از آخرین گزارش، دیگر منتظر گزارش‌هایش نمی‌ماند.
 :::
 
 ## بررسی‌هایی که نتوانستند اجرا شوند
@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | callbackهای Twilio که به این سرور نمی‌رسند | [انتشار فراخوان‌های بازگشتی از یک استقرار خصوصی](/docs/self-hosted/twilio-integration#انتشار-فراخوانهای-بازگشتی-از-یک-استقرار-خصوصی) |
 | چارت Helm، روی Kubernetes | [آنچه چارت دربارهٔ آن هشدار می‌دهد](/docs/installation/kubernetes#آنچه-چارت-دربارهٔ-آن-هشدار-میدهد) |
 | نوشتن تله‌متری | [تنظیماتی که پیش‌فرضشان تغییر کرد](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#بهروزرسانی-شروع-سریع) |
-| Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#نسخههای-پایگاه-داده) |
+| نسخه، ارتقایی در حال انجام، و پایگاه داده‌ای که نسخه‌ای جدیدتر آن را مهاجرت داده است | [ارتقا](/docs/installation/upgrading)، و در شروع سریع مستقل [به‌روزرسانی شروع سریع](/docs/installation/docker-compose#بهروزرسانی-شروع-سریع) |
+| نسخه‌های مخزن داده: قدیمی‌تر از آنچه OneUptime روی آن اجرا می‌شود، در پایان عمرشان، یا جدیدتر از آنچه OneUptime روی آن آزموده شده است | [نسخه‌های پایگاه داده](/docs/installation/upgrading#نسخههای-پایگاه-داده) |

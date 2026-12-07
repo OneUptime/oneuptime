@@ -1562,6 +1562,14 @@ describe("a cloud's zones and recordsets, in Persian words", () => {
       why: "a section of Cloudflare's API token form, as Cloudflare draws it",
     },
     {
+      name: "Zone > Zone > Read",
+      why: "a Cloudflare API token permission, as Cloudflare's token form names it",
+    },
+    {
+      name: "Zone > DNS > Edit",
+      why: "a Cloudflare API token permission, as Cloudflare's token form names it",
+    },
+    {
       name: "List the zones",
       why: "a Cloudflare connection test's check, which the test report draws as the connector names it",
     },
