@@ -49,6 +49,13 @@ export const NOTIFICATION_GLOBAL_CONFIG_SELECT: Select<GlobalConfig> = {
   sendgridApiKey: true,
   sendgridFromEmail: true,
   sendgridFromName: true,
+  // What the server's mail service signs its events with (#12950, EmailEvents).
+  sendgridEventWebhookVerificationKey: true,
+  mailgunWebhookSigningKey: true,
+  postmarkWebhookUsername: true,
+  postmarkWebhookPassword: true,
+  resendWebhookSigningSecret: true,
+  amazonSesEventTopicArns: true,
   ...GLOBAL_TWILIO_CONFIG_SELECT,
   metaWhatsAppAccessToken: true,
   metaWhatsAppPhoneNumberId: true,

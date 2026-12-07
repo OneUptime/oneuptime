@@ -70,6 +70,9 @@ export const INSIGHT_TYPE_PRIMARY_RANK: Readonly<
   [AIInsightType.MetricHistogramBuckets]: 6,
   [AIInsightType.MetricMissingMetrics]: 6,
   [AIInsightType.MetricMissingRequestMetrics]: 6,
+  [AIInsightType.RumFrustrationSpike]: 4,
+  [AIInsightType.RumWebVitalsRegression]: 5,
+  [AIInsightType.ProductFunnelDrop]: 4,
 };
 
 const UNKNOWN_TYPE_PRIMARY_RANK: number = 6;

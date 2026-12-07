@@ -22,7 +22,7 @@ import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
  * every 12 hours while backups keep failing, so an hourly schedule against
  * a broken bucket is one email, not 24; the next backup that succeeds
  * clears that, so the next failure is told at once. A failed restore is
- * always told.
+ * always told, and so is a failed restore drill (#12907), weekly at most.
  */
 
 export const BACKUP_FAILURE_NOTIFICATION_INTERVAL_IN_HOURS: number = 12;
@@ -38,7 +38,12 @@ export function shouldNotifyBackupFailure(data: {
   lastFailureNotifiedAt: Date | null | undefined;
   now: Date;
 }): boolean {
-  if (data.kind === BackupRunKind.Restore || !data.lastFailureNotifiedAt) {
+  // A restore drill runs once a week at most (#12907): each failure is told.
+  if (
+    data.kind === BackupRunKind.Restore ||
+    data.kind === BackupRunKind.Drill ||
+    !data.lastFailureNotifiedAt
+  ) {
     return true;
   }
 
@@ -56,11 +61,17 @@ function describeTrigger(
     return "A restore started from the Admin Dashboard";
   }
 
+  if (kind === BackupRunKind.Drill) {
+    return "The weekly restore drill: the newest backup, restored into a scratch database";
+  }
+
   switch (trigger) {
     case BackupRunTrigger.Scheduled:
       return "The scheduled backup";
     case BackupRunTrigger.BeforeRestore:
       return "The backup taken before a restore";
+    case BackupRunTrigger.BeforeUpgrade:
+      return "The backup taken before an upgrade, so the upgrade's migrations did not run";
     default:
       return "A backup started from the Admin Dashboard";
   }
@@ -113,20 +124,30 @@ export default class BackupNotifications {
 
     details.push({ title: "Why: ", text: data.error });
 
+    const isDrill: boolean = data.kind === BackupRunKind.Drill;
+
     const summary: NotificationDeliverySummary =
       await sendInstanceHealthNotificationToMasterAdmins({
         templateType: EmailTemplateType.BackupFailed,
         check: {
           isBreaching: true,
           isCritical: true,
-          subject: isRestore
-            ? `A restore of your ${product} instance failed`
-            : `A backup of your ${product} instance failed`,
-          badgeText: isRestore ? "Restore failed" : "Backup failed",
+          subject: isDrill
+            ? `A restore drill of your ${product} backups failed`
+            : isRestore
+              ? `A restore of your ${product} instance failed`
+              : `A backup of your ${product} instance failed`,
+          badgeText: isDrill
+            ? "Restore drill failed"
+            : isRestore
+              ? "Restore failed"
+              : "Backup failed",
           details,
-          remediation: isRestore
-            ? "Open Backups in the Admin Dashboard to see the step it stopped on. What the restore had set up was put back, unless the step says otherwise."
-            : "Open Backups in the Admin Dashboard to see the step it stopped on and fix what it names. The backups that succeeded before it are kept.",
+          remediation: isDrill
+            ? "Open Backups in the Admin Dashboard to see the step it stopped on. The drill restores beside the live data: nothing OneUptime uses was changed, and its scratch databases were dropped, unless the step says otherwise."
+            : isRestore
+              ? "Open Backups in the Admin Dashboard to see the step it stopped on. What the restore had set up was put back, unless the step says otherwise."
+              : "Open Backups in the Admin Dashboard to see the step it stopped on and fix what it names. The backups that succeeded before it are kept.",
           breachMessage: data.error,
           resolvedMessage: "",
         },
@@ -134,7 +155,8 @@ export default class BackupNotifications {
         healthPageButtonText: "Open Backups",
       });
 
-    if (setting?.id && !isRestore) {
+    // Only a backup's failures are told at most every 12 hours.
+    if (setting?.id && !isRestore && !isDrill) {
       await BackupSettingService.updateOneById({
         id: setting.id,
         data: { lastFailureNotifiedAt: now },

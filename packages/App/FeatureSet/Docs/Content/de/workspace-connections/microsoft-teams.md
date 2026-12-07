@@ -314,6 +314,12 @@ Wenn die öffentlichen Notizen Ihres Projekts genehmigt werden müssen und Sie M
 Microsoft hat den Beitrag abgelehnt, weil der Bot nicht in diesem Team ist. Fügen Sie die App dem Team hinzu (siehe [Microsoft Teams verbinden](#microsoft-teams-verbinden)), bei einem privaten Kanal dem Kanal selbst. Sie einem Team hinzuzufügen bewirkt nichts für die anderen.
 :::
 
+:::details Die Microsoft-Teams-Karte oder eine Regel zeigt „Funktioniert nicht“
+Die Microsoft-Teams-Karte des Projekts zeigt **Funktioniert nicht**, seit wann und was Microsoft Teams gesagt hat, wenn es jeden Beitrag ablehnt, den OneUptime für das Projekt postet: Ein Teams-Administrator hat die App blockiert (`403 BotDisabledByAdmin`), oder die Verbindung hat ihren Zugriff verloren (`401`, `403`). OneUptime erfährt es beim ersten Beitrag, den Microsoft ablehnt. Die Projektinhaber und Projektadministratoren erhalten jedes Mal, wenn es passiert, eine E-Mail, und **Einrichtungsstatus** führt es auf. Heben Sie die Blockierung der App im Teams Admin Center auf, falls sie blockiert wurde, und klicken Sie dann auf der Karte auf **Erneut verbinden**, was einen Microsoft-365-Administrator erneut um Zustimmung bittet: Die Benachrichtigungsregeln bleiben erhalten.
+
+Eine Regel, deren Team oder Kanal ihre Beiträge ablehnt, weil die App nicht im Team ist oder der Kanal gelöscht wurde, zeigt **Funktioniert nicht** auf ihrer Karte und in **Benachrichtigungsregeln**, mit dem, was Microsoft gesagt hat. Fügen Sie die App dem Team hinzu, oder wählen Sie in der Regel einen anderen Kanal. Der nächste Beitrag, der dort hinausgeht, hebt das auf, ebenso das Bearbeiten der Regel. Ist Microsoft ausgelastet (`429`, `503`), wird nichts markiert.
+:::
+
 :::details Microsoft Teams wurde nicht verbunden
 Schickt Microsoft Sie ohne Verbindung zurück, sagt die Seite, auf der Sie begonnen haben, **Microsoft Teams wurde nicht verbunden**, und ein Satz sagt, warum: Ihnen fehlt die Berechtigung, der Link wurde schon benutzt oder ist abgelaufen, Sie haben sich in einer anderen Microsoft-365-Organisation angemeldet, oder Ihre Organisation hat noch keine Teams. Unter [Das Verbinden wurde nicht abgeschlossen](/docs/self-hosted/microsoft-teams-integration#das-verbinden-wurde-nicht-abgeschlossen) stehen alle Sätze und was zu tun ist.
 :::

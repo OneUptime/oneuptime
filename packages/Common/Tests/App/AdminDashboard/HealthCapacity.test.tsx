@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import fs from "fs";
@@ -61,15 +68,17 @@ import HealthCapacity, {
   CapacityChecks,
   INSTANCE_CAPACITY_API_ROUTE,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/Capacity";
+import { CAPACITY_TREND_COPY } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CapacityTrend";
 import HealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
+import OneUptimeDate from "../../../Types/Date";
 import InstanceCapacityUtil, {
+  INSTANCE_CAPACITY_FORECASTS,
   INSTANCE_CAPACITY_LIMITS,
   INSTANCE_CAPACITY_MEASURES,
   INSTANCE_CAPACITY_QUEUES,
@@ -79,10 +88,17 @@ import InstanceCapacityUtil, {
   InstanceCapacityAnswer,
   InstanceCapacityCheck,
   InstanceCapacityFacts,
+  InstanceCapacityResult,
   InstanceCapacityState,
   InstanceCapacityValkey,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import {
+  InstanceCapacityForecastBasis,
+  InstanceCapacityTrendPoint,
+} from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
 import { JSONObject } from "../../../Types/JSON";
+import { PostgresVolumeSource } from "../../../Types/InstallationHealth/PostgresDisk";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
@@ -128,7 +144,7 @@ const CHECKED_AT: string = "2026-12-03T10:15:00.000Z";
 const MINUTE: number = 60 * 1000;
 const GB: number = 1000 * 1000 * 1000;
 
-// A server near two of its limits, and one it could not measure.
+// A server near three of its limits, and one it could not measure.
 const busyFacts: () => InstanceCapacityFacts = (): InstanceCapacityFacts => {
   return {
     valkey: [
@@ -145,6 +161,17 @@ const busyFacts: () => InstanceCapacityFacts = (): InstanceCapacityFacts => {
       };
     }),
     postgres: null,
+    // A size the install does not tell, as on Docker Compose: no line (#12766).
+    postgresDisk: { totalBytes: null, usedBytes: null },
+    clickhouseDisks: [
+      {
+        host: "chi-oneuptime-0-0",
+        diskName: "default",
+        usedBytes: 81 * GB,
+        totalBytes: 100 * GB,
+      },
+    ],
+    clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 80 },
     probes: [
       { probeId: "probe-eu", probeName: "Probe EU", monitors: 100, late: 1 },
     ],
@@ -217,7 +244,7 @@ describe("the capacity checks", () => {
 
     await renderIn("en");
 
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
 
     const valkey: HTMLElement = row(InstanceCapacityCheck.ValkeyMemory);
 
@@ -242,6 +269,8 @@ describe("the capacity checks", () => {
     ).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
+      // Where OneUptime Health calls it something to fix (#12768).
+      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
     ]);
 
     const queues: HTMLElement = row(InstanceCapacityCheck.QueueBacklog);
@@ -256,6 +285,146 @@ describe("the capacity checks", () => {
     expect(probes).toHaveAttribute("data-state", "healthy");
     expect(within(probes).getByTestId("capacity-state")).toHaveTextContent(
       "Healthy",
+    );
+
+    // ClickHouse's disk at 81% is near its limit (#12783).
+    const clickhouse: HTMLElement = row(InstanceCapacityCheck.ClickhouseDisk);
+
+    expect(clickhouse).toHaveAttribute("data-state", "near-limit");
+    expect(within(clickhouse).getByTestId("capacity-title")).toHaveTextContent(
+      "ClickHouse disk",
+    );
+    expect(
+      withoutIsolateMarks(
+        within(clickhouse).getByTestId("capacity-measure").textContent || "",
+      ),
+    ).toBe(
+      "ClickHouse's disk default on chi-oneuptime-0-0 is 81% full: 81 GB of 100 GB used.",
+    );
+    expect(
+      within(clickhouse)
+        .getAllByTestId("capacity-limit")
+        .map((limit: HTMLElement) => {
+          return withoutIsolateMarks(limit.textContent || "");
+        }),
+    ).toEqual([
+      "Near the limit from 80%, healthy again below 75%.",
+      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      // And by when it fills (#12799): a page keeps a count with its word.
+      "Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
+    ]);
+  });
+
+  test("each limit draws its last 30 days and says when it runs out (#12799)", async () => {
+    const DAY: number = 24 * 60 * 60 * 1000;
+    const checkedAt: number = Date.parse(CHECKED_AT);
+    // ClickHouse's disk: 10 GB a day for four days, to 40 GB of 100 GB.
+    const trend: Array<InstanceCapacityTrendPoint> = [4, 3, 2, 1, 0].map(
+      (ago: number): InstanceCapacityTrendPoint => {
+        return {
+          time: checkedAt - ago * DAY,
+          value: (40 - ago * 10) * GB,
+          limit: 100 * GB,
+        };
+      },
+    );
+    const fullAt: string = new Date(checkedAt + 6 * DAY).toISOString();
+    const answer: JSONObject = answerOf({
+      ...busyFacts(),
+      clickhouseDisks: [
+        {
+          host: "chi-oneuptime-0-0",
+          diskName: "default",
+          usedBytes: 40 * GB,
+          totalBytes: 100 * GB,
+          forecast: {
+            state: "days",
+            days: 6,
+            perDay: 10 * GB,
+            basis: InstanceCapacityForecastBasis.Partitions,
+            fullAt,
+          },
+        },
+      ],
+    });
+
+    for (const result of answer["results"] as Array<JSONObject>) {
+      if (result["check"] === InstanceCapacityCheck.ClickhouseDisk) {
+        result["trend"] = trend as unknown as Array<JSONObject>;
+      }
+    }
+
+    respond(answer);
+    await renderIn("en");
+
+    const clickhouse: HTMLElement = row(InstanceCapacityCheck.ClickhouseDisk);
+
+    // Near its limit at 40%: it fills within two weeks.
+    expect(clickhouse).toHaveAttribute("data-state", "near-limit");
+    expect(
+      withoutIsolateMarks(
+        within(clickhouse).getByTestId("capacity-forecast").textContent || "",
+      ),
+    ).toBe(
+      `At 10\u00A0GB a day, it fills in about 6\u00A0days, around ${OneUptimeDate.getDateAsLocalDayMonthYearString(fullAt)}.`,
+    );
+
+    // One series, named by its row: its range in words, never its colour alone.
+    const line: HTMLElement = within(clickhouse).getByRole("img");
+
+    expect(withoutIsolateMarks(line.getAttribute("aria-label") || "")).toBe(
+      "Last 30\u00A0days: from 0% to 40% of its limit.",
+    );
+    expect(
+      within(clickhouse).getByTestId("capacity-trend-reading"),
+    ).toHaveTextContent("Last 30 days");
+
+    // The arrow keys read each point: the day before's 30 GB is 30%.
+    fireEvent.keyDown(line, { key: "ArrowLeft" });
+
+    expect(
+      withoutIsolateMarks(
+        within(clickhouse).getByTestId("capacity-trend-reading").textContent ||
+          "",
+      ),
+    ).toBe(
+      `30% on ${OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(new Date(checkedAt - DAY))}`,
+    );
+
+    // A limit with no samples yet and no forecast draws neither.
+    const postgres: HTMLElement = row(
+      InstanceCapacityCheck.PostgresConnections,
+    );
+
+    expect(within(postgres).queryByTestId("capacity-outlook")).toBeNull();
+  });
+
+  test("a limit too new to forecast says so, without a line", async () => {
+    const answer: JSONObject = answerOf(busyFacts());
+    const results: Array<InstanceCapacityResult> = (
+      answer["results"] as unknown as Array<InstanceCapacityResult>
+    ).map((result: InstanceCapacityResult): InstanceCapacityResult => {
+      return result.check === InstanceCapacityCheck.ValkeyMemory
+        ? {
+            ...result,
+            trend: [],
+            forecast: {
+              state: "not-enough-history",
+              perDay: null,
+              basis: null,
+            },
+          }
+        : result;
+    });
+
+    respond({ ...answer, results: results as unknown as Array<JSONObject> });
+    await renderIn("en");
+
+    const valkey: HTMLElement = row(InstanceCapacityCheck.ValkeyMemory);
+
+    expect(within(valkey).queryByTestId("capacity-trend")).toBeNull();
+    expect(within(valkey).getByTestId("capacity-forecast")).toHaveTextContent(
+      "There is not enough history yet to say when it reaches its limit.",
     );
   });
 
@@ -313,6 +482,16 @@ describe("the capacity checks", () => {
       "deployment.databaseMaxOpenConnections",
       "max_connections",
     ]);
+    /*
+     * A server that cannot tell how it was installed says both ways for
+     * ClickHouse's disk too (#12783): the Helm value that sizes its volume,
+     * and the server's own disk on Docker Compose. Each install's own words
+     * are the next test's.
+     */
+    expect(settings(InstanceCapacityCheck.ClickhouseDisk)).toEqual([
+      "clickhouse.persistence.size",
+      "helm upgrade",
+    ]);
     expect(settings(InstanceCapacityCheck.ProbeBacklog)).toEqual([
       "replicaCount",
       "monitoringWorkers",
@@ -331,6 +510,91 @@ describe("the capacity checks", () => {
     ).toBe(
       "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
     );
+  });
+
+  test("ClickHouse's disk names the way to give it room for how the server was installed (#12783)", async () => {
+    const settingsOn: (
+      installKind: ServerInstallKind,
+    ) => Promise<Array<string>> = async (
+      installKind: ServerInstallKind,
+    ): Promise<Array<string>> => {
+      cleanup();
+      respond(answerOf({ ...busyFacts(), installKind: installKind }));
+
+      await renderIn("en");
+
+      return Array.from(
+        within(row(InstanceCapacityCheck.ClickhouseDisk))
+          .getByTestId("capacity-setting")
+          .querySelectorAll("code"),
+      ).map((code: Element) => {
+        return code.textContent || "";
+      });
+    };
+
+    // On Kubernetes, the Helm values that size ClickHouse's volume.
+    expect(await settingsOn(ServerInstallKind.Kubernetes)).toEqual([
+      "clickhouse.persistence.size",
+      "clickhouseOperator.altinity.persistence.size",
+      "helm upgrade",
+    ]);
+    // On Docker Compose, the volume on the server's own disk: never a Helm value.
+    expect(await settingsOn(ServerInstallKind.DockerCompose)).toEqual([
+      "clickhouse",
+    ]);
+  });
+
+  test("PostgreSQL's disk has a line where the install tells the size of its volume, and none where it does not (#12766)", async () => {
+    respond(answerOf(busyFacts()));
+    await renderIn("en");
+
+    expect(
+      screen.queryByTestId(`capacity-${InstanceCapacityCheck.PostgresDisk}`),
+    ).toBeNull();
+
+    cleanup();
+    respond(
+      answerOf({
+        ...busyFacts(),
+        postgresDisk: {
+          totalBytes: 100 * GB,
+          usedBytes: 84 * GB,
+          source: PostgresVolumeSource.Chart,
+        },
+      }),
+    );
+    await renderIn("en");
+
+    const disk: HTMLElement = row(InstanceCapacityCheck.PostgresDisk);
+
+    expect(disk).toHaveAttribute("data-state", "near-limit");
+    expect(within(disk).getByTestId("capacity-title")).toHaveTextContent(
+      "PostgreSQL disk",
+    );
+    expect(
+      withoutIsolateMarks(
+        within(disk).getByTestId("capacity-measure").textContent || "",
+      ),
+    ).toBe(
+      "PostgreSQL's volume is 84% full: 84 GB of 100 GB used, by its databases and WAL.",
+    );
+    expect(
+      within(disk)
+        .getAllByTestId("capacity-limit")
+        .map((limit: HTMLElement) => {
+          return withoutIsolateMarks(limit.textContent || "");
+        }),
+    ).toEqual([
+      "Near the limit from 80%, healthy again below 75%.",
+      "Critical from 90%: master admins are emailed again.",
+    ]);
+    expect(
+      Array.from(
+        within(disk).getByTestId("capacity-setting").querySelectorAll("code"),
+      ).map((code: Element) => {
+        return code.textContent || "";
+      }),
+    ).toEqual(["postgresql.primary.persistence.size", "helm upgrade"]);
   });
 
   test("says when it was checked, and Re-check reads it again in place", async () => {
@@ -387,7 +651,7 @@ describe("the capacity checks", () => {
     await flush();
 
     expect(screen.queryByTestId("capacity-skeleton")).toBeNull();
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
   test("a read that fails says what failed, and Try again reads it again", async () => {
@@ -412,7 +676,7 @@ describe("the capacity checks", () => {
     });
     await flush();
 
-    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
   });
 
   test("an answer that is not one says so too", async () => {
@@ -445,13 +709,6 @@ describe("the page", () => {
       "/admin/health/capacity",
     );
   });
-
-  test("is the first of the tools every edition gets", () => {
-    expect(EVERY_EDITION_HEALTH_TOOLS[0]).toMatchObject({
-      title: "Capacity",
-      page: PageMap.HEALTH_CAPACITY,
-    });
-  });
 });
 
 /*
@@ -460,7 +717,6 @@ describe("the page", () => {
  */
 const PAGE_WORDS: Array<string> = [
   "Capacity",
-  EVERY_EDITION_HEALTH_TOOLS[0]!.description,
   CAPACITY_COPY.title,
   CAPACITY_COPY.description,
   CAPACITY_COPY.loadFailed,
@@ -470,6 +726,12 @@ const PAGE_WORDS: Array<string> = [
   ...Object.values(INSTANCE_CAPACITY_STATES),
   ...Object.values(INSTANCE_CAPACITY_MEASURES),
   ...Object.values(INSTANCE_CAPACITY_LIMITS),
+  // When each limit runs out, and its last 30 days (#12799).
+  ...Object.values(INSTANCE_CAPACITY_FORECASTS),
+  CAPACITY_TREND_COPY.lastDays.other,
+  CAPACITY_TREND_COPY.rangeOfLimit,
+  CAPACITY_TREND_COPY.range,
+  CAPACITY_TREND_COPY.point,
   ...Object.values(INSTANCE_CAPACITY_SETTINGS).map(
     (setting: { template: string }): string => {
       return setting.template;
@@ -479,6 +741,7 @@ const PAGE_WORDS: Array<string> = [
   "Valkey Memory Capacity Notification",
   "Background Jobs Capacity Notification",
   "PostgreSQL Connections Capacity Notification",
+  "PostgreSQL Disk Capacity Notification",
   "Global Probes Capacity Notification",
 ];
 

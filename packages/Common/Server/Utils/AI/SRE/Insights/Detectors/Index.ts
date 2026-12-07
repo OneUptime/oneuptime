@@ -7,6 +7,9 @@ import MetricDriftDetector from "./MetricDriftDetector";
 import DataDriftDetector from "./DataDriftDetector";
 import DeployRegressionDetector from "./DeployRegressionDetector";
 import FeatureFlagRegressionDetector from "./FeatureFlagRegressionDetector";
+import RumFrustrationSpikeDetector from "./RumFrustrationSpikeDetector";
+import RumWebVitalsRegressionDetector from "./RumWebVitalsRegressionDetector";
+import ProductFunnelDropDetector from "./ProductFunnelDropDetector";
 import ProfileHotspotDetector from "./ProfileHotspotDetector";
 import ExceptionMissingStackTraceDetector from "./ExceptionMissingStackTraceDetector";
 import {
@@ -43,9 +46,12 @@ export default class InsightDetectors {
       new ExceptionSpikeDetector(),
       new TraceLatencyRegressionDetector(),
       new ErrorLogSpikeDetector(),
+      new DeployRegressionDetector(),
+      new RumFrustrationSpikeDetector(),
+      new RumWebVitalsRegressionDetector(),
+      new ProductFunnelDropDetector(),
       new MetricDriftDetector(),
       new DataDriftDetector(),
-      new DeployRegressionDetector(),
       new FeatureFlagRegressionDetector(),
     ];
   }

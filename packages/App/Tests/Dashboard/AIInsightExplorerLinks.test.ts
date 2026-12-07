@@ -1608,6 +1608,15 @@ describe("buildInsightInvestigationLink — URL-hostile character sweep", () => 
             break;
           }
 
+          case AIInsightType.RumFrustrationSpike:
+          case AIInsightType.RumWebVitalsRegression:
+          case AIInsightType.ProductFunnelDrop: {
+            expect(link!.label).toBe("Open in RUM");
+            expect(link!.target).toBe("rum");
+            expect(link!.dropped).toEqual(["serviceIds"]);
+            break;
+          }
+
           default: {
             /*
              * NewException / ExceptionSpike: a route-representable id
@@ -1715,5 +1724,67 @@ describe("buildMetricExplorerRoute", () => {
     expect(queries[0]!.attributes).toEqual({
       "resource.service.name": "svc~canary",
     });
+  });
+});
+
+describe("buildInsightInvestigationLink — RUM UX regression insights", () => {
+  const rumAppId: string = "7e6a3c1a-1111-4222-8333-944455556666";
+  const savedViewId: string = "8f0e1d2c-3b4a-4596-8877-665544332211";
+
+  test("RumFrustrationSpike opens the RUM application Session Replay view", () => {
+    const link: AIInsightExplorerLink | null =
+      Links.buildInsightInvestigationLink(
+        input({
+          insightType: AIInsightType.RumFrustrationSpike,
+          rumFrustration: { rumApplicationId: rumAppId, route: "/checkout" },
+        }),
+      );
+
+    expect(link).not.toBeNull();
+    expect(link!.target).toBe("rum");
+    expect(link!.label).toBe("Open in Session Replay");
+    expect(pathOf(link!.route)).toContain(`/${rumAppId}/session-replay`);
+    expect(link!.dropped).toEqual([]);
+  });
+
+  test("RumWebVitalsRegression opens the RUM application overview", () => {
+    const link: AIInsightExplorerLink | null =
+      Links.buildInsightInvestigationLink(
+        input({
+          insightType: AIInsightType.RumWebVitalsRegression,
+          rumWebVitals: {
+            rumApplicationId: rumAppId,
+            metricName: "web_vital.lcp",
+          },
+        }),
+      );
+
+    expect(link).not.toBeNull();
+    expect(link!.target).toBe("rum");
+    expect(link!.label).toBe("Open in RUM");
+    expect(pathOf(link!.route)).toContain(`/${rumAppId}`);
+    expect(link!.dropped).toEqual([]);
+  });
+
+  test("ProductFunnelDrop opens the RUM application Funnels view with saved view param when present", () => {
+    const link: AIInsightExplorerLink | null =
+      Links.buildInsightInvestigationLink(
+        input({
+          insightType: AIInsightType.ProductFunnelDrop,
+          productFunnel: {
+            rumApplicationId: rumAppId,
+            savedViewId,
+          },
+        }),
+      );
+
+    expect(link).not.toBeNull();
+    expect(link!.target).toBe("rum");
+    expect(link!.label).toBe("Open in Funnels");
+    expect(pathOf(link!.route)).toContain(
+      `/${rumAppId}/product-analytics-funnels`,
+    );
+    expect(queryOf(link!.route).get("view")).toBe(savedViewId);
+    expect(link!.dropped).toEqual([]);
   });
 });

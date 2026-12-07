@@ -305,6 +305,13 @@ export function isPreventiveInsightAboutScope(data: {
     case AIInsightType.MetricMissingMetrics:
     case AIInsightType.MetricMissingRequestMetrics:
       return isMetricInsightFingerprintOfService(fingerprint, scopeId);
+    // RUM UX regressions embed the RUM application id in their fingerprint.
+    case AIInsightType.RumFrustrationSpike:
+      return fingerprint.startsWith(`rum-frustration:${scopeId}:`);
+    case AIInsightType.RumWebVitalsRegression:
+      return fingerprint.startsWith(`rum-web-vitals:${scopeId}:`);
+    case AIInsightType.ProductFunnelDrop:
+      return fingerprint.startsWith(`product-funnel:${scopeId}:`);
     case AIInsightType.NewException:
     case AIInsightType.ExceptionSpike: {
       const exceptionId: string | undefined =

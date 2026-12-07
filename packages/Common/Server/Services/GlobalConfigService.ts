@@ -121,6 +121,8 @@ import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNot
 import NotificationGlobalConfigCacheGeneration, {
   isNotificationGlobalConfigTouched,
 } from "../Utils/Notification/NotificationGlobalConfigCacheGeneration";
+import InstanceChangeRecorder from "../Utils/InstanceHealth/InstanceChangeRecorder";
+import Select from "../Types/Database/Select";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -276,11 +278,23 @@ export const ROOT_ONLY_UPDATE_CHECK_COLUMNS: ReadonlyArray<keyof Model> = [
   "latestReleaseVersion",
   "latestReleasePublishedAt",
   "latestReleaseCheckedAt",
+  "latestReleaseChannel",
+  "newerReleases",
   "securityAdvisories",
   "securityAdvisoriesCheckedAt",
   "securityAdvisoriesEmailed",
   "updateCheckLastAttemptAt",
   "updateCheckLastFailure",
+];
+
+/*
+ * The version the database is migrated to (Utils/Database/
+ * MigratedVersion), written as the data migrations finish. The migrate Job
+ * compares the next upgrade with it: through the CRUD API a master admin
+ * could let an upgrade skip major versions, or refuse one that skips none.
+ */
+export const ROOT_ONLY_MIGRATED_VERSION_COLUMNS: ReadonlyArray<keyof Model> = [
+  "lastMigratedVersion",
 ];
 
 /*
@@ -318,6 +332,18 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 ];
 
 /*
+ * What the scheduled doctor last reported from the host and the cluster
+ * (Types/InstallationHealth/HostChecks, #12820), written only from the
+ * route the doctors call with the server's cluster key (POST
+ * /api/admin/health/host-checks). Through the CRUD API a master admin's
+ * session - or one stolen from them - could clear what the cluster said
+ * of a pod that keeps crashing, or say all is well where it is not.
+ */
+export const ROOT_ONLY_HOST_CHECKS_COLUMNS: ReadonlyArray<keyof Model> = [
+  "hostChecks",
+];
+
+/*
  * What the server-alerts job last told the master admins (#6879, Types/
  * ServerSending/ServerAlerts), written by that job only. Through the CRUD
  * API a master admin could mark the server's email as told failing when
@@ -326,6 +352,29 @@ export const ROOT_ONLY_BACKUP_SCRIPT_COLUMNS: ReadonlyArray<keyof Model> = [
 export const ROOT_ONLY_SERVER_ALERT_COLUMNS: ReadonlyArray<keyof Model> = [
   "serverAlertState",
 ];
+
+/*
+ * Where those alerts go beside the master admins (#12789, Types/
+ * ServerSending/ServerAlertDestinations), written by the Outage
+ * Notifications card's routes as OneUptime itself, once they checked each
+ * destination: through the CRUD API a master admin's session could point
+ * the server's alerts, and the keys they carry, at any address unchecked.
+ */
+export const ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["serverAlertDestinations"];
+
+/*
+ * What the server remembers of its Slack and Microsoft Teams apps (#12944,
+ * Types/Workspace/WorkspaceAppHealth): written as Slack's requests are
+ * verified, as the Teams bot signs in and by the daily check, all as
+ * OneUptime itself (WorkspaceAppHealthStatus). Through the CRUD API a master
+ * admin could say an expired client secret works, and take away the finding
+ * that says it does not.
+ */
+export const ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS: ReadonlyArray<
+  keyof Model
+> = ["slackAppHealth", "microsoftTeamsAppHealth"];
 
 /*
  * The products switched off for every project (Types/Product/
@@ -355,6 +404,23 @@ export const ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS: ReadonlyArray<keyof Model> = [
 // What a write of the help and support settings through the API is told.
 export const HELP_AND_SUPPORT_WRITTEN_HERE_MESSAGE: string =
   "Where this server sends people for help is changed on Admin Dashboard > Settings > Help and Support, which checks every link and address, and cannot be written here.";
+
+/*
+ * Whether this OneUptime sends its own telemetry to a project of its own
+ * (Types/SelfMonitoring/SelfMonitoring, #12833), written only through Admin
+ * Dashboard > Settings > Monitor This OneUptime's own route
+ * (SelfMonitoringSetup), which makes the project, its ingestion key,
+ * dashboard and monitors, and records who turned it on or off. Through the
+ * CRUD API a master admin could have every OneUptime service send to
+ * another project's key, or say someone else turned it on.
+ */
+export const ROOT_ONLY_SELF_MONITORING_COLUMNS: ReadonlyArray<keyof Model> = [
+  "selfMonitoring",
+];
+
+// What a write of the self-monitoring settings through the API is told.
+export const SELF_MONITORING_WRITTEN_HERE_MESSAGE: string =
+  "Whether this OneUptime monitors itself is changed on Admin Dashboard > Settings > Monitor This OneUptime, which sets up its project, and cannot be written here.";
 
 /*
  * The server's master API key (#7901): the SHA-256 of the key, never the
@@ -1611,6 +1677,37 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses any write to ROOT_ONLY_MIGRATED_VERSION_COLUMNS that does not
+   * come from OneUptime itself. An explicit null counts as a write: it lets
+   * the next upgrade through unchecked.
+   */
+  public assertMigratedVersionWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_MIGRATED_VERSION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "The version this database is migrated to (lastMigratedVersion) is written by OneUptime as its migrations complete, and cannot be changed.",
+    );
+  }
+
+  /*
    * Refuses any write to ROOT_ONLY_SENDING_HEALTH_COLUMNS that does not come
    * from OneUptime itself. An explicit null counts as a write.
    */
@@ -1703,6 +1800,38 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Refuses a write of the scheduled doctor's reports by anyone but
+   * OneUptime itself (ROOT_ONLY_HOST_CHECKS_COLUMNS): only the doctors say
+   * what they saw, with the server's cluster key. An explicit null counts
+   * as a write.
+   */
+  public assertHostChecksWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_HOST_CHECKS_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Only the scheduled doctor writes hostChecks, so it cannot be changed here.",
+    );
+  }
+
+  /*
    * Refuses a write of what the server-alerts job last told by anyone but
    * OneUptime itself (ROOT_ONLY_SERVER_ALERT_COLUMNS). An explicit null
    * counts as a write.
@@ -1730,6 +1859,70 @@ export class Service extends DatabaseService<Model> {
 
     throw new NotAuthorizedException(
       "OneUptime writes serverAlertState as it tells master admins, so it cannot be changed.",
+    );
+  }
+
+  /*
+   * Refuses a write of the alert destinations by anyone but OneUptime
+   * itself (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS): they are added
+   * and removed on the Outage Notifications card. An explicit null counts
+   * as a write.
+   */
+  public assertServerAlertDestinationsWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "Alert destinations are added and removed on the Outage Notifications card, so they cannot be changed here.",
+    );
+  }
+
+  /*
+   * Refuses a write of what the server remembers of its Slack and Microsoft
+   * Teams apps by anyone but OneUptime itself
+   * (ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS). An explicit null counts as a
+   * write.
+   */
+  public assertWorkspaceAppHealthWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_WORKSPACE_APP_HEALTH_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(
+      "OneUptime writes slackAppHealth and microsoftTeamsAppHealth as Slack and Microsoft Teams are used, so they cannot be changed.",
     );
   }
 
@@ -1792,6 +1985,35 @@ export class Service extends DatabaseService<Model> {
     }
 
     throw new NotAuthorizedException(HELP_AND_SUPPORT_WRITTEN_HERE_MESSAGE);
+  }
+
+  /*
+   * Refuses a write of the self-monitoring settings by anyone but OneUptime
+   * itself (ROOT_ONLY_SELF_MONITORING_COLUMNS). An explicit null counts as a
+   * write: it turns self-monitoring off, and forgets the project it made.
+   */
+  public assertSelfMonitoringWrittenByRootOnly(
+    data: unknown,
+    props: DatabaseCommonInteractionProps,
+  ): void {
+    if (props.isRoot) {
+      return;
+    }
+
+    const isWritten: boolean = ROOT_ONLY_SELF_MONITORING_COLUMNS.some(
+      (column: keyof Model): boolean => {
+        return (
+          (data as Record<string, unknown> | undefined)?.[column as string] !==
+          undefined
+        );
+      },
+    );
+
+    if (!isWritten) {
+      return;
+    }
+
+    throw new NotAuthorizedException(SELF_MONITORING_WRITTEN_HERE_MESSAGE);
   }
 
   /*
@@ -1992,6 +2214,22 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Writes whether this OneUptime monitors itself, as Monitor This
+   * OneUptime set it up (SelfMonitoringSetup): one statement, no hooks. The
+   * App's services read it within a minute (SelfMonitoringWatcher).
+   */
+  public async writeSelfMonitoring(settings: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["selfMonitoring"] = settings;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+    });
+  }
+
+  /*
    * Seeds where the server sends its people for help from its configuration
    * (HelpAndSupportSeeding, #10938), checked as the page checks it: written
    * only while nothing is saved yet, in one statement that holds to it
@@ -2041,6 +2279,23 @@ export class Service extends DatabaseService<Model> {
     const data: PartialEntity<Model> = {};
 
     (data as Record<string, unknown>)["backupScriptLastRun"] = run;
+
+    await this.updateColumnsByIdWithoutHooks({
+      id: ObjectID.getZeroObjectID(),
+      data: data,
+      skipUpdateDateColumn: true,
+    });
+  }
+
+  /*
+   * Writes what the scheduled doctor last reported (HostChecksState): one
+   * statement, no hooks, updatedAt kept - what the host and the cluster
+   * said, not a change of the server's settings.
+   */
+  public async writeHostChecks(state: JSONObject): Promise<void> {
+    const data: PartialEntity<Model> = {};
+
+    (data as Record<string, unknown>)["hostChecks"] = state;
 
     await this.updateColumnsByIdWithoutHooks({
       id: ObjectID.getZeroObjectID(),
@@ -2480,15 +2735,26 @@ export class Service extends DatabaseService<Model> {
       createBy.data,
       createBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(createBy.data, createBy.props);
     this.assertSendingHealthWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       createBy.data,
       createBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertHostChecksWrittenByRootOnly(createBy.data, createBy.props);
     this.assertServerAlertStateWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      createBy.data,
+      createBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(createBy.data, createBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(createBy.data, createBy.props);
+    this.assertSelfMonitoringWrittenByRootOnly(createBy.data, createBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(createBy.data, createBy.props);
     this.assertTwilioAccountNotSetByEnvironment(createBy.data, createBy.props);
     this.assertTwilioCallVoiceNotSetByEnvironment(
@@ -2542,15 +2808,26 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    this.assertMigratedVersionWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertSendingHealthWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerSetupChoicesWrittenByRootOnly(
       updateBy.data,
       updateBy.props,
     );
     this.assertBackupScriptRunWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertHostChecksWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertServerAlertStateWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertServerAlertDestinationsWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
+    this.assertWorkspaceAppHealthWrittenByRootOnly(
+      updateBy.data,
+      updateBy.props,
+    );
     this.assertServerProductsWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertHelpAndSupportWrittenByRootOnly(updateBy.data, updateBy.props);
+    this.assertSelfMonitoringWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertMasterApiKeyWrittenByRootOnly(updateBy.data, updateBy.props);
     this.assertTwilioAccountNotSetByEnvironment(updateBy.data, updateBy.props);
     this.assertTwilioCallVoiceNotSetByEnvironment(
@@ -2768,6 +3045,20 @@ export class Service extends DatabaseService<Model> {
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
   ): Promise<void> {
+    /*
+     * The settings a master admin saves, as they are before the save, so
+     * OneUptime Health records the names of those it changes and who
+     * changed them, never their values (#12800).
+     */
+    await InstanceChangeRecorder.rememberSettingsBefore({
+      save: updateBy,
+      read: async (select: Select<Model>): Promise<Model | null> => {
+        return (
+          (await this.findRowsAndHoldUpdateToThem(updateBy, select))[0] || null
+        );
+      },
+    });
+
     await SsoRequirementChanges.beforeServerUpdate({ updateBy });
 
     // What the rule is now, so turning it off is told only when it was on.
@@ -2801,7 +3092,7 @@ export class Service extends DatabaseService<Model> {
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
-    _updatedItemIds: Array<ObjectID>,
+    updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
     await SsoRequirementChanges.afterUpdate(onUpdate.updateBy);
 
@@ -2961,6 +3252,23 @@ export class Service extends DatabaseService<Model> {
         logger.warn(err);
       }
     }
+
+    // The settings a master admin changed, by name, for OneUptime Health (#12800).
+    await InstanceChangeRecorder.recordSettingsSaved({
+      save: onUpdate.updateBy,
+      writtenRowIds: updatedItemIds,
+      read: async (
+        rowId: ObjectID,
+        select: Select<Model>,
+      ): Promise<Model | null> => {
+        return await this.findOneById({
+          id: rowId,
+          select: select,
+          props: { isRoot: true },
+          useReadReplica: false,
+        });
+      },
+    });
 
     return onUpdate;
   }

@@ -91,6 +91,8 @@ Las ejecuciones de runbooks se procesan en la cola BullMQ `Runbook`. Cada proces
 
 Cuando se marca un paso manual a través de la API, la ejecución se vuelve a poner en cola para continuar desde el siguiente paso. Espera como `Scheduled` hasta que un Worker la retoma, y una ejecución en cola nunca falla por esperar.
 
+El trabajo de una ejecución en cola puede perderse antes de que un Worker lo tome: Valkey se reinició sin conservar sus datos, o el trabajo falló antes de que la ejecución se marcara como En ejecución. Cada cinco minutos, OneUptime busca el trabajo de cada ejecución que lleva cinco minutos o más esperando. Cuando el trabajo ya no está, la ejecución vuelve a la cola, así que empieza en menos de diez minutos, y su página indica cuándo. Una cuyo trabajo se pierde de nuevo después de volver a la cola tres veces, o que para entonces llevaba un día esperando, se marca como fallida con el motivo, para que deje de retrasar la programación de su runbook. Una ejecución cuyo trabajo sigue en la cola se deja como está, por mucho que espere.
+
 ## Notas de endurecimiento
 
 - **JavaScript, Bash, SSH y kubectl** se ejecutan en un host de Runner que tú controlas, no en el Worker de OneUptime. JavaScript se ejecuta en un aislamiento `isolated-vm` separado con 128 MB de memoria y sin acceso al sistema de archivos ni a los procesos del Runner; puede hacer solicitudes HTTP con `axios`, pero se rechazan las solicitudes a redes privadas y a direcciones de loopback y de enlace local. Bash se ejecuta mediante `bash -c`, con su tiempo de espera aplicado en el Runner. Un paso JavaScript que no elige ninguno se ejecuta en el Runner predeterminado del proyecto o, si no hay ninguno, en un Runner global.

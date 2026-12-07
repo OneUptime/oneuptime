@@ -433,15 +433,14 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
     },
     changes: {
       title: "What changes behind the gap",
-      lead: "Very little. One protocol choice, and what you bring across yourself.",
+      lead: "Very little. How gRPC comes in, and what you bring across yourself.",
       rows: [
         {
           key: "otlp-grpc",
           name: "OTLP over gRPC",
-          usually:
-            "An ingress that ends TLS itself, with a certificate from Let's Encrypt",
+          usually: "TLS on port 443, with a certificate from Let's Encrypt",
           inside:
-            "Send over OTLP/HTTP to `/otlp`. It works behind your own proxy, where gRPC does not.",
+            "Send over TLS to port 443 with your own certificate, served by your install, your own proxy or your ingress controller. Or send to port 4317 without TLS, on a network you trust.",
           status: "change-a-setting",
         },
         {
@@ -521,12 +520,12 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
       {
         question: "Can we send OTLP over gRPC?",
         answer:
-          "Use OTLP/HTTP. On a self-hosted install, gRPC reaches OneUptime only over HTTPS, and only when its own ingress ends TLS, which orders its certificate from Let's Encrypt. OTLP/HTTP works behind your own proxy, and over plain HTTP.",
+          "Yes. Give your install your own certificate, and it takes OTLP over gRPC over TLS on port 443, or let your own proxy or ingress controller end TLS and pass gRPC on. Without TLS, it takes gRPC on port 4317, the OpenTelemetry default: keep that path on a network you trust. OTLP/HTTP works too, over HTTPS and over plain HTTP.",
       },
       {
         question: "Do we need object storage?",
         answer:
-          "No. Telemetry is kept in ClickHouse, and OneUptime does not archive or move old telemetry to object storage. Decide your retention first, and size ClickHouse storage to match.",
+          "No. OneUptime never needs object storage to run, and ClickHouse in your cluster keeps your telemetry. With the Helm chart, ClickHouse can also keep older telemetry in a bucket of yours, such as one on MinIO, as its cold tier. Decide your retention first, and size ClickHouse storage, or its bucket, to match.",
       },
       {
         question: "How long is telemetry kept?",
@@ -779,7 +778,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
       {
         question: "How long can we keep logs?",
         answer:
-          "15 days unless you change it, and the project's default retention is in every edition. OneUptime does not archive or move old telemetry to object storage, so for multi-year retention, extend the window and size ClickHouse storage to match.",
+          "15 days unless you change it, and the project's default retention is in every edition. With the Helm chart, ClickHouse can move older logs to a bucket of yours, such as one on MinIO. For multi-year retention, extend the window and size ClickHouse storage, or its bucket, to match.",
       },
     ],
     relatedSlugs: ["observability", "security-events", "network-monitoring"],
@@ -950,7 +949,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           name: "Certificates from your own CA",
           usually: "Public certificate authorities",
           inside:
-            "Mount your CA bundle and point `NODE_EXTRA_CA_CERTS` at it. Chromium reads the OS trust store instead, so synthetic tests of internally signed sites need the certificate baked into the image.",
+            "Name your CA's certificate in `ssl.trustedCaBundle`, or `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose: the install's probes trust it, their synthetic browsers included. On a probe you run yourself, point `NODE_EXTRA_CA_CERTS` at it.",
           status: "change-a-setting",
         },
         {
@@ -1001,7 +1000,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "run-probe",
           title: "Run it from your registry",
           description:
-            "Start the probe from your own registry, with `ONEUPTIME_URL` set to your install.",
+            "Start the probe from your own registry, at the release your install runs, with `ONEUPTIME_URL` set to your install.",
         },
         {
           key: "private-addresses",
@@ -1015,12 +1014,12 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         ariaLabel: "Run a probe from your own registry",
         language: "bash",
         text: [
-          "docker run --name oneuptime-probe --network host \\",
+          "docker run --name oneuptime-probe --network host --restart unless-stopped \\",
           "  -e PROBE_KEY=<probe-key> \\",
           "  -e PROBE_ID=<probe-id> \\",
           "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
           "  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true \\",
-          "  -d registry.example.com/oneuptime/probe:release",
+          "  -d registry.example.com/oneuptime/probe:<version>",
         ].join("\n"),
         separator: "=",
       },
@@ -1044,7 +1043,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
       {
         question: "Can a probe check a site signed by our own CA?",
         answer:
-          "Yes. Pointing `NODE_EXTRA_CA_CERTS` at a mounted bundle covers every outbound TLS call OneUptime's own code makes, the probes' included. Chromium reads the OS trust store instead, so synthetic tests of those sites need the certificate baked into the image.",
+          "Yes. Name your CA's certificate in `ssl.trustedCaBundle`, or `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, and the install's probes trust it. As they start, they also give it to the browsers of synthetic monitors. On a probe you run yourself, mount the certificate and point `NODE_EXTRA_CA_CERTS` at it.",
       },
       {
         question: "Which monitors do not work with no internet?",
@@ -1834,7 +1833,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         separator: ": ",
       },
       caption:
-        "Leave `letsEncrypt.accountKey` empty: a self-hosted install without one issues no free certificates.",
+        "Leave `ssl.provision` and `letsEncrypt.enabled` off and `letsEncrypt.accountKey` empty: with none of these, a self-hosted install issues no free certificates.",
       link: {
         label: "SSL certificates",
         href: "/docs/status-pages/branding-and-domains#ssl-certificates",
@@ -2350,7 +2349,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "host-network",
           title: "Run it on host networking",
           description:
-            "Start it on the device network from the image you mirrored, so devices can reach its ports.",
+            "Start it on the device network from the image you mirrored, at the release your install runs, so devices can reach its ports.",
         },
         {
           key: "point-devices",
@@ -2366,14 +2365,14 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         text: [
           "services:",
           "  oneuptime-probe:",
-          "    image: registry.example.com/oneuptime/probe:release",
+          "    image: registry.example.com/oneuptime/probe:<version>",
           "    container_name: oneuptime-probe",
           "    environment:",
           "      - PROBE_KEY=<probe-key>",
           "      - PROBE_ID=<probe-id>",
           "      - ONEUPTIME_URL=https://oneuptime.example.com",
           "    network_mode: host",
-          "    restart: always",
+          "    restart: unless-stopped",
         ].join("\n"),
         separator: ": ",
       },

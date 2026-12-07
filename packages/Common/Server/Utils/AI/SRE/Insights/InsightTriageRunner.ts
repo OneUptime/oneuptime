@@ -319,6 +319,36 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - unknown: the evidence does not support a confident verdict.
 user-error and expected-denial do not apply to observability findings: do not use them.`;
 
+const RUM_FRUSTRATION_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a user frustration spike (rage clicks, dead clicks, error clicks, refresh rage, or custom frustration signals) on a RUM application route against its 24-hour baseline. Your job:
+- Correlate the frustration spike with browser exceptions, failed or slow backend API calls, recent deploys/releases, and affected routes using the read-only telemetry and RUM tools.
+- Identify the likely UI interaction or backend failure causing users to rage-click, dead-click, or hit error clicks.
+- Suggest concrete, specific frontend/backend remediation steps (e.g., fix broken handler, resolve failing API endpoint, revert bad release).
+Cite the evidence for every factual claim. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.`;
+
+const RUM_WEB_VITALS_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a Core Web Vitals p75 regression (LCP, INP, or CLS) on a RUM application or route against its prior baseline. Your job:
+- Check the application's web vitals, backend API latency (TTFB/traces), recent deploys/releases, and route breakdown using the read-only telemetry and RUM tools.
+- Distinguish frontend rendering/layout/main-thread regressions (large assets, blocking scripts, layout shifts) from backend API latency regressions.
+- Suggest concrete, specific steps to restore Core Web Vitals to Good.
+Cite the evidence for every factual claim. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.`;
+
+const PRODUCT_FUNNEL_DROP_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a sharp conversion drop at a step of a product analytics funnel, with deterministic correlation against client errors, browser network latency/errors, and recent releases. Your job:
+- Inspect the correlated client errors, failing/slow backend endpoints, and recent deploys/releases around the drop window using the read-only telemetry and RUM tools.
+- Determine whether the funnel drop is caused by a product/code bug, a broken API dependency, or a non-bug traffic shift.
+- Suggest concrete next steps to restore step conversion.
+Cite the evidence for every factual claim. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.`;
+
 // The framing an insight's triage is given, by what kind of finding it is.
 const TRIAGE_FRAMING_BY_TYPE: Partial<Record<AIInsightType, string>> = {
   [AIInsightType.ProfileHotspot]: PROFILE_TRIAGE_FRAMING,
@@ -335,6 +365,9 @@ const TRIAGE_FRAMING_BY_TYPE: Partial<Record<AIInsightType, string>> = {
   [AIInsightType.MetricMissingMetrics]: METRIC_MISSING_TRIAGE_FRAMING,
   [AIInsightType.MetricMissingRequestMetrics]:
     METRIC_MISSING_REQUEST_TRIAGE_FRAMING,
+  [AIInsightType.RumFrustrationSpike]: RUM_FRUSTRATION_TRIAGE_FRAMING,
+  [AIInsightType.RumWebVitalsRegression]: RUM_WEB_VITALS_TRIAGE_FRAMING,
+  [AIInsightType.ProductFunnelDrop]: PRODUCT_FUNNEL_DROP_TRIAGE_FRAMING,
 };
 
 export default class InsightTriageRunner {
@@ -933,6 +966,9 @@ export default class InsightTriageRunner {
       "exceptionStackTrace",
       "log",
       "metric",
+      "rumFrustration",
+      "rumWebVitals",
+      "productFunnel",
       "codeOwners",
       "correlation",
     ];

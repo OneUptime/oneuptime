@@ -121,7 +121,7 @@ return { durationMs: Date.now() - start };
 当许多步骤调用由你自己的 CA 签发的服务时，把它的证书保存在一个 [Runbook 变量](/docs/runbooks/variables) 中，并在 **CA 证书** 中只写 `{{global.variables.INTERNAL_CA}}`。步骤每次运行都会读取该变量，因此 CA 更换时，你只需修改一次变量。普通变量就够了，因为证书不是机密；机密变量也可以，并会在步骤记录的内容中隐藏。不存在的变量，或不包含证书的变量，会在发送任何内容之前让步骤失败，错误会指出该变量。在 **允许自签名证书** 开启期间，步骤不会读取该变量。
 
 > [!TIP]
-> 若要改为在所有请求中一次性信任你自己的 CA（包括监视器），自托管安装会在其容器上设置 `NODE_EXTRA_CA_CERTS`。
+> 若要改为在所有请求中一次性信任你自己的 CA（包括监视器），自托管安装会在 Docker Compose 上设置 `TRUSTED_CA_CERTIFICATES_FILE`，或在 Kubernetes 上设置 `ssl.trustedCaBundle`。请参阅[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)。
 
 通过 API 和 Terraform，开关是步骤配置中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 证书是其中的 `caCertificate`：文本形式的 PEM，或单独的一个变量引用。当 `caCertificate` 两者都不是或包含私钥时，保存会被拒绝。
 

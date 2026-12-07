@@ -373,7 +373,7 @@ Voor continue profilering sturen de meeste profilers naar het Pyroscope-compatib
 
 OneUptime biedt OTLP/gRPC aan op dezelfde host als de webapp, op poort 443 via TLS. Stel `OTEL_EXPORTER_OTLP_PROTOCOL` in op `grpc` en `OTEL_EXPORTER_OTLP_ENDPOINT` op `https://oneuptime.com:443`, en stuur dezelfde header `x-oneuptime-token`. Gebruik in een collector de exporter `otlp` met `endpoint: oneuptime.com:443` en dezelfde `headers`.
 
-Bij een zelf gehoste installatie bereikt gRPC OneUptime alleen via HTTPS: een onversleutelde HTTP-verbinding (h2c) wordt geweigerd. Wordt je instantie via gewoon HTTP aangeboden, gebruik dan OTLP/HTTP.
+Een zelf gehoste installatie neemt OTLP/gRPC aan via TLS op poort 443 wanneer ze zelf HTTPS aanbiedt, en zonder TLS op poort 4317, de standaard van OpenTelemetry: stel `OTEL_EXPORTER_OTLP_ENDPOINT` in op `http://your-oneuptime-host:4317`, waarvan `http://` TLS uitzet, of stel in de `otlp`-exporter van een collector `tls.insecure: true` in. Op poort 443 wordt een onversleutelde HTTP-verbinding (h2c) geweigerd. Op Docker Compose publiceert `ONEUPTIME_OTLP_GRPC_PORT` poort 4317 (zie [OTLP via gRPC versturen](/docs/installation/docker-compose#otlp-via-grpc-versturen)), en op Kubernetes `nginx.ports.otlpGrpc` van de Helm-chart.
 
 Twee instellingen van een sleutel gelden alleen voor OTLP/HTTP: de **Limiet voor verzoeken per minuut** en de **Vastgezette servicenaam**. Via gRPC verstuurde gegevens houden de `service.name` waarmee ze zijn verstuurd, en tellen niet mee voor de limiet.
 
@@ -390,7 +390,7 @@ OneUptime beantwoordt een export zodra de gegevens in de wachtrij staan, en de g
 | `415` | — | Niet-ondersteunde `Content-Encoding`. | Gebruik `gzip`, `deflate` of `zstd`, of geen compressie. |
 | `422` | `PERMISSION_DENIED` | De sleutel is uitgeschakeld, of het is een browsersleutel die buiten zijn toegestane origins wordt gebruikt. | Schakel de sleutel weer in, of stuur met een serversleutel. |
 | `429` | `RESOURCE_EXHAUSTED` | De **Limiet voor verzoeken per minuut** van de sleutel is bereikt. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Verhoog de limiet als het blijft gebeuren. |
-| `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf. |
+| `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf, na de tijd van `Retry-After` (5 seconden). |
 
 `401`, `402`, `413`, `415` en `422` zijn permanente fouten voor OTLP-exporters: de exporter laat de batch vallen en logt de fout in plaats van het opnieuw te proberen.
 

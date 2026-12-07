@@ -18,6 +18,9 @@ const {
   renderCompose,
 } = require("./Utils/ComposePorts");
 const { parseXml } = require("./Utils/Xml");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REQUIRE_DOCKER = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
 const describeWithCompose =
@@ -29,6 +32,20 @@ function readText(relativePath) {
 
 function unescapeComposeDollars(str) {
   return str.split("$$").join("$");
+}
+
+// "15s", "20m", "1m30s" in seconds, the way Compose reads a duration.
+function durationSeconds(duration) {
+  const units = { h: 3600, m: 60, s: 1 };
+  const parts = String(duration).match(/\d+[hms]/g);
+
+  if (!parts || parts.join("") !== String(duration)) {
+    throw new Error(`Cannot read the duration ${duration}`);
+  }
+
+  return parts.reduce((total, part) => {
+    return total + Number(part.slice(0, -1)) * units[part.slice(-1)];
+  }, 0);
 }
 
 function renderWithProfiles(files, profiles, extraEnv) {
@@ -272,13 +289,15 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
   const base = readCompose("docker-compose.base.yml");
   const prod = readCompose("docker-compose.yml");
 
-  test("datastores set stop_grace_period: 60s and app/runtime services set 30s", () => {
+  test("datastores and the app set stop_grace_period: 60s and the other runtime services 30s", () => {
     for (const datastore of ["postgres", "clickhouse", "valkey"]) {
       expect(base.services[datastore].stop_grace_period).toBe("60s");
     }
 
+    // The app runs every queue worker: a minute to finish their jobs (#12921).
+    expect(base.services.app.stop_grace_period).toBe("60s");
+
     for (const service of [
-      "app",
       "ingress",
       "probe-1",
       "probe-2",
@@ -289,6 +308,55 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     ]) {
       expect(base.services[service].stop_grace_period).toBe("30s");
     }
+  });
+
+  /*
+   * #12921: the app's shutdown gave itself 45 seconds whatever Docker gave
+   * it, and Docker killed it at 30, before its later tiers - the buffers,
+   * the pools, the last telemetry - had run. Each service that runs
+   * OneUptime's code now ends its shutdown 5 seconds before Docker's kill.
+   */
+  test("each OneUptime service's shutdown deadline is its stop_grace_period less 5 seconds", () => {
+    const scale = readCompose("docker-compose.scale.yml");
+    const quickstart = readCompose("compose.quickstart.yml");
+
+    const deadlineOf = (service) => {
+      const graceSeconds = Number(
+        String(service.stop_grace_period).replace(/s$/, ""),
+      );
+      return String((graceSeconds - 5) * 1000);
+    };
+
+    const services = [
+      ...[
+        "app",
+        "ingress",
+        "probe-1",
+        "probe-2",
+        "global-runner",
+        "home",
+        "test-server",
+      ].map((name) => {
+        return [`docker-compose.base.yml ${name}`, base.services[name]];
+      }),
+      ...["worker", "critical-worker", "telemetry-writer"].map((name) => {
+        return [`docker-compose.scale.yml ${name}`, scale.services[name]];
+      }),
+      ...["app", "ingress", "probe-1", "global-runner"].map((name) => {
+        return [`compose.quickstart.yml ${name}`, quickstart.services[name]];
+      }),
+    ];
+
+    for (const [label, service] of services) {
+      expect([
+        label,
+        service.environment.GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS,
+      ]).toEqual([label, deadlineOf(service)]);
+    }
+
+    expect(
+      base.services.app.environment.GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS,
+    ).toBe("55000");
   });
 
   test("app, ingress, probe-1, probe-2, and global-runner define healthchecks", () => {
@@ -307,6 +375,59 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     );
     expect(base.services["global-runner"].healthcheck.test.join(" ")).toContain(
       "/status/live",
+    );
+  });
+
+  /*
+   * #12924: an upgrade's schema migrations run as the app starts, before it
+   * is ready, and one may retry its lock for
+   * DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS. Marked unhealthy 4.5 minutes
+   * after it started, the app stopped npm run update half way: Compose had
+   * already removed ingress, probe-1 and global-runner, which it starts only
+   * once the app is healthy.
+   */
+  test("the app's health check waits as long as an upgrade's migrations may take, and still turns healthy within 15 s of being ready", () => {
+    const quickstart = readCompose("compose.quickstart.yml");
+    const lockRetryDefault = readText(
+      "packages/Common/Server/EnvironmentConfig.ts",
+    ).match(/"DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",\s*([\d\s*]+),/);
+
+    expect(lockRetryDefault).not.toBeNull();
+
+    const lockRetrySeconds =
+      lockRetryDefault[1].split("*").reduce((product, factor) => {
+        return product * Number(factor.trim());
+      }, 1) / 1000;
+
+    for (const [label, check] of [
+      ["docker-compose.base.yml", base.services.app.healthcheck],
+      ["compose.quickstart.yml", quickstart.services.app.healthcheck],
+    ]) {
+      expect({
+        label,
+        startPeriod: check.start_period,
+        // Room for the rest of the run after one migration's whole lock wait.
+        outlastsALockWait:
+          durationSeconds(check.start_period) >= 2 * lockRetrySeconds,
+        // The first check that passes ends the start period.
+        healthyWithin15sOfReady: durationSeconds(check.interval) <= 15,
+        // Docker Engine 25 and later only: OneUptime runs on 20.10 and later.
+        startInterval: check.start_interval,
+        // An app never ready still turns unhealthy after these.
+        retries: check.retries,
+      }).toEqual({
+        label,
+        startPeriod: "20m",
+        outlastsALockWait: true,
+        healthyWithin15sOfReady: true,
+        startInterval: undefined,
+        retries: 10,
+      });
+    }
+
+    // The quickstart's health checks are written by hand: the same there.
+    expect(quickstart.services.app.healthcheck).toEqual(
+      base.services.app.healthcheck,
     );
   });
 
@@ -333,7 +454,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
 
   test("docker-compose.scale.yml defines worker, telemetry-writer, and pgbouncer profiles cleanly", () => {
     expect(scale.services.worker.profiles).toEqual(["worker"]);
-    expect(scale.services.worker.stop_grace_period).toBe("30s");
+    expect(scale.services.worker.stop_grace_period).toBe("60s");
     expect(scale.services.worker.environment.DISABLE_QUEUE_WORKERS).toBe(
       "false",
     );
@@ -344,10 +465,31 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       scale.services.worker.environment.RUN_DATABASE_MIGRATIONS_ON_BOOT,
     ).toBe("false");
 
+    // The critical queues' own workers (#12914): those queues alone, whatever config.env's WORKER_QUEUES says.
+    const critical = scale.services["critical-worker"];
+    expect(critical.profiles).toEqual(["critical-worker"]);
+    expect(critical.extends).toEqual({
+      file: "./docker-compose.base.yml",
+      service: "app",
+    });
+    // As long as the worker's, to finish its jobs as it stops (#12921).
+    expect(critical.stop_grace_period).toBe("60s");
+    expect(critical.deploy.replicas).toBe("${CRITICAL_WORKER_REPLICAS:-2}");
+    expect(critical.environment).toEqual(
+      expect.objectContaining({
+        APP_ROLE: "critical-worker",
+        WORKER_QUEUES: "critical",
+        DISABLE_QUEUE_WORKERS: "false",
+        RECEIVES_INGRESS_TRAFFIC: "false",
+        RUN_DATABASE_MIGRATIONS_ON_BOOT: "false",
+      }),
+    );
+    expect(critical.healthcheck.test.join(" ")).toContain("/status/ready");
+
     expect(scale.services["telemetry-writer"].profiles).toEqual([
       "telemetry-writer",
     ]);
-    expect(scale.services["telemetry-writer"].stop_grace_period).toBe("30s");
+    expect(scale.services["telemetry-writer"].stop_grace_period).toBe("60s");
     expect(
       scale.services["telemetry-writer"].environment.DISABLE_QUEUE_WORKERS,
     ).toBe("true");
@@ -363,7 +505,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(pgb.profiles).toEqual(["pgbouncer"]);
     expect(pgb.stop_grace_period).toBe("30s");
     expect(pgb.ports).toBeUndefined();
-    expect(pgb.image).toBe(
+    expect(withoutRegistryPrefix(pgb.image)).toBe(
       `${helmValues.pgbouncer.image.repository}:${helmValues.pgbouncer.image.tag}`,
     );
     expect(pgb.command.join(" ")).toContain(
@@ -372,12 +514,21 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(pgb.healthcheck.test.join(" ")).toContain("6432");
   });
 
-  test("compose.quickstart.yml is self-contained with zero relative host mounts and embedded valid ClickHouse XML configs", () => {
+  test("compose.quickstart.yml needs no clone: zero relative host mounts, the probe's seccomp profile its one other file, and embedded valid ClickHouse XML configs", () => {
     const raw = readText("compose.quickstart.yml");
 
     // No relative bind mounts (e.g., ./Clickhouse/..., ./packages/...) anywhere.
     expect(raw).not.toMatch(/-\s+\.\/[^\s]+:/);
     expect(raw).not.toMatch(/seccomp=\.\/packages\//);
+
+    /*
+     * The one file it reads from its folder is the probe's seccomp profile,
+     * downloaded beside it (#12838; ComposeQuickstartParity.test.js).
+     */
+    expect([...new Set(raw.match(/seccomp=\S+/g))]).toEqual([
+      "seccomp=./compose.quickstart.seccomp.json",
+    ]);
+    expect(raw).not.toMatch(/^\s*(?:file|env_file):/m);
 
     // Embedded ClickHouse configs match the repo's XML drop-ins and parse cleanly.
     const configNames = [
@@ -416,7 +567,9 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       expect(quickstart.services[ds].healthcheck).toBeDefined();
     }
     for (const svc of ["app", "ingress", "probe-1", "global-runner"]) {
-      expect(quickstart.services[svc].stop_grace_period).toBe("30s");
+      expect(quickstart.services[svc].stop_grace_period).toBe(
+        svc === "app" ? "60s" : "30s",
+      );
       expect(quickstart.services[svc].healthcheck).toBeDefined();
     }
     expect(quickstart.services.valkey.healthcheck.test.join(" ")).toContain(
@@ -494,14 +647,27 @@ describeWithCompose(
       ).toBe("0.7");
     });
 
-    test("scale stack renders cleanly with worker, telemetry-writer, and pgbouncer profiles enabled and zero warnings", () => {
+    test("scale stack renders cleanly with worker, critical-worker, telemetry-writer, and pgbouncer profiles enabled and zero warnings", () => {
       const { config, stderr } = renderWithProfiles(
         ["docker-compose.yml", "docker-compose.scale.yml"],
-        ["worker", "telemetry-writer", "pgbouncer"],
+        ["worker", "critical-worker", "telemetry-writer", "pgbouncer"],
+        { WORKER_QUEUES: "-critical" },
       );
 
       expect(stderr).toBe("");
       expect(config.services.worker).toBeDefined();
+      // The app and the workers leave the critical queues to the critical workers (#12914).
+      expect(config.services.app.environment.WORKER_QUEUES).toBe("-critical");
+      expect(config.services.worker.environment.WORKER_QUEUES).toBe(
+        "-critical",
+      );
+      expect(config.services["critical-worker"].environment.WORKER_QUEUES).toBe(
+        "critical",
+      );
+      expect(config.services["critical-worker"].environment.APP_ROLE).toBe(
+        "critical-worker",
+      );
+      expect(config.services["critical-worker"].deploy.replicas).toBe(2);
       expect(config.services["telemetry-writer"]).toBeDefined();
       expect(config.services.pgbouncer).toBeDefined();
       expect(config.services.postgres.command.join(" ")).toContain(

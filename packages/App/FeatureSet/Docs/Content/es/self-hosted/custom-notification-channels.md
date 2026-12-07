@@ -187,6 +187,14 @@ Una solicitud cuenta como entregada cuando tu servicio responde con un estado 2x
 
 El resultado de cada intento queda en el registro de guardia de la persona, con el nombre del canal y el estado con el que respondió tu servicio, nunca la URL. Un aviso que no se entrega no detiene la política de guardia: si nadie lo reconoce, se escala como siempre. Mantén una regla de correo o SMS más adelante en tus reglas si tu servicio es la única forma de llegar a las personas.
 
+### Cuando un canal deja de entregar
+
+En la página **Canales personalizados**, el **Estado** de cada canal dice cómo van sus avisos. **Fallando** dice desde cuándo no llegan, y por qué: el estado que respondió tu servicio, como HTTP 503, o que no respondió a tiempo, que rechazó la conexión, que tiene un nombre de host que no se encuentra o un certificado TLS que OneUptime rechaza. **Funciona** dice cuándo llegó el último aviso, y **Sin probar**, que todavía no ha pasado por él ningún aviso ni ninguna prueba. Nunca muestra la URL.
+
+Mientras un canal activado falla, Estado de OneUptime, en el Admin Dashboard, lo enumera como algo que arreglar cuando avisa a todo el mundo. Los administradores maestros reciben un aviso por sus [Avisos de caídas](/docs/emails/email-providers#recibir-un-aviso-cuando-el-correo-o-las-sondas-se-detienen), y otro más cuando los canales vuelven a entregar.
+
+El siguiente aviso o **Enviar prueba** que llegue lo resuelve. Guardar otra URL u otro secreto de firma vuelve a dejar el canal **Sin probar**.
+
 ## Solicitudes de prueba
 
 **Enviar prueba**, en la página del Admin Dashboard o en los métodos de notificación de una persona, envía una solicitud con `event` igual a `test`, la persona que lo pulsó como `user`, y `notificationId`, `record` y `actions` en `null`. Úsalo para probar tu servicio antes de que llegue un aviso real.

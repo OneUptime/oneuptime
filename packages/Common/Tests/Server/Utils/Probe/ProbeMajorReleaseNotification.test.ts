@@ -186,6 +186,8 @@ describe("the email", () => {
       probeVersionPhrase: "16.4.0",
       majorReleasesLabel: "2 major releases",
       serverRelease: "18.1.0",
+      // The image of OneUptime's release, never the newest (#12960).
+      probeImage: "oneuptime/probe:18.1.0",
       majorReleasesBehind: "2",
       projectName: "Acme Production",
       hasMissedFeatures: "true",
@@ -305,7 +307,9 @@ describe("the short channels", () => {
 
     expect(said.startsWith("This is a message from OneUptime.")).toBe(true);
     expect(said).toContain("2 major releases behind OneUptime 18.1.0");
-    expect(said).toContain("Update the probe to the latest OneUptime release.");
+    // The release OneUptime runs: the newest can be newer (#12960).
+    expect(said).toContain("Update the probe to the release OneUptime runs.");
+    expect(said).not.toContain("latest");
   });
 
   /*

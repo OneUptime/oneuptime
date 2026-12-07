@@ -88,7 +88,7 @@ import {
 } from "@jest/globals";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
-type BullWorker = ReturnType<typeof QueueWorker.getWorker>;
+type BullWorker = NonNullable<ReturnType<typeof QueueWorker.getWorker>>;
 type RedisClient = Awaited<BullQueue["client"]>;
 
 // Every job name of this suite starts with it.
@@ -224,7 +224,7 @@ async function startWorker(concurrency: number = 4): Promise<void> {
       await runWorkerJob(job, token);
     },
     { concurrency: concurrency },
-  );
+  )!;
 
   await worker.waitUntilReady();
 }

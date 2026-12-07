@@ -69,7 +69,7 @@ Every method you verify later gets the same rules: a rule for every severity, se
 
 | Section | What it checks |
 | --- | --- |
-| **So we can reach you** | You have a method, every method you added is verified, and at least one of them is on a channel the project has turned on |
+| **So we can reach you** | You have a method, every method you added is verified, at least one of them is on a channel the project has turned on, and none is a number whose last pages were not delivered |
 | **How you want to be paged** | Every severity has a rule, on each of the four tabs of **How to Reach Me** |
 | **Staying informed** | You hear when a shift starts, and every channel you switched on in **Notification Settings** has a verified method behind it |
 | **Nice to have** | A number for incoming calls, your Slack and Microsoft Teams accounts, a calendar link and your profile fields |
@@ -82,12 +82,12 @@ Every method you verify later gets the same rules: a rule for every severity, se
 | --- | --- |
 | **You are all set** | Pages reach you, and nothing is left to do |
 | **A few things still need setting up** | A severity has no rule, or a step is not done yet |
-| **Nothing can reach you yet** | None of your methods can be used: none is verified, or each verified one is on a channel this project has turned off |
+| **Nothing can reach you yet** | None of your methods can be used: none is verified, or each verified one is on a channel this project has turned off or is a number whose last pages were not delivered |
 | **You are set up, and not on call right now** | Everything is ready for the day a policy names you |
 
 While a step is left, **User Settings** opens on this checklist, and on **Notification Methods** once nothing essential is left. A link to any other page of **User Settings** still opens that page.
 
-When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.
+When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: your last pages were not delivered, nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.
 
 ## When no rule matches
 

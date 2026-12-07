@@ -69,7 +69,7 @@ Chaque méthode que vous vérifiez ensuite reçoit les mêmes règles : une règ
 
 | Section | Ce qu'elle vérifie |
 | --- | --- |
-| **So we can reach you** | Vous avez une méthode, chaque méthode ajoutée est vérifiée, et au moins l'une d'elles est sur un canal que le projet a activé |
+| **So we can reach you** | Vous avez une méthode, chaque méthode ajoutée est vérifiée, au moins l'une d'elles est sur un canal que le projet a activé, et aucune n'est un numéro dont les dernières alertes n'ont pas été livrées |
 | **Comment vous souhaitez être alerté** | Chaque gravité a une règle, sur chacun des quatre onglets des **Comment me joindre** |
 | **Staying informed** | Vous êtes prévenu quand une permanence commence, et chaque canal activé dans les **Paramètres de notification** a une méthode vérifiée derrière lui |
 | **Souhaitable** | Un numéro pour les appels entrants, vos comptes Slack et Microsoft Teams, un lien de calendrier et vos champs de profil |
@@ -82,12 +82,12 @@ Chaque méthode que vous vérifiez ensuite reçoit les mêmes règles : une règ
 | --- | --- |
 | **Tout est prêt** | Les alertes vous parviennent, et il ne reste rien à faire |
 | **Il reste quelques éléments à configurer** | Une gravité n'a pas de règle, ou une étape n'est pas encore faite |
-| **Rien ne peut encore vous joindre** | Aucune de vos méthodes n'est utilisable : aucune n'est vérifiée, ou chaque méthode vérifiée est sur un canal que ce projet a désactivé |
+| **Rien ne peut encore vous joindre** | Aucune de vos méthodes n'est utilisable : aucune n'est vérifiée, ou chaque méthode vérifiée est sur un canal que ce projet a désactivé ou est un numéro dont les dernières alertes n'ont pas été livrées |
 | **Vous êtes configuré et n'êtes pas d'astreinte en ce moment** | Tout est prêt pour le jour où une politique vous nommera |
 
 Tant qu'une étape reste à faire, les **Paramètres utilisateur** s'ouvrent sur cette liste, et sur **Méthodes de notification** une fois qu'il ne reste plus rien d'essentiel. Un lien vers une autre page des **Paramètres utilisateur** ouvre toujours cette page.
 
-Quand vous êtes dans une politique d'astreinte et que votre configuration n'est pas terminée, la cloche en haut de chaque page affiche **Terminez la configuration de vos notifications**, et pourquoi : rien ne peut vous joindre, une gravité n'a pas de règle, ou votre projet demande un moyen téléphonique que vous n'avez pas vérifié. Elle ouvre cette liste, ou **Comment me joindre** pour le téléphone. **Masquer pendant une semaine** la masque dans ce navigateur, et elle disparaît d'elle-même une fois votre configuration terminée.
+Quand vous êtes dans une politique d'astreinte et que votre configuration n'est pas terminée, la cloche en haut de chaque page affiche **Terminez la configuration de vos notifications**, et pourquoi : vos dernières alertes n'ont pas été livrées, rien ne peut vous joindre, une gravité n'a pas de règle, ou votre projet demande un moyen téléphonique que vous n'avez pas vérifié. Elle ouvre cette liste, ou **Comment me joindre** pour le téléphone. **Masquer pendant une semaine** la masque dans ce navigateur, et elle disparaît d'elle-même une fois votre configuration terminée.
 
 ## Quand aucune règle ne correspond
 

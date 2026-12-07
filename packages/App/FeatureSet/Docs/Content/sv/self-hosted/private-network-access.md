@@ -136,7 +136,7 @@ outboundConnections:
 
 Den här inställningen gäller inte en global LLM-leverantör, som en administratör konfigurerar i stället för ett projekt (med variablerna `GLOBAL_LLM_PROVIDER_*`, Helm-chartets värde `vllm.globalProvider`, eller i Administratörspanel under **Inställningar** > **Globala LLM-leverantörer**): en sådan leverantör kan fortfarande nå privata adresser, även om loopback och link-local förblir nekade även för den.
 
-Bara det exakta värdet `true` slår på den. På en instans med `BILLING_ENABLED=true` är den alltid på, oavsett vad du sätter. Den ändrar inte vilka mål webhook-inställningarna ovan eller sondinställningen nedan tillåter; varje spärr konfigureras för sig. Däremot ändrar den hur avslag formuleras, även för webhooks och arbetsflödesbegäranden: när den är på rapporteras ett nekat värdnamn utan att det sägs vad det slogs upp till (se [Kontrollera att det fungerar](#kontrollera-att-det-fungerar)).
+`true` slår på den, skrivet med stora eller små bokstäver; alla andra värden lämnar den avslagen, och OneUptime loggar en varning som nämner värdet. På en instans med `BILLING_ENABLED=true` är den alltid på, oavsett vad du sätter. Den ändrar inte vilka mål webhook-inställningarna ovan eller sondinställningen nedan tillåter; varje spärr konfigureras för sig. Däremot ändrar den hur avslag formuleras, även för webhooks och arbetsflödesbegäranden: när den är på rapporteras ett nekat värdnamn utan att det sägs vad det slogs upp till (se [Kontrollera att det fungerar](#kontrollera-att-det-fungerar)).
 
 På Docker Compose har `config.env` en rad `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (lägg till den om din `config.env` är äldre). Ändra den raden till `true` i stället för att lägga till en rad till, och kör sedan `npm run start` så att containrarna återskapas med det nya värdet; `docker compose restart` läser inte om `config.env`. På Kubernetes sätter du den i din values-fil och uppgraderar releasen; chartet skickar den vidare till app- och worker-poddarna.
 
@@ -144,9 +144,59 @@ När den är på rapporteras ett nekat värdnamn utan att det sägs vad det slog
 
 Bakom en utgående proxy går anslutningarna över HTTP genom den, precis som webhooks: datakällor och anslutningar för säkerhetshändelser som läses över HTTP, threat intel-flöden, LLM-leverantörer, OAuth-token-URL:er, enkel inloggning med OIDC, externa kalendrar, MCP-servrar, säkerhetskopior, verifiering av egna domäner, HTTP-steg i runbooks och Grafana OnCall-importen använder proxyn angiven i `HTTPS_PROXY`, `HTTP_PROXY` eller `ALL_PROXY`, oavsett om den anges med en adress eller ett värdnamn. Ett användarnamn eller lösenord med ett tecken som en URL reserverar, till exempel `@`, `:` eller `%`, skrivs procentkodat, som i `http://user:p%40ss@proxy.internal:3128` för lösenordet `p@ss`, och OneUptime loggar in med det avkodade värdet. OneUptime kontrollerar fortfarande adressen först och följer aldrig en omdirigering, men det är proxyn som slår upp namnet och ansluter, så neka link-local-mål på själva proxyn, särskilt `169.254.169.254`. Serverns egna förfrågningar till tjänsterna den arbetar med går också genom proxyn: e-post via Amazon SES, Mailgun, Postmark, Resend, SendGrid och Microsoft Graph, sms och samtal via Twilio, pushnotiser till mobilappen och till webbläsare, inloggning med Google och med Microsoft, möten i Zoom, Google Meet och Microsoft Teams, Google SecOps, molnmarknadsplatserna och AWS STS för serverns egen AWS-roll. Microsoft Teams-boten går också genom proxyn: när den hämtar nycklarna den kontrollerar varje meddelande från Teams med, när den får sina token från Microsoft och när den svarar. När proxyn nekar en förfrågan säger felet det, med proxyns svar (`407` när den inte godtog användarnamnet och lösenordet), och nämner aldrig proxyn. En värd i `NO_PROXY` ansluts direkt, till adressen som OneUptime kontrollerade där den kontrollerar en: lista dina interna värdar där, med namn, med ett suffix som `.corp.example` eller med ett adressintervall som `10.0.0.0/8`. Twilios egen klient läste bara `HTTP_PROXY`: när det är den enda proxyn som är angiven går sms och samtal fortfarande genom den, och servern loggar en gång att dess övriga HTTPS-förfrågningar går direkt. Tjänsten för instansmetadata i EC2 och agenterna för ECS och EKS Pod Identity, som ger servern dess egna AWS-autentiseringsuppgifter, svarar bara den här maskinen, så de tillfrågas alltid direkt. Databas- och SMTP-anslutningar och Git-servrar ansluter alltid direkt, utan proxy.
 
+## Bakom en utgående proxy
+
+Ange proxyn på ett ställe:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+På Docker Compose tar appen och den globala Runnern emot dem, och det gör även workern, den kritiska workern och telemetriskrivaren i skalningsöverlägget. Sonden tar `GLOBAL_PROBE_1_HTTPS_PROXY_URL` och inställningarna bredvid den, och Docker-daemonen en egen proxy: se [Bakom en utgående proxy](/docs/installation/docker-compose#bakom-en-utgående-proxy). Kör `npm start` när du har ändrat dem. På Kubernetes sätter chartet dem på varje pod som kör OneUptimes kod, den globala Runnern och sonderna inräknade: se [Behind an outbound proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) i chartets referens.
+
+OneUptimes egna tjänster nås alltid direkt, vad `NO_PROXY` än säger, så du listar dem inte där. Det är värdarna som `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` och `TELEMETRY_WRITER_URL` anger, och varje Kubernetes-Service: ett namn som slutar på `.svc`, eller på `.svc.cluster.local` (`.svc.` och ditt klusters domän, när det har en annan). Den här maskinen (`localhost`, `127.0.0.1` och `::1`) nås också direkt, om inte proxyn körs på den. Lista dina andra interna värdar i `NO_PROXY`, till exempel ett API som en webhook eller ett HTTP-steg i en runbook anropar.
+
+För att se vad servern använder öppnar du supportpaketet i administratörspanelen. Dess `outboundProxy` anger proxyn med värd och port, aldrig dess användarnamn eller lösenord, och listar de värdar som nås direkt vad `NO_PROXY` än säger.
+
+För att se vad som kommer igenom öppnar du **Nätverk och domäner** under **OneUptime-hälsa** i administratörspanelen och väljer **Kör igen**. Dess kort **Utgående** ansluter till varje tjänst som dina inställningar använder, på samma sätt som OneUptimes egna begäranden gör, och anger för var och en om den gick direkt eller via proxyn, och vad som stoppade den: ett namn som inte går att slå upp, en brandvägg som nekar eller kastar anslutningen, proxyn som nekar tunneln (`407` när den inte godtog användarnamnet och lösenordet), eller ett certifikat som signerats av en utfärdare som servern inte litar på.
+
+## Lita på din egen certifikatutfärdare
+
+OneUptime avvisar en server vars certifikat din egen certifikatutfärdare har signerat tills den litar på den utfärdaren: en intern webhook, ett SMTP-relä, en SSO-leverantör, en webbplats som en sond övervakar, eller en proxy som inspekterar TLS. Ge den utfärdarens certifikat, i PEM-format, med en enda inställning:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+På Docker Compose ligger filen på servern, och Docker Compose monterar den i varje container som kör OneUptimes kod: se [Lita på din egen certifikatutfärdare](/docs/installation/docker-compose#lita-på-din-egen-certifikatutfärdare). Kör `npm start` när du har angett den. På Kubernetes monterar chartet ConfigMap:en, eller den Secret som `existingSecret` anger, i varje pod som kör OneUptimes kod, den globala Runnern och sonderna inräknade. `pem` tar i stället emot själva certifikaten: se [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) i chartets referens. Hur som helst litar OneUptime på dina certifikatutfärdare utöver de publika, och det gör även webbläsarna i syntetiska monitorer.
+
+`NODE_EXTRA_CA_CERTS` i `config.env` når ingen container. Att stänga av certifikatkontrollerna, med `NODE_TLS_REJECT_UNAUTHORIZED=0` eller chartets `ssl.skipVerification`, låter vem som helst i nätverket läsa och ändra det OneUptime skickar. **OneUptime-hälsa** i administratörspanelen flaggar det, och anger inställningen ovan för din installation.
+
 ## Sonder och monitorer
 
-Fyra monitortyper påverkas: **API**, **Webbplats**, **Extern statussida** och **Anpassad JavaScript-kod**. På en standardsond kan de nå publika HTTP(S)-mål, men nekar privat adressrymd. Monitorer av typen API, Website och Extern statussida validerar och fäster DNS-resultat för varje anslutning och validerar om varje omdirigering; Anpassad JavaScript-kod tillämpar samma adresspolicy i bryggan till sin sandlåda.
+Fem monitortyper påverkas: **API**, **Webbplats**, **Extern statussida**, **Anpassad JavaScript-kod** och **Syntetisk monitor**. På en standardsond kan de nå publika HTTP(S)-mål, men nekar privat adressrymd. Monitorer av typen API, Webbplats och Extern statussida validerar och fäster DNS-resultat för varje anslutning och validerar om varje omdirigering; Anpassad JavaScript-kod tillämpar samma adresspolicy i bryggan till sin sandlåda; en syntetisk monitors webbläsare och skriptets HTTP-förfrågningar går alla ut genom en proxy på sonden som tillämpar den på varje sida, begäran, WebSocket och omdirigering, och som bara ansluter till den adress den har kontrollerat; en navigering som proxyn nekar misslyckas med orsaken som skriptets fel och nämns i körningens logg.
 
 Reglaget läses av **sondprocessen från dess egen miljö**, inte från API-serverns, och varje sond läser det: de som följer med Docker Compose, de som Helm-chartet driftsätter och varje [egen sond](/docs/probe/custom-probe) som du kör själv. Den som driftsätter en sond styr dess miljö och vet vilket nätverk sonden kan se – en egen sond är oftast en annan maskin, ofta driven av en annan person, och den läser aldrig API-serverns konfiguration.
 
@@ -173,12 +223,14 @@ De medföljande sonderna är **globala sonder**: de registrerar sig med instanse
 
 Det finns ett undantag. En sond som registrerar sig med `REGISTER_PROBE_KEY` och har `BILLING_ENABLED=true` i sin egen miljö – en global sond i den hostade produkten med öppen registrering, där vem som helst kan registrera sig och alla projekt delar de globala sonderna – förblir enbart publik även med reglaget på, och loggar vid start en varning om att den bortser från det. Sonderna som följer med Docker Compose och Helm-chartet får instansens `BILLING_ENABLED` automatiskt; ge det till varje annan `REGISTER_PROBE_KEY`-sond som du kör för en sådan instans. En sond kan inte på något annat sätt veta att den är global, så en global sond som skapats i Administratörspanel och körs med `PROBE_ID` och `PROBE_KEY` följer reglaget som en privat: slå inte på det där om projekt inte ska dela den sondens nätverk. En privat sond följer reglaget på vilken instans som helst.
 
-Varje sond loggar vid start sin gällande policy för privata nätverk: om övervakning av privata nätverk är på eller av, och varför. Ett värde som det bortses från, och en global sond som reglaget öppnar för alla projekt, loggas som varningar på alla `LOG_LEVEL`. Den vanliga raden på eller av, och JSON-posten "Probe environment" som registrerar samma beslut under `privateNetworkMonitors`, loggas vid `LOG_LEVEL=INFO`, Helm-chartets standard; Docker Compose levereras med `LOG_LEVEL=ERROR`, så sätt `LOG_LEVEL=INFO` för att se dem där. Kontrollera den loggen först när en monitor på en sond du nyss ändrat fortfarande nekas.
+Varje sond loggar vid start sin gällande policy för privata nätverk: om övervakning av privata nätverk är på eller av, och varför. Ett värde som det bortses från, och en global sond som reglaget öppnar för alla projekt, loggas som varningar på alla `LOG_LEVEL`. Den vanliga raden på eller av, och JSON-posten "Probe environment" som registrerar samma beslut under `privateNetworkMonitors`, loggas vid `LOG_LEVEL=INFO`, standardvärdet för Docker Compose och Helm-chartet. En Docker Compose-installation som gjordes före den standarden kan fortfarande köra med `LOG_LEVEL=ERROR`, som inte skriver ut dem: sätt `LOG_LEVEL=INFO` för att se dem där. Kontrollera den loggen först när en monitor på en sond du nyss ändrat fortfarande nekas.
 
 Att slå på det öppnar **inte** loopback, link-local eller slutpunkten för molnmetadata. De förblir nekade på alla sonder, vilket betyder mest för sonder som körs i ett nätverk som monitorns författare inte äger.
 
 > [!WARNING]
 > Låt det vara av på sonder som du driver åt andra personer.
+
+Bakom en utgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) skickar en sond sina monitorers HTTP-förfrågningar genom den, utom till värdarna som dess `NO_PROXY` anger, och en proxy utanför ditt nätverk kan oftast inte nå en privat adress. Lista de värdarna i sondens `NO_PROXY` på samma sätt som du listar dem för servern: med namn, med ett suffix som `.corp.example` eller med ett adressintervall som `10.0.0.0/8`.
 
 ## Kontrollera att det fungerar
 

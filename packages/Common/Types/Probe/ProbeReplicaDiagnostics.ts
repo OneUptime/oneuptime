@@ -7,6 +7,15 @@
  * event-loop stalls.
  */
 
+import ProbeClockSkewUtil from "./ProbeClockSkew";
+import { ProbeDisagreement } from "./ProbeDisagreement";
+import ProbeEgressUtil, { ProbeEgress } from "./ProbeEgress";
+import {
+  ProbeHelmDeployment,
+  isSameProbeHelmDeployment,
+  readProbeHelmDeployment,
+} from "./ProbeDeployment";
+
 export const PROBE_REPLICA_DIAGNOSTICS_FIELD: string = "diagnostics";
 
 export const PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS: number = 5 * 60;
@@ -74,7 +83,17 @@ export interface ProbeReplicaDiagnostics {
   instanceId: string;
   hostname: string;
   reportedVersion: string | null;
+  // The time the probe read on its own clock as it sent it.
   reportedAt: string;
+  /*
+   * When OneUptime received it, on OneUptime's clock, and how far the
+   * probe's clock was behind OneUptime's then: receivedAt less reportedAt,
+   * negative when it is ahead (ProbeClockSkew, #12967).
+   * ProbeReplicaDiagnosticsStore sets both as it keeps a snapshot, whatever
+   * the probe sent; left out of one kept before they were.
+   */
+  receivedAt?: string | undefined;
+  clockSkewMs?: number | undefined;
   uptimeSeconds: number;
   monitoringWorkers: number;
   monitorFetchLimit: number;
@@ -86,6 +105,12 @@ export interface ProbeReplicaDiagnostics {
    * probe from before it was reported.
    */
   configEnvPrefix?: string | undefined;
+  /*
+   * How the Helm chart runs it - probes.<name>, and the autoscaler that
+   * runs its replicas - when the chart does (ProbeDeployment, #12962). Left
+   * out otherwise, and by a probe from before it was reported.
+   */
+  helmDeployment?: ProbeHelmDeployment | undefined;
   monitorSlotsUsed: number;
   monitorSlotsTotal: number;
   syntheticSlotsUsed: number;
@@ -108,6 +133,12 @@ export interface ProbeReplicaDiagnostics {
   playwrightReady: boolean;
   playwrightError: string | null;
   devShmFreeBytes: number | null;
+  /*
+   * Whether it reaches the internet, and since when it has not (#12957,
+   * ProbeEgress). Left out by a replica that has not asked yet, and by a
+   * probe from before it was reported.
+   */
+  egress?: ProbeEgress | undefined;
 }
 
 export enum ProbeReplicaIssueKind {
@@ -145,6 +176,11 @@ export interface ProbeFleetProbeDiagnostics {
   probeName: string;
   replicas: Array<ProbeReplicaDiagnostics>;
   evaluation: ProbeReplicaEvaluation;
+  /*
+   * When it failed most of its checks of monitors another probe saw up in
+   * the last ten minutes (#12957, ProbeAgreementStore); left out otherwise.
+   */
+  disagreement?: ProbeDisagreement | undefined;
 }
 
 export interface ProbeFleetDiagnosticsSummary {
@@ -198,6 +234,34 @@ function readIsoTimestamp(value: unknown, fallback: Date): string {
   }
 
   return fallback.toISOString();
+}
+
+function readOptionalIsoTimestamp(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+
+  const parsed: Date = new Date(value);
+
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+/*
+ * When OneUptime last heard from a replica, on its own clock: when it
+ * received the replica's latest snapshot (receivedAt, #12967), or the time
+ * the probe read on its own clock (reportedAt) in a snapshot kept before
+ * that was noted. A probe whose clock is behind sends times that look old,
+ * so a replica that checked in a moment ago is never taken for one gone
+ * quiet. NaN when neither is a time.
+ */
+export function getReplicaHeardAtMs(replica: ProbeReplicaDiagnostics): number {
+  const receivedAtMs: number = replica.receivedAt
+    ? new Date(replica.receivedAt).getTime()
+    : NaN;
+
+  return Number.isFinite(receivedAtMs)
+    ? receivedAtMs
+    : new Date(replica.reportedAt).getTime();
 }
 
 /*
@@ -267,6 +331,16 @@ export function parseProbeReplicaDiagnostics(
   const configEnvPrefix: string | null = readProbeConfigEnvPrefix(
     record["configEnvPrefix"],
   );
+  const helmDeployment: ProbeHelmDeployment | null = readProbeHelmDeployment(
+    record["helmDeployment"],
+  );
+  const receivedAt: string | null = readOptionalIsoTimestamp(
+    record["receivedAt"],
+  );
+  const clockSkewMs: number | null = ProbeClockSkewUtil.readSkewMs(
+    record["clockSkewMs"],
+  );
+  const egress: ProbeEgress | null = ProbeEgressUtil.read(record["egress"]);
 
   return {
     instanceId,
@@ -276,6 +350,8 @@ export function parseProbeReplicaDiagnostics(
       MAX_REPLICA_DIAGNOSTICS_VERSION_LENGTH,
     ),
     reportedAt: readIsoTimestamp(record["reportedAt"], now),
+    ...(receivedAt ? { receivedAt: receivedAt } : {}),
+    ...(clockSkewMs !== null ? { clockSkewMs: clockSkewMs } : {}),
     uptimeSeconds: readNonNegativeInteger(record["uptimeSeconds"], 0),
     monitoringWorkers,
     monitorFetchLimit,
@@ -284,6 +360,7 @@ export function parseProbeReplicaDiagnostics(
         ? record["invertedBatching"] || computedInverted
         : computedInverted,
     ...(configEnvPrefix ? { configEnvPrefix: configEnvPrefix } : {}),
+    ...(helmDeployment ? { helmDeployment: helmDeployment } : {}),
     monitorSlotsUsed: readNonNegativeInteger(record["monitorSlotsUsed"], 0),
     monitorSlotsTotal: readNonNegativeInteger(record["monitorSlotsTotal"], 0),
     syntheticSlotsUsed: readNonNegativeInteger(record["syntheticSlotsUsed"], 0),
@@ -336,6 +413,7 @@ export function parseProbeReplicaDiagnostics(
     playwrightReady,
     playwrightError,
     devShmFreeBytes: readNullableNonNegativeInteger(record["devShmFreeBytes"]),
+    ...(egress ? { egress: egress } : {}),
   };
 }
 
@@ -354,11 +432,11 @@ export function getProbeConfigEnvPrefix(data: {
   let prefix: string | null = null;
 
   for (const replica of data.replicas) {
-    const reportedAtMs: number = new Date(replica.reportedAt).getTime();
+    const heardAtMs: number = getReplicaHeardAtMs(replica);
 
     if (
-      !Number.isFinite(reportedAtMs) ||
-      data.now.getTime() - reportedAtMs > data.withinMs
+      !Number.isFinite(heardAtMs) ||
+      data.now.getTime() - heardAtMs > data.withinMs
     ) {
       continue;
     }
@@ -375,6 +453,59 @@ export function getProbeConfigEnvPrefix(data: {
   }
 
   return prefix;
+}
+
+/*
+ * How the Helm chart runs a probe whose copies were heard from within
+ * `withinMs` of `now` (helmDeployment, #12962), and how many copies those
+ * are: null when none was heard from, so OneUptime cannot tell. `helm` is
+ * null when one says none or another - a probe Docker Compose runs, one
+ * run by hand, one from before it was reported - since advice names the
+ * chart's values only when every copy is the chart's, alike.
+ */
+export function getProbeHelmDeployment(data: {
+  replicas: ReadonlyArray<ProbeReplicaDiagnostics>;
+  now: Date;
+  withinMs: number;
+}): { helm: ProbeHelmDeployment | null; running: number } | null {
+  const heardFrom: Set<string> = new Set<string>();
+  let helm: ProbeHelmDeployment | null = null;
+  let isAlike: boolean = true;
+
+  for (const replica of data.replicas) {
+    const heardAtMs: number = getReplicaHeardAtMs(replica);
+
+    if (
+      !Number.isFinite(heardAtMs) ||
+      data.now.getTime() - heardAtMs > data.withinMs
+    ) {
+      continue;
+    }
+
+    const replicaHelm: ProbeHelmDeployment | null = readProbeHelmDeployment(
+      replica.helmDeployment,
+    );
+
+    if (
+      !replicaHelm ||
+      (heardFrom.size > 0 &&
+        (!helm || !isSameProbeHelmDeployment(helm, replicaHelm)))
+    ) {
+      isAlike = false;
+    }
+
+    if (heardFrom.size === 0) {
+      helm = replicaHelm;
+    }
+
+    heardFrom.add(replica.instanceId);
+  }
+
+  if (heardFrom.size === 0) {
+    return null;
+  }
+
+  return { helm: isAlike ? helm : null, running: heardFrom.size };
 }
 
 function formatMiB(bytes: number): string {

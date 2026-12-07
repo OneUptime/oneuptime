@@ -1,0 +1,270 @@
+{{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $.Values)) "true" }}
+{{- if and $criticalWorkerEnabled (not $.Values.deployment.disableDeployments) }}
+{{- $criticalWorkerEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "criticalWorker" "Configured" $.Values.criticalWorker.resources) | fromYaml }}
+{{- $criticalWorkerExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.criticalWorker.extraVolumes "Root" $) }}
+{{- $criticalWorkerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.criticalWorker.extraVolumeMounts "Root" $) }}
+{{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
+{{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
+{{- $criticalWorkerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.criticalWorker.extraEnv "Root" $) }}
+{{- $criticalWorkerHpaActive := and (not $.Values.criticalWorker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.criticalWorker.autoscaling)) "true") }}
+{{- $criticalWorkerKedaActive := and (not $.Values.criticalWorker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "criticalWorker")) }}
+# OneUptime critical worker Deployment (#12914)
+#
+# Runs the SAME image as `app` as the "critical-worker" role: the consumers
+# of the queues that page the on-call and open incidents alone - on-call
+# paging and escalations (WorkerCritical), the probes' results
+# (MonitorIngest), the telemetry monitors' evaluations
+# (TelemetryMonitorEvaluation) and new incidents' and alerts' follow-ups
+# (RecordCreatedFollowUp). The app and worker pods are given
+# WORKER_QUEUES=-critical while these run, so a flood of telemetry, which the
+# workers take, never slows paging, and KEDA scales these pods on their own
+# backlog. Subscriber notifications stay with the workers. No ingress
+# traffic: an HTTP port for health probes and the KEDA /metrics/queue-size
+# endpoint alone.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+    {{- if $.Values.deployment.includeTimestampLabel }}
+    date: "{{ now | unixEpoch }}"
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
+  {{- if not (or $criticalWorkerHpaActive $criticalWorkerKedaActive) }}
+  replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "criticalWorker" "Configured" $.Values.criticalWorker.replicaCount "StockDefault" 2 "Fallback" $.Values.deployment.replicaCount) }}
+  {{- end }}
+  strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
+  template:
+    metadata:
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.criticalWorker.disableTelemetryCollection "ExtraEnv" $criticalWorkerExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+      labels:
+        app: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
+        {{- if $.Values.deployment.includeTimestampLabel }}
+        date: "{{ now | unixEpoch }}"
+        {{- end }}
+        appname: oneuptime
+    spec:
+      terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.criticalWorker.terminationGracePeriodSeconds "Default" 90) }}
+      {{- with $.Values.criticalWorker.priorityClassName }}
+      # Scheduled, and kept, ahead of the pods of a lower PriorityClass when
+      # the nodes run short.
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with (include "oneuptime.serviceAccountName" $) }}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
+      {{- if $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      {{- if $.Values.criticalWorker.podSecurityContext }}
+      securityContext:
+        {{- toYaml $.Values.criticalWorker.podSecurityContext | nindent 8 }}
+      {{- else if $.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      {{- end }}
+      {{- if $.Values.criticalWorker.hostAliases }}
+      hostAliases:
+        {{- toYaml $.Values.criticalWorker.hostAliases | nindent 8 }}
+      {{- else if $.Values.hostAliases }}
+      hostAliases:
+        {{- toYaml $.Values.hostAliases | nindent 8 }}
+      {{- end }}
+      {{- with ($.Values.criticalWorker.affinity | default $.Values.affinity) }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "oneuptime.topologySpreadConstraints" (dict "ServiceName" "critical-worker" "Constraints" $.Values.criticalWorker.topologySpreadConstraints "Release" $.Release "Values" $.Values "Capabilities" $.Capabilities) | nindent 6 }}
+      {{- if $.Values.tolerations }}
+      tolerations: {{- $.Values.tolerations | toYaml | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" ($.Values.criticalWorker.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
+      {{- if or $postgresPasswordVolume $criticalWorkerExtraVolumes }}
+      volumes:
+        {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $criticalWorkerExtraVolumes }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      # No init container waits for PostgreSQL: the critical worker waits for
+      # its datastores itself, live and not ready, and says which and why (#12920).
+      containers:
+        - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "critical-worker" "ImageName" "app") }}
+          name: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
+          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.criticalWorker.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
+          {{- if $.Values.startupProbe.enabled }}
+          # Startup probe
+          startupProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $.Values.criticalWorker.ports.http }}
+            periodSeconds: {{ $.Values.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.startupProbe.timeoutSeconds | default 5 }}
+            failureThreshold: {{ $.Values.startupProbe.failureThreshold }}
+          {{- end }}
+          {{- if $.Values.livenessProbe.enabled }}
+          # Liveness probe
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: {{ $.Values.criticalWorker.ports.http }}
+            periodSeconds: {{ $.Values.livenessProbe.periodSeconds }}
+            timeoutSeconds: {{ $.Values.livenessProbe.timeoutSeconds }}
+            initialDelaySeconds: {{ $.Values.livenessProbe.initialDelaySeconds }}
+            failureThreshold: {{ $.Values.livenessProbe.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if $.Values.readinessProbe.enabled }}
+          # Readiness Probe
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: {{ $.Values.criticalWorker.ports.http }}
+            periodSeconds: {{ $.Values.readinessProbe.periodSeconds }}
+            initialDelaySeconds: {{ $.Values.readinessProbe.initialDelaySeconds }}
+            timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
+            failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if $.Values.criticalWorker.containerSecurityContext }}
+          securityContext:
+            {{- toYaml $.Values.criticalWorker.containerSecurityContext | nindent 12 }}
+          {{- else if $.Values.containerSecurityContext }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          {{- end }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency "LogLevel" $.Values.criticalWorker.logLevel) | nindent 12 }}
+            {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "critical-worker")) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.criticalWorker.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key" "register-probe-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
+            {{- if (($.Values.enterpriseMarketplace).provider) }}
+            {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" false) | nindent 12 }}
+            {{- end }}
+            - name: PORT
+              value: {{ $.Values.criticalWorker.ports.http | quote }}
+            # The critical queues' consumers alone (APP_ROLE=critical-worker,
+            # #12914), and the hooks their jobs need: no API, UI, docs or MCP
+            # routes, no workflows, and no gRPC or MQTT listener.
+            - name: APP_ROLE
+              value: "critical-worker"
+            # The queues these pods take jobs from: the critical ones.
+            - name: WORKER_QUEUES
+              value: "critical"
+            # This pod IS a worker - it must consume its queues.
+            - name: DISABLE_QUEUE_WORKERS
+              value: "false"
+            # No ingress routes to this pod, as to the worker's.
+            - name: RECEIVES_INGRESS_TRAFFIC
+              value: "false"
+            # Paging sends texts and calls, billed as the worker's are.
+            - name: SMS_HIGH_RISK_COST_IN_CENTS
+              value: {{ $.Values.billing.smsHighRiskValueInCents | quote }}
+            - name: CALL_HIGH_RISK_COST_IN_CENTS_PER_MINUTE
+              value: {{ $.Values.billing.callHighRiskValueInCentsPerMinute | quote }}
+            - name: SMS_DEFAULT_COST_IN_CENTS
+              value: {{ $.Values.billing.smsDefaultValueInCents | quote }}
+            - name: WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS
+              value: {{ $.Values.billing.whatsAppTextDefaultValueInCents | quote }}
+            - name: CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE
+              value: {{ $.Values.billing.callDefaultValueInCentsPerMinute | quote }}
+            - name: DISABLE_TELEMETRY
+              value: {{ $.Values.criticalWorker.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.criticalWorker.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            - name: ENABLE_PROFILING
+              value: {{ $.Values.criticalWorker.enableProfiling | quote }}
+            # The probes' results and the telemetry monitors' evaluations run
+            # through the telemetry consumers, with the worker's settings.
+            - name: TELEMETRY_CONCURRENCY
+              value: {{ $.Values.worker.telemetryConcurrency | default 100 | squote }}
+            - name: TELEMETRY_FANIN_MAX_BATCH_ROWS
+              value: {{ $.Values.worker.telemetryFanInMaxBatchRows | default 100000 | squote }}
+            - name: TELEMETRY_FANIN_MAX_WAIT_MS
+              value: {{ $.Values.worker.telemetryFanInMaxWaitMs | default 5000 | squote }}
+            - name: TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS
+              value: {{ $.Values.worker.telemetryFanInMaxConcurrentInserts | default 4 | squote }}
+            - name: TELEMETRY_FANIN_MAX_PENDING_ROWS
+              value: {{ $.Values.worker.telemetryFanInMaxPendingRows | default 200000 | squote }}
+            - name: TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS
+              value: {{ $.Values.worker.telemetryFanInRetryMaxAttempts | default 6 | squote }}
+            - name: TELEMETRY_FANIN_RETRY_BASE_DELAY_MS
+              value: {{ $.Values.worker.telemetryFanInRetryBaseDelayMs | default 250 | squote }}
+            - name: TELEMETRY_FANIN_RETRY_MAX_DELAY_MS
+              value: {{ $.Values.worker.telemetryFanInRetryMaxDelayMs | default 10000 | squote }}
+            - name: CLICKHOUSE_MAX_OPEN_CONNECTIONS
+              value: {{ $.Values.worker.clickhouseMaxOpenConnections | default 100 | squote }}
+            - name: CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS
+              value: {{ $.Values.worker.clickhouseIngestMaxOpenConnections | default ($.Values.worker.clickhouseMaxOpenConnections | default 100) | squote }}
+            {{- include "oneuptime.env.telemetryWriterUrl" . | nindent 12 }}
+            {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
+            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.criticalWorker.nodeMaxHeapMb "Resources" $criticalWorkerEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.criticalWorker.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.criticalWorker.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $criticalWorkerExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $criticalWorkerExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
+            {{- if $criticalWorkerExtraEnv }}
+            {{- $criticalWorkerExtraEnv | nindent 12 }}
+            {{- end }}
+          {{- if or $postgresPasswordVolumeMount $criticalWorkerExtraVolumeMounts }}
+          volumeMounts:
+            {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $criticalWorkerExtraVolumeMounts }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          ports:
+            - containerPort: {{ $.Values.criticalWorker.ports.http }}
+              protocol: TCP
+              name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.criticalWorker.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          {{- if $criticalWorkerEffResources }}
+          resources:
+            {{- toYaml $criticalWorkerEffResources | nindent 12 }}
+          {{- end }}
+      restartPolicy: {{ $.Values.image.restartPolicy }}
+
+---
+
+# OneUptime critical worker autoscaler (skip HPA when KEDA is managing scaling)
+{{- if and (not $.Values.criticalWorker.disableAutoscaler) (not (and $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "criticalWorker")))) }}
+{{- $criticalWorkerAutoScalerArgs := dict "ServiceName" "critical-worker" "Release" $.Release "Values" $.Values "Override" $.Values.criticalWorker.autoscaling -}}
+{{- include "oneuptime.autoscaler" $criticalWorkerAutoScalerArgs }}
+{{- end }}
+---
+{{- end }}
+
+{{- if and $criticalWorkerEnabled (not $.Values.deployment.disableDeployments) }}
+# OneUptime critical worker Service (ClusterIP, http only — for health probes
+# and the KEDA /metrics/queue-size endpoint; no gRPC and no external ingress).
+{{- $criticalWorkerPorts := dict "http" $.Values.criticalWorker.ports.http -}}
+{{- $criticalWorkerServiceArgs := dict "ServiceName" "critical-worker" "Ports" $criticalWorkerPorts "Release" $.Release "Values" $.Values -}}
+{{- include "oneuptime.service" $criticalWorkerServiceArgs }}
+---
+{{- end }}
+
+{{- if and $criticalWorkerEnabled (not $.Values.deployment.disableDeployments) }}
+# OneUptime critical worker PodDisruptionBudget: on by default
+# (criticalWorker.podDisruptionBudget), so a node drain never takes every
+# pod that pages the on-call at once.
+{{- include "oneuptime.pdb" (dict "ServiceName" "critical-worker" "Override" $.Values.criticalWorker.podDisruptionBudget "Release" $.Release "Values" $.Values) }}
+{{- end }}

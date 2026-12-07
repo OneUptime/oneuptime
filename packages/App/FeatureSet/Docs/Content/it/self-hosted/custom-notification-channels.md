@@ -187,6 +187,14 @@ Una richiesta conta come consegnata quando il tuo servizio risponde con uno stat
 
 L'esito di ogni tentativo compare nel log di reperibilità della persona, con il nome del canale e lo stato con cui ha risposto il tuo servizio, mai l'URL. Un avviso non consegnato non ferma la policy di reperibilità: se nessuno conferma, viene escalato come di consueto. Tieni una regola e-mail o SMS più avanti nelle tue regole se il tuo servizio è l'unico modo per raggiungere le persone.
 
+### Quando un canale smette di consegnare
+
+Nella pagina **Canali personalizzati**, lo **Stato** di ogni canale indica come vanno i suoi avvisi. **In errore** indica da quando non vengono consegnati, e perché: lo stato con cui ha risposto il tuo servizio, come HTTP 503, oppure che non ha risposto in tempo, ha rifiutato la connessione, ha un nome host che non viene trovato o un certificato TLS che OneUptime rifiuta. **Funziona** indica quando un avviso è stato consegnato l'ultima volta, e **Non testato** che nessun avviso o test è ancora passato per il canale. Non indica mai l'URL.
+
+Finché un canale attivo è in errore, Integrità di OneUptime nell'Admin Dashboard lo elenca, come qualcosa da correggere quando avvisa tutti. Gli amministratori principali vengono avvisati dalle loro [Notifiche di interruzione](/docs/emails/email-providers#essere-avvisati-quando-lemail-o-le-sonde-si-fermano), e ancora una volta quando i canali tornano a consegnare.
+
+Il prossimo avviso o **Invia test** che va a buon fine lo cancella. Salvare un altro URL o un altro segreto di firma riporta il canale a **Non testato**.
+
 ## Richieste di test
 
 **Invia test**, nella pagina dell'Admin Dashboard o nei metodi di notifica di una persona, invia una richiesta con `event` impostato a `test`, la persona che l'ha premuto come `user`, e `notificationId`, `record` e `actions` impostati a `null`. Usalo per provare il tuo servizio prima che arrivi un avviso vero.

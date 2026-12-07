@@ -126,6 +126,10 @@ const SETTINGS_ENTRIES: Array<string> = [
   "settingsDataRetention",
   "settingsIngestionBudgets",
   "settingsApiKey",
+  // Every setting the server runs with, and where it comes from (#12880).
+  "settingsConfiguration",
+  // A project that watches this OneUptime, turned on in one click (#12833).
+  "settingsSelfMonitoring",
 ];
 
 // A user's menu. Advanced's entry says what it deletes (#9216).

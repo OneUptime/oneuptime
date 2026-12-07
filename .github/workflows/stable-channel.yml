@@ -1,0 +1,142 @@
+name: Promote a Release to the Stable Channel
+
+# The stable channel (#12895): once a day, the newest release that has been
+# out 7 days with no fix release of its own becomes the stable channel's,
+# never skipping a major version and never into one without its must-do list
+# (Scripts/Release/StableChannel.js picks it, and says why). Then, in this
+# order:
+#
+#   1. the `stable` branch moves to its tag, by a fast-forward only: npm run
+#      update follows it with `git merge --ff-only` on an install with
+#      APP_TAG=stable, so it never moves back or sideways;
+#   2. the `stable` and `enterprise-stable` tags of the images an install runs
+#      move to its images, on Docker Hub and GHCR, as push-release-tags moves
+#      `release` (release.yml);
+#   3. its GitHub release is labelled, which the update check of an install
+#      on the stable channel reads to name the newest stable release.
+#
+# `release`, its branch and its image tags are never touched: they stay the
+# newest release. A run that fails part way is run again: each step rewrites
+# what it moved to the same release.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Say which release would be promoted, and promote nothing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One promotion at a time: two would race to move the same branch and tags.
+concurrency:
+  group: stable-channel
+  cancel-in-progress: false
+
+jobs:
+  pick-stable-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      # Every release tag: a release of the next major is read for its
+      # upgrade guide's must-do list at its own tag.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pick the release to promote
+        id: pick
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/stable:refs/remotes/origin/stable" \
+            || echo "No stable branch yet: the first promotion makes it."
+          gh api --paginate "repos/${REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | {tag_name, draft, prerelease, published_at}' \
+            > "$RUNNER_TEMP/releases.json"
+          node Scripts/Release/StableChannel.js pick --releases "$RUNNER_TEMP/releases.json"
+
+  promote-stable-release:
+    needs: pick-stable-release
+    if: needs.pick-stable-release.outputs.version != '' && github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.pick-stable-release.outputs.version }}
+      # The images an install runs by APP_TAG (docker-compose.yml), custom
+      # probes among them.
+      STABLE_IMAGES: app probe runner nginx
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A push that is not a fast-forward fails, and nothing else moves.
+      - name: Move the stable branch to the release
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse "refs/tags/${VERSION}^{commit}")"
+          git push origin "${commit}:refs/heads/stable"
+          echo "Moved stable to ${VERSION} (${commit})"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          # Only `docker buildx imagetools` runs here, which needs no buildkit
+          # container (see push-release-tags in release.yml).
+          driver: docker
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+
+      - name: Login to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+
+      - name: Move each image's stable and enterprise-stable tags to the release
+        run: |
+          set -uo pipefail
+          source ./Scripts/GHA/retry.sh
+          failed=()
+          for image in $STABLE_IMAGES; do
+            if retry_with_backoff "stable tags for ${image}" \
+                docker buildx imagetools create \
+                --tag "oneuptime/${image}:stable" \
+                --tag "ghcr.io/oneuptime/${image}:stable" \
+                "ghcr.io/oneuptime/${image}:${VERSION}" \
+              && retry_with_backoff "enterprise-stable tags for ${image}" \
+                docker buildx imagetools create \
+                --tag "oneuptime/${image}:enterprise-stable" \
+                --tag "ghcr.io/oneuptime/${image}:enterprise-stable" \
+                "ghcr.io/oneuptime/${image}:enterprise-${VERSION}"; then
+              echo "Moved ${image}'s stable and enterprise-stable tags to ${VERSION}"
+            else
+              failed+=("${image}")
+            fi
+          done
+          if ((${#failed[@]} > 0)); then
+            echo "::error title=Stable tags not moved::${failed[*]}"
+            exit 1
+          fi
+
+      - name: Label its GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release view "$VERSION" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          node Scripts/Release/StableChannel.js label --notes "$RUNNER_TEMP/notes.md" --date "$(date -u +%F)" > "$RUNNER_TEMP/labelled.md"
+          gh release edit "$VERSION" --notes-file "$RUNNER_TEMP/labelled.md"

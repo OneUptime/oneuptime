@@ -17,23 +17,22 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import {
   DisableQueueWorkers,
   WorkflowTimeoutInMs,
+  parseIntEnvVar,
 } from "Common/Server/EnvironmentConfig";
 
 const APP_NAME: string = "workflow";
 
-const WORKFLOW_CONCURRENCY: number = (() => {
-  const parsed: number = parseInt(
-    process.env["WORKFLOW_CONCURRENCY"] || "",
-    10,
-  );
-  return !isNaN(parsed) && parsed > 0 ? parsed : 100;
-})();
+const WORKFLOW_CONCURRENCY: number = parseIntEnvVar(
+  "WORKFLOW_CONCURRENCY",
+  100,
+);
 
 const WorkflowFeatureSet: FeatureSet = {
   init: async (): Promise<void> => {
@@ -145,9 +144,13 @@ const WorkflowFeatureSet: FeatureSet = {
         /*
          * A process that works the queue also keeps its schedules in step
          * with the Workflow rows - one such process at a time, and only
-         * when it is due (WorkflowScheduleReconciler).
+         * when it is due (WorkflowScheduleReconciler). One that leaves the
+         * queue to others (WORKER_QUEUES, #12914) built no worker for it,
+         * and does not.
          */
-        WorkflowScheduleReconciler.start();
+        if (WorkerQueues.isWorkedHere(QueueName.Workflow)) {
+          WorkflowScheduleReconciler.start();
+        }
       }
     } catch (err) {
       logger.error("App Init Failed:", { service: "workflow" });

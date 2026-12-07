@@ -53,4 +53,35 @@ export const isPrivateNetworkAddress: (address: string) => boolean = (
   return false;
 };
 
+/*
+ * This machine, by address: loopback (127.0.0.0/8, ::1) and the unspecified
+ * addresses (0.0.0.0, ::), which reach this machine too. OneUptime's
+ * requests to one of them never go through an outbound proxy, which runs on
+ * another machine (OwnServiceHosts, #12973). An IPv4 address written as IPv6
+ * (::ffff:127.0.0.1) is read as the IPv4 address it is.
+ */
+const THIS_MACHINE: net.BlockList = new net.BlockList();
+THIS_MACHINE.addSubnet("127.0.0.0", 8, "ipv4");
+THIS_MACHINE.addAddress("0.0.0.0", "ipv4");
+THIS_MACHINE.addAddress("::1", "ipv6");
+THIS_MACHINE.addAddress("::", "ipv6");
+
+// Whether an address is this machine's. Anything that is not an address is not.
+export const isThisMachineAddress: (address: string) => boolean = (
+  address: string,
+): boolean => {
+  const text: string = typeof address === "string" ? address : "";
+  const family: number = net.isIP(text);
+
+  if (family === 4) {
+    return THIS_MACHINE.check(text, "ipv4");
+  }
+
+  if (family === 6) {
+    return THIS_MACHINE.check(text, "ipv6");
+  }
+
+  return false;
+};
+
 export default isPrivateNetworkAddress;

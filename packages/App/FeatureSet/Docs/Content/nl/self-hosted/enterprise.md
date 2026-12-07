@@ -47,7 +47,7 @@ Deze pagina beschrijft wat elke editie bevat, hoe u de Enterprise Edition draait
 | IP-toelatingslijsten voor statuspagina's, openbare dashboards en formulieren | Nee | Ja | Abonnement Scale en hoger |
 | Toegangsbeheer voor statuspagina's: hoe lang lezers van een privé-statuspagina aangemeld blijven, en wie zich kan abonneren | Nee | Ja | Abonnement Scale en hoger |
 | "Powered by OneUptime" verbergen op statuspagina's | Nee | Ja | Abonnement Scale en hoger |
-| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, instantielogs, PostgreSQL, Valkey, ClickHouse-cluster, diagnoselogs en telemetrie-inname | Nee | Ja | Niet van toepassing |
+| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, PostgreSQL, Valkey, ClickHouse-cluster en telemetrie-inname | Nee | Ja | Niet van toepassing |
 | **Query Console** van het beheer | Nee | Ja | Niet beschikbaar |
 | Health-alerts voor PostgreSQL en Valkey (Redis) | Nee | Ja | Niet van toepassing |
 | [Back-ups](/docs/installation/backups) van PostgreSQL en ClickHouse naar uw eigen opslag, volgens een schema, met terugzetten | Nee | Ja | Niet van toepassing |
@@ -55,7 +55,8 @@ Deze pagina beschrijft wat elke editie bevat, hoe u de Enterprise Edition draait
 | [Sessieduur](/docs/self-hosted/session-length): hoe lang mensen aangemeld blijven, en hoe lang zonder OneUptime te gebruiken | Nee | Ja | Niet van toepassing |
 | [Hulp en ondersteuning](/docs/self-hosted/help-and-support): richt ondersteunings-e-mail, chat, hulplinks, feedback, meldingen voor de mobiele app en aanmeldberichten op uw eigen team | Nee | Ja | Niet van toepassing |
 | Capaciteitsweergave van ClickHouse, capaciteitsalerts en automatisch opschonen van de schijf | Ja | Ja | Niet van toepassing |
-| Migratiestatus, supportbundel en globale sondes in het Admin-dashboard | Ja | Ja | Niet van toepassing |
+| OneUptime-gezondheid: wat aandacht vraagt, capaciteit met e-mailalerts, storingsmeldingen en het gezondheidslogboek | Ja | Ja | Niet van toepassing |
+| Migratiestatus, ondersteuningspakket, diagnoselogboeken, globale sondes, wachten op PostgreSQL-locks, waarom achtergrondtaken mislukten, wat wanneer aandacht vroeg, en wat er op de server is veranderd, in het Admin Dashboard | Ja | Ja | Niet van toepassing |
 | Beheer van de Enterprise-licentie, de plaatsen en de instanties | Nee | Ja | Niet van toepassing |
 
 Single sign-on omvat "Require SSO to sign in" voor projecten, privé-statuspagina's en de hele instantie, in beide edities.

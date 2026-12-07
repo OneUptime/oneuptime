@@ -35,6 +35,7 @@ RunCron(
       logger.error(
         `${SEND_CLOUD_COST_REPORTS_JOB_NAME}: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

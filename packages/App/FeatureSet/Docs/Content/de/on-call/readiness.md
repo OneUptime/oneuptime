@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Nein"| unreachable["Nicht erreichbar"]
     member -->|"Ja"| usable{"Eine verifizierte Methode<br/>auf einem aktiven Kanal?"}
     usable -->|"Nein"| unreachable
-    usable -->|"Ja"| rules{"Eine Regel für jeden<br/>Schweregrad?"}
+    usable -->|Yes| delivered{"Were their last pages<br/>delivered?"}
+    delivered -->|"Not on any method"| unreachable
+    delivered -->|"Not on one method"| setup
+    delivered -->|Yes| rules{"A rule for every<br/>severity?"}
     rules -->|"Nein"| setup["Einrichtung erforderlich"]
     rules -->|"Ja"| ready["Bereit"]
 ```
@@ -28,10 +31,12 @@ Ein Bearbeiter ist jede Person, die eine Bereitschaftsrichtlinie alarmieren kann
 | Status | Was er bedeutet |
 | --- | --- |
 | **Bereit** | Die Person hat eine verifizierte Methode auf einem Kanal, den das Projekt eingeschaltet hat, und eine Regel für jeden Schweregrad, auf jedem Tab ihrer Bereitschaftsregeln. |
-| **Einrichtung erforderlich** | Die Person ist erreichbar, aber für einige Schweregrade fehlt eine Regel. Die Zeile zählt diese Lücken. |
-| **Nicht erreichbar** | Nichts erreicht die Person: keine verifizierte Methode, jede verifizierte Methode liegt auf einem Kanal, den das Projekt ausgeschaltet hat, oder sie ist kein Mitglied des Projekts. |
+| **Einrichtung erforderlich** | Die Person ist erreichbar, aber manche Schweregrade haben keine Regel, oder die letzten Alarmierungen an eine ihrer Methoden wurden nicht zugestellt. Die Zeile zählt die Lücken oder sagt **Nicht zugestellt**. |
+| **Nicht erreichbar** | Nichts erreicht die Person: keine verifizierte Methode, jede verifizierte Methode liegt auf einem Kanal, den das Projekt ausgeschaltet hat, oder ihre letzten Alarmierungen wurden nicht zugestellt, oder sie ist kein Mitglied des Projekts. |
 
 Eine Lücke ist ein Schweregrad ohne Regel, auf dem Tab für Vorfälle, Vorfallepisoden, Warnungen oder Warnungsepisoden. Eine Regel, die einen Schweregrad bewusst abschaltet, ist keine Lücke. Eine Warnung, der auf eine Lücke trifft, erreicht die Person trotzdem über ihre verifizierten Methoden, es sei denn, das Projekt hat diesen Rückfall ausgeschaltet: siehe [Wenn keine Regel passt](/docs/notifications/index#wenn-keine-regel-passt).
+
+Die Einsatzbereitschaft prüft auch, was aus den letzten Alarmierungen an jede SMS- und WhatsApp-Nummer wurde. Sind die letzten 3 in den vergangenen 30 Tagen alle aus einem Grund fehlgeschlagen, der bei der Nummer liegt, etwa Twilio-Fehler 30003 (das Telefon ist aus oder nicht erreichbar), 30005 (die Nummer ist unbekannt) oder 21610 (die Person hat mit STOP geantwortet), zählt diese Nummer nicht mehr als Weg, die Person zu erreichen. **Abdeckung** in ihrer Zeile markiert sie mit **Nicht zugestellt** und sagt warum, mit dem Fehlercode. Alarmierungen werden weiter an sie gesendet, und die nächste, die zugestellt wird, lässt sie wieder zählen. Ein Fehlschlag, der nicht bei der Nummer liegt, etwa einer Ihres Twilio-Kontos, zählt nicht. Anrufe, E-Mails und Push-Benachrichtigungen werden nicht so beurteilt.
 
 Verlangt das Projekt unter **Telefon für Personen im Bereitschaftsdienst** von allen im Bereitschaftsdienst eine Telefonmethode, wird ein Bearbeiter ohne verifizierte Nummer für SMS, Telefonanrufe oder WhatsApp außerdem mit **Keine Telefonmethode** markiert, unabhängig von seinem Status, und der Einrichtungsstatus nennt ihn. Niemand wird ausgesperrt: Ein Alarm erreicht ihn weiterhin über die Methoden, die er hat.
 
@@ -46,7 +51,7 @@ Wo ein selbst gehosteter Server Alarme schon vor der Verifizierung an eine Numme
 | Spalte | Was sie zeigt |
 | --- | --- |
 | **Bearbeiter** | Die Person, mit ihrer E-Mail-Adresse. |
-| **Status** | **Bereit**, **Nicht erreichbar** oder wie viele Lücken die Person hat. |
+| **Status** | **Bereit**, **Nicht erreichbar**, wie viele Lücken die Person hat, oder **Nicht zugestellt**. |
 | **Kanäle** | Ein Segment pro Kanal: gefüllt für eine verifizierte Methode, hohl für eine, die noch nicht verifiziert ist. |
 | **Abdeckung** | Wie viele Schweregrade eine Regel haben, auf jedem Tab, von allen. |
 | **Erreicht über** | Wie die Richtlinien die Person erreichen: jedes Team, das sie über eine Eskalationsregel alarmiert, mit seinem Namen, oder **Direkt**, **Zeitplan** oder **Vertretung**. |
@@ -87,7 +92,7 @@ Ein Weg, den jemand nicht verifiziert hat, wird ausgelassen, und an seiner Stell
 
 ## Die wöchentliche E-Mail zur Einsatzbereitschaft
 
-Einmal pro Woche prüft OneUptime jedes Projekt, das eine Bereitschaftsrichtlinie hat. Ist darin jemand **Nicht erreichbar** oder **Einrichtung erforderlich**, bekommen die Projektinhaber eine E-Mail, die diese Personen in zwei Gruppen auflistet, wer gar nicht alarmiert werden kann und wer mit Lücken erreichbar ist, bis zu 20 Namen je Gruppe, mit einem Link zur Seite Einsatzbereitschaft.
+Einmal pro Woche prüft OneUptime jedes Projekt, das eine Bereitschaftsrichtlinie hat. Ist darin jemand **Nicht erreichbar** oder **Einrichtung erforderlich**, erhalten die Projektinhaber eine E-Mail, die diese Personen in Gruppen auflistet: wer gar nicht alarmiert werden kann, wer mit Lücken erreichbar ist und wer erreichbar ist, dessen letzte Alarmierungen an eine Methode aber nicht zugestellt wurden, bis zu 20 Namen je Gruppe, mit einem Link zur Seite Einsatzbereitschaft.
 
 Eine Woche, in der alle bereit sind, verschickt nichts, also bedeutet die E-Mail immer, dass etwas zu beheben ist. Kann jemand gar nicht alarmiert werden, beginnt ihr Betreff mit `[Action Required]`.
 
@@ -111,6 +116,8 @@ Die **Zeitachse der Bereitschaftspläne** und die Kalender-Feeds zeigen vergange
 
 :::details Jemand ist nicht erreichbar, hat aber eine verifizierte Telefonnummer
 Die Methoden der Person liegen vielleicht alle auf Kanälen, die das Projekt ausgeschaltet hat: SMS, Anrufe, WhatsApp und Telegram sind in einem neuen Projekt aus. Siehe [Einen Kanal für Ihr Projekt einschalten](/docs/notifications/notification-methods#einen-kanal-für-ihr-projekt-einschalten).
+
+Oder die letzten Alarmierungen an die Nummer wurden nicht zugestellt: **Abdeckung** in ihrer Zeile sagt das dann, mit dem Fehlercode. Die Nummer hat vielleicht den Besitzer gewechselt, das Telefon ist vielleicht aus, oder die Person hat mit STOP geantwortet. Bitten Sie sie, die Nummer unter **Benutzereinstellungen → Benachrichtigungsmethoden** zu prüfen oder eine weitere Methode hinzuzufügen. Die nächste Alarmierung, die an die Nummer zugestellt wird, lässt sie wieder zählen.
 :::
 
 :::details Jemand fehlt in der Liste

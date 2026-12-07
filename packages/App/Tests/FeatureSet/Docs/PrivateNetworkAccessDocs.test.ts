@@ -340,9 +340,11 @@ describe("the guide says which outbound connections go through a proxy", () => {
 
   test("at the end of Other outbound connections, in English", () => {
     const markdown: string = readPage("en");
+    const start: number = markdown.indexOf("## Other outbound connections");
+    // To the next section: Behind an outbound proxy, which says where it is set (#12973).
     const section: string = markdown.slice(
-      markdown.indexOf("## Other outbound connections"),
-      markdown.indexOf("## Probes and monitors"),
+      start,
+      markdown.indexOf("\n## ", start),
     );
     const paragraphs: Array<string> = section.trim().split("\n\n");
 

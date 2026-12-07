@@ -56,6 +56,11 @@ export const INSIGHT_TYPE_LABELS: Record<AIInsightType, string> = {
   [AIInsightType.MetricMissingRequestMetrics]: translationKey(
     "Missing Request Metrics",
   ),
+  [AIInsightType.RumFrustrationSpike]: translationKey("Frustration Spike"),
+  [AIInsightType.RumWebVitalsRegression]: translationKey(
+    "Web Vitals Regression",
+  ),
+  [AIInsightType.ProductFunnelDrop]: translationKey("Funnel Conversion Drop"),
 };
 
 /*
@@ -154,6 +159,9 @@ const INSIGHT_TYPE_ICONS: Record<AIInsightType, IconProp> = {
   [AIInsightType.MetricHistogramBuckets]: IconProp.ChartBar,
   [AIInsightType.MetricMissingMetrics]: IconProp.EyeSlash,
   [AIInsightType.MetricMissingRequestMetrics]: IconProp.SignalSlash,
+  [AIInsightType.RumFrustrationSpike]: IconProp.CursorArrowRays,
+  [AIInsightType.RumWebVitalsRegression]: IconProp.Gauge,
+  [AIInsightType.ProductFunnelDrop]: IconProp.Funnel,
 };
 
 export function getInsightTypeLabel(

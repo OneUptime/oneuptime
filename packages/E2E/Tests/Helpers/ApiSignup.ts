@@ -1,4 +1,4 @@
-import { E2E_SIGNUP_PASSWORD } from "../../Config";
+import { E2E_SIGNUP_PASSWORD, setupTokenMiscData } from "../../Config";
 import { stackUrl } from "./SsoRoutes";
 import { APIRequestContext, APIResponse, expect } from "@playwright/test";
 import Faker from "Common/Utils/Faker";
@@ -116,6 +116,8 @@ export const signUpOwnerWithProject: SignUpOwnerWithProjectFunction =
           name: { _type: "Name", value: data.name },
           password: { _type: "HashedString", value: E2E_SIGNUP_PASSWORD },
         },
+        // On a fresh stack, the first sign-up creates its admin (#12837).
+        miscDataProps: setupTokenMiscData(),
       },
     });
 

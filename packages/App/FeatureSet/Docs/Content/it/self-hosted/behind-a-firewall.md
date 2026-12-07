@@ -21,6 +21,7 @@ L'invio non richiede mai un accesso in entrata: OneUptime si connette in uscita 
 | Qualcuno collega il proprio account Telegram | Telegram | Sì, oppure usa il polling verso Telegram e non consentire nulla |
 | Qualcuno fa clic su un pulsante in un messaggio Slack o Microsoft Teams | Slack o Microsoft | No: nessuno dei due pubblica indirizzi fissi |
 | WhatsApp segnala che un messaggio è stato consegnato o letto | Meta | No: Meta non pubblica indirizzi fissi |
+| Il servizio di posta del server segnala che un'email è stata respinta, segnalata come spam o consegnata | Amazon SNS, SendGrid, Mailgun, Postmark o Resend | Solo dove il servizio di posta pubblica gli indirizzi da cui invia |
 
 Un server self-hosted comunica direttamente con questi provider, mai attraverso i server di OneUptime, quindi non c'è alcun elenco di indirizzi di OneUptime da consentire.
 
@@ -78,6 +79,10 @@ Quando un reperibile preme 1 durante una chiamata per confermare l'avviso, Twili
 ### WhatsApp
 
 Avvisi e conferme non richiedono nulla in entrata. Meta invia le ricevute di consegna e di lettura a `/api/notification/whatsapp/webhook`; senza di esse, il log WhatsApp di OneUptime non può mostrare se un messaggio è stato consegnato, letto o è fallito dopo che Meta l'ha accettato. Meta firma ogni richiesta e non pubblica indirizzi fissi.
+
+### E-mail
+
+Inviare email non richiede nulla in entrata. Per leggere le email respinte e le segnalazioni di spam, il servizio di posta del server le invia a `POST /api/notification/email/events/<mail service>`, ad esempio `/api/notification/email/events/sendgrid`; senza di esse, un'email respinta dopo che il servizio di posta l'ha presa resta **Successo** nel Log email. Ogni servizio di posta firma i suoi eventi, e OneUptime rifiuta qualsiasi evento non firmato con ciò che hai salvato: vedi [Leggere le email respinte e le segnalazioni di spam](/docs/emails/email-providers#leggere-le-email-respinte-e-le-segnalazioni-di-spam).
 
 ### Slack e Microsoft Teams
 

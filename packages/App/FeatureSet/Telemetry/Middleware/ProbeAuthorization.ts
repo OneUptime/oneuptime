@@ -11,6 +11,7 @@ import ProbeReportedVersionUtil, {
 } from "Common/Types/Probe/ProbeReportedVersion";
 import ProbeService from "Common/Server/Services/ProbeService";
 import ProbeReportIdentity from "Common/Server/Utils/Probe/ProbeReportIdentity";
+import ProbeKeyRefusals from "Common/Server/Utils/Probe/ProbeKeyRefusals";
 import ProbeReportOpening, {
   ProbeReportOpeningCredentials,
 } from "Common/Server/Utils/Probe/ProbeReportOpening";
@@ -321,6 +322,20 @@ export default class ProbeAuthorization {
     });
 
     /*
+     * Whether the probe the request names exists, asked at most once for
+     * the request: by the wrong-key count, and by the refusal written down
+     * for the probe's page (#12958).
+     */
+    let probeExistsAnswer: Promise<boolean> | null = null;
+    const probeExists: () => Promise<boolean> = (): Promise<boolean> => {
+      if (!probeExistsAnswer) {
+        probeExistsAnswer = ProbeService.hasProbeWithId(probeId);
+      }
+
+      return probeExistsAnswer;
+    };
+
+    /*
      * Too many different wrong keys for this probe from this client:
      * refused, whichever key this request carries
      * (WrongComponentKeyLimit). A probe that still holds an old key sends
@@ -333,9 +348,7 @@ export default class ProbeAuthorization {
         componentId: probeId.toString(),
         presentedKey: probeKey,
         isKeyRight: isValidProbe,
-        componentExists: async (): Promise<boolean> => {
-          return await ProbeService.hasProbeWithId(probeId);
-        },
+        componentExists: probeExists,
       });
 
     if (refusal) {
@@ -348,6 +361,21 @@ export default class ProbeAuthorization {
     }
 
     if (!isValidProbe) {
+      /*
+       * Written down for the probe's page - when, from where, and whether
+       * it is the key from before a reset (#12958) - but only for a probe
+       * that exists, and never awaited: the refusal is answered as it was.
+       */
+      ProbeKeyRefusals.recordRefusal({
+        probeId: probeId,
+        presentedKey: probeKey,
+        clientAddress: resolveClientIp(req),
+        sentVersion: data.versionReport?.version,
+        probeExists: probeExists,
+      }).catch((err: Error) => {
+        logger.debug(err, getLogAttributesFromRequest(req as any));
+      });
+
       return Response.sendErrorResponse(
         req,
         res,

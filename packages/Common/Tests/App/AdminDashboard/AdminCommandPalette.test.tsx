@@ -19,6 +19,7 @@ import AdminCommandPalette, {
   ADMIN_COMMAND_PALETTE_TOGGLE_EVENT,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminCommandPalette";
 import { buildAdminPageCommands } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import * as AdminPageSearchIndex from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
 import AdminHeaderSearch from "../../../../App/FeatureSet/AdminDashboard/src/Components/Header/Search";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -237,5 +238,31 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
     const navigatedRoute: Route = (Navigation.navigate as unknown as jest.Mock)
       .mock.calls[0]![0] as Route;
     expect(navigatedRoute.toString()).toContain(USER_ID.toString());
+  });
+
+  /*
+   * The Community Edition has no settings pages of its own: a new empty
+   * array at each render changed the commands' memo's dependencies, so the
+   * whole page index was built again at each render: each time the palette
+   * opened or closed, among others.
+   */
+  test("builds its page commands once on the Community Edition, not again at each render", async () => {
+    jest.spyOn(AdminPageSearchIndex, "buildAdminPageCommands");
+
+    render(<AdminCommandPalette />);
+
+    // Each opens or closes it, and renders it again.
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    expect(AdminPageSearchIndex.buildAdminPageCommands).toHaveBeenCalledTimes(
+      1,
+    );
   });
 });
