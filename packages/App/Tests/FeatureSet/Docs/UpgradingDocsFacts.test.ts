@@ -60,6 +60,8 @@ interface ChangedDefault {
   newDefault: string;
   lastShippedIn: string;
   migrate: "auto" | "tell";
+  // When it holds for config.env, an "auto" default is told and left (#13107).
+  tellWhen?: unknown;
 }
 
 const changedDefaultsScript: {
@@ -707,9 +709,11 @@ describe("Upgrading: settings whose default changed, held to the list npm run up
         entry.newDefault === "" ? "empty" : `\`${entry.newDefault}\``,
       );
       expect(row![4]).toMatch(
-        entry.migrate === "auto"
-          ? /^Sets the new default$/
-          : /^Says so, and leaves (it|them)$/,
+        entry.migrate === "tell"
+          ? /^Says so, and leaves (it|them)$/
+          : entry.tellWhen
+            ? /^Sets the new default, unless .+: then says so, and leaves (it|them)$/
+            : /^Sets the new default$/,
       );
     }
   });

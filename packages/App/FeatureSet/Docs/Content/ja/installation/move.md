@@ -388,7 +388,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-プロバイダーが TLS の設定を求める場合は、`DATABASE_SSL_CA`、`DATABASE_SSL_CERT`、`DATABASE_SSL_KEY` を設定します。必要なものだけを入れてください。
+プロバイダーが TLS を求める場合は、`DATABASE_SSL_ENABLED=true` と `DATABASE_SSL_REJECT_UNAUTHORIZED=true` を設定して、OneUptime がデータベースの証明書を検証するようにします。証明書に署名した CA は、Azure Database for PostgreSQL のように公開 CA が署名している場合を除き、`DATABASE_SSL_CA` に入れます。Amazon RDS と Google Cloud SQL には独自の CA があります ([各プロバイダーに必要な CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours))。`DATABASE_SSL_CERT` と `DATABASE_SSL_KEY` は、クライアント証明書を求められた場合にだけ設定してください。
 @tab Kubernetes
 リリースが使っている `values.yaml` で、チャートの PostgreSQL をオフにし、自分のものを指定します:
 
@@ -403,7 +403,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-プロバイダーが TLS を求める場合は、`externalPostgres.ssl.enabled: true` を設定し、その認証局を `externalPostgres.ssl.ca` に入れます。
+プロバイダーが TLS を求める場合は、`externalPostgres.ssl.enabled: true` と `externalPostgres.ssl.verify: true` を設定して、OneUptime がデータベースの証明書を検証するようにし、公開 CA が署名している場合を除き、署名した CA を `externalPostgres.ssl.ca` に入れます ([各プロバイダーに必要な CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours))。`externalPostgres.ssl.cert` と `externalPostgres.ssl.key` は、クライアント証明書を求められた場合にだけ設定してください。
 :::
 
 ### マネージドの PostgreSQL に復元する
@@ -452,10 +452,12 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
+| `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
 | `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, or `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
 | `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
+| `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | Enterprise Edition の `APP_TAG`、または `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |

@@ -676,10 +676,17 @@ externalPostgres:
     verify: true
 ```
 
-Left empty, `verify` is `true` when you give no CA, client certificate or key,
-and `false` when you give one, as before: the connection is encrypted, but
-whoever can get between OneUptime and PostgreSQL can pose as the database.
-`helm install` and **OneUptime Health** say so until you set it.
+Left empty, `verify` is `true` when you give no CA, client certificate or key.
+When you give one, `helm install` checks the certificate as well, and an
+install that runs already keeps what it does, so that no upgrade cuts off one
+whose certificate does not pass: one that checks goes on checking (the
+ConfigMap `<release>-external-postgres-tls` keeps that for the next upgrade),
+and one from before checking became the default goes on connecting without
+checking. `helm template` (Argo CD) cannot tell a new install from one of
+those, and checks with a CA only when `verify` says so. Unchecked, the
+connection is encrypted, but whoever can get between OneUptime and PostgreSQL
+can pose as the database: `helm install`, the chart's findings and **OneUptime
+Health** say so until you set `verify: true`.
 `externalPostgres.ssl.rejectUnauthorized` is its other name, after
 `DATABASE_SSL_REJECT_UNAUTHORIZED`, which it sets: set one of them.
 
