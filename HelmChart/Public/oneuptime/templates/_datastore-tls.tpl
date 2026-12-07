@@ -13,7 +13,9 @@ TLS, failed with an error that never said so.
 The CA, client certificate and key come from `ca`, `cert` and `key`, which
 templates/secrets.yaml stores in the chart's <release>-external-* Secret, or
 from a Secret of yours, existingSecret.name, under its caKey, certKey and
-keyKey (an empty key: none from it). Not both.
+keyKey (an empty key: none from it). Not both. PgBouncer, in front of
+PostgreSQL, checks the server's certificate with the same CA and presents the
+same client certificate and key (#13106).
 
 PostgreSQL's certificate is checked when externalPostgres.ssl.verify (or
 rejectUnauthorized, its other name) is true: DATABASE_SSL_REJECT_UNAUTHORIZED,
@@ -158,6 +160,20 @@ require
 {{- end -}}
 
 {{/*
+PgBouncer's server_tls_sslmode when PgBouncer reaches an externalPostgres over
+TLS without checking its certificate (require, prefer, allow or disable),
+else nothing: for NOTES.txt and the chart's findings (#13106).
+*/}}
+{{- define "oneuptime.pgbouncer.serverTlsUnchecked" -}}
+{{- if and (not .Values.postgresql.enabled) (not (include "oneuptime.cnpg.on" .)) .Values.externalPostgres.ssl.enabled (eq (include "oneuptime.pgbouncer.enabled" .) "true") -}}
+{{- $sslmode := include "oneuptime.pgbouncer.serverTlsSslmode" . -}}
+{{- if not (has $sslmode (list "verify-ca" "verify-full")) -}}
+{{- $sslmode -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 helm install's warning when an externalPostgres reached over TLS is not
 checked: by OneUptime (externalPostgres.ssl.verify off), or by PgBouncer
 in front of it (a pgbouncer.serverTls.sslmode that does not verify).
@@ -169,7 +185,7 @@ OneUptime Health says the same of the app's own connection.
 {{- $material := include "oneuptime.externalPostgres.tlsMaterial" . | fromYaml -}}
 {{- $pgbouncer := eq (include "oneuptime.pgbouncer.enabled" .) "true" -}}
 {{- $sslmode := include "oneuptime.pgbouncer.serverTlsSslmode" . -}}
-{{- $pgbouncerUnchecked := and $pgbouncer (not (has $sslmode (list "verify-ca" "verify-full"))) -}}
+{{- $pgbouncerUnchecked := ne (include "oneuptime.pgbouncer.serverTlsUnchecked" .) "" -}}
 {{- if not $verify }}
 
 WARNING: OneUptime connects to your PostgreSQL over TLS without checking its certificate{{ if $pgbouncerUnchecked }}, and so does PgBouncer (server_tls_sslmode {{ $sslmode }}){{ end }}: whoever can get between them can pose as the database and read what OneUptime sends it.{{ if hasKey $material "ca" }} The CA you gave is not used.{{ end }} Set externalPostgres.ssl.verify: true, and only a certificate that {{ ternary "this CA" "a public CA" (hasKey $material "ca") }} signed for its host is accepted{{ if $pgbouncer }}, by PgBouncer too{{ end }}.

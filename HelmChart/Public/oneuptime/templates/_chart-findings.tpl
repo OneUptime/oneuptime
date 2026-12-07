@@ -226,6 +226,25 @@ and cluster, so a GitOps tool sees no change.
 ) -}}
 {{- end -}}
 {{- end -}}
+{{- /*
+  WARNING: PgBouncer reaches a PostgreSQL of yours over TLS without checking
+  its certificate (#13106). OneUptime Health judges the app's own connection
+  (database-tls-unverified), but behind PgBouncer the app pods connect to
+  PgBouncer and have no TLS settings of their own, so only the chart can say
+  how PgBouncer connects: server_tls_sslmode require when
+  externalPostgres.ssl.verify is off, or a pgbouncer.serverTls.sslmode that
+  does not verify.
+*/ -}}
+{{- with include "oneuptime.pgbouncer.serverTlsUnchecked" . -}}
+{{- $verify := eq (include "oneuptime.externalPostgres.sslVerify" $) "true" -}}
+{{- $findings = append $findings (dict
+  "id" "pgbouncer-tls-unverified"
+  "severity" "warn"
+  "setting" (ternary "pgbouncer.serverTls.sslmode" "externalPostgres.ssl.verify" $verify)
+  "words" (printf "PgBouncer connects to your PostgreSQL with server_tls_sslmode %s, which does not check its certificate, and OneUptime's pods reach PostgreSQL only through PgBouncer: whoever can get between PgBouncer and PostgreSQL can pose as the database and read what OneUptime sends it." .)
+  "fix" (ternary "Set pgbouncer.serverTls.sslmode to verify-full, or leave it empty, and run helm upgrade: with externalPostgres.ssl.verify true, PgBouncer then checks the certificate too." "Set externalPostgres.ssl.verify: true and run helm upgrade: PgBouncer then connects with verify-full, and accepts only a certificate signed for the database's host by the CA you gave, or by a public one." $verify)
+) -}}
+{{- end -}}
 {{- /* ACTION RECOMMENDED -- OneUptime sees visitors at a node's address. */ -}}
 {{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) -}}
 {{- $findings = append $findings (dict

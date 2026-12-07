@@ -109,6 +109,14 @@ const NOTES_WARNINGS = [
     /^ACTION RECOMMENDED -- the ClickHouse operator's own user/m,
     "altinity-operator-shipped-password",
   ],
+  [
+    /^WARNING: OneUptime connects to your PostgreSQL over TLS without checking its certificate, and so does PgBouncer/m,
+    "pgbouncer-tls-unverified",
+  ],
+  [
+    /^WARNING: PgBouncer connects to your PostgreSQL with server_tls_sslmode/m,
+    "pgbouncer-tls-unverified",
+  ],
   [/^IGNORED VALUES: probes\./m, "private-network-probes-ignored"],
   [/^IGNORED VALUES: runner$/m, "runner-values-ignored"],
   [/^DEPRECATED VALUES: /m, "deprecated-cache-values"],
@@ -215,6 +223,32 @@ const CASES = [
       },
     },
     "altinity-operator-shipped-password",
+  ],
+  [
+    "PgBouncer in front of a PostgreSQL of yours whose certificate it does not check (#13106)",
+    {
+      postgresql: { enabled: false },
+      externalPostgres: {
+        host: "db.example.com",
+        password: "secret",
+        ssl: { enabled: true, verify: false },
+      },
+      pgbouncer: { enabled: true },
+    },
+    "pgbouncer-tls-unverified",
+  ],
+  [
+    "a pgbouncer.serverTls.sslmode that does not verify, though OneUptime checks the certificate",
+    {
+      postgresql: { enabled: false },
+      externalPostgres: {
+        host: "db.example.com",
+        password: "secret",
+        ssl: { enabled: true, verify: true },
+      },
+      pgbouncer: { enabled: true, serverTls: { sslmode: "prefer" } },
+    },
+    "pgbouncer-tls-unverified",
   ],
   [
     "billing on, and a chart probe that monitors private networks",
