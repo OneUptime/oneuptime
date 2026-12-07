@@ -872,6 +872,8 @@ export const ERROR_SENTENCE_EXCEPTIONS: Record<string, string> = {
     "the diagram library's own words for a diagram it could not draw (String(error) of mermaid's render): no request was made, so it is never an error nobody explained, and the sentence is written into a <pre> outside React",
   "packages/App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportText.ts: {{name}} could not be added: {{error}}":
     "a tool import note (PartNotAdded) kept by its note code and filled by describeToolImportNote with the note's own values, whose error toTemplateValue gives as errorInSentence(value) (App/Tests/Dashboard/ToolImportText.test.ts holds it)",
+  'packages/Common/UI/Components/CallAndSMS/CallAndSmsProviderFormFields.ts: {"to":["{{to}}"],"text":"{{message}}"}':
+    "no sentence: the example request body of an HTTP SMS gateway, the placeholder of its Body Template field that a person types their own over, whose {{message}} stands for the text message the gateway is to send, never an error",
 };
 
 // A finding's key in ERROR_SENTENCE_EXCEPTIONS.
