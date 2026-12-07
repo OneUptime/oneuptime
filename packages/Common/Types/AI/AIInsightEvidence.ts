@@ -593,6 +593,197 @@ export interface CodeOwnersInsightEvidence {
   matchedFiles: Array<CodeOwnersMatchedFileEvidence>;
 }
 
+/*
+ * Release or deploy correlated with a RUM UX regression: either a recent
+ * ChangeEvent or an appVersion shift observed across the comparison windows.
+ */
+export interface RumUxReleaseCorrelationEvidence {
+  changeId?: string | undefined;
+  // ISO-8601.
+  changeTime?: string | undefined;
+  changeTitle?: string | undefined;
+  changeType?: string | undefined;
+  appVersion?: string | undefined;
+  previousAppVersion?: string | undefined;
+  // Short commit SHA when present on the correlated change event.
+  commitSha?: string | undefined;
+}
+
+// Per-signal breakdown of frustration events on a RUM route.
+export interface RumFrustrationSignalBreakdown {
+  rageClicks: number;
+  deadClicks: number;
+  errorClicks: number;
+  refreshRage: number;
+  customFrustrationSignals: number;
+}
+
+/*
+ * Evidence for RumFrustrationSpike insights: a RUM application route (and
+ * optional custom element/signal target) where rage clicks, dead clicks,
+ * error clicks, or total frustration jumped sharply above baseline.
+ */
+export interface RumFrustrationInsightEvidence {
+  rumApplicationId: string;
+  rumApplicationName?: string | undefined;
+  // Scrubbed path where frustration spiked (never query params or PII).
+  route: string;
+  // Application-defined custom element/signal name when present.
+  elementOrSignal?: string | undefined;
+  // Dominant spiking signal: "rageClick" | "deadClick" | "errorClick" | "refreshRage" | "customSignal" | "total".
+  dominantSignal: string;
+  // ISO-8601 windows compared.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime: string;
+  baselineEndTime: string;
+  recentSessionCount: number;
+  recentFrustratedSessionCount: number;
+  recentFrustrationEventCount: number;
+  recentFrustrationRatePerSession: number;
+  recentSignals: RumFrustrationSignalBreakdown;
+  baselineSessionCount: number;
+  baselineFrustratedSessionCount: number;
+  baselineFrustrationEventCount: number;
+  baselineFrustrationRatePerSession: number;
+  baselineSignals: RumFrustrationSignalBreakdown;
+  // Recent rate / effective baseline rate for the dominant signal.
+  spikeMultiplier: number;
+  // Sample anonymized session IDs for replay investigation (no user PII).
+  sampleSessionIds?: Array<string> | undefined;
+  releaseCorrelation?: RumUxReleaseCorrelationEvidence | undefined;
+}
+
+/*
+ * Evidence for RumWebVitalsRegression insights: a RUM application (or route
+ * pattern) whose p75 LCP, INP, or CLS crossed into Poor or regressed sharply
+ * compared to its prior baseline.
+ */
+export interface RumWebVitalsInsightEvidence {
+  rumApplicationId: string;
+  rumApplicationName?: string | undefined;
+  vitalKey: "lcp" | "inp" | "cls";
+  vitalLabel: string;
+  // Exact metric name alias matched in ClickHouse (e.g. "web_vital.lcp").
+  metricName: string;
+  unit: "ms" | "score";
+  // Route pattern when reported via app.route / url.template; absent for app-wide.
+  route?: string | undefined;
+  routeAttribute?: string | undefined;
+  // ISO-8601 windows compared.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime: string;
+  baselineEndTime: string;
+  recentP75: number;
+  baselineP75: number;
+  recentSampleCount: number;
+  baselineSampleCount: number;
+  absoluteDelta: number;
+  relativeChangePercent: number;
+  recentRating: string;
+  baselineRating: string;
+  reasons: Array<string>;
+  releaseCorrelation?: RumUxReleaseCorrelationEvidence | undefined;
+}
+
+// Signals correlated with a product analytics funnel conversion drop.
+export interface ProductFunnelCorrelationEvidence {
+  recentErrorSessionRatePercent?: number | undefined;
+  baselineErrorSessionRatePercent?: number | undefined;
+  errorRateDeltaPercentagePoints?: number | undefined;
+  recentNetworkP95Ms?: number | undefined;
+  baselineNetworkP95Ms?: number | undefined;
+  recentNetworkErrorRatePercent?: number | undefined;
+  baselineNetworkErrorRatePercent?: number | undefined;
+  release?: RumUxReleaseCorrelationEvidence | undefined;
+  reasons: Array<string>;
+}
+
+/*
+ * Evidence for ProductFunnelDrop insights: a step-conversion drop in a saved
+ * product analytics funnel or inferred event transition, with optional client
+ * error, slow/failing network, or release correlation.
+ */
+export interface ProductFunnelDropInsightEvidence {
+  rumApplicationId: string;
+  rumApplicationName?: string | undefined;
+  savedViewId?: string | undefined;
+  funnelName: string;
+  funnelSource: "saved-funnel" | "inferred-transition";
+  // 1-based transition index (1 = Step 1 -> Step 2).
+  stepIndex: number;
+  fromStepKind: string;
+  fromStepName: string;
+  toStepKind: string;
+  toStepName: string;
+  // ISO-8601 windows compared.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime: string;
+  baselineEndTime: string;
+  recentEnteredCount: number;
+  recentConvertedCount: number;
+  // 0-100 percentage scale.
+  recentConversionRatePercent: number;
+  baselineEnteredCount: number;
+  baselineConvertedCount: number;
+  // 0-100 percentage scale.
+  baselineConversionRatePercent: number;
+  // Positive numbers indicate conversion fell.
+  percentagePointDrop: number;
+  relativeDropPercent: number;
+  correlation?: ProductFunnelCorrelationEvidence | undefined;
+}
+
+// One correlated finding summarized inside an Insight Episode's unified evidence.
+export interface AIInsightCorrelatedFindingSummary {
+  fingerprint: string;
+  insightType: string;
+  title: string;
+  severity: string;
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  isPrimary: boolean;
+}
+
+/*
+ * Multi-detector correlation metadata computed deterministically by
+ * InsightCorrelator (#13195) and persisted inside the existing
+ * AIInsight.evidence JSONB column. Clusters co-occurring findings sharing a
+ * service (or 1-hop connected Service Map edge) and overlapping time/deploy
+ * window into one Insight Episode with a single primary root finding and
+ * single coordinated fix dispatch.
+ */
+export interface AIInsightCorrelationEvidence {
+  // Stable deterministic identifier shared by every insight in this episode.
+  episodeKey: string;
+  // True for the single primary root finding of the episode; false for secondary siblings.
+  isPrimary: boolean;
+  // Fingerprint of the episode's primary root finding (equals own fingerprint when isPrimary is true).
+  primaryFingerprint: string;
+  // Total number of correlated insights in the episode (primary + siblings).
+  correlatedCount: number;
+  // Distinct AIInsightType values observed across the episode, in primary-priority order.
+  correlatedTypes: Array<string>;
+  // Bounded summaries of findings in the episode (primary first, then siblings in priority order).
+  correlatedSummaries: Array<AIInsightCorrelatedFindingSummary>;
+  // Concise unified episode summary listing correlated signals and affected services (capped).
+  unifiedSummary?: string | undefined;
+  // Deduplicated affected service names or ids across the episode (capped).
+  correlatedServices?: Array<string> | undefined;
+  // Commit SHA anchoring the episode, when present.
+  commitSha?: string | undefined;
+  // Release version anchoring the episode, when present.
+  releaseVersion?: string | undefined;
+  // True on secondary siblings so only ONE coordinated fix PR / triage is dispatched per episode.
+  suppressDuplicateFixDispatch: boolean;
+  // Number of findings omitted from correlatedSummaries when the cap was reached.
+  truncatedSiblingCount?: number | undefined;
+  // ISO-8601 timestamp when correlation was computed.
+  correlatedAt?: string | undefined;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -605,8 +796,12 @@ export interface AIInsightEvidence {
   exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;
   log?: LogInsightEvidence | undefined;
   metric?: MetricInsightEvidence | undefined;
+  rumFrustration?: RumFrustrationInsightEvidence | undefined;
+  rumWebVitals?: RumWebVitalsInsightEvidence | undefined;
+  productFunnel?: ProductFunnelDropInsightEvidence | undefined;
   impactPriority?: AIInsightImpactPriorityEvidence | undefined;
   codeOwners?: CodeOwnersInsightEvidence | undefined;
+  correlation?: AIInsightCorrelationEvidence | undefined;
 }
 
 export default AIInsightEvidence;

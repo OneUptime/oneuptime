@@ -31,6 +31,7 @@ import {
   CodeHostReviewerRequestResult,
 } from "../CodeHost/CodeHostTypes";
 import CodeHostFilesMovedError from "../CodeHost/CodeHostFilesMovedError";
+import CodeHostText from "../CodeHost/CodeHostText";
 import CiFailureLogSanitizer, {
   CiFailureSection,
   DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
@@ -144,6 +145,17 @@ export interface GitHubFileContent {
   htmlUrl: string;
   // The file's git blob SHA, which GitHub answers with its contents.
   blobSha?: string | undefined;
+  // Set when a commit-pinned lookup was requested: the ref actually read.
+  ref?: string | undefined;
+  // True when read from the requested commitSha rather than fallback branchName.
+  isCommitPinned?: boolean | undefined;
+}
+
+// One repository tree read with the ref that actually answered it.
+export interface GitHubRepositoryTreePathsResult {
+  paths: Array<string>;
+  ref: string;
+  isCommitPinned: boolean;
 }
 
 /*
@@ -2166,12 +2178,33 @@ export default class GitHubUtil extends HostedCodeRepository {
    * exception and re-run often.
    * @returns Array of repository-relative file paths
    */
-  @CaptureSpan()
-  public static async getRepositoryTreePaths(data: {
+  /*
+   * Whether a GitHub lookup error on a pinned commitSha means the commit ref
+   * is missing/unavailable (404/422/409/400) so falling back to branchName is
+   * safe — never swallowing auth, installation-not-found, or rate-limit errors.
+   */
+  public static isCommitRefFallbackError(error: unknown): boolean {
+    if (error instanceof GitHubInstallationNotFoundError) {
+      return false;
+    }
+
+    if (error instanceof HTTPErrorResponse) {
+      return (
+        error.statusCode === 404 ||
+        error.statusCode === 422 ||
+        error.statusCode === 409 ||
+        error.statusCode === 400
+      );
+    }
+
+    return false;
+  }
+
+  private static async fetchRepositoryTreePathsAtRef(data: {
     installationId: string;
     organizationName: string;
     repositoryName: string;
-    branchName: string;
+    ref: string;
   }): Promise<Array<string>> {
     const cacheNamespace: string = "github-repo-tree";
 
@@ -2182,7 +2215,7 @@ export default class GitHubUtil extends HostedCodeRepository {
      * else's repository would be served that repository's cached private file
      * listing without ever proving access to it.
      */
-    const cacheKey: string = `${data.installationId}:${data.organizationName}/${data.repositoryName}@${data.branchName}`;
+    const cacheKey: string = `${data.installationId}:${data.organizationName}/${data.repositoryName}@${data.ref}`;
 
     try {
       const cachedPaths: Array<string> | null =
@@ -2205,7 +2238,7 @@ export default class GitHubUtil extends HostedCodeRepository {
       });
 
     const url: URL = URL.fromString(
-      `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/git/trees/${data.branchName}?recursive=1`,
+      `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/git/trees/${data.ref}?recursive=1`,
     );
 
     const result: HTTPErrorResponse | HTTPResponse<JSONObject> = await API.get({
@@ -2223,7 +2256,7 @@ export default class GitHubUtil extends HostedCodeRepository {
 
     if (result.data["truncated"] === true) {
       logger.warn(
-        `GitHub tree for ${data.organizationName}/${data.repositoryName}@${data.branchName} is truncated - the repository is very large, so path matching may be incomplete.`,
+        `GitHub tree for ${data.organizationName}/${data.repositoryName}@${data.ref} is truncated - the repository is very large, so path matching may be incomplete.`,
       );
     }
 
@@ -2249,22 +2282,87 @@ export default class GitHubUtil extends HostedCodeRepository {
     return paths;
   }
 
-  /**
-   * Reads one file's contents from a repository over the Contents API, with no
-   * clone. This is what makes reading code viable from a request-scoped caller
-   * (e.g. the chat toolbox, which has a 45s per-tool timeout a clone cannot
-   * fit).
-   *
-   * Returns null when the path does not exist on the branch, so callers can
-   * tell "no such file" apart from a transport failure without catching.
-   * @returns The file's text plus its total line count, or null if not found
+  /*
+   * Reads a repository's file tree at a deployed commitSha when provided and
+   * valid, automatically falling back to branchName if the commit is missing
+   * (404/422/409/400) or invalid, and recording which ref actually answered.
    */
   @CaptureSpan()
-  public static async getFileContent(data: {
+  public static async getRepositoryTreePathsWithRef(data: {
     installationId: string;
     organizationName: string;
     repositoryName: string;
     branchName: string;
+    commitSha?: string | undefined;
+    fallbackToBranch?: boolean | undefined;
+  }): Promise<GitHubRepositoryTreePathsResult> {
+    const validatedSha: string | null = CodeHostText.normalizeCommitSha(
+      data.commitSha,
+    );
+    const shouldFallback: boolean = data.fallbackToBranch !== false;
+
+    if (validatedSha) {
+      try {
+        const paths: Array<string> =
+          await GitHubUtil.fetchRepositoryTreePathsAtRef({
+            installationId: data.installationId,
+            organizationName: data.organizationName,
+            repositoryName: data.repositoryName,
+            ref: validatedSha,
+          });
+
+        return {
+          paths,
+          ref: validatedSha,
+          isCommitPinned: true,
+        };
+      } catch (err) {
+        if (!shouldFallback || !GitHubUtil.isCommitRefFallbackError(err)) {
+          throw err;
+        }
+
+        logger.debug(
+          `GitHub tree lookup for ${data.organizationName}/${data.repositoryName}@${validatedSha} failed; falling back to ${data.branchName}: ${err}`,
+        );
+      }
+    }
+
+    const paths: Array<string> = await GitHubUtil.fetchRepositoryTreePathsAtRef(
+      {
+        installationId: data.installationId,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        ref: data.branchName,
+      },
+    );
+
+    return {
+      paths,
+      ref: data.branchName,
+      isCommitPinned: false,
+    };
+  }
+
+  @CaptureSpan()
+  public static async getRepositoryTreePaths(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    branchName: string;
+    commitSha?: string | undefined;
+    fallbackToBranch?: boolean | undefined;
+  }): Promise<Array<string>> {
+    const result: GitHubRepositoryTreePathsResult =
+      await GitHubUtil.getRepositoryTreePathsWithRef(data);
+
+    return result.paths;
+  }
+
+  private static async fetchFileContentAtRef(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    ref: string;
     filePath: string;
   }): Promise<GitHubFileContent | null> {
     /*
@@ -2280,7 +2378,7 @@ export default class GitHubUtil extends HostedCodeRepository {
       .join("/");
 
     const url: URL = URL.fromString(
-      `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/contents/${encodedPath}?ref=${encodeURIComponent(data.branchName)}`,
+      `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/contents/${encodedPath}?ref=${encodeURIComponent(data.ref)}`,
     );
 
     const tokenData: GitHubInstallationToken =
@@ -2370,12 +2468,107 @@ export default class GitHubUtil extends HostedCodeRepository {
     };
   }
 
+  /**
+   * Reads one file's contents from a repository over the Contents API, with no
+   * clone. This is what makes reading code viable from a request-scoped caller
+   * (e.g. the chat toolbox, which has a 45s per-tool timeout a clone cannot
+   * fit).
+   *
+   * Returns null when the path does not exist on the branch, so callers can
+   * tell "no such file" apart from a transport failure without catching.
+   * When `commitSha` is supplied, reads at that commit first and falls back to
+   * `branchName` if the commit/path is not found (recording `ref` and
+   * `isCommitPinned` on the returned content).
+   * @returns The file's text plus its total line count, or null if not found
+   */
+  @CaptureSpan()
+  public static async getFileContent(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    branchName: string;
+    filePath: string;
+    commitSha?: string | undefined;
+    fallbackToBranch?: boolean | undefined;
+  }): Promise<GitHubFileContent | null> {
+    const hasCommitRequest: boolean = data.commitSha !== undefined;
+
+    if (!hasCommitRequest) {
+      return await GitHubUtil.fetchFileContentAtRef({
+        installationId: data.installationId,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        ref: data.branchName,
+        filePath: data.filePath,
+      });
+    }
+
+    const validatedSha: string | null = CodeHostText.normalizeCommitSha(
+      data.commitSha,
+    );
+    const shouldFallback: boolean = data.fallbackToBranch !== false;
+
+    if (validatedSha) {
+      try {
+        const pinned: GitHubFileContent | null =
+          await GitHubUtil.fetchFileContentAtRef({
+            installationId: data.installationId,
+            organizationName: data.organizationName,
+            repositoryName: data.repositoryName,
+            ref: validatedSha,
+            filePath: data.filePath,
+          });
+
+        if (pinned) {
+          return {
+            ...pinned,
+            ref: validatedSha,
+            isCommitPinned: true,
+          };
+        }
+
+        if (!shouldFallback) {
+          return null;
+        }
+      } catch (err) {
+        if (!shouldFallback || !GitHubUtil.isCommitRefFallbackError(err)) {
+          throw err;
+        }
+
+        logger.debug(
+          `GitHub file lookup for ${data.organizationName}/${data.repositoryName}:${data.filePath}@${validatedSha} failed; falling back to ${data.branchName}: ${err}`,
+        );
+      }
+    } else if (!shouldFallback) {
+      return null;
+    }
+
+    const fallbackFile: GitHubFileContent | null =
+      await GitHubUtil.fetchFileContentAtRef({
+        installationId: data.installationId,
+        organizationName: data.organizationName,
+        repositoryName: data.repositoryName,
+        ref: data.branchName,
+        filePath: data.filePath,
+      });
+
+    if (!fallbackFile) {
+      return null;
+    }
+
+    return {
+      ...fallbackFile,
+      ref: data.branchName,
+      isCommitPinned: false,
+    };
+  }
+
   /*
-   * The git blob SHA of the file at each path on a branch, as a commit made
-   * there now would find it (issue #6313): null where there is no file, or
-   * why it could not be read - a folder there, or GitHub's own answer. One
-   * token for every path, read a few at a time over the Contents API, which
-   * answers a file's SHA at any size it serves.
+   * The git blob SHA of the file at each path on a branch (or pinned commitSha),
+   * as a commit made there now would find it (issue #6313): null where there is
+   * no file, or why it could not be read - a folder there, or GitHub's own
+   * answer. One token for every path, read a few at a time over the Contents
+   * API, which answers a file's SHA at any size it serves.
    */
   @CaptureSpan()
   public static async getFileBlobShas(data: {
@@ -2384,10 +2577,14 @@ export default class GitHubUtil extends HostedCodeRepository {
     repositoryName: string;
     branchName: string;
     filePaths: Array<string>;
+    commitSha?: string | undefined;
   }): Promise<Array<GitHubFileBlob>> {
     if (data.filePaths.length === 0) {
       return [];
     }
+
+    const ref: string =
+      CodeHostText.normalizeCommitSha(data.commitSha) || data.branchName;
 
     const tokenData: GitHubInstallationToken =
       await GitHubUtil.getInstallationAccessToken(data.installationId, {
@@ -2409,7 +2606,7 @@ export default class GitHubUtil extends HostedCodeRepository {
           const result: HTTPErrorResponse | HTTPResponse<JSONObject> =
             await API.get({
               url: URL.fromString(
-                `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/contents/${encodedPath}?ref=${encodeURIComponent(data.branchName)}`,
+                `https://api.github.com/repos/${data.organizationName}/${data.repositoryName}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`,
               ),
               headers: GitHubUtil.buildApiHeaders(tokenData.token),
             });

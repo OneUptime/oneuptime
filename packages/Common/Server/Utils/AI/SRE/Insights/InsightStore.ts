@@ -3,13 +3,26 @@ import OneUptimeDate from "../../../../../Types/Date";
 import ColumnLength from "../../../../../Types/Database/ColumnLength";
 import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import AIInsight from "../../../../../Models/DatabaseModels/AIInsight";
+import AIInsightEvidence, {
+  AIInsightCorrelationEvidence,
+} from "../../../../../Types/AI/AIInsightEvidence";
+import AIInsightSeverity from "../../../../../Types/AI/AIInsightSeverity";
 import AIInsightStatus, {
   AIInsightStatusHelper,
 } from "../../../../../Types/AI/AIInsightStatus";
+import AIInsightType from "../../../../../Types/AI/AIInsightType";
+import InsightCorrelator, {
+  CorrelatableInsightInput,
+  DEFAULT_CORRELATION_WINDOW_MINUTES,
+  InsightCorrelationResult,
+  InsightEpisode,
+} from "../../../../../Utils/AI/InsightCorrelator";
 import AIInsightService from "../../../../Services/AIInsightService";
+import QueryHelper from "../../../../Types/Database/QueryHelper";
 import { InsightCandidate } from "./Types";
 import logger from "../../../Logger";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
+import ConnectedServices from "../../../Topology/ConnectedServices";
 
 /*
  * AI Insights — the dedupe/upsert store between detectors and the
@@ -74,6 +87,21 @@ export const INSIGHT_SERVICE_NAME_MAX_LENGTH: number = ColumnLength.LongText;
 export const INSIGHT_METRIC_NAME_MAX_LENGTH: number = ColumnLength.LongText;
 export const INSIGHT_TRACE_ID_MAX_LENGTH: number = ColumnLength.ShortText;
 
+// Maximum recently active open insights read per project for episode correlation.
+export const MAX_OPEN_INSIGHTS_FOR_CORRELATION: number = 200;
+
+export interface OpenInsightCorrelationUpdate {
+  insightId: ObjectID;
+  evidence: AIInsightEvidence;
+}
+
+export interface CorrelateCandidatesResult {
+  candidates: Array<InsightCandidate>;
+  correlation: InsightCorrelationResult;
+  openInsightUpdates: Array<OpenInsightCorrelationUpdate>;
+  openInsightFingerprints: Set<string>;
+}
+
 export interface UpsertCandidatesResult {
   // Newly created insights (status Detected) — the scanner routes these.
   created: Array<AIInsight>;
@@ -83,9 +111,290 @@ export interface UpsertCandidatesResult {
   suppressed: number;
   // Candidates dropped by MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN.
   droppedByCap: number;
+  // Multi-finding Insight Episodes formed on this tick (when any correlated).
+  correlatedEpisodes?: Array<InsightEpisode> | undefined;
 }
 
 export default class InsightStore {
+  /*
+   * Best-effort, fail-open correlation of a project's scan candidates against
+   * recently active open insights and 1-hop Service Map topology (#13195).
+   *
+   * Stamps evidence.correlation on correlated candidates (shallow-cloned so
+   * caller objects are never mutated) and promotes each correlated episode's
+   * primary finding ahead of its own secondary siblings so the primary
+   * survives per-scan caps and routes first. Never throws: DB/topology errors
+   * degrade cleanly so same-service correlation and upserts continue.
+   */
+  @CaptureSpan()
+  public static async correlateCandidates(data: {
+    projectId: ObjectID;
+    candidates: Array<InsightCandidate>;
+    now: Date;
+    windowMinutes?: number | undefined;
+  }): Promise<CorrelateCandidatesResult> {
+    const emptyCorrelation: InsightCorrelationResult =
+      InsightCorrelator.correlate([], { now: data.now });
+
+    if (data.candidates.length === 0) {
+      return {
+        candidates: [],
+        correlation: emptyCorrelation,
+        openInsightUpdates: [],
+        openInsightFingerprints: new Set<string>(),
+      };
+    }
+
+    const windowMinutes: number =
+      data.windowMinutes !== undefined &&
+      Number.isFinite(data.windowMinutes) &&
+      data.windowMinutes >= 0
+        ? data.windowMinutes
+        : DEFAULT_CORRELATION_WINDOW_MINUTES;
+
+    const hasCorrelatableMetadata: boolean = data.candidates.some(
+      (candidate: InsightCandidate): boolean => {
+        return Boolean(
+          InsightCorrelator.extractServiceId(candidate) ||
+            InsightCorrelator.extractServiceName(candidate) ||
+            InsightCorrelator.extractCommitSha(candidate) ||
+            InsightCorrelator.extractReleaseVersion(candidate),
+        );
+      },
+    );
+
+    if (!hasCorrelatableMetadata) {
+      return {
+        candidates: data.candidates,
+        correlation: emptyCorrelation,
+        openInsightUpdates: [],
+        openInsightFingerprints: new Set<string>(),
+      };
+    }
+
+    // Step 1: Best-effort read of recently active open insights for this project.
+    const openLookbackMinutes: number = Math.max(windowMinutes * 2, 120);
+    const openSince: Date = OneUptimeDate.addRemoveMinutes(
+      data.now,
+      -1 * openLookbackMinutes,
+    );
+    let openInsights: Array<AIInsight> = [];
+
+    try {
+      openInsights = await AIInsightService.findBy({
+        query: {
+          projectId: data.projectId,
+          status: QueryHelper.any([
+            AIInsightStatus.Detected,
+            AIInsightStatus.ActionRequired,
+            AIInsightStatus.FixOpened,
+          ]),
+          lastSeenAt: QueryHelper.greaterThanEqualTo(openSince),
+        },
+        select: {
+          _id: true,
+          fingerprint: true,
+          insightType: true,
+          title: true,
+          severity: true,
+          status: true,
+          serviceName: true,
+          telemetryServiceId: true,
+          firstSeenAt: true,
+          lastSeenAt: true,
+          fixAiRunId: true,
+          evidence: true,
+        },
+        sort: { lastSeenAt: SortOrder.Descending },
+        limit: MAX_OPEN_INSIGHTS_FOR_CORRELATION,
+        skip: 0,
+        props: { isRoot: true },
+      });
+    } catch (error) {
+      logger.debug(
+        `AI Insights: open-insight read for correlation failed for project ${data.projectId.toString()} — correlating current scan batch only: ${error}`,
+      );
+      openInsights = [];
+    }
+
+    // Step 2: Build normalized correlator inputs from candidates (with clamped fingerprints) + open insights.
+    const candidateFingerprints: Set<string> = new Set<string>();
+    const openInsightFingerprints: Set<string> = new Set<string>();
+    const inputs: Array<CorrelatableInsightInput> = [];
+    const distinctServiceIds: Set<string> = new Set<string>();
+
+    for (const candidate of data.candidates) {
+      const clampedFingerprint: string = this.clampToColumn(
+        candidate.fingerprint,
+        INSIGHT_FINGERPRINT_MAX_LENGTH,
+      );
+      candidateFingerprints.add(clampedFingerprint);
+
+      const serviceId: string = InsightCorrelator.extractServiceId(candidate);
+      if (serviceId) {
+        distinctServiceIds.add(serviceId);
+      }
+
+      inputs.push({
+        fingerprint: clampedFingerprint,
+        insightType: candidate.insightType,
+        title: candidate.title,
+        severity: candidate.severity,
+        source: "candidate",
+        telemetryServiceId: candidate.telemetryServiceId,
+        serviceName: candidate.serviceName,
+        evidence: candidate.evidence,
+        detectedAt: data.now,
+      });
+    }
+
+    for (const openInsight of openInsights) {
+      const openFingerprint: string = (openInsight.fingerprint || "").trim();
+
+      if (!openFingerprint || !openInsight.insightType) {
+        continue;
+      }
+
+      openInsightFingerprints.add(openFingerprint);
+
+      const serviceId: string = InsightCorrelator.extractServiceId(openInsight);
+      if (serviceId) {
+        distinctServiceIds.add(serviceId);
+      }
+
+      inputs.push({
+        fingerprint: openFingerprint,
+        insightType: openInsight.insightType as AIInsightType,
+        title: openInsight.title || openInsight.insightType,
+        severity:
+          (openInsight.severity as AIInsightSeverity) ||
+          AIInsightSeverity.Medium,
+        source: "openInsight",
+        insightId: openInsight.id,
+        telemetryServiceId: openInsight.telemetryServiceId,
+        serviceName: openInsight.serviceName,
+        evidence: openInsight.evidence,
+        firstSeenAt: openInsight.firstSeenAt,
+        lastSeenAt: openInsight.lastSeenAt,
+        hasFixDispatched: Boolean(
+          openInsight.fixAiRunId ||
+            openInsight.status === AIInsightStatus.FixOpened,
+        ),
+        fixAiRunId: openInsight.fixAiRunId,
+      });
+    }
+
+    // Step 3: Best-effort 1-hop Service Map adjacency when >= 2 distinct services are involved.
+    let connectedServices: Map<string, Set<string>> | undefined = undefined;
+
+    if (distinctServiceIds.size >= 2) {
+      try {
+        connectedServices =
+          await ConnectedServices.readAdjacentServiceIdsByServiceId({
+            projectId: data.projectId,
+            serviceIds: distinctServiceIds,
+          });
+      } catch (error) {
+        logger.debug(
+          `AI Insights: 1-hop service topology read failed for project ${data.projectId.toString()} — correlating without topology edges: ${error}`,
+        );
+      }
+    }
+
+    // Step 4: Run pure deterministic correlation.
+    const correlation: InsightCorrelationResult = InsightCorrelator.correlate(
+      inputs,
+      {
+        connectedServices,
+        windowMinutes,
+        now: data.now,
+      },
+    );
+
+    if (correlation.correlatedEpisodes.length === 0) {
+      return {
+        candidates: data.candidates,
+        correlation,
+        openInsightUpdates: [],
+        openInsightFingerprints,
+      };
+    }
+
+    // Step 5: Stamp evidence.correlation onto correlated candidates without mutating inputs.
+    const stampedCandidates: Array<InsightCandidate> = data.candidates.map(
+      (candidate: InsightCandidate): InsightCandidate => {
+        const clampedFingerprint: string = this.clampToColumn(
+          candidate.fingerprint,
+          INSIGHT_FINGERPRINT_MAX_LENGTH,
+        );
+        const corrEvidence: AIInsightCorrelationEvidence | undefined =
+          correlation.correlationByFingerprint.get(clampedFingerprint);
+
+        if (!corrEvidence) {
+          return candidate;
+        }
+
+        return {
+          ...candidate,
+          evidence: {
+            ...candidate.evidence,
+            correlation: corrEvidence,
+          },
+        };
+      },
+    );
+
+    // Ensure each correlated episode's primary appears no later than its own secondary siblings.
+    const orderedCandidates: Array<InsightCandidate> =
+      this.promoteEpisodePrimariesWithinOrder(stampedCandidates);
+
+    // Step 6: Collect best-effort correlation updates for existing open insights not re-emitted this tick.
+    const openInsightUpdates: Array<OpenInsightCorrelationUpdate> = [];
+
+    for (const openInsight of openInsights) {
+      const openFingerprint: string = (openInsight.fingerprint || "").trim();
+
+      if (
+        !openInsight.id ||
+        !openFingerprint ||
+        candidateFingerprints.has(openFingerprint)
+      ) {
+        continue;
+      }
+
+      const corrEvidence: AIInsightCorrelationEvidence | undefined =
+        correlation.correlationByFingerprint.get(openFingerprint);
+
+      if (!corrEvidence) {
+        continue;
+      }
+
+      if (
+        this.isSameCorrelationEvidence(
+          openInsight.evidence?.correlation,
+          corrEvidence,
+        )
+      ) {
+        continue;
+      }
+
+      openInsightUpdates.push({
+        insightId: openInsight.id,
+        evidence: {
+          ...(openInsight.evidence || {}),
+          correlation: corrEvidence,
+        },
+      });
+    }
+
+    return {
+      candidates: orderedCandidates,
+      correlation,
+      openInsightUpdates,
+      openInsightFingerprints,
+    };
+  }
+
   /*
    * Upsert one scan tick's candidates for one project. For each candidate,
    * the most recent insight with the same (projectId, fingerprint) decides
@@ -103,6 +412,8 @@ export default class InsightStore {
     projectId: ObjectID;
     candidates: Array<InsightCandidate>;
     now: Date;
+    skipCorrelation?: boolean | undefined;
+    windowMinutes?: number | undefined;
   }): Promise<UpsertCandidatesResult> {
     const result: UpsertCandidatesResult = {
       created: [],
@@ -111,10 +422,50 @@ export default class InsightStore {
       droppedByCap: 0,
     };
 
+    let candidatesToUpsert: Array<InsightCandidate> = data.candidates;
+    let openInsightUpdates: Array<OpenInsightCorrelationUpdate> = [];
+    let openInsightFingerprints: Set<string> = new Set<string>();
+
+    if (data.skipCorrelation !== true && data.candidates.length > 0) {
+      try {
+        const correlated: CorrelateCandidatesResult =
+          await this.correlateCandidates({
+            projectId: data.projectId,
+            candidates: data.candidates,
+            now: data.now,
+            windowMinutes: data.windowMinutes,
+          });
+        candidatesToUpsert = correlated.candidates;
+        openInsightUpdates = correlated.openInsightUpdates;
+        openInsightFingerprints = correlated.openInsightFingerprints;
+
+        if (correlated.correlation.correlatedEpisodes.length > 0) {
+          result.correlatedEpisodes = correlated.correlation.correlatedEpisodes;
+        }
+      } catch (error) {
+        logger.debug(
+          `AI Insights: candidate correlation failed for project ${data.projectId.toString()} — proceeding without correlation: ${error}`,
+        );
+      }
+    }
+
     // No silent caps: dropped fingerprints are logged after the loop.
     const droppedFingerprints: Array<string> = [];
 
-    for (const candidate of data.candidates) {
+    /*
+     * Fail-safe recovery: if a correlated episode's primary candidate is
+     * suppressed by human cooldown or fails to upsert (and is not already open
+     * in Postgres), promote the first live sibling so the remaining findings
+     * are never orphaned without a coordinated fix owner.
+     */
+    const suppressedOrFailedPrimaryEpisodes: Set<string> = new Set<string>();
+    const promotedPrimaryByEpisode: Map<string, string> = new Map<
+      string,
+      string
+    >();
+
+    for (const rawCandidate of candidatesToUpsert) {
+      let candidate: InsightCandidate = rawCandidate;
       /*
        * Per-candidate isolation: one failing candidate (transient DB error,
        * unexpected data) must not abort the batch — insights created earlier
@@ -132,6 +483,50 @@ export default class InsightStore {
           candidate.fingerprint,
           INSIGHT_FINGERPRINT_MAX_LENGTH,
         );
+
+        const initialCorr: AIInsightCorrelationEvidence | undefined =
+          candidate.evidence?.correlation;
+        const isUnopenedPrimary: boolean = Boolean(
+          initialCorr?.isPrimary && !openInsightFingerprints.has(fingerprint),
+        );
+
+        if (
+          initialCorr &&
+          !initialCorr.isPrimary &&
+          suppressedOrFailedPrimaryEpisodes.has(initialCorr.episodeKey)
+        ) {
+          const promotedPrimaryFp: string | undefined =
+            promotedPrimaryByEpisode.get(initialCorr.episodeKey);
+
+          if (!promotedPrimaryFp) {
+            // Defer recording promotion until we know this sibling is NOT itself suppressed.
+            candidate = {
+              ...candidate,
+              evidence: {
+                ...candidate.evidence,
+                correlation: {
+                  ...initialCorr,
+                  isPrimary: true,
+                  primaryFingerprint: fingerprint,
+                  suppressDuplicateFixDispatch: false,
+                },
+              },
+            };
+          } else {
+            candidate = {
+              ...candidate,
+              evidence: {
+                ...candidate.evidence,
+                correlation: {
+                  ...initialCorr,
+                  isPrimary: false,
+                  primaryFingerprint: promotedPrimaryFp,
+                  suppressDuplicateFixDispatch: true,
+                },
+              },
+            };
+          }
+        }
 
         /*
          * Most recent row wins: (projectId, fingerprint) is deliberately NOT
@@ -190,6 +585,15 @@ export default class InsightStore {
             props: { isRoot: true },
           });
 
+          if (
+            initialCorr &&
+            !initialCorr.isPrimary &&
+            suppressedOrFailedPrimaryEpisodes.has(initialCorr.episodeKey) &&
+            !promotedPrimaryByEpisode.has(initialCorr.episodeKey)
+          ) {
+            promotedPrimaryByEpisode.set(initialCorr.episodeKey, fingerprint);
+          }
+
           result.refreshed++;
           continue;
         }
@@ -242,6 +646,10 @@ export default class InsightStore {
                   : `resolved by a human within the last ${RESOLVED_COOLDOWN_HOURS} hours`
               }.`,
             );
+
+            if (isUnopenedPrimary && initialCorr) {
+              suppressedOrFailedPrimaryEpisodes.add(initialCorr.episodeKey);
+            }
 
             result.suppressed++;
             continue;
@@ -305,11 +713,49 @@ export default class InsightStore {
           props: { isRoot: true },
         });
 
+        if (
+          initialCorr &&
+          !initialCorr.isPrimary &&
+          suppressedOrFailedPrimaryEpisodes.has(initialCorr.episodeKey) &&
+          !promotedPrimaryByEpisode.has(initialCorr.episodeKey)
+        ) {
+          promotedPrimaryByEpisode.set(initialCorr.episodeKey, fingerprint);
+        }
+
         result.created.push(created);
       } catch (error) {
+        const failedCorr: AIInsightCorrelationEvidence | undefined =
+          rawCandidate.evidence?.correlation;
+        const clampedFp: string = this.clampToColumn(
+          rawCandidate.fingerprint,
+          INSIGHT_FINGERPRINT_MAX_LENGTH,
+        );
+        if (failedCorr?.isPrimary && !openInsightFingerprints.has(clampedFp)) {
+          suppressedOrFailedPrimaryEpisodes.add(failedCorr.episodeKey);
+        }
+
         logger.error(
           `AI Insights: upsert failed for candidate ${candidate.fingerprint} (project ${data.projectId.toString()}) — continuing with the remaining candidates: ${error}`,
         );
+      }
+    }
+
+    // Best-effort refresh of evidence.correlation on already-open insights whose episode grew this tick.
+    if (result.created.length > 0 || result.refreshed > 0) {
+      for (const openUpdate of openInsightUpdates) {
+        try {
+          await AIInsightService.updateOneById({
+            id: openUpdate.insightId,
+            data: {
+              evidence: openUpdate.evidence,
+            },
+            props: { isRoot: true },
+          });
+        } catch (error) {
+          logger.debug(
+            `AI Insights: failed to update correlation evidence on open insight ${openUpdate.insightId.toString()} — continuing: ${error}`,
+          );
+        }
       }
     }
 
@@ -323,6 +769,61 @@ export default class InsightStore {
     }
 
     return result;
+  }
+
+  /*
+   * Within each correlated episode, promote the primary candidate to the
+   * earliest index already occupied by a member of that episode so the primary
+   * survives per-scan caps and is routed before its secondary siblings,
+   * without reordering unrelated episodes relative to impact-priority order.
+   */
+  private static promoteEpisodePrimariesWithinOrder(
+    candidates: Array<InsightCandidate>,
+  ): Array<InsightCandidate> {
+    const ordered: Array<InsightCandidate> = [...candidates];
+
+    for (let i: number = 0; i < ordered.length; i++) {
+      const corr: AIInsightCorrelationEvidence | undefined =
+        ordered[i]?.evidence?.correlation;
+
+      if (!corr?.episodeKey || !corr.isPrimary) {
+        continue;
+      }
+
+      const earliestIdx: number = ordered.findIndex(
+        (entry: InsightCandidate): boolean => {
+          return entry.evidence?.correlation?.episodeKey === corr.episodeKey;
+        },
+      );
+
+      if (earliestIdx >= 0 && earliestIdx < i) {
+        const [primary] = ordered.splice(i, 1);
+        ordered.splice(earliestIdx, 0, primary!);
+      }
+    }
+
+    return ordered;
+  }
+
+  private static isSameCorrelationEvidence(
+    a: AIInsightCorrelationEvidence | undefined,
+    b: AIInsightCorrelationEvidence,
+  ): boolean {
+    if (!a) {
+      return false;
+    }
+
+    return (
+      a.episodeKey === b.episodeKey &&
+      a.isPrimary === b.isPrimary &&
+      a.primaryFingerprint === b.primaryFingerprint &&
+      a.correlatedCount === b.correlatedCount &&
+      a.suppressDuplicateFixDispatch === b.suppressDuplicateFixDispatch &&
+      a.unifiedSummary === b.unifiedSummary &&
+      JSON.stringify(a.correlatedTypes) === JSON.stringify(b.correlatedTypes) &&
+      JSON.stringify(a.correlatedSummaries) ===
+        JSON.stringify(b.correlatedSummaries)
+    );
   }
 
   /*

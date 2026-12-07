@@ -317,12 +317,13 @@ export function scopedValueKey(scopeKey: string, value: string): string {
   return `${scopeKey}:${hashKeyParts([value])}`;
 }
 
-// "Deployed checkout 2.3.1": a deploy a service's new version showed.
+// "Deployed checkout 2.3.1" or "Rolled back checkout to 2.3.0": a service version transition.
 export function buildServiceVersionChangeEntry(data: {
   serviceName: string;
   signal: ServiceVersionSignal;
   previousVersion: string;
   time: Date;
+  isRollback?: boolean | undefined;
 }): ParsedChangeEventEntry {
   const { signal } = data;
   const serviceName: string = data.serviceName.trim() || "service";
@@ -335,6 +336,10 @@ export function buildServiceVersionChangeEntry(data: {
     [ChangeEventAttribute.ServiceVersion]: signal.version,
     [ChangeEventAttribute.PreviousVersion]: data.previousVersion,
   };
+
+  if (data.isRollback) {
+    attributes[ChangeEventAttribute.IsRollback] = "true";
+  }
 
   if (signal.environment) {
     attributes[ChangeEventAttribute.Environment] = signal.environment;
@@ -352,6 +357,16 @@ export function buildServiceVersionChangeEntry(data: {
     attributes[ChangeEventAttribute.RepositoryUrl] = signal.repositoryUrl;
   }
 
+  if (data.isRollback) {
+    return {
+      time: data.time,
+      eventType: ChangeEventType.Rollback,
+      title: `Rolled back ${serviceName} to ${signal.version}`,
+      description: `${serviceName} rolled back to service.version ${signal.version}${environment}; it reported ${data.previousVersion} before. OneUptime recorded this from the service's telemetry.`,
+      attributes,
+    };
+  }
+
   return {
     time: data.time,
     eventType: ChangeEventType.Deployment,
@@ -361,13 +376,14 @@ export function buildServiceVersionChangeEntry(data: {
   };
 }
 
-// "Rolled out web/api": a Deployment that started a new ReplicaSet.
+// "Rolled out web/api" or "Rolled back web/api": a Deployment ReplicaSet transition.
 export function buildKubernetesRolloutChangeEntry(data: {
   signal: KubernetesRolloutSignal;
   previousReplicaSetName: string;
   kubernetesClusterId?: ObjectID | null | undefined;
   serviceVersion?: string | undefined;
   time: Date;
+  isRollback?: boolean | undefined;
 }): ParsedChangeEventEntry {
   const { signal } = data;
   const workload: string = signal.namespace
@@ -383,6 +399,10 @@ export function buildKubernetesRolloutChangeEntry(data: {
     [ChangeEventAttribute.KubernetesReplicaSet]: signal.replicaSetName,
     [ChangeEventAttribute.PreviousReplicaSet]: data.previousReplicaSetName,
   };
+
+  if (data.isRollback) {
+    attributes[ChangeEventAttribute.IsRollback] = "true";
+  }
 
   if (signal.namespace) {
     attributes[ChangeEventAttribute.KubernetesNamespace] = signal.namespace;
@@ -402,6 +422,16 @@ export function buildKubernetesRolloutChangeEntry(data: {
       0,
       MAX_TRACKED_VALUE_LENGTH,
     );
+  }
+
+  if (data.isRollback) {
+    return {
+      time: data.time,
+      eventType: ChangeEventType.Rollback,
+      title: `Rolled back ${workload}`,
+      description: `Kubernetes deployment ${workload}${cluster} rolled back to ReplicaSet ${signal.replicaSetName}; its pods ran ${data.previousReplicaSetName} before. OneUptime recorded this from the cluster's telemetry.`,
+      attributes,
+    };
   }
 
   return {
