@@ -515,7 +515,12 @@ describe("one place for each branding setting", () => {
    * give it no form field.
    */
   const READ_TO_NAME_IT: Record<string, Array<string>> = {
-    defaultLanguage: ["Components/StatusPage/StatusPageSubscriberList.tsx"],
+    defaultLanguage: [
+      "Components/StatusPage/StatusPageLivePreview.tsx",
+      "Components/StatusPage/StatusPageSubscriberList.tsx",
+    ],
+    enabledLanguages: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    faviconFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     logoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     darkThemeLogoFile: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     logoAltText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
