@@ -106,7 +106,7 @@ OneUptime usa due gruppi di eventi, che svolgono compiti diversi.
 | **Pull request review** | una menzione scritta nel corpo di una revisione inviata |
 | **Pull request review comment** | una menzione in un commento inline nel diff |
 | **Release** | registrare in [Deploy e modifiche](/docs/telemetry/change-events) ogni release pubblicata, con il suo tag, il suo commit e le pull request che nomina |
-| **Workflow run** | riparare una pull request di correzione il cui workflow di GitHub Actions fallisce, a partire dai log dei suoi job falliti. GitHub offre questo evento solo a un'app con il permesso **Actions** |
+| **Workflow run** | riparare una pull request di correzione il cui flusso di lavoro di GitHub Actions fallisce, a partire dai log dei suoi job falliti. GitHub offre questo evento solo a un'app con il permesso **Actions** |
 
 Se nessuno di questi è sottoscritto, la GitHub App connette comunque i repository e apre comunque pull request di correzione da OneUptime, ma non risponde mai a nulla di ciò che viene scritto in GitHub. È la causa più comune di "il bot mi ignora". Vedi [Lavorare con OneUptime da GitHub](/docs/ai/github-app) per quali sono i comandi e chi può darli.
 

@@ -106,7 +106,7 @@ OneUptime bruger to sæt events, og de har forskellige opgaver.
 | **Pull request review** | en omtale skrevet i teksten til et indsendt review |
 | **Pull request review comment** | en omtale i en inline-kommentar i diffet |
 | **Release** | at registrere hver udgivet release under [Udrulninger og ændringer](/docs/telemetry/change-events) med dens tag, dens commit og de pull requests, den nævner |
-| **Workflow run** | at reparere en rettelses pull request, hvis GitHub Actions-workflow fejler, ud fra logs fra dens fejlede jobs. GitHub tilbyder kun dette event til en app med tilladelsen **Actions** |
+| **Workflow run** | at reparere en rettelses pull request, hvis GitHub Actions-arbejdsgang fejler, ud fra logs fra dens fejlede jobs. GitHub tilbyder kun dette event til en app med tilladelsen **Actions** |
 
 Hvis der ikke er abonneret på nogen af dem, forbinder GitHub-appen stadig repositories og åbner stadig rettelsers pull requests fra OneUptime — den svarer bare aldrig på noget, der skrives i GitHub. Det er den hyppigste årsag til "botten ignorerer mig". Se [Arbejd med OneUptime fra GitHub](/docs/ai/github-app), hvilke kommandoer der findes, og hvem der må give dem.
 
