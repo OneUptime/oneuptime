@@ -106,8 +106,14 @@ import ToolOutputStore, {
   LongOutputShape,
   READ_TOOL_OUTPUT_TOOL_NAME,
 } from "./Tools/ToolOutputStore";
+import {
+  RunnerSandboxDriver,
+  RunnerSandboxManager,
+  SandboxExecutionResult,
+  SandboxNetworkPolicy,
+} from "../Sandbox/RunnerSandboxDriver";
+import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import path from "path";
-import { ChildProcess, spawn } from "child_process";
 
 /*
  * The tool that ends a turn with a question for the person who asked
@@ -143,6 +149,8 @@ export type CodeAgentServer = Pick<
 export interface InHouseCodeAgentOptions {
   // The server to work through; the OneUptime server (BackendAPI) when left out.
   server?: CodeAgentServer | undefined;
+  // Optional sandbox driver override for run_command (defaults to RunnerSandboxManager).
+  sandboxDriver?: RunnerSandboxDriver | undefined;
 }
 
 /*
@@ -255,9 +263,12 @@ export default class InHouseCodeAgent implements CodeAgent {
 
   // The server handed in (InHouseCodeAgentOptions), or null for BackendAPI.
   private readonly server: CodeAgentServer | null;
+  // Optional sandbox driver handed in (InHouseCodeAgentOptions), or null for RunnerSandboxManager.
+  private readonly sandboxDriver: RunnerSandboxDriver | null;
 
   public constructor(options: InHouseCodeAgentOptions = {}) {
     this.server = options.server ?? null;
+    this.sandboxDriver = options.sandboxDriver ?? null;
   }
 
   /*
@@ -266,7 +277,7 @@ export default class InHouseCodeAgent implements CodeAgent {
    * only then.
    */
   private allowQuestions: boolean = false;
-  private currentProcess: ChildProcess | null = null;
+  private activeCommandAbortController: AbortController | null = null;
   private aborted: boolean = false;
 
   /*
@@ -736,18 +747,18 @@ export default class InHouseCodeAgent implements CodeAgent {
     this.aborted = true;
     this.abortController.abort();
 
-    if (this.currentProcess) {
-      this.currentProcess.kill("SIGTERM");
-      this.currentProcess = null;
+    if (this.activeCommandAbortController) {
+      this.activeCommandAbortController.abort();
+      this.activeCommandAbortController = null;
     }
 
     await this.log("In-house code agent aborted");
   }
 
   public async cleanup(): Promise<void> {
-    if (this.currentProcess) {
-      this.currentProcess.kill("SIGTERM");
-      this.currentProcess = null;
+    if (this.activeCommandAbortController) {
+      this.activeCommandAbortController.abort();
+      this.activeCommandAbortController = null;
     }
 
     this.config = null;
@@ -1881,152 +1892,77 @@ export default class InHouseCodeAgent implements CodeAgent {
    * LLM call and posts no log, and one given up to ten minutes would
    * otherwise let the stale-run sweeper fail the run underneath it.
    */
-  private runShellCommand(
+  private async runShellCommand(
     workspaceRoot: string,
     command: string,
     timeoutMs: number,
   ): Promise<CommandOutput> {
-    return new Promise((resolve: (result: CommandOutput) => void) => {
-      const child: ChildProcess = spawn("bash", ["-c", command], {
-        cwd: workspaceRoot,
-        detached: true,
-        stdio: ["ignore", "pipe", "pipe"],
-        env: InHouseCodeAgent.buildCommandEnvironment(),
-      });
+    const commandAbortController: AbortController = new AbortController();
+    this.activeCommandAbortController = commandAbortController;
 
-      this.currentProcess = child;
-
-      let start: string = "";
-      const end: Array<string> = [];
-      let endChars: number = 0;
-      let leftOutChars: number = 0;
-      let timedOut: boolean = false;
-      let settled: boolean = false;
-
-      const killProcessGroup: () => void = (): void => {
-        if (child.pid === undefined) {
-          return;
-        }
-
-        try {
-          // Negative pid targets the whole group (detached above).
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // Already gone.
-          }
-        }
-      };
-
-      const timeout: ReturnType<typeof setTimeout> = setTimeout(() => {
-        timedOut = true;
-        killProcessGroup();
-      }, timeoutMs);
-
-      const stopKeepingAlive: () => void = startAgentCommandKeepAlive({
-        beat: (): Promise<void> => {
-          return this.keepRunAlive();
-        },
-      });
-
-      const appendOutput: (data: string) => void = (data: string): void => {
-        if (settled) {
-          // A program the command left running, still printing: not kept.
-          return;
-        }
-
-        let text: string = SecretRedactor.redact(data);
-
-        if (start.length < COMMAND_OUTPUT_KEEP_START_CHARS) {
-          const room: number = COMMAND_OUTPUT_KEEP_START_CHARS - start.length;
-          start += text.substring(0, room);
-          text = text.substring(room);
-        }
-
-        if (!text) {
-          return;
-        }
-
-        end.push(text);
-        endChars += text.length;
-
-        while (endChars > COMMAND_OUTPUT_KEEP_END_CHARS && end.length > 1) {
-          const dropped: string = end.shift() as string;
-          endChars -= dropped.length;
-          leftOutChars += dropped.length;
-        }
-
-        if (endChars > COMMAND_OUTPUT_KEEP_END_CHARS) {
-          const only: string = end[0] as string;
-          const cut: number = only.length - COMMAND_OUTPUT_KEEP_END_CHARS;
-          end[0] = only.substring(cut);
-          endChars -= cut;
-          leftOutChars += cut;
-        }
-      };
-
-      child.stdout?.setEncoding("utf8");
-      child.stderr?.setEncoding("utf8");
-      child.stdout?.on("data", appendOutput);
-      child.stderr?.on("data", appendOutput);
-
-      // Set once the command has exited and its output is still arriving.
-      let drainTimer: ReturnType<typeof setTimeout> | undefined = undefined;
-
-      const settle: (exitCode: number | null) => void = (
-        exitCode: number | null,
-      ): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timeout);
-        if (drainTimer) {
-          clearTimeout(drainTimer);
-        }
-        stopKeepingAlive();
-        this.currentProcess = null;
-
-        const output: string =
-          leftOutChars > 0
-            ? `${start}\n... [${leftOutChars.toLocaleString(
-                "en-US",
-              )} characters of output left out here: the command printed more than is kept] ...\n${end.join("")}`
-            : `${start}${end.join("")}`;
-
-        resolve({
-          exitCode,
-          // Once more as a whole: a secret split between two chunks.
-          output: SecretRedactor.redact(output),
-          timedOut,
-        });
-      };
-
-      /*
-       * "close" comes once the command has exited and all of its output
-       * has been read; "exit" can come before the last of it - the end of
-       * a test run, its failures and its summary - has been read. But a
-       * surviving grandchild inherits the pipes, so "close" may never
-       * fire: once the command has exited, its output is waited for only
-       * briefly, and one stray daemon never hangs the whole fix run.
-       */
-      child.on("close", (code: number | null) => {
-        settle(code);
-      });
-
-      child.on("exit", (code: number | null) => {
-        drainTimer = setTimeout(() => {
-          settle(code);
-        }, AGENT_COMMAND_OUTPUT_DRAIN_GRACE_MS);
-      });
-
-      child.on("error", (error: Error) => {
-        appendOutput(`\n${error.message}`);
-        settle(null);
-      });
+    const stopKeepingAlive: () => void = startAgentCommandKeepAlive({
+      beat: (): Promise<void> => {
+        return this.keepRunAlive();
+      },
     });
+
+    try {
+      const execution: SandboxExecutionResult =
+        await RunnerSandboxManager.executeCodeFixCommand(
+          {
+            command,
+            workspacePath: workspaceRoot,
+            timeoutMs,
+            env: InHouseCodeAgent.buildCommandEnvironment(),
+            networkPolicy: SandboxNetworkPolicy.None,
+            requireIsolatedSandbox: GlobalRunnerMode.isActive(),
+            redactSecrets: true,
+            stdioDrainGraceMs: AGENT_COMMAND_OUTPUT_DRAIN_GRACE_MS,
+            keepStartChars: COMMAND_OUTPUT_KEEP_START_CHARS,
+            keepEndChars: COMMAND_OUTPUT_KEEP_END_CHARS,
+            abortSignal: commandAbortController.signal,
+            ...(this.config?.taskId ? { jobId: this.config.taskId } : {}),
+          },
+          {
+            isGlobalRunner: GlobalRunnerMode.isActive(),
+            driverOverride: this.sandboxDriver ?? undefined,
+          },
+        );
+
+      if (execution.refused) {
+        return {
+          exitCode: null,
+          output: SecretRedactor.redact(
+            execution.refusalReason ||
+              "Error: run_command was refused by the sandbox driver.",
+          ),
+          timedOut: false,
+        };
+      }
+
+      if (execution.spawnError) {
+        return {
+          exitCode: null,
+          output: SecretRedactor.redact(
+            execution.output
+              ? `${execution.output}\n${execution.spawnError}`
+              : execution.spawnError,
+          ),
+          timedOut: false,
+        };
+      }
+
+      return {
+        exitCode: execution.exitCode,
+        output: execution.output,
+        timedOut: execution.timedOut,
+      };
+    } finally {
+      stopKeepingAlive();
+      if (this.activeCommandAbortController === commandAbortController) {
+        this.activeCommandAbortController = null;
+      }
+    }
   }
 
   /*

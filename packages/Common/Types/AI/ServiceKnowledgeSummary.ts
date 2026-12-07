@@ -39,6 +39,15 @@ export interface ServiceKnowledgeFix {
   commands: Array<string>;
 }
 
+// A merged code-fix pull request whose production outcome is known (Verified or Regressed).
+export interface ServiceKnowledgeCodeFix {
+  pullRequestNumber: number | null;
+  title: string;
+  repository: string | null;
+  status: "Verified" | "Regressed";
+  productionSummary: string | null;
+}
+
 // One failure the service keeps having.
 export interface ServiceKnowledgeFailure {
   // How often it was seen, of the records the viewer may read.
@@ -52,6 +61,10 @@ export interface ServiceKnowledgeFailure {
   // The cause is OneUptime AI's analysis, which someone on the team confirmed.
   isConfirmedAnalysis: boolean;
   fix: ServiceKnowledgeFix | null;
+  // Concise prevention takeaways extracted from postmortems of this failure, when any.
+  preventionTakeaways?: Array<string> | undefined;
+  // Verified or regressed code-fix PRs for this failure, when any.
+  codeFixOutcomes?: Array<ServiceKnowledgeCodeFix> | undefined;
 }
 
 export interface ServiceKnowledgeSummary {
@@ -92,12 +105,45 @@ function isFix(value: unknown): value is ServiceKnowledgeFix {
   );
 }
 
+function isCodeFix(value: unknown): value is ServiceKnowledgeCodeFix {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const codeFix: Record<string, unknown> = value as Record<string, unknown>;
+
+  return (
+    (codeFix["pullRequestNumber"] === null ||
+      typeof codeFix["pullRequestNumber"] === "number") &&
+    typeof codeFix["title"] === "string" &&
+    (codeFix["repository"] === null ||
+      typeof codeFix["repository"] === "string") &&
+    (codeFix["status"] === "Verified" || codeFix["status"] === "Regressed") &&
+    (codeFix["productionSummary"] === null ||
+      typeof codeFix["productionSummary"] === "string")
+  );
+}
+
 function isFailure(value: unknown): value is ServiceKnowledgeFailure {
   if (!value || typeof value !== "object") {
     return false;
   }
 
   const failure: Record<string, unknown> = value as Record<string, unknown>;
+
+  const hasValidPrevention: boolean =
+    failure["preventionTakeaways"] === undefined ||
+    (Array.isArray(failure["preventionTakeaways"]) &&
+      (failure["preventionTakeaways"] as Array<unknown>).every(
+        (item: unknown): boolean => {
+          return typeof item === "string";
+        },
+      ));
+
+  const hasValidCodeFixes: boolean =
+    failure["codeFixOutcomes"] === undefined ||
+    (Array.isArray(failure["codeFixOutcomes"]) &&
+      (failure["codeFixOutcomes"] as Array<unknown>).every(isCodeFix));
 
   return (
     typeof failure["count"] === "number" &&
@@ -106,7 +152,9 @@ function isFailure(value: unknown): value is ServiceKnowledgeFailure {
     (failure["records"] as Array<unknown>).every(isRecord) &&
     (failure["cause"] === null || typeof failure["cause"] === "string") &&
     typeof failure["isConfirmedAnalysis"] === "boolean" &&
-    (failure["fix"] === null || isFix(failure["fix"]))
+    (failure["fix"] === null || isFix(failure["fix"])) &&
+    hasValidPrevention &&
+    hasValidCodeFixes
   );
 }
 

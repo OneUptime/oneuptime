@@ -57,6 +57,19 @@ export const MAX_SHARED_TERMS: number = 4;
  */
 export const MAX_SEARCH_WORDS: number = 8;
 
+/*
+ * Default blend weight for an optional pluggable SimilarityScorer /
+ * EmbeddingSimilarityProvider: 50% semantic similarity + 50% deterministic
+ * TF-IDF + concept similarity.
+ */
+export const DEFAULT_SEMANTIC_SCORE_WEIGHT: number = 0.5;
+
+/*
+ * Minimum semantic similarity from a pluggable scorer that qualifies a pair
+ * as a match even when lexical terms do not overlap (e.g. paraphrases).
+ */
+export const MIN_SEMANTIC_ONLY_SIMILARITY: number = 0.75;
+
 // A concept weighs this much more than a word.
 const CONCEPT_WEIGHT: number = 2;
 
@@ -119,6 +132,12 @@ export const MEANING_CONCEPTS: ReadonlyArray<MeaningConcept> = [
       /\b(econnreset|connection reset|reset by peer|broken pipe|epipe)\b/,
   },
   {
+    id: "database-lock",
+    label: "database lock or deadlock",
+    pattern:
+      /\b(deadlock|deadlocks|deadlocked|(database|db) (lock|locks|locking|deadlock|deadlocks)|lock wait|lock timeout|lock timeouts|lock contention|row lock|table lock|advisory lock|exclusive lock|blocked query|blocked queries|blocking query|blocking queries|lock acquisition|waiting for lock|could not obtain lock|sqlstate 40p01|40p01)\b/,
+  },
+  {
     id: "timeout",
     label: "timeout",
     pattern:
@@ -145,7 +164,7 @@ export const MEANING_CONCEPTS: ReadonlyArray<MeaningConcept> = [
     id: "rate-limited",
     label: "rate limiting",
     pattern:
-      /\b(429s?|rate[ -]?limit|rate[ -]?limited|rate[ -]?limiting|too many requests|quota exceeded|quota exhausted)\b/,
+      /\b(429s?|rate[ -]?limits?|rate[ -]?limited|rate[ -]?limiting|rate[ -]?limiter|too many requests|quota exceeded|quota exhausted|quota limit|api quota|request quota|throttled|throttling|throttlingexception|limitexceeded|token bucket|burst limit|retry after)\b/,
   },
   {
     id: "crash-loop",
@@ -168,13 +187,26 @@ export const MEANING_CONCEPTS: ReadonlyArray<MeaningConcept> = [
   {
     id: "certificate",
     label: "TLS certificate",
-    pattern: /\b(certificate|certificates|cert|certs|tls|ssl|x509|handshake)\b/,
+    pattern:
+      /\b(certificate|certificates|cert|certs|cert manager|tls|mtls|ssl|x509|pkix|handshake|ocsp|acme|letsencrypt|ca bundle|truststore|trust store|unknown authority|self signed|notafter)\b/,
   },
   {
     id: "dns",
     label: "DNS",
     pattern:
-      /\b(dns|nxdomain|servfail|name resolution|could not resolve|unable to resolve|resolve host|no such host)\b/,
+      /\b(dns|nxdomain|servfail|enotfound|eai again|getaddrinfo|coredns|kube dns|kubedns|nameserver|nameservers|name resolution|could not resolve|unable to resolve|resolve host|no such host|unknown host|host not found|nodename nor servname|ndots)\b/,
+  },
+  {
+    id: "cache-stampede",
+    label: "cache stampede or miss storm",
+    pattern:
+      /\b(cache stampede|thundering herd|dogpile|dogpiling|cache miss storm|cache miss spike|cache misses|cold cache|cache eviction|cache evictions|cache flush|cache flushed|cache invalidation|cache invalidated|cache thrashing|cache avalanche|cache penetration|cache breakdown|low cache hit|hit rate drop|hit ratio drop)\b/,
+  },
+  {
+    id: "thread-starvation",
+    label: "thread or event-loop starvation",
+    pattern:
+      /\b(event ?loop (lag|delay|blocked|blocking|starvation|stalled|stall|saturated)|blocked event ?loop|thread starvation|thread ?pool (exhausted|exhaustion|full|saturated|queue|starvation)|worker ?pool (exhausted|exhaustion|full|starvation)|worker starvation|async starvation|main thread blocked|blocking the main thread|goroutine leak|goroutine explosion|gil contention|uv threadpool|run queue (saturation|saturated|backlog)|event ?loop)\b/,
   },
   {
     id: "database",
@@ -186,7 +218,7 @@ export const MEANING_CONCEPTS: ReadonlyArray<MeaningConcept> = [
     id: "queue-backlog",
     label: "queue backlog",
     pattern:
-      /\b(queue (depth|backlog|lag|size|growing|full)|consumer lag|backlog|dead[ -]?letter|dlq)\b/,
+      /\b(queue (depth|backlog|lag|size|growing|full|overflow|saturated|stalled|congestion)|consumer (lag|group lag|stalled|rebalance)|kafka lag|partition lag|offset lag|message backlog|messages queued|unacked messages|unacknowledged messages|backlog|back ?pressure|dead[ -]?letter|dlq|poison (pill|message)|rebalance storm)\b/,
   },
   {
     id: "auth",
@@ -221,7 +253,8 @@ export const MEANING_CONCEPTS: ReadonlyArray<MeaningConcept> = [
   {
     id: "expiry",
     label: "expiry",
-    pattern: /\b(expired|expiry|expires|expiration|expiring)\b/,
+    pattern:
+      /\b(expired|expiry|expires|expiration|expiring|renewal failed|renew failed|revoked)\b/,
   },
   {
     id: "dependency",
@@ -380,6 +413,34 @@ export interface MeaningSearchTerms {
   wordStarts: Array<string>;
 }
 
+/*
+ * Optional pluggable embedding provider: maps a batch of texts to dense
+ * numeric vectors. Implementations live outside MeaningMatch so deterministic
+ * TF-IDF + concept matching remains the zero-dependency default.
+ */
+export interface EmbeddingSimilarityProvider {
+  embed(texts: ReadonlyArray<string>): Promise<Array<ReadonlyArray<number>>>;
+}
+
+/*
+ * Optional pluggable similarity scorer: scores each candidate document in
+ * [0, 1] against `query`, in the same order. Can wrap an
+ * EmbeddingSimilarityProvider or any custom semantic similarity model.
+ */
+export interface SimilarityScorer {
+  score(data: {
+    query: string;
+    documents: ReadonlyArray<string>;
+  }): Promise<Array<number>>;
+}
+
+export interface MeaningBlendOptions {
+  // Weight in [0, 1] for the pluggable scorer; lexical gets (1 - weight).
+  semanticWeight?: number | undefined;
+  // Minimum semantic similarity alone to qualify a match when lexical terms differ.
+  minSemanticOnlySimilarity?: number | undefined;
+}
+
 export interface MeaningScore {
   // 0 (nothing in common) to 1 (the same terms, in the same proportions).
   similarity: number;
@@ -387,6 +448,9 @@ export interface MeaningScore {
   sharedTerms: Array<string>;
   sharedConceptCount: number;
   sharedWordCount: number;
+  // Present only when blended with a pluggable SimilarityScorer.
+  lexicalSimilarity?: number | undefined;
+  semanticSimilarity?: number | undefined;
 }
 
 export default class MeaningMatch {
@@ -542,14 +606,211 @@ export default class MeaningMatch {
   /*
    * Whether a comparison is a match worth naming: close enough, and sharing
    * a concept or more than one word - one shared word ("checkout") is a
-   * coincidence, not a recurrence.
+   * coincidence, not a recurrence. When a pluggable semantic scorer was
+   * blended in, a high semantic similarity also qualifies as a match.
    */
-  public static isMatch(score: MeaningScore): boolean {
-    return (
+  public static isMatch(
+    score: MeaningScore,
+    options?: { minSemanticOnlySimilarity?: number | undefined },
+  ): boolean {
+    if (
       score.similarity >= MIN_MEANING_SIMILARITY &&
       (score.sharedConceptCount > 0 ||
         score.sharedWordCount >= MIN_SHARED_WORDS)
+    ) {
+      return true;
+    }
+
+    const semanticFloor: number =
+      typeof options?.minSemanticOnlySimilarity === "number" &&
+      Number.isFinite(options.minSemanticOnlySimilarity)
+        ? Math.max(0, Math.min(1, options.minSemanticOnlySimilarity))
+        : MIN_SEMANTIC_ONLY_SIMILARITY;
+
+    return (
+      typeof score.semanticSimilarity === "number" &&
+      Number.isFinite(score.semanticSimilarity) &&
+      score.semanticSimilarity >= semanticFloor &&
+      score.similarity >= MIN_MEANING_SIMILARITY
     );
+  }
+
+  /*
+   * Cosine similarity between two dense embedding vectors, clamped to [0, 1].
+   * Returns 0 for empty, mismatched, zero-norm, or non-finite vectors.
+   */
+  public static cosineSimilarity(
+    a: ReadonlyArray<number>,
+    b: ReadonlyArray<number>,
+  ): number {
+    if (a.length === 0 || a.length !== b.length) {
+      return 0;
+    }
+
+    let dot: number = 0;
+    let normA: number = 0;
+    let normB: number = 0;
+
+    for (let index: number = 0; index < a.length; index++) {
+      const va: number = a[index]!;
+      const vb: number = b[index]!;
+
+      if (!Number.isFinite(va) || !Number.isFinite(vb)) {
+        return 0;
+      }
+
+      dot += va * vb;
+      normA += va * va;
+      normB += vb * vb;
+    }
+
+    if (normA <= 0 || normB <= 0) {
+      return 0;
+    }
+
+    const cosine: number = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+
+    return Math.max(0, Math.min(1, cosine));
+  }
+
+  /*
+   * Adapts an EmbeddingSimilarityProvider into a SimilarityScorer. Embedded
+   * data URLs are stripped and inputs are capped to MAX_TEXT_LENGTH before
+   * reaching the embedding provider.
+   */
+  public static createEmbeddingScorer(
+    provider: EmbeddingSimilarityProvider,
+  ): SimilarityScorer {
+    return {
+      score: async (data: {
+        query: string;
+        documents: ReadonlyArray<string>;
+      }): Promise<Array<number>> => {
+        if (data.documents.length === 0) {
+          return [];
+        }
+
+        const inputs: Array<string> = [
+          PromptText.field(data.query, { maxLength: MAX_TEXT_LENGTH }),
+          ...data.documents.map((doc: string): string => {
+            return PromptText.field(doc, { maxLength: MAX_TEXT_LENGTH });
+          }),
+        ];
+        const embeddings: Array<ReadonlyArray<number>> =
+          await provider.embed(inputs);
+
+        if (embeddings.length !== inputs.length) {
+          throw new Error(
+            `Embedding provider returned ${embeddings.length} vectors for ${inputs.length} inputs`,
+          );
+        }
+
+        const queryVector: ReadonlyArray<number> = embeddings[0]!;
+
+        return embeddings
+          .slice(1)
+          .map((docVector: ReadonlyArray<number>): number => {
+            return MeaningMatch.cosineSimilarity(queryVector, docVector);
+          });
+      },
+    };
+  }
+
+  /*
+   * Ranks `documents` against `query`, optionally blending an external
+   * SimilarityScorer or EmbeddingSimilarityProvider with the deterministic
+   * TF-IDF + concept baseline. Never throws: if no scorer is given, or if
+   * the scorer fails or returns malformed scores, falls back cleanly to the
+   * deterministic baseline scores.
+   */
+  public static async rankWithScorer(data: {
+    query: string | null | undefined;
+    documents: ReadonlyArray<string | null | undefined>;
+    scorer?: SimilarityScorer | EmbeddingSimilarityProvider | null | undefined;
+    options?: MeaningBlendOptions | undefined;
+  }): Promise<Array<MeaningScore>> {
+    if (data.documents.length === 0) {
+      return [];
+    }
+
+    const queryText: string = data.query || "";
+    const documentTexts: Array<string> = data.documents.map(
+      (doc: string | null | undefined): string => {
+        return doc || "";
+      },
+    );
+
+    const baseline: Array<MeaningScore> = MeaningMatch.rank({
+      query: MeaningMatch.read(queryText),
+      documents: documentTexts.map((doc: string): MeaningTerms => {
+        return MeaningMatch.read(doc);
+      }),
+    });
+
+    if (!data.scorer || !queryText.trim()) {
+      return baseline;
+    }
+
+    const resolvedScorer: SimilarityScorer =
+      "embed" in data.scorer
+        ? MeaningMatch.createEmbeddingScorer(data.scorer)
+        : data.scorer;
+
+    const rawWeight: number =
+      typeof data.options?.semanticWeight === "number" &&
+      Number.isFinite(data.options.semanticWeight)
+        ? data.options.semanticWeight
+        : DEFAULT_SEMANTIC_SCORE_WEIGHT;
+    const semanticWeight: number = Math.max(0, Math.min(1, rawWeight));
+
+    try {
+      const semanticScores: Array<number> = await resolvedScorer.score({
+        query: PromptText.field(queryText, { maxLength: MAX_TEXT_LENGTH }),
+        documents: documentTexts.map((doc: string): string => {
+          return PromptText.field(doc, { maxLength: MAX_TEXT_LENGTH });
+        }),
+      });
+
+      if (
+        !Array.isArray(semanticScores) ||
+        semanticScores.length !== baseline.length
+      ) {
+        return baseline;
+      }
+
+      return baseline.map(
+        (lexical: MeaningScore, index: number): MeaningScore => {
+          const rawSemantic: number | undefined = semanticScores[index];
+
+          if (
+            typeof rawSemantic !== "number" ||
+            !Number.isFinite(rawSemantic)
+          ) {
+            return lexical;
+          }
+
+          const semantic: number = Math.max(0, Math.min(1, rawSemantic));
+          const blended: number = Math.max(
+            0,
+            Math.min(
+              1,
+              (1 - semanticWeight) * lexical.similarity +
+                semanticWeight * semantic,
+            ),
+          );
+
+          return {
+            ...lexical,
+            similarity: blended,
+            lexicalSimilarity: lexical.similarity,
+            semanticSimilarity: semantic,
+          };
+        },
+      );
+    } catch {
+      // Deterministic fallback whenever the optional pluggable scorer fails.
+      return baseline;
+    }
   }
 
   /*
