@@ -155,9 +155,7 @@ describe("QueueFailureDiagnostics", () => {
     });
 
     test("parses OneUptime 6-field staggered crons, standard 5-field crons, and everyMs", () => {
-      expect(
-        parseCronSchedule({ pattern: "29 8,23,38,53 * * * *" }),
-      ).toEqual({
+      expect(parseCronSchedule({ pattern: "29 8,23,38,53 * * * *" })).toEqual({
         kind: "every_n_minutes",
         value: 15,
         raw: "29 8,23,38,53 * * * *",
@@ -242,7 +240,8 @@ describe("QueueFailureDiagnostics", () => {
         jobId: "repeat:123",
         category: "timeout",
         attemptsMade: 1,
-        failedReason: 'Job Timeout: "StatusPageCerts:OrderSSL" exceeded its 30m limit.',
+        failedReason:
+          'Job Timeout: "StatusPageCerts:OrderSSL" exceeded its 30m limit.',
         lastStep: "Ordering SSL for status.example.com",
         createdAt: "2026-12-06T03:38:00.000Z",
         processedAt: "2026-12-06T03:53:00.000Z",
@@ -258,7 +257,9 @@ describe("QueueFailureDiagnostics", () => {
       expect(report).toContain("Queue: Worker");
       expect(report).toContain("Job: StatusPageCerts:OrderSSL");
       expect(report).toContain("Category: timeout");
-      expect(report).toContain("Last step: Ordering SSL for status.example.com");
+      expect(report).toContain(
+        "Last step: Ordering SSL for status.example.com",
+      );
       expect(report).toContain("Queue wait (ms): 900000");
       expect(report).toContain("Run time (ms): 1800000");
       expect(report).toContain("Timeout limit (ms): 1800000");

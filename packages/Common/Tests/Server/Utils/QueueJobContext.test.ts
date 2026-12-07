@@ -190,9 +190,9 @@ describe("QueueJobContext", () => {
 
   test("buildTimeoutMessage includes job name, limit, elapsed time, wait time, and last active phase", async () => {
     // Outside any job context, falls back to bare "Job Timeout".
-    expect(
-      QueueJobContext.buildTimeoutMessage({ timeoutInMS: 60_000 }),
-    ).toBe("Job Timeout");
+    expect(QueueJobContext.buildTimeoutMessage({ timeoutInMS: 60_000 })).toBe(
+      "Job Timeout",
+    );
 
     jest.useFakeTimers();
     jest.setSystemTime(1_000_000);

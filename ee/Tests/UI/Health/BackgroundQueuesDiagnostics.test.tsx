@@ -183,7 +183,8 @@ const SAMPLE_FAILED_JOBS: JSONArray = [
     processedAt: "2026-12-06T04:10:00.250Z",
     finishedAt: "2026-12-06T04:10:01.450Z",
     logs: [],
-    stackTrace: "Error: Slack webhook returned HTTP 503\n    at sendSlack (/app/Slack.ts:12:5)",
+    stackTrace:
+      "Error: Slack webhook returned HTTP 503\n    at sendSlack (/app/Slack.ts:12:5)",
   },
 ];
 
@@ -237,7 +238,9 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
     expect(screen.getByText("1/4 queues healthy")).toBeInTheDocument();
     expect(screen.getByText("Across 3 active queues")).toBeInTheDocument();
     expect(screen.getByText("3 queues need attention")).toBeInTheDocument();
-    expect(screen.getByText("137 scheduled repeatable jobs")).toBeInTheDocument();
+    expect(
+      screen.getByText("137 scheduled repeatable jobs"),
+    ).toBeInTheDocument();
 
     // Problems-first order: BrokenQueue (error), Worker (4 failed), WorkerNotifications (1 failed), Telemetry (0 failed).
     const rows: Array<HTMLElement> = screen.getAllByRole("row").slice(1);
@@ -252,7 +255,9 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
     ]);
 
     // Filter to Needs attention only (drops Telemetry).
-    fireEvent.click(screen.getByRole("button", { name: "Needs attention (3)" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Needs attention (3)" }),
+    );
     expect(screen.queryByText("Telemetry")).not.toBeInTheDocument();
     expect(screen.getByText("Worker")).toBeInTheDocument();
     expect(screen.getByText("BrokenQueue")).toBeInTheDocument();
@@ -364,9 +369,7 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
     expect(timerTraceToggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(timerTraceToggle);
     expect(
-      screen.getByText(
-        /Timeout errors fire from Node's timer callback/i,
-      ),
+      screen.getByText(/Timeout errors fire from Node's timer callback/i),
     ).toBeInTheDocument();
 
     // Copy diagnostics copies structured report via shared Clipboard helper.
@@ -428,9 +431,9 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
       expect(
         await screen.findByText(locale["Empty payload"]!),
       ).toBeInTheDocument();
-      expect(
-        screen.getAllByText(locale["Queue wait"]!).length,
-      ).toBeGreaterThan(0);
+      expect(screen.getAllByText(locale["Queue wait"]!).length).toBeGreaterThan(
+        0,
+      );
       expect(
         screen.getAllByText(locale["Copy diagnostics"]!).length,
       ).toBeGreaterThan(0);

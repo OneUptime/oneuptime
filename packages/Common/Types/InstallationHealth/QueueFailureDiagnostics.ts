@@ -50,9 +50,17 @@ const LOG_PREFIX_PATTERN: RegExp = /^\[[^\]]+\]\s*/;
 const SYNTHETIC_TERMINAL_LOG_PATTERN: RegExp =
   /^(?:Job Timeout:|Time limit of .+ reached|Failed with error:|Started "|Additional log lines omitted)/i;
 
+const TIMEOUT_STACK_PATTERN: RegExp = /TimeoutException|runJobWithTimeout/i;
+
+const STALLED_HINT_PATTERN: RegExp = /stalled|lock/i;
+
+const TIMEOUT_EXCEPTION_PATTERN: RegExp = /TimeoutException/i;
+
 const LAST_STEP_IN_REASON_PATTERN: RegExp = /Last step:\s*(.+?)\.?\s*$/i;
 
-function toEpochMs(value: Date | string | number | null | undefined): number | null {
+function toEpochMs(
+  value: Date | string | number | null | undefined,
+): number | null {
   if (value === null || value === undefined || value === "") {
     return null;
   }
@@ -82,14 +90,14 @@ export function classifyQueueJobFailure(data: {
 
   if (
     TIMEOUT_REASON_PATTERN.test(reason) ||
-    /TimeoutException|runJobWithTimeout/i.test(stackText)
+    TIMEOUT_STACK_PATTERN.test(stackText)
   ) {
     return "timeout";
   }
 
   if (
     STALLED_REASON_PATTERN.test(reason) ||
-    ((data.stalledCounter ?? 0) > 0 && /stalled|lock/i.test(reason))
+    ((data.stalledCounter ?? 0) > 0 && STALLED_HINT_PATTERN.test(reason))
   ) {
     return "stalled";
   }
@@ -129,7 +137,7 @@ export function isSyntheticTimerStackTrace(
   const headerLine: string = lines[0] || "";
   const isTimeoutHeader: boolean =
     TIMEOUT_REASON_PATTERN.test(headerLine) ||
-    /TimeoutException/i.test(headerLine);
+    TIMEOUT_EXCEPTION_PATTERN.test(headerLine);
 
   if (!isTimeoutHeader) {
     return false;

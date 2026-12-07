@@ -827,7 +827,9 @@ export class Service extends ProjectReferencesService<StatusPageDomain> {
       options?.deadline ?? QueueJobContext.getCurrentDeadline();
     let checkedCount: number = 0;
 
-    QueueJobContext.setPhase("Checking SSL provisioning for status page domains");
+    QueueJobContext.setPhase(
+      "Checking SSL provisioning for status page domains",
+    );
 
     await this.forEachBatchByKeyset({
       query: {
@@ -1221,7 +1223,9 @@ export class Service extends ProjectReferencesService<StatusPageDomain> {
     const verifiedNow: Array<StatusPageDomain> = [];
     let checkedCount: number = 0;
 
-    QueueJobContext.setPhase("Verifying CNAME for unverified status page domains");
+    QueueJobContext.setPhase(
+      "Verifying CNAME for unverified status page domains",
+    );
 
     await this.forEachBatchByKeyset({
       query: {
@@ -1434,7 +1438,9 @@ export class Service extends ProjectReferencesService<StatusPageDomain> {
     const effectiveDeadline: JobDeadline | null =
       options?.deadline ?? QueueJobContext.getCurrentDeadline();
 
-    QueueJobContext.setPhase("Checking certificate order status for status page domains");
+    QueueJobContext.setPhase(
+      "Checking certificate order status for status page domains",
+    );
 
     const domains: Array<StatusPageDomain> = await this.findAllBy({
       query: {

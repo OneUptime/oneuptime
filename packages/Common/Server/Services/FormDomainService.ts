@@ -979,9 +979,7 @@ export class Service extends ProjectReferencesService<FormDomain> {
       props: {
         isRoot: true,
       },
-      onBatch: async (
-        domains: Array<FormDomain>,
-      ): Promise<boolean | void> => {
+      onBatch: async (domains: Array<FormDomain>): Promise<boolean | void> => {
         if (effectiveDeadline?.hasPassed()) {
           QueueJobContext.log(
             `Time limit reached after checking SSL provisioning for ${checkedCount} form domain(s); next run will continue.`,
@@ -1403,9 +1401,7 @@ export class Service extends ProjectReferencesService<FormDomain> {
       props: {
         isRoot: true,
       },
-      onBatch: async (
-        domains: Array<FormDomain>,
-      ): Promise<boolean | void> => {
+      onBatch: async (domains: Array<FormDomain>): Promise<boolean | void> => {
         if (effectiveDeadline?.hasPassed()) {
           QueueJobContext.log(
             `Time limit reached after checking CNAME for ${checkedCount} form domain(s); next run will continue.`,
@@ -1598,7 +1594,9 @@ export class Service extends ProjectReferencesService<FormDomain> {
     const effectiveDeadline: JobDeadline | null =
       options?.deadline ?? QueueJobContext.getCurrentDeadline();
 
-    QueueJobContext.setPhase("Checking certificate order status for form domains");
+    QueueJobContext.setPhase(
+      "Checking certificate order status for form domains",
+    );
 
     const domains: Array<FormDomain> = await this.findAllBy({
       query: {

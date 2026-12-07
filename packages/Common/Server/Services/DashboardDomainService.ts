@@ -1183,7 +1183,9 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     const verifiedNow: Array<DashboardDomain> = [];
     let checkedCount: number = 0;
 
-    QueueJobContext.setPhase("Verifying CNAME for unverified dashboard domains");
+    QueueJobContext.setPhase(
+      "Verifying CNAME for unverified dashboard domains",
+    );
 
     await this.forEachBatchByKeyset({
       query: {
@@ -1397,7 +1399,9 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     const effectiveDeadline: JobDeadline | null =
       options?.deadline ?? QueueJobContext.getCurrentDeadline();
 
-    QueueJobContext.setPhase("Checking certificate order status for dashboard domains");
+    QueueJobContext.setPhase(
+      "Checking certificate order status for dashboard domains",
+    );
 
     const domains: Array<DashboardDomain> = await this.findAllBy({
       query: {

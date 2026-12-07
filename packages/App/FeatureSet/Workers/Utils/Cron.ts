@@ -416,9 +416,7 @@ export function buildCronJobFunction(data: {
 
       if (lock.result === CronLockTakeResult.HeldByAnotherRun) {
         outcome = "skipped";
-        QueueJobContext.log(
-          "Skipped: previous run still holds the cron lock.",
-        );
+        QueueJobContext.log("Skipped: previous run still holds the cron lock.");
         try {
           if (
             typeof Telemetry.isMetricsEnabled === "function" &&

@@ -160,7 +160,10 @@ const formatJobDuration: (
 const formatScheduleLabel: (
   schedule: ParsedCronSchedule,
   translator: Translator,
-) => string = (schedule: ParsedCronSchedule, translator: Translator): string => {
+) => string = (
+  schedule: ParsedCronSchedule,
+  translator: Translator,
+): string => {
   switch (schedule.kind) {
     case "every_n_seconds":
       return translator.translateTemplate("Every {{interval}}", {
@@ -169,7 +172,7 @@ const formatScheduleLabel: (
         }),
       });
     case "every_minute":
-      return translator.translateText("Every minute");
+      return translator.translateText("Every minute") || schedule.raw;
     case "every_n_minutes":
       return translator.translateTemplate("Every {{interval}}", {
         interval: formatCompactDuration(translator, {
@@ -177,15 +180,15 @@ const formatScheduleLabel: (
         }),
       });
     case "hourly":
-      return translator.translateText("Hourly");
+      return translator.translateText("Hourly") || schedule.raw;
     case "every_n_hours":
       return translator.translateTemplate("Every {{interval}}", {
         interval: formatCompactDuration(translator, { hours: schedule.value }),
       });
     case "daily":
-      return translator.translateText("Daily");
+      return translator.translateText("Daily") || schedule.raw;
     case "weekly":
-      return translator.translateText("Weekly");
+      return translator.translateText("Weekly") || schedule.raw;
     default:
       return schedule.raw;
   }
@@ -459,11 +462,14 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     });
   }, []);
 
-  const normalizedJobs: Array<NormalizedFailedJob> = useMemo((): Array<NormalizedFailedJob> => {
-    return failedJobs.map((job: unknown, index: number): NormalizedFailedJob => {
-      return normalizeFailedJob(job as JSONObject, index);
-    });
-  }, [failedJobs]);
+  const normalizedJobs: Array<NormalizedFailedJob> =
+    useMemo((): Array<NormalizedFailedJob> => {
+      return failedJobs.map(
+        (job: unknown, index: number): NormalizedFailedJob => {
+          return normalizeFailedJob(job as JSONObject, index);
+        },
+      );
+    }, [failedJobs]);
 
   const categoryCounts: {
     timeout: number;
@@ -487,26 +493,27 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     return { timeout, stalled, error: errorCount };
   }, [normalizedJobs]);
 
-  const filteredJobs: Array<NormalizedFailedJob> = useMemo((): Array<NormalizedFailedJob> => {
-    const trimmedSearch: string = searchQuery.trim().toLowerCase();
+  const filteredJobs: Array<NormalizedFailedJob> =
+    useMemo((): Array<NormalizedFailedJob> => {
+      const trimmedSearch: string = searchQuery.trim().toLowerCase();
 
-    return normalizedJobs.filter((job: NormalizedFailedJob): boolean => {
-      if (categoryFilter !== "all" && job.category !== categoryFilter) {
-        return false;
-      }
+      return normalizedJobs.filter((job: NormalizedFailedJob): boolean => {
+        if (categoryFilter !== "all" && job.category !== categoryFilter) {
+          return false;
+        }
 
-      if (!trimmedSearch) {
-        return true;
-      }
+        if (!trimmedSearch) {
+          return true;
+        }
 
-      return (
-        job.name.toLowerCase().includes(trimmedSearch) ||
-        job.id.toLowerCase().includes(trimmedSearch) ||
-        job.failedReason.toLowerCase().includes(trimmedSearch) ||
-        (job.lastStep || "").toLowerCase().includes(trimmedSearch)
-      );
-    });
-  }, [normalizedJobs, categoryFilter, searchQuery]);
+        return (
+          job.name.toLowerCase().includes(trimmedSearch) ||
+          job.id.toLowerCase().includes(trimmedSearch) ||
+          job.failedReason.toLowerCase().includes(trimmedSearch) ||
+          (job.lastStep || "").toLowerCase().includes(trimmedSearch)
+        );
+      });
+    }, [normalizedJobs, categoryFilter, searchQuery]);
 
   const toggleSection: (key: string) => void = (key: string): void => {
     setExpandedSections((previous: Set<string>): Set<string> => {
@@ -576,9 +583,9 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     );
   };
 
-  const renderCategoryPill: (category: QueueJobFailureCategory) => ReactElement = (
+  const renderCategoryPill: (
     category: QueueJobFailureCategory,
-  ): ReactElement => {
+  ) => ReactElement = (category: QueueJobFailureCategory): ReactElement => {
     if (category === "timeout") {
       return (
         <Pill
@@ -629,7 +636,10 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     const totalSegmentMs: number = (waitMs ?? 0) + (runMs ?? 0);
     const waitSharePercent: number =
       totalSegmentMs > 0 && waitMs !== null
-        ? Math.min(100, Math.max(0, Math.round((waitMs / totalSegmentMs) * 100)))
+        ? Math.min(
+            100,
+            Math.max(0, Math.round((waitMs / totalSegmentMs) * 100)),
+          )
         : 0;
     const runSharePercent: number =
       totalSegmentMs > 0 && runMs !== null
@@ -750,7 +760,9 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     );
   };
 
-  const renderDiagnosticHint: (job: NormalizedFailedJob) => ReactElement | null = (
+  const renderDiagnosticHint: (
+    job: NormalizedFailedJob,
+  ) => ReactElement | null = (
     job: NormalizedFailedJob,
   ): ReactElement | null => {
     if (job.category === "timeout") {
@@ -802,7 +814,9 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     return null;
   };
 
-  const renderExecutionLogs: (job: NormalizedFailedJob) => ReactElement | null = (
+  const renderExecutionLogs: (
+    job: NormalizedFailedJob,
+  ) => ReactElement | null = (
     job: NormalizedFailedJob,
   ): ReactElement | null => {
     if (job.logs.length === 0) {
@@ -846,12 +860,9 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
             >
               {isExpanded
                 ? translator.translateText("Show fewer log lines")
-                : translator.translateTemplate(
-                    "Show all {{count}} log lines",
-                    {
-                      count: translator.formatNumber(job.logs.length),
-                    },
-                  )}
+                : translator.translateTemplate("Show all {{count}} log lines", {
+                    count: translator.formatNumber(job.logs.length),
+                  })}
             </button>
           ) : (
             <></>
@@ -1803,18 +1814,23 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       <div>
         {/* Cross-queue summary */}
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          {renderSummaryTile(translationKey("Waiting"), summary.waiting, false, {
-            subtitle:
-              queues.length > 0
-                ? translator.translateTemplate(
-                    "{{healthy}}/{{count}} queues healthy",
-                    {
-                      healthy: translator.formatNumber(summary.healthyQueues),
-                      count: translator.formatNumber(queues.length),
-                    },
-                  )
-                : undefined,
-          })}
+          {renderSummaryTile(
+            translationKey("Waiting"),
+            summary.waiting,
+            false,
+            {
+              subtitle:
+                queues.length > 0
+                  ? translator.translateTemplate(
+                      "{{healthy}}/{{count}} queues healthy",
+                      {
+                        healthy: translator.formatNumber(summary.healthyQueues),
+                        count: translator.formatNumber(queues.length),
+                      },
+                    )
+                  : undefined,
+            },
+          )}
           {renderSummaryTile(translationKey("Active"), summary.active, false, {
             subtitle:
               summary.activeQueues > 0
@@ -1827,19 +1843,24 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                   )
                 : undefined,
           })}
-          {renderSummaryTile(translationKey("Delayed"), summary.delayed, false, {
-            info: DELAYED_METRIC_INFO,
-            subtitle:
-              summary.repeatable > 0
-                ? translator.translatePlural(
-                    {
-                      one: "{{count}} scheduled repeatable job",
-                      other: "{{count}} scheduled repeatable jobs",
-                    },
-                    summary.repeatable,
-                  )
-                : undefined,
-          })}
+          {renderSummaryTile(
+            translationKey("Delayed"),
+            summary.delayed,
+            false,
+            {
+              info: DELAYED_METRIC_INFO,
+              subtitle:
+                summary.repeatable > 0
+                  ? translator.translatePlural(
+                      {
+                        one: "{{count}} scheduled repeatable job",
+                        other: "{{count}} scheduled repeatable jobs",
+                      },
+                      summary.repeatable,
+                    )
+                  : undefined,
+            },
+          )}
           {renderSummaryTile(translationKey("Failed"), summary.failed, true, {
             subtitle:
               summary.attentionQueues > 0
@@ -1919,104 +1940,369 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
         {isCompactViewport ? (
           /* Mobile per-queue cards (avoids horizontal clipping on narrow screens) */
           <div className="mt-4 space-y-2.5">
-          {visibleQueues.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-gray-200 py-8 text-center text-sm text-gray-500 dark:border-slate-700 dark:text-slate-400">
-              <div>
-                {translator.translateText("No queues match your filter.")}
+            {visibleQueues.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-gray-200 py-8 text-center text-sm text-gray-500 dark:border-slate-700 dark:text-slate-400">
+                <div>
+                  {translator.translateText("No queues match your filter.")}
+                </div>
+                <div className="mt-3">
+                  <Button
+                    title="Reset filters"
+                    buttonStyle={ButtonStyleType.OUTLINE}
+                    buttonSize={ButtonSize.Small}
+                    onClick={() => {
+                      setFilterMode("all");
+                      setQueueSearch("");
+                    }}
+                  />
+                </div>
               </div>
-              <div className="mt-3">
-                <Button
-                  title="Reset filters"
-                  buttonStyle={ButtonStyleType.OUTLINE}
-                  buttonSize={ButtonSize.Small}
-                  onClick={() => {
-                    setFilterMode("all");
-                    setQueueSearch("");
-                  }}
-                />
-              </div>
-            </div>
-          ) : (
-            visibleQueues.map(
-              (queueObject: JSONObject, index: number): ReactElement => {
-                const queueName: string = String(queueObject["name"]);
-                const failed: number = toCount(queueObject["failed"]);
-                const repeatable: number | null = toNumberOrNull(
-                  queueObject["repeatable"],
-                );
+            ) : (
+              visibleQueues.map(
+                (queueObject: JSONObject, index: number): ReactElement => {
+                  const queueName: string = String(queueObject["name"]);
+                  const failed: number = toCount(queueObject["failed"]);
+                  const repeatable: number | null = toNumberOrNull(
+                    queueObject["repeatable"],
+                  );
 
-                return (
-                  <div
-                    key={queueName || index}
-                    className={`rounded-lg border p-3.5 ${
-                      queueObject["error"] || failed > 0
-                        ? "border-red-200 bg-red-50/40 dark:border-red-900/60 dark:bg-red-950/20"
-                        : "border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-800/50"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-gray-900 dark:text-slate-100">
-                        {queueName}
-                      </span>
-                      {renderQueueStatus(queueObject)}
+                  return (
+                    <div
+                      key={queueName || index}
+                      className={`rounded-lg border p-3.5 ${
+                        queueObject["error"] || failed > 0
+                          ? "border-red-200 bg-red-50/40 dark:border-red-900/60 dark:bg-red-950/20"
+                          : "border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-800/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm font-semibold text-gray-900 dark:text-slate-100">
+                          {queueName}
+                        </span>
+                        {renderQueueStatus(queueObject)}
+                      </div>
+
+                      {queueObject["error"] ? (
+                        <div className="mt-2 text-xs italic text-gray-500 dark:text-slate-400">
+                          {translator.translateText(
+                            "Stats unavailable — could not reach the queue.",
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                            <div>
+                              <div className="text-gray-500 dark:text-slate-400">
+                                {translator.translateText("Waiting")}
+                              </div>
+                              <div className="font-medium tabular-nums text-gray-900 dark:text-slate-100">
+                                {getValueOrQuietDash(
+                                  countLabel(
+                                    queueObject["waiting"],
+                                    translator,
+                                  ),
+                                  { isSmall: true },
+                                )}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-gray-500 dark:text-slate-400">
+                                {translator.translateText("Active")}
+                              </div>
+                              <div className="font-medium tabular-nums text-gray-900 dark:text-slate-100">
+                                {getValueOrQuietDash(
+                                  countLabel(queueObject["active"], translator),
+                                  { isSmall: true },
+                                )}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-gray-500 dark:text-slate-400">
+                                {translator.translateText("Failed")}
+                              </div>
+                              <div
+                                className={`font-semibold tabular-nums ${
+                                  failed > 0
+                                    ? "text-red-600 dark:text-red-400"
+                                    : "text-gray-900 dark:text-slate-100"
+                                }`}
+                              >
+                                {getValueOrQuietDash(
+                                  countLabel(queueObject["failed"], translator),
+                                  { isSmall: true },
+                                )}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-gray-500 dark:text-slate-400">
+                                {translator.translateText("Delayed")}
+                              </div>
+                              <div className="font-medium tabular-nums text-gray-900 dark:text-slate-100">
+                                {getValueOrQuietDash(
+                                  countLabel(
+                                    queueObject["delayed"],
+                                    translator,
+                                  ),
+                                  { isSmall: true },
+                                )}
+                              </div>
+                              {repeatable !== null && repeatable > 0 ? (
+                                <div className="text-xs text-gray-500 dark:text-slate-400">
+                                  {translator.translatePlural(
+                                    {
+                                      one: "{{count}} scheduled repeatable job",
+                                      other:
+                                        "{{count}} scheduled repeatable jobs",
+                                    },
+                                    repeatable,
+                                  )}
+                                </div>
+                              ) : (
+                                <></>
+                              )}
+                            </div>
+                          </div>
+
+                          {failed > 0 ? (
+                            <div className="mt-3 border-t border-red-200/60 pt-2.5 dark:border-red-900/50">
+                              <Button
+                                title="View failures"
+                                icon={IconProp.Eye}
+                                buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+                                buttonSize={ButtonSize.Small}
+                                onClick={() => {
+                                  setSelectedQueue(queueName);
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <></>
+                          )}
+                        </>
+                      )}
                     </div>
-
-                    {queueObject["error"] ? (
-                      <div className="mt-2 text-xs italic text-gray-500 dark:text-slate-400">
+                  );
+                },
+              )
+            )}
+          </div>
+        ) : (
+          /* Desktop per-queue breakdown */
+          <div className="mt-4 overflow-x-auto">
+            {queueColumns.styles}
+            <table
+              className={`${queueColumns.getTableWidthClassName("min-w-full")} divide-y divide-gray-200 text-sm dark:divide-slate-700`}
+              {...queueColumns.tableAttributes}
+            >
+              <thead>
+                <tr className="text-start text-xs uppercase text-gray-500 dark:text-slate-400">
+                  <ResizableHeaderCell
+                    className="py-2.5 pe-4 font-medium"
+                    resize={queueColumns.getResize(
+                      "queue",
+                      translator.translateText("Queue") as string,
+                      ColumnWidthKind.Name,
+                    )}
+                  >
+                    <span>{translator.translateText("Queue")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium"
+                    resize={queueColumns.getResize(
+                      "status",
+                      translator.translateText("Status") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span>{translator.translateText("Status")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium tabular-nums"
+                    resize={queueColumns.getResize(
+                      "waiting",
+                      translator.translateText("Waiting") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span>{translator.translateText("Waiting")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium tabular-nums"
+                    resize={queueColumns.getResize(
+                      "active",
+                      translator.translateText("Active") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span>{translator.translateText("Active")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium tabular-nums"
+                    resize={queueColumns.getResize(
+                      "completed",
+                      translator.translateText("Completed") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span>{translator.translateText("Completed")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium tabular-nums"
+                    resize={queueColumns.getResize(
+                      "failed",
+                      translator.translateText("Failed") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span>{translator.translateText("Failed")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium tabular-nums"
+                    resize={queueColumns.getResize(
+                      "delayed",
+                      translator.translateText("Delayed") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span className="inline-flex items-center">
+                      {translator.translateText("Delayed")}
+                      <MetricInfoTip info={DELAYED_METRIC_INFO} />
+                    </span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-4 py-2.5 font-medium tabular-nums"
+                    resize={queueColumns.getResize(
+                      "total",
+                      translator.translateText("Total") as string,
+                      ColumnWidthKind.Whole,
+                    )}
+                  >
+                    <span>{translator.translateText("Total")}</span>
+                  </ResizableHeaderCell>
+                  <th className="py-2.5 ps-4 font-medium" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                {visibleQueues.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={9}
+                      className="py-8 text-center text-sm text-gray-500 dark:text-slate-400"
+                    >
+                      <div>
                         {translator.translateText(
-                          "Stats unavailable — could not reach the queue.",
+                          "No queues match your filter.",
                         )}
                       </div>
-                    ) : (
-                      <>
-                        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                          <div>
-                            <div className="text-gray-500 dark:text-slate-400">
-                              {translator.translateText("Waiting")}
-                            </div>
-                            <div className="font-medium tabular-nums text-gray-900 dark:text-slate-100">
-                              {getValueOrQuietDash(
-                                countLabel(queueObject["waiting"], translator),
-                                { isSmall: true },
-                              )}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-gray-500 dark:text-slate-400">
-                              {translator.translateText("Active")}
-                            </div>
-                            <div className="font-medium tabular-nums text-gray-900 dark:text-slate-100">
-                              {getValueOrQuietDash(
-                                countLabel(queueObject["active"], translator),
-                                { isSmall: true },
-                              )}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-gray-500 dark:text-slate-400">
-                              {translator.translateText("Failed")}
-                            </div>
-                            <div
-                              className={`font-semibold tabular-nums ${
-                                failed > 0
-                                  ? "text-red-600 dark:text-red-400"
-                                  : "text-gray-900 dark:text-slate-100"
-                              }`}
+                      <div className="mt-3">
+                        <Button
+                          title="Reset filters"
+                          buttonStyle={ButtonStyleType.OUTLINE}
+                          buttonSize={ButtonSize.Small}
+                          onClick={() => {
+                            setFilterMode("all");
+                            setQueueSearch("");
+                          }}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  visibleQueues.map(
+                    (queueObject: JSONObject, index: number): ReactElement => {
+                      const queueName: string = String(queueObject["name"]);
+
+                      if (queueObject["error"]) {
+                        return (
+                          <tr
+                            key={queueName || index}
+                            className="bg-red-50/40 dark:bg-red-950/20"
+                          >
+                            <td className="py-3 pe-4 font-medium text-gray-900 dark:text-slate-100">
+                              {queueName}
+                            </td>
+                            <td className="px-4 py-3">
+                              {renderQueueStatus(queueObject)}
+                            </td>
+                            <td
+                              className="px-4 py-3 italic text-gray-500 dark:text-slate-400"
+                              colSpan={7}
                             >
-                              {getValueOrQuietDash(
-                                countLabel(queueObject["failed"], translator),
-                                { isSmall: true },
+                              {translator.translateText(
+                                "Stats unavailable — could not reach the queue.",
                               )}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="text-gray-500 dark:text-slate-400">
-                              {translator.translateText("Delayed")}
-                            </div>
-                            <div className="font-medium tabular-nums text-gray-900 dark:text-slate-100">
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      const failed: number = toCount(queueObject["failed"]);
+                      const repeatable: number | null = toNumberOrNull(
+                        queueObject["repeatable"],
+                      );
+
+                      return (
+                        <tr
+                          key={queueName || index}
+                          className={
+                            failed > 0
+                              ? "bg-red-50/35 hover:bg-red-50/65 dark:bg-red-950/15 dark:hover:bg-red-950/30"
+                              : "hover:bg-gray-50 dark:hover:bg-slate-800/50"
+                          }
+                        >
+                          <td className="py-3 pe-4 font-medium text-gray-900 dark:text-slate-100">
+                            {queueName}
+                          </td>
+                          <td className="px-4 py-3">
+                            {renderQueueStatus(queueObject)}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
+                            {getValueOrQuietDash(
+                              countLabel(queueObject["waiting"], translator),
+                            )}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
+                            {getValueOrQuietDash(
+                              countLabel(queueObject["active"], translator),
+                            )}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
+                            {getValueOrQuietDash(
+                              countLabel(queueObject["completed"], translator),
+                            )}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums">
+                            {failed > 0 ? (
+                              <button
+                                type="button"
+                                aria-label={translator.translatePlural(
+                                  {
+                                    one: "Inspect {{count}} failed job in {{queue}}",
+                                    other:
+                                      "Inspect {{count}} failed jobs in {{queue}}",
+                                  },
+                                  failed,
+                                  { queue: queueName },
+                                )}
+                                className="font-semibold text-red-600 underline decoration-red-300 underline-offset-2 hover:text-red-700 dark:text-red-400 dark:decoration-red-700 dark:hover:text-red-300"
+                                onClick={() => {
+                                  setSelectedQueue(queueName);
+                                }}
+                              >
+                                {translator.formatNumber(failed)}
+                              </button>
+                            ) : (
+                              <span className="text-gray-700 dark:text-slate-300">
+                                {getValueOrQuietDash(
+                                  countLabel(queueObject["failed"], translator),
+                                )}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
+                            <div>
                               {getValueOrQuietDash(
                                 countLabel(queueObject["delayed"], translator),
-                                { isSmall: true },
                               )}
                             </div>
                             {repeatable !== null && repeatable > 0 ? (
@@ -2033,291 +2319,35 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                             ) : (
                               <></>
                             )}
-                          </div>
-                        </div>
-
-                        {failed > 0 ? (
-                          <div className="mt-3 border-t border-red-200/60 pt-2.5 dark:border-red-900/50">
-                            <Button
-                              title="View failures"
-                              icon={IconProp.Eye}
-                              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
-                              buttonSize={ButtonSize.Small}
-                              onClick={() => {
-                                setSelectedQueue(queueName);
-                              }}
-                            />
-                          </div>
-                        ) : (
-                          <></>
-                        )}
-                      </>
-                    )}
-                  </div>
-                );
-              },
-            )
-          )}
-        </div>
-        ) : (
-        /* Desktop per-queue breakdown */
-        <div className="mt-4 overflow-x-auto">
-          {queueColumns.styles}
-          <table
-            className={`${queueColumns.getTableWidthClassName("min-w-full")} divide-y divide-gray-200 text-sm dark:divide-slate-700`}
-            {...queueColumns.tableAttributes}
-          >
-            <thead>
-              <tr className="text-start text-xs uppercase text-gray-500 dark:text-slate-400">
-                <ResizableHeaderCell
-                  className="py-2.5 pe-4 font-medium"
-                  resize={queueColumns.getResize(
-                    "queue",
-                    translator.translateText("Queue") as string,
-                    ColumnWidthKind.Name,
-                  )}
-                >
-                  <span>{translator.translateText("Queue")}</span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium"
-                  resize={queueColumns.getResize(
-                    "status",
-                    translator.translateText("Status") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span>{translator.translateText("Status")}</span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium tabular-nums"
-                  resize={queueColumns.getResize(
-                    "waiting",
-                    translator.translateText("Waiting") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span>{translator.translateText("Waiting")}</span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium tabular-nums"
-                  resize={queueColumns.getResize(
-                    "active",
-                    translator.translateText("Active") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span>{translator.translateText("Active")}</span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium tabular-nums"
-                  resize={queueColumns.getResize(
-                    "completed",
-                    translator.translateText("Completed") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span>{translator.translateText("Completed")}</span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium tabular-nums"
-                  resize={queueColumns.getResize(
-                    "failed",
-                    translator.translateText("Failed") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span>{translator.translateText("Failed")}</span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium tabular-nums"
-                  resize={queueColumns.getResize(
-                    "delayed",
-                    translator.translateText("Delayed") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span className="inline-flex items-center">
-                    {translator.translateText("Delayed")}
-                    <MetricInfoTip info={DELAYED_METRIC_INFO} />
-                  </span>
-                </ResizableHeaderCell>
-                <ResizableHeaderCell
-                  className="px-4 py-2.5 font-medium tabular-nums"
-                  resize={queueColumns.getResize(
-                    "total",
-                    translator.translateText("Total") as string,
-                    ColumnWidthKind.Whole,
-                  )}
-                >
-                  <span>{translator.translateText("Total")}</span>
-                </ResizableHeaderCell>
-                <th className="py-2.5 ps-4 font-medium" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-              {visibleQueues.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={9}
-                    className="py-8 text-center text-sm text-gray-500 dark:text-slate-400"
-                  >
-                    <div>
-                      {translator.translateText("No queues match your filter.")}
-                    </div>
-                    <div className="mt-3">
-                      <Button
-                        title="Reset filters"
-                        buttonStyle={ButtonStyleType.OUTLINE}
-                        buttonSize={ButtonSize.Small}
-                        onClick={() => {
-                          setFilterMode("all");
-                          setQueueSearch("");
-                        }}
-                      />
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                visibleQueues.map(
-                  (queueObject: JSONObject, index: number): ReactElement => {
-                    const queueName: string = String(queueObject["name"]);
-
-                    if (queueObject["error"]) {
-                      return (
-                        <tr
-                          key={queueName || index}
-                          className="bg-red-50/40 dark:bg-red-950/20"
-                        >
-                          <td className="py-3 pe-4 font-medium text-gray-900 dark:text-slate-100">
-                            {queueName}
                           </td>
-                          <td className="px-4 py-3">
-                            {renderQueueStatus(queueObject)}
+                          <td className="px-4 py-3 font-medium tabular-nums text-gray-900 dark:text-slate-100">
+                            {getValueOrQuietDash(
+                              countLabel(queueObject["total"], translator),
+                            )}
                           </td>
-                          <td
-                            className="px-4 py-3 italic text-gray-500 dark:text-slate-400"
-                            colSpan={7}
-                          >
-                            {translator.translateText(
-                              "Stats unavailable — could not reach the queue.",
+                          <td className="py-3 ps-4 text-end">
+                            {failed > 0 ? (
+                              <Button
+                                title="View failures"
+                                icon={IconProp.Eye}
+                                buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+                                buttonSize={ButtonSize.Small}
+                                onClick={() => {
+                                  setSelectedQueue(queueName);
+                                }}
+                              />
+                            ) : (
+                              <></>
                             )}
                           </td>
                         </tr>
                       );
-                    }
-
-                    const failed: number = toCount(queueObject["failed"]);
-                    const repeatable: number | null = toNumberOrNull(
-                      queueObject["repeatable"],
-                    );
-
-                    return (
-                      <tr
-                        key={queueName || index}
-                        className={
-                          failed > 0
-                            ? "bg-red-50/35 hover:bg-red-50/65 dark:bg-red-950/15 dark:hover:bg-red-950/30"
-                            : "hover:bg-gray-50 dark:hover:bg-slate-800/50"
-                        }
-                      >
-                        <td className="py-3 pe-4 font-medium text-gray-900 dark:text-slate-100">
-                          {queueName}
-                        </td>
-                        <td className="px-4 py-3">
-                          {renderQueueStatus(queueObject)}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
-                          {getValueOrQuietDash(
-                            countLabel(queueObject["waiting"], translator),
-                          )}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
-                          {getValueOrQuietDash(
-                            countLabel(queueObject["active"], translator),
-                          )}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
-                          {getValueOrQuietDash(
-                            countLabel(queueObject["completed"], translator),
-                          )}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums">
-                          {failed > 0 ? (
-                            <button
-                              type="button"
-                              aria-label={translator.translatePlural(
-                                {
-                                  one: "Inspect {{count}} failed job in {{queue}}",
-                                  other:
-                                    "Inspect {{count}} failed jobs in {{queue}}",
-                                },
-                                failed,
-                                { queue: queueName },
-                              )}
-                              className="font-semibold text-red-600 underline decoration-red-300 underline-offset-2 hover:text-red-700 dark:text-red-400 dark:decoration-red-700 dark:hover:text-red-300"
-                              onClick={() => {
-                                setSelectedQueue(queueName);
-                              }}
-                            >
-                              {translator.formatNumber(failed)}
-                            </button>
-                          ) : (
-                            <span className="text-gray-700 dark:text-slate-300">
-                              {getValueOrQuietDash(
-                                countLabel(queueObject["failed"], translator),
-                              )}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 tabular-nums text-gray-700 dark:text-slate-300">
-                          <div>
-                            {getValueOrQuietDash(
-                              countLabel(queueObject["delayed"], translator),
-                            )}
-                          </div>
-                          {repeatable !== null && repeatable > 0 ? (
-                            <div className="text-xs text-gray-500 dark:text-slate-400">
-                              {translator.translatePlural(
-                                {
-                                  one: "{{count}} scheduled repeatable job",
-                                  other: "{{count}} scheduled repeatable jobs",
-                                },
-                                repeatable,
-                              )}
-                            </div>
-                          ) : (
-                            <></>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-medium tabular-nums text-gray-900 dark:text-slate-100">
-                          {getValueOrQuietDash(
-                            countLabel(queueObject["total"], translator),
-                          )}
-                        </td>
-                        <td className="py-3 ps-4 text-end">
-                          {failed > 0 ? (
-                            <Button
-                              title="View failures"
-                              icon={IconProp.Eye}
-                              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
-                              buttonSize={ButtonSize.Small}
-                              onClick={() => {
-                                setSelectedQueue(queueName);
-                              }}
-                            />
-                          ) : (
-                            <></>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  },
-                )
-              )}
-            </tbody>
-          </table>
-        </div>
+                    },
+                  )
+                )}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 

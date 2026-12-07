@@ -27,17 +27,19 @@ describe("AdminHealthProbes.getFailedJobsForQueue diagnostic enrichment (#13007)
   });
 
   test("enriches failed jobs with category, timings, last step, configured timeout, schedule, and secret redaction", async () => {
-    jest.spyOn(JobDictionary, "has").mockImplementation((jobName: string): boolean => {
-      return jobName === "StatusPageCerts:OrderSSL";
-    });
-    jest.spyOn(JobDictionary, "getTimeoutInMs").mockImplementation(
-      (jobName: string): number => {
+    jest
+      .spyOn(JobDictionary, "has")
+      .mockImplementation((jobName: string): boolean => {
+        return jobName === "StatusPageCerts:OrderSSL";
+      });
+    jest
+      .spyOn(JobDictionary, "getTimeoutInMs")
+      .mockImplementation((jobName: string): number => {
         if (jobName === "StatusPageCerts:OrderSSL") {
           return 30 * 60 * 1000;
         }
         return 0;
-      },
-    );
+      });
 
     const sampleJobs: Array<FailedJobDetail> = [
       {
@@ -110,9 +112,7 @@ describe("AdminHealthProbes.getFailedJobsForQueue diagnostic enrichment (#13007)
       },
     ];
 
-    jest
-      .spyOn(Queue, "getFailedJobsWithDetails")
-      .mockResolvedValue(sampleJobs);
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue(sampleJobs);
 
     const jobs: JSONArray = await getFailedJobsForQueue(QueueName.Worker);
 
@@ -140,9 +140,7 @@ describe("AdminHealthProbes.getFailedJobsForQueue diagnostic enrichment (#13007)
     expect(stalledJob["isSyntheticTimerStackTrace"]).toBe(false);
     expect(stalledJob["waitDurationMs"]).toBe(5_000);
     expect(stalledJob["runDurationMs"]).toBe(60_000);
-    expect((stalledJob["data"] as JSONObject)["apiKey"]).toBe(
-      "***REDACTED***",
-    );
+    expect((stalledJob["data"] as JSONObject)["apiKey"]).toBe("***REDACTED***");
     expect((stalledJob["data"] as JSONObject)["workflowId"]).toBe("wf-123");
   });
 });

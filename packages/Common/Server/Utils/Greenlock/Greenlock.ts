@@ -1729,7 +1729,10 @@ export default class GreenlockUtil {
       return GreenlockUtil.ORDER_TIMEOUT_IN_MS;
     }
 
-    return Math.max(1000, Math.min(GreenlockUtil.ORDER_TIMEOUT_IN_MS, remainingMs));
+    return Math.max(
+      1000,
+      Math.min(GreenlockUtil.ORDER_TIMEOUT_IN_MS, remainingMs),
+    );
   }
 
   private static async runWithOrderTimeout<T>(data: {

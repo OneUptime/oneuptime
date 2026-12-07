@@ -126,7 +126,9 @@ export default class QueueJobContext {
     return QueueJobContext.storage.getStore() !== undefined;
   }
 
-  public static getCurrent(nowMs: number = Date.now()): QueueJobContextSnapshot | null {
+  public static getCurrent(
+    nowMs: number = Date.now(),
+  ): QueueJobContextSnapshot | null {
     const state: QueueJobContextState | undefined =
       QueueJobContext.storage.getStore();
 
@@ -360,10 +362,7 @@ export default class QueueJobContext {
   ): void {
     try {
       const result: unknown = job.log?.(line);
-      if (
-        result &&
-        typeof (result as Promise<unknown>).catch === "function"
-      ) {
+      if (result && typeof (result as Promise<unknown>).catch === "function") {
         (result as Promise<unknown>).catch(() => {
           // Per-job diagnostic logging must never disrupt job execution.
         });
