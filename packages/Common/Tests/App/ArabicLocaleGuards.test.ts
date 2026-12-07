@@ -190,6 +190,8 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{channel}}:",
   ],
   Server: [
+    // A product's name, as the AdminDashboard list keeps it: the capacity email's (#12803).
+    "Valkey",
     "{{first}} {{second}}",
     "{{hours}} {{minutes}}",
     "{{lead}}: {{record}}",
