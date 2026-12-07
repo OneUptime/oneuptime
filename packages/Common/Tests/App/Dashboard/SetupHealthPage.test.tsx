@@ -1961,3 +1961,217 @@ describe("what no monitor alerts on, on the page (#12553)", () => {
     jest.restoreAllMocks();
   });
 });
+
+describe("dashboard and form custom domain findings (#13012)", () => {
+  const DASHBOARD_ID: string = "13012000-0000-4000-8000-0000000000d1";
+  const FORM_ID: string = "13012000-0000-4000-8000-0000000000f1";
+
+  const DOMAIN_FINDINGS: Array<{
+    finding: SetupHealthFinding;
+    page: PageMap;
+    english: string;
+  }> = [
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainNotVerified,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d2",
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Ops Board",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        words: SETUP_HEALTH_WORDS.dashboardDomainNotVerified,
+        values: { domain: "dash.acme.com", dashboard: "Ops Board" },
+      }),
+      page: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+      english:
+        "dash.acme.com doesn't open dashboard Ops Board yet: its CNAME record isn't verified.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.NotIssued,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d3",
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Ops Board",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        words:
+          SETUP_HEALTH_WORDS.dashboardDomainCertificateFailed[
+            SetupHealthCertificateReason.NotIssued
+          ],
+        values: { domain: "dash.acme.com", dashboard: "Ops Board" },
+      }),
+      page: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+      english:
+        "dash.acme.com doesn't open dashboard Ops Board over HTTPS yet: its free SSL certificate couldn't be issued.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.Expired,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d4",
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Ops Board",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        words:
+          SETUP_HEALTH_WORDS.dashboardDomainCertificateFailed[
+            SetupHealthCertificateReason.Expired
+          ],
+        values: { domain: "dash.acme.com", dashboard: "Ops Board" },
+      }),
+      page: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+      english:
+        "dash.acme.com doesn't open dashboard Ops Board over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainNotVerified,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f2",
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        words: SETUP_HEALTH_WORDS.formDomainNotVerified,
+        values: { domain: "intake.acme.com", form: "Incident Intake" },
+      }),
+      page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
+      english:
+        "intake.acme.com doesn't open form Incident Intake yet: its CNAME record isn't verified.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.NotIssued,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f3",
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        words:
+          SETUP_HEALTH_WORDS.formDomainCertificateFailed[
+            SetupHealthCertificateReason.NotIssued
+          ],
+        values: { domain: "intake.acme.com", form: "Incident Intake" },
+      }),
+      page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
+      english:
+        "intake.acme.com doesn't open form Incident Intake over HTTPS yet: its free SSL certificate couldn't be issued.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        reason: SetupHealthCertificateReason.Expired,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f4",
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        words:
+          SETUP_HEALTH_WORDS.formDomainCertificateFailed[
+            SetupHealthCertificateReason.Expired
+          ],
+        values: { domain: "intake.acme.com", form: "Incident Intake" },
+      }),
+      page: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
+      english:
+        "intake.acme.com doesn't open form Incident Intake over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    },
+  ];
+
+  test("in every Dashboard language, translates cleanly and links to each resource's Custom Domains page", () => {
+    for (const item of DOMAIN_FINDINGS) {
+      expect(getSetupHealthSentence(item.finding, translator)).toBe(
+        item.english,
+      );
+
+      for (const language of DASHBOARD_LANGUAGES_BUT_ENGLISH) {
+        const sentence: string = getSetupHealthSentence(
+          item.finding,
+          dashboardTranslator(language),
+        );
+
+        expect({ language, translated: sentence !== item.english }).toEqual({
+          language,
+          translated: true,
+        });
+
+        for (const name of Object.values(item.finding.values)) {
+          expect(sentence).toContain(name);
+        }
+      }
+
+      const fix: { route: Route; text: string } | null = getSetupHealthFixLink({
+        finding: item.finding,
+        translator: translator,
+      });
+
+      expect(fix!.text).toBe("Open Custom Domains");
+      expect(fix!.route.toString()).toBe(
+        RouteUtil.populateRouteParams(RouteMap[item.page] as Route, {
+          modelId: new ObjectID(item.finding.fixRecordId),
+        }).toString(),
+      );
+    }
+  });
+});
