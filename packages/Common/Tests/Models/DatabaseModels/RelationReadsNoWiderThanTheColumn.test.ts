@@ -661,6 +661,16 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "Whether a schedule is on call only in its layers' active hours, and, while nobody is on call because it is outside them, when they begin (#12654): the rest of what its roster says, read with it. A policy's levels read them with the schedule joined to an escalation rule, to tell off hours from a coverage gap; every other relation that reaches a schedule - the notification and on-call logs, its layers and layer users, an incoming call policy's rules - already reads who is on call on it now (currentUserIdOnRoster, above), for the same readers by the same read, and these say no more than why nobody is, and until when.",
+    columns: {
+      OnCallDutyPolicySchedule: [
+        "coversOnlyActiveHours",
+        "rosterOffHoursUntil",
+      ],
+    },
+  },
+  {
+    reason:
       "The integration, agent or configuration a record runs with - an AI rule's LLM provider, runners, repositories and MCP servers, a status page's email and SMS settings, a host's collector configuration, a device's SNMP profile and OID template, a workflow's API key and role, an SSO provider's or a custom domain's domains, a video call's workspace rule - by its name and kind and whether it is working, which the record's page says. Never its credentials: an encrypted column is no relation's label (EncryptedColumnsStayOffRelations).",
     columns: {
       AIAgent: [
