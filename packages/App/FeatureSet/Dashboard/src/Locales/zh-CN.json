@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "服务器警报目标",
   "Weekly Health Digest": "每周健康摘要",
   "Email Bounced": "邮件已退信",
-  "Their mail server refused their invitation email.": "对方的邮件服务器拒收了邀请邮件。"
+  "Their mail server refused their invitation email.": "对方的邮件服务器拒收了邀请邮件。",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} 剩下的方式将只有最近的呼叫没有送达的号码，因此在其添加其他方式之前，呼叫可能无法到达此人。",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} 只会通过最近的呼叫没有送达的号码被呼叫。"
 }

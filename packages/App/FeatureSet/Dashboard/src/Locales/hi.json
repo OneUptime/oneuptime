@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "Server Alert Destinations",
   "Weekly Health Digest": "Weekly Health Digest",
   "Email Bounced": "ईमेल बाउंस हुआ",
-  "Their mail server refused their invitation email.": "उनके मेल सर्वर ने आमंत्रण ईमेल अस्वीकार कर दिया।"
+  "Their mail server refused their invitation email.": "उनके मेल सर्वर ने आमंत्रण ईमेल अस्वीकार कर दिया।",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} के पास सिर्फ़ ऐसे नंबर बचेंगे जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए, इसलिए जब तक वे कोई और विधि नहीं जोड़ते, पेज शायद उन तक न पहुँचें।",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} को सिर्फ़ उन नंबरों पर पेज किया जाता है जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए।"
 }

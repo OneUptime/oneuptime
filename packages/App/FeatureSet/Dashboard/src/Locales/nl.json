@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "Server Alert Destinations",
   "Weekly Health Digest": "Weekly Health Digest",
   "Email Bounced": "E-mail onbestelbaar",
-  "Their mail server refused their invitation email.": "Hun mailserver heeft de uitnodigingsmail geweigerd."
+  "Their mail server refused their invitation email.": "Hun mailserver heeft de uitnodigingsmail geweigerd.",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} houdt dan alleen nummers over waarvan de laatste oproepen niet zijn afgeleverd, dus oproepen bereiken die persoon misschien niet tot er een andere methode is toegevoegd.",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} wordt alleen opgeroepen op nummers waarvan de laatste oproepen niet zijn afgeleverd."
 }

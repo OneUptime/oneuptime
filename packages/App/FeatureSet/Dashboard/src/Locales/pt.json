@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "Server Alert Destinations",
   "Weekly Health Digest": "Weekly Health Digest",
   "Email Bounced": "E-mail devolvido",
-  "Their mail server refused their invitation email.": "O servidor de e-mail da pessoa recusou o e-mail de convite."
+  "Their mail server refused their invitation email.": "O servidor de e-mail da pessoa recusou o e-mail de convite.",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "Só restarão para {{name}} números cujos últimos acionamentos não foram entregues, então os acionamentos podem não chegar a essa pessoa até que ela adicione outro método.",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} só recebe acionamentos em números cujos últimos acionamentos não foram entregues."
 }

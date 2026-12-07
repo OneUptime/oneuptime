@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "وجهات تنبيهات الخادم",
   "Weekly Health Digest": "ملخص الصحة الأسبوعي",
   "Email Bounced": "ارتدّ البريد الإلكتروني",
-  "Their mail server refused their invitation email.": "رفض خادم بريدهم رسالة الدعوة."
+  "Their mail server refused their invitation email.": "رفض خادم بريدهم رسالة الدعوة.",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "لن يبقى لدى {{name}} سوى أرقام لم تُسلَّم آخر الاستدعاءات المرسلة إليها، لذا قد لا تصله الاستدعاءات حتى يضيف طريقة أخرى.",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "لا يُستدعى {{name}} إلا على أرقام لم تُسلَّم آخر الاستدعاءات المرسلة إليها."
 }

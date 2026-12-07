@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "Server Alert Destinations",
   "Weekly Health Digest": "Weekly Health Digest",
   "Email Bounced": "Correo rebotado",
-  "Their mail server refused their invitation email.": "Su servidor de correo rechazó el correo de invitación."
+  "Their mail server refused their invitation email.": "Su servidor de correo rechazó el correo de invitación.",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "A {{name}} solo le quedarán números cuyos últimos avisos no se entregaron, así que puede que los avisos no le lleguen hasta que añada otro método.",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} solo recibe avisos en números cuyos últimos avisos no se entregaron."
 }

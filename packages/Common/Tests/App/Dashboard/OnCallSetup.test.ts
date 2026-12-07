@@ -581,6 +581,19 @@ describe("the breaks between a policy and its people", () => {
     expect(breaks[1]!.problem).toBe(WhoIsToldPersonProblem.NoVerifiedMethod);
   });
 
+  test("somebody only numbers whose last pages were not delivered reach is named with that reason (#13085)", () => {
+    const breaks: Array<WhoIsToldBreak> = getPolicyBreaks({
+      policy: policyRecord(),
+      responders: [
+        ana,
+        { ...ben, problem: WhoIsToldPersonProblem.PagesNotDelivered },
+      ],
+    });
+
+    expect(kinds(breaks)).toEqual([WhoIsToldBreakKind.PersonUnreachable]);
+    expect(breaks[0]!.problem).toBe(WhoIsToldPersonProblem.PagesNotDelivered);
+  });
+
   test("one unreachable person beside a reachable one is named alone", () => {
     expect(
       kinds(

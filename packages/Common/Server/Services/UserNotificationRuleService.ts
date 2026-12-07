@@ -583,6 +583,11 @@ export interface CoverageLossCell {
  * and "a verified Push/Email/Webhook survives" is definitely reachable. What is
  * left over — a user whose surviving methods are all on the four paid channels
  * — depends on project settings this preview does not read, and says so.
+ *
+ * A survivor that readiness marks isUndelivered — an SMS or WhatsApp number
+ * whose last pages were not delivered (#12946) — reaches nobody, as readiness
+ * counts it (#13085): with only such numbers left, the user is unreachable
+ * too, though verified methods survive.
  */
 export enum PostDeletionReachability {
   /** A verified method on a channel no project setting can disable survives. */
@@ -597,9 +602,10 @@ export enum PostDeletionReachability {
   DependsOnProjectSettings = "DependsOnProjectSettings",
 
   /**
-   * Nothing verified survives. This deletion is the one that takes away the
-   * last way of reaching this person — no rule, and no fallback either, since
-   * the fallback needs a verified method too.
+   * Nothing verified survives, or nothing but numbers whose last pages were not
+   * delivered (#13085). This deletion is the one that takes away the last way
+   * of reaching this person — no rule, and no fallback either, since the
+   * fallback needs a verified method too, and can only page such a number.
    */
   NotReachable = "NotReachable",
 
@@ -644,7 +650,11 @@ export interface NotificationDeletionImpact {
 
   reachability: PostDeletionReachability;
 
-  /** Verified methods that would remain. Zero is what makes NotReachable true. */
+  /**
+   * Verified methods that would remain. Zero makes NotReachable true, and so
+   * does every one of them being a number whose last pages were not
+   * delivered (#13085): NotReachable with a count above zero says that.
+   */
   verifiedMethodCountAfterDeletion: number;
 
   /**
@@ -677,6 +687,11 @@ export interface NotificationDeletionImpact {
 /** The notification method row a deletion preview is about, once resolved. */
 interface DeletedNotificationMethod {
   methodType: ReadinessMethodType;
+  /**
+   * The id of the row being deleted: which of the user's readiness methods
+   * goes, when they have two of one channel (#13085).
+   */
+  methodId: ObjectID;
   userId: ObjectID;
   /**
    * Whether the row being deleted was itself usable. An unverified method is
@@ -9861,31 +9876,29 @@ export class Service extends ProjectReferencesService<Model> {
    * reachability and whether the project's fallback is on.
    *
    * ---------------------------------------------------------------------------
-   * NOT WIRED TODAY. READ THIS BEFORE ASSUMING IT GUARDS ANYTHING.
+   * WHO READS THIS. READ THIS BEFORE ASSUMING IT GUARDS ANYTHING.
    *
-   * This method and getNotificationMethodDeletionImpact below have NO production
-   * caller. The delete guard that actually ships is client-side, in
+   * This method has NO production caller. getNotificationMethodDeletionImpact
+   * below has one: the administrator's Remove on a member's notification method
+   * (UserNotificationMethodAdminService.getDeletionPreview, behind the
+   * user-notification-method-admin deletion-impact route), which reads its
+   * counts and its reachability - not its warnings - for the confirmation
+   * dialog. That is the case this exists for: an administrator cannot read
+   * somebody ELSE's rules in the browser.
+   *
+   * A person deleting their OWN method or rule is guarded client-side, in
    * App/FeatureSet/Dashboard/src/Components/NotificationMethods/NotificationMethod.tsx
-   * (useNotificationMethodDeleteGuard + DeletionImpactModal), and it computes the
-   * same answer in the browser from the deleting user's OWN rules.
+   * (useNotificationMethodDeleteGuard + DeletionImpactModal), which computes the
+   * coverage from their own rules in the browser: they can read all of them,
+   * and one user's rule set is small and bounded.
    *
-   * That is adequate for the case that ships: a person deleting their own
-   * notification method or their own rule can read all of their own rules, and
-   * one user's rule set is small and bounded. It is NOT adequate for an
-   * administrator computing the impact of deleting somebody ELSE's
-   * configuration, which is what this exists for - and that is Phase 3, which is
-   * not merged.
+   * What this holds that the browser copy cannot: it reads EVERY rule for the
+   * user rather than a page, and it derives a rule's severity from the column
+   * its RULE TYPE dictates rather than whichever column happens to be populated.
    *
-   * So this is deliberately-retained, currently-unreachable code, kept because
-   * the admin path needs exactly it and because it holds one thing the browser
-   * copy cannot: it reads EVERY rule for the user rather than a page, and it
-   * derives a rule's severity from the column its RULE TYPE dictates rather than
-   * whichever column happens to be populated.
-   *
-   * Retaining unreachable code is a real cost and this comment is the price of
-   * it: nothing here enforces anything server-side today. A deletion is not
-   * validated, refused or even observed by this service. If you are reading this
-   * because you assumed the server checked, it does not.
+   * Nothing here enforces anything server-side. A deletion is not validated,
+   * refused or even observed by this service. If you are reading this because
+   * you assumed the server checked, it does not.
    * ---------------------------------------------------------------------------
    */
   @CaptureSpan()
@@ -10066,6 +10079,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     return {
       methodType: data.methodType,
+      methodId: data.methodId,
       userId: row.userId,
       isVerified: isVerified,
     };
@@ -10335,26 +10349,40 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (data.deletedMethod && data.deletedMethod.isVerified) {
       /*
-       * Readiness returns one entry per method ROW, and the row being deleted is
-       * identified by its CHANNEL rather than by its id. Removing exactly ONE
-       * entry of that channel is what makes the count right for a user with two
-       * verified SMS numbers who is deleting one of them: the other survives,
-       * and so does the entry.
+       * Readiness returns one entry per method ROW, and removing exactly ONE
+       * entry is what makes the count right for a user with two verified SMS
+       * numbers who is deleting one of them: the other survives, and so does
+       * the entry.
        *
-       * ReadinessMethod does now carry methodId, so an exact match is available;
-       * matching on the channel is kept because it is equivalent HERE and not
-       * because the id is missing. The only consumer of this list is
-       * resolveReachability, which reads its LENGTH and its methodTypes and
-       * nothing else, so which of two same-channel entries is dropped cannot
-       * change the answer. Anything added below that cares about a specific row
-       * must match on methodId instead — this equivalence is a property of the
-       * current consumer, not a licence.
+       * Which one goes matters since resolveReachability reads whether each
+       * survivor still gets its pages (isUndelivered, #13085): deleting the
+       * number that works must leave the one whose pages fail, never the other
+       * way round. So the entry is the row's own, matched on methodId. Only
+       * when readiness lists no entry with that id - an answer it cached
+       * before the row existed - does one of the same CHANNEL go instead: that
+       * can only undercount what survives, which over-warns, the direction
+       * that is safe here.
        */
-      const index: number = remainingVerifiedMethods.findIndex(
+      const deletedMethodId: string = data.deletedMethod.methodId
+        .toString()
+        .toLowerCase();
+
+      let index: number = remainingVerifiedMethods.findIndex(
         (method: ReadinessMethod): boolean => {
-          return method.methodType === data.deletedMethod?.methodType;
+          return (
+            method.methodType === data.deletedMethod?.methodType &&
+            method.methodId?.toString().toLowerCase() === deletedMethodId
+          );
         },
       );
+
+      if (index < 0) {
+        index = remainingVerifiedMethods.findIndex(
+          (method: ReadinessMethod): boolean => {
+            return method.methodType === data.deletedMethod?.methodType;
+          },
+        );
+      }
 
       if (index >= 0) {
         remainingVerifiedMethods.splice(index, 1);
@@ -10692,6 +10720,23 @@ export class Service extends ProjectReferencesService<Model> {
       return PostDeletionReachability.NotReachable;
     }
 
+    /*
+     * A number whose last pages were not delivered reaches nobody, as
+     * readiness marks it (isUndelivered, #12946) - its verdict, never worked
+     * out again here (#13085). Pages are still sent to it, but with only such
+     * numbers left nothing is known to reach this user: deleting their email
+     * beside one said they were still reachable, and warned of nothing.
+     */
+    const isAnyLeftDelivered: boolean = remainingVerifiedMethods.some(
+      (method: ReadinessMethod): boolean => {
+        return method.isUndelivered !== true;
+      },
+    );
+
+    if (!isAnyLeftDelivered) {
+      return PostDeletionReachability.NotReachable;
+    }
+
     const unswitchableChannels: Array<string> = channelsWithNoProjectSwitch();
 
     const hasUnswitchableChannel: boolean = remainingVerifiedMethods.some(
@@ -10743,9 +10788,27 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    if (data.reachability === PostDeletionReachability.NotReachable) {
+    if (
+      data.reachability === PostDeletionReachability.NotReachable &&
+      data.remainingVerifiedMethods.length === 0
+    ) {
       warnings.push(
         "This is the last verified notification method on this account - after it there is nothing left to page this user on, and the on-call fallback has nothing to fall back to either.",
+      );
+    }
+
+    /*
+     * Verified methods are left, and every one of them is a number whose last
+     * pages were not delivered (#13085): "the last verified method" would not
+     * be true, and saying nothing would be the false green this preview is
+     * for.
+     */
+    if (
+      data.reachability === PostDeletionReachability.NotReachable &&
+      data.remainingVerifiedMethods.length > 0
+    ) {
+      warnings.push(
+        "After this, the only verified methods left on this account are numbers whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those numbers.",
       );
     }
 

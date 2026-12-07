@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "Server Alert Destinations",
   "Weekly Health Digest": "Weekly Health Digest",
   "Email Bounced": "E-mail afvist",
-  "Their mail server refused their invitation email.": "Deres mailserver afviste invitationsmailen."
+  "Their mail server refused their invitation email.": "Deres mailserver afviste invitationsmailen.",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} har så kun numre tilbage, hvor de seneste tilkald ikke blev leveret, så tilkald når måske ikke frem til vedkommende, før der er tilføjet en anden metode.",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} tilkaldes kun på numre, hvor de seneste tilkald ikke blev leveret."
 }

@@ -69290,5 +69290,7 @@
   "Server Alert Destinations": "サーバーアラートの送信先",
   "Weekly Health Digest": "週次ヘルスダイジェスト",
   "Email Bounced": "メールがバウンス",
-  "Their mail server refused their invitation email.": "相手のメールサーバーが招待メールを拒否しました。"
+  "Their mail server refused their invitation email.": "相手のメールサーバーが招待メールを拒否しました。",
+  "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} に残る方法は最近の呼び出しが配信されなかった番号だけになるため、別の方法を追加するまで呼び出しが届かない可能性があります。",
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} は、最近の呼び出しが配信されなかった番号でしか呼び出されません。"
 }

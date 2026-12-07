@@ -202,7 +202,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | Eine Bereitschaftsrichtlinie erreicht gerade niemanden. | **Bereitschaftsrichtlinie öffnen** |
 | Eine Bereitschaftsrichtlinie erreicht gerade in einer späteren Eskalationsstufe niemanden. | **Bereitschaftsrichtlinie öffnen** |
 | Bei einer Bereitschaftsrichtlinie ist die Wiederholung mit 0 Wiederholungen aktiviert, sodass sie nach einem Durchlauf stoppt. | **Bereitschaftsrichtlinie öffnen** |
-| Jemand, den eine Richtlinie alarmiert, ist nicht erreichbar: Er hat sich abgemeldet, hat keine verifizierte Methode oder hat keine Regel für den Schweregrad in einem Projekt ohne Rückfallebene. | **Einsatzbereitschaft öffnen** |
+| Jemand, den eine Richtlinie alarmiert, ist nicht erreichbar: Er hat sich abgemeldet, hat keine verifizierte Methode, wird nur über Nummern alarmiert, an die die letzten Alarmierungen nicht zugestellt wurden, oder hat keine Regel für den Schweregrad in einem Projekt ohne Rückfallebene. | **Einsatzbereitschaft öffnen** |
 | SMS, Anrufe, WhatsApp oder Telegram sind im Projekt ausgeschaltet. | **Benachrichtigungskanäle öffnen** |
 | Das Projekt hat kein Guthaben mehr für SMS und Anrufe (OneUptime Cloud). | **Abrechnung öffnen** |
 | Der Server kann noch keine E-Mails, SMS oder Anrufe senden. | **Admin-Dashboard öffnen**, für die Administratoren des Servers |
