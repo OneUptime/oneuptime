@@ -83,6 +83,7 @@ import InstallationHealthUtil, {
 import { InstallationHealthDatastoreErrorKind } from "Common/Types/InstallationHealth/DatastoreErrors";
 import ProbeService from "Common/Server/Services/ProbeService";
 import GreenlockUtil from "Common/Server/Utils/Greenlock/Greenlock";
+import { CertificateOrderFailureCause } from "Common/Types/CustomDomain/CertificateOrderFailureCause";
 import ProbeDevicePollCapacityReader from "Common/Server/Utils/Probe/ProbeDevicePollCapacityReader";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import {
@@ -4058,6 +4059,65 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     // 5. Postgres disconnected: returns null without calling Greenlock.
     jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue(null);
     expect(await readPrimaryHostTlsCertificateIssues()).toBeNull();
+  });
+
+  test("readPrimaryHostTlsCertificateIssues says HOST's first certificate was never issued (#12970), and gives each issue the cause of its last failed order (#12969)", async () => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    const primarySpy: SpyInstance<
+      typeof GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic
+    > = jest
+      .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateDiagnostic")
+      .mockResolvedValueOnce(null);
+    const notIssuedSpy: SpyInstance<
+      typeof GreenlockUtil.getPrimaryHostTlsCertificateNotIssued
+    > = jest
+      .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateNotIssued")
+      .mockResolvedValueOnce({
+        domain: "oneuptime.example.com",
+        recentOrderFailures: 2,
+        lastOrderError:
+          "CAA record forbids Let's Encrypt, from postgres://user:topsecret@db:5432/app",
+        lastOrderCause: CertificateOrderFailureCause.Caa,
+      });
+
+    const notIssued: Awaited<
+      ReturnType<typeof readPrimaryHostTlsCertificateIssues>
+    > = await readPrimaryHostTlsCertificateIssues();
+
+    expect(notIssued).toHaveLength(1);
+    expect(notIssued![0]).toMatchObject({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      status: "not_issued",
+      daysUntilExpiry: 0,
+      recentOrderFailures: 2,
+      lastOrderCause: CertificateOrderFailureCause.Caa,
+    });
+    expect(notIssued![0]!.lastOrderError).not.toContain("topsecret");
+
+    // A certificate HOST has: the not-issued check is not asked.
+    primarySpy.mockResolvedValueOnce({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      daysUntilExpiry: -3,
+      status: "expired",
+      recentOrderFailures: 4,
+      lastOrderError: "Timeout during connect (likely firewall problem)",
+      lastOrderCause: CertificateOrderFailureCause.Connection,
+    });
+
+    const expired: Awaited<
+      ReturnType<typeof readPrimaryHostTlsCertificateIssues>
+    > = await readPrimaryHostTlsCertificateIssues();
+
+    expect(expired![0]).toMatchObject({
+      status: "expired",
+      lastOrderCause: CertificateOrderFailureCause.Connection,
+    });
+    expect(notIssuedSpy).toHaveBeenCalledTimes(1);
   });
 
   test("readProbeFleetDiagnostics queries only connected global probes so project custom probes never leak into master admin health (#13012)", async () => {

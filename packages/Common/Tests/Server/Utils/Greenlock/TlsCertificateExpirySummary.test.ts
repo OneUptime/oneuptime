@@ -386,4 +386,106 @@ describe("GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic", () => {
 
     expect(emptyHost).toBeNull();
   });
+
+  test("a certificate of a shorter life expires soon at the same share of it (#12984), and comes with the cause of its last failed order (#12969)", async () => {
+    // A 30-day certificate (HashiCorp Vault's default): 14 days of 90 are 4.7 of 30.
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValueOnce([
+      {
+        domain: "oneuptime.acme.com",
+        issuedAt: daysFromNow(-25),
+        expiresAt: daysFromNow(5),
+      },
+    ] as never);
+
+    expect(
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({ now: NOW }),
+    ).toMatchObject({ status: "healthy", daysUntilExpiry: 5 });
+
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValueOnce([
+      {
+        domain: "oneuptime.acme.com",
+        issuedAt: daysFromNow(-27),
+        expiresAt: daysFromNow(3),
+      },
+    ] as never);
+
+    await CertificateOrderFailures.record({
+      domain: "oneuptime.acme.com",
+      error: "CAA record forbids the ACME server",
+      cause: CertificateOrderFailureCause.Caa,
+      now: NOW,
+    });
+
+    expect(
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({ now: NOW }),
+    ).toMatchObject({
+      status: "expiring_soon",
+      daysUntilExpiry: 3,
+      recentOrderFailures: 1,
+      lastOrderCause: CertificateOrderFailureCause.Caa,
+    });
+  });
+});
+
+/*
+ * #12970: with PROVISION_SSL=true, HOST's first order failed - it has no
+ * certificate yet, and people get the ingress's temporary one - so Admin
+ * Health says so, with Let's Encrypt's reason, reading only HOST's failures.
+ */
+describe("GreenlockUtil.getPrimaryHostTlsCertificateNotIssued", () => {
+  beforeEach(() => {
+    useInMemoryRedis();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("HOST's failed first order is said with its reason and its cause", async () => {
+    await CertificateOrderFailures.record({
+      domain: "oneuptime.acme.com",
+      error: "CAA record forbids Let's Encrypt",
+      cause: CertificateOrderFailureCause.Caa,
+      now: NOW,
+    });
+
+    expect(
+      await GreenlockUtil.getPrimaryHostTlsCertificateNotIssued({
+        provisionSsl: true,
+      }),
+    ).toEqual({
+      domain: "oneuptime.acme.com",
+      recentOrderFailures: 1,
+      lastOrderError: "CAA record forbids Let's Encrypt",
+      lastOrderCause: CertificateOrderFailureCause.Caa,
+      lastOrderFailedAt: NOW,
+    });
+
+    // Without PROVISION_SSL, HOST's certificate is not OneUptime's to order.
+    expect(
+      await GreenlockUtil.getPrimaryHostTlsCertificateNotIssued({
+        provisionSsl: false,
+      }),
+    ).toBeNull();
+  });
+
+  test("no failed order of HOST's, or no HOST, is nothing to say", async () => {
+    await CertificateOrderFailures.record({
+      domain: "status.company.com",
+      error: "DNS does not point to OneUptime",
+      now: NOW,
+    });
+
+    expect(
+      await GreenlockUtil.getPrimaryHostTlsCertificateNotIssued({
+        provisionSsl: true,
+      }),
+    ).toBeNull();
+    expect(
+      await GreenlockUtil.getPrimaryHostTlsCertificateNotIssued({
+        provisionSsl: true,
+        primaryHost: "   ",
+      }),
+    ).toBeNull();
+  });
 });
