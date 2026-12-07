@@ -230,6 +230,7 @@ import IncidentEpisodeMember from "../../Models/DatabaseModels/IncidentEpisodeMe
 import IncidentEpisodeMemberService from "./IncidentEpisodeMemberService";
 import WorkspaceNotificationRule from "../../Models/DatabaseModels/WorkspaceNotificationRule";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
+import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
 import PushNotificationService from "./PushNotificationService";
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import NotificationRuleWorkspaceChannel from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
@@ -4907,13 +4908,32 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * The workspaces the project's connection to is not working. One that
+   * cannot be read is logged, and the methods are used as they were: the
+   * send says what became of them.
+   */
+  private async getNotWorkingWorkspaceTypes(
+    projectId: ObjectID,
+  ): Promise<ReadonlySet<WorkspaceType>> {
+    try {
+      return await WorkspaceProjectAuthTokenService.getNotWorkingWorkspaceTypes(
+        projectId,
+      );
+    } catch (err) {
+      logger.error(err);
+      return new Set<WorkspaceType>();
+    }
+  }
+
+  /*
    * Pick what to page the user on, and build an unsaved rule for each choice.
    *
    * Zero-cost channels win: push, email, Slack, Microsoft Teams and Mattermost
    * reach the most people for no money and no billing surprise, and there is
    * no reason to pick between them, so a user who has several gets all of them. Only a
    * user with none of these is worth spending on, and then just once, in
-   * escalating-intrusiveness order.
+   * escalating-intrusiveness order. Slack and Microsoft Teams count only while
+   * the project's connection to them works (#13053).
    *
    * Paid channels are additionally gated on the project's own enable flags.
    * SmsService and CallService enforce those at send time, but WhatsApp and
@@ -5008,13 +5028,6 @@ export class Service extends ProjectReferencesService<Model> {
       },
     });
 
-    if (userSlack) {
-      const rule: Model = this.buildUnsavedFallbackRule(options);
-      rule.userSlack = userSlack;
-      rule.userSlackId = userSlack.id!;
-      chosen.push({ channelName: "Slack", rule: rule });
-    }
-
     const userMicrosoftTeams: UserMicrosoftTeams | null =
       await UserMicrosoftTeamsService.findOneBy({
         query: {
@@ -5033,7 +5046,27 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-    if (userMicrosoftTeams) {
+    /*
+     * A person's Slack or Microsoft Teams method reaches nobody while the
+     * project's connection to that workspace is not working (#12939): Slack
+     * uninstalled, its token revoked. The method is kept, still verified,
+     * for when a Project Admin connects again, and skipped here, so the
+     * fallback goes on to what does reach the person - a paid channel when
+     * nothing else is left (#13053).
+     */
+    const notWorking: ReadonlySet<WorkspaceType> =
+      userSlack || userMicrosoftTeams
+        ? await this.getNotWorkingWorkspaceTypes(options.projectId)
+        : new Set<WorkspaceType>();
+
+    if (userSlack && !notWorking.has(WorkspaceType.Slack)) {
+      const rule: Model = this.buildUnsavedFallbackRule(options);
+      rule.userSlack = userSlack;
+      rule.userSlackId = userSlack.id!;
+      chosen.push({ channelName: "Slack", rule: rule });
+    }
+
+    if (userMicrosoftTeams && !notWorking.has(WorkspaceType.MicrosoftTeams)) {
       const rule: Model = this.buildUnsavedFallbackRule(options);
       rule.userMicrosoftTeams = userMicrosoftTeams;
       rule.userMicrosoftTeamsId = userMicrosoftTeams.id!;
