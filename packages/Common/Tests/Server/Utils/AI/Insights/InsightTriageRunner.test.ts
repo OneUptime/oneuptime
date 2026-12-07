@@ -1630,7 +1630,7 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
   });
 
   test("passes additionalInstructions from McpRunToolkit and closes the toolkit on completion and on error", async () => {
-    const closeSpy: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+    let closeCalls: number = 0;
     const fakeToolkit: McpRunToolkit = {
       buildTools: () => {
         return [
@@ -1649,7 +1649,9 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
       buildPersonaAddendum: () => {
         return "# External MCP servers\n- Kubernetes";
       },
-      close: closeSpy,
+      close: async (): Promise<void> => {
+        closeCalls += 1;
+      },
     } as unknown as McpRunToolkit;
 
     const setupMocks: () => void = (): void => {
@@ -1676,7 +1678,7 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
 
     // 1. Success path: additionalInstructions passed and close() called.
     setupMocks();
-    let capturedRequest: InvestigationRequest | undefined = undefined;
+    const captured: { request?: InvestigationRequest | undefined } = {};
     jest
       .spyOn(AIInvestigationEngine, "executeRun")
       .mockImplementation(
@@ -1686,7 +1688,7 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
           attemptCount: number;
           request: InvestigationRequest;
         }): Promise<void> => {
-          capturedRequest = data.request;
+          captured.request = data.request;
         },
       );
 
@@ -1697,24 +1699,24 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
       attemptCount: 1,
     });
 
-    expect(capturedRequest?.additionalInstructions).toContain(
+    expect(captured.request?.additionalInstructions).toContain(
       "# External MCP servers\n- Kubernetes",
     );
     expect(
-      capturedRequest?.extraTools?.map(
+      captured.request?.extraTools?.map(
         (t: ObservabilityAssistantExtraTool): string => {
           return t.definition.name;
         },
       ),
     ).toEqual(["list_mcp_tools", "read_tool_output"]);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeCalls).toBe(1);
 
     // 2. Error path: close() still runs in finally.
     jest.restoreAllMocks();
     jest
       .spyOn(ReadAudienceReader, "forSubject")
       .mockResolvedValue(readAudienceOf({ projectId }));
-    closeSpy.mockClear();
+    closeCalls = 0;
     setupMocks();
     jest
       .spyOn(AIInvestigationEngine, "executeRun")
@@ -1729,6 +1731,6 @@ describe("InsightTriageRunner: external MCP wiring and cleanup", () => {
       }),
     ).rejects.toThrow("engine failed");
 
-    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeCalls).toBe(1);
   });
 });

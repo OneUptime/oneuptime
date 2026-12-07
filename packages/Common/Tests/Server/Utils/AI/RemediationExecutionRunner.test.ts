@@ -3647,7 +3647,7 @@ describe("RemediationExecutionRunner: external MCP read-only tools during diagno
   });
 
   it("wires rule-scoped read-only MCP tools, deduplicates read_tool_output, and closes the toolkit on completion and error", async () => {
-    const closeSpy: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+    let closeCalls: number = 0;
     const fakeToolkit: McpRunToolkit = {
       buildTools: () => {
         return [
@@ -3676,15 +3676,25 @@ describe("RemediationExecutionRunner: external MCP read-only tools during diagno
       buildPersonaAddendum: () => {
         return "# External MCP servers\n- Kubernetes";
       },
-      close: closeSpy,
+      close: async (): Promise<void> => {
+        closeCalls += 1;
+      },
     } as unknown as McpRunToolkit;
 
     mockHappyPathLoads();
-    const forRuleSpy: jest.SpiedFunction<
-      typeof McpInvestigationTools.forRemediationRule
-    > = jest
+    const forRuleCalls: Array<
+      Parameters<typeof McpInvestigationTools.forRemediationRule>[0]
+    > = [];
+    jest
       .spyOn(McpInvestigationTools, "forRemediationRule")
-      .mockResolvedValue(fakeToolkit);
+      .mockImplementation(
+        async (
+          data: Parameters<typeof McpInvestigationTools.forRemediationRule>[0],
+        ): Promise<McpRunToolkit | null> => {
+          forRuleCalls.push(data);
+          return fakeToolkit;
+        },
+      );
     const request: { get: () => InvestigationRequest } = captureRequest();
 
     await RemediationExecutionRunner.executeRemediation({
@@ -3694,14 +3704,14 @@ describe("RemediationExecutionRunner: external MCP read-only tools during diagno
       attemptCount: 1,
     });
 
-    expect(forRuleSpy).toHaveBeenCalledWith(
+    expect(forRuleCalls).toEqual([
       expect.objectContaining({
         projectId: PROJECT_ID,
         autoRemediationRuleId: RULE_ID,
         aiRunId: RUN_ID,
         runDeadlineAtMs: expect.any(Number),
       }),
-    );
+    ]);
     expect(request.get().additionalInstructions).toBe(
       "# External MCP servers\n- Kubernetes",
     );
@@ -3718,10 +3728,10 @@ describe("RemediationExecutionRunner: external MCP read-only tools during diagno
         return n === "read_tool_output";
       }),
     ).toHaveLength(1);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeCalls).toBe(1);
 
     // Error path: close() still runs in finally.
-    closeSpy.mockClear();
+    closeCalls = 0;
     jest
       .spyOn(AIInvestigationEngine, "executeRun")
       .mockRejectedValue(new Error("engine failed"));
@@ -3735,6 +3745,6 @@ describe("RemediationExecutionRunner: external MCP read-only tools during diagno
       }),
     ).rejects.toThrow("engine failed");
 
-    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeCalls).toBe(1);
   });
 });

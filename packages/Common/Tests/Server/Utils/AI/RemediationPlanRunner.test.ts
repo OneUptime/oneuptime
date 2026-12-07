@@ -1800,7 +1800,7 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
     });
 
     it("wires rule-scoped read-only MCP tools and persona addendum, and closes the toolkit on completion and error", async () => {
-      const closeSpy: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+      let closeCalls: number = 0;
       const fakeToolkit: McpRunToolkit = {
         buildTools: () => {
           return [
@@ -1819,7 +1819,9 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
         buildPersonaAddendum: () => {
           return "# External MCP servers\n- AWS";
         },
-        close: closeSpy,
+        close: async (): Promise<void> => {
+          closeCalls += 1;
+        },
       } as unknown as McpRunToolkit;
 
       mockHappyPathLoads();
@@ -1831,13 +1833,23 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
       jest
         .spyOn(AutoRemediationRuleService, "findOneBy")
         .mockResolvedValue(null);
-      const forRuleSpy: jest.SpiedFunction<
-        typeof McpInvestigationTools.forRemediationRule
-      > = jest
+      const forRuleCalls: Array<
+        Parameters<typeof McpInvestigationTools.forRemediationRule>[0]
+      > = [];
+      jest
         .spyOn(McpInvestigationTools, "forRemediationRule")
-        .mockResolvedValue(fakeToolkit);
+        .mockImplementation(
+          async (
+            data: Parameters<
+              typeof McpInvestigationTools.forRemediationRule
+            >[0],
+          ): Promise<McpRunToolkit | null> => {
+            forRuleCalls.push(data);
+            return fakeToolkit;
+          },
+        );
 
-      let capturedRequest: InvestigationRequest | undefined = undefined;
+      const captured: { request?: InvestigationRequest | undefined } = {};
       jest
         .spyOn(AIInvestigationEngine, "executeRun")
         .mockImplementation(
@@ -1847,7 +1859,7 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
             attemptCount: number;
             request: InvestigationRequest;
           }): Promise<void> => {
-            capturedRequest = data.request;
+            captured.request = data.request;
           },
         );
 
@@ -1858,18 +1870,18 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
         attemptCount: 1,
       });
 
-      expect(forRuleSpy).toHaveBeenCalledWith(
+      expect(forRuleCalls).toEqual([
         expect.objectContaining({
           projectId: PROJECT_ID,
           autoRemediationRuleId: RULE_ID,
           aiRunId: RUN_ID,
         }),
-      );
-      expect(capturedRequest?.additionalInstructions).toBe(
+      ]);
+      expect(captured.request?.additionalInstructions).toBe(
         "# External MCP servers\n- AWS",
       );
       expect(
-        capturedRequest?.extraTools?.map(
+        captured.request?.extraTools?.map(
           (t: ObservabilityAssistantExtraTool): string => {
             return t.definition.name;
           },
@@ -1879,10 +1891,10 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
         "list_mcp_tools",
         "read_tool_output",
       ]);
-      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(closeCalls).toBe(1);
 
       // Error path: close() still runs in finally.
-      closeSpy.mockClear();
+      closeCalls = 0;
       jest
         .spyOn(AIInvestigationEngine, "executeRun")
         .mockRejectedValue(new Error("engine exploded"));
@@ -1896,7 +1908,7 @@ describe("RemediationPlanRunner: rounds tried again, and rounds without a fix", 
         }),
       ).rejects.toThrow("engine exploded");
 
-      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(closeCalls).toBe(1);
     });
   });
 });

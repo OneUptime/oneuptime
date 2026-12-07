@@ -101,7 +101,7 @@ let disabledServers: Array<ExternalMcpServer>;
 let marksByServerId: Map<string, Array<McpRunToolMark>>;
 let llmRequests: Array<AILogRequest>;
 let scriptedReplies: Array<AILogResponse>;
-let connectionCloseSpy: jest.Mock;
+let closedServers: Array<string> = [];
 let aiOff: boolean;
 let runLimits: AIAgentRunLimits;
 
@@ -195,7 +195,7 @@ beforeEach(() => {
   marksByServerId = new Map();
   llmRequests = [];
   scriptedReplies = [];
-  connectionCloseSpy = jest.fn();
+  closedServers = [];
   aiOff = false;
   runLimits = AIAgentRunLimitsHelper.getDefault();
 
@@ -246,7 +246,7 @@ beforeEach(() => {
         connection.close.bind(connection);
 
       jest.spyOn(connection, "close").mockImplementation(async () => {
-        connectionCloseSpy(server.name);
+        closedServers.push(server.name || "");
         await originalClose();
       });
 
@@ -363,7 +363,7 @@ describe("Runbook AI steps with External MCP servers (#13147)", () => {
     ]);
 
     // Connection closed in finally.
-    expect(connectionCloseSpy).toHaveBeenCalledWith(SERVER_NAME);
+    expect(closedServers).toContain(SERVER_NAME);
   });
 
   test("refuses mutating and unmarked tools without sending anything to the MCP server", async () => {
@@ -403,7 +403,7 @@ describe("Runbook AI steps with External MCP servers (#13147)", () => {
     expect(toolResultFor(lastRequest(), "call-unmarked")).toContain(
       "Refused: k8s_get_resources on Kubernetes may change something, and a runbook AI step only reads. Nothing was sent.",
     );
-    expect(connectionCloseSpy).toHaveBeenCalledWith(SERVER_NAME);
+    expect(closedServers).toContain(SERVER_NAME);
   });
 
   test("executes an unannotated tool once a Project Admin marks it Read-Only (#11841), and refuses if the mark lapses", async () => {
@@ -724,7 +724,7 @@ describe("Runbook AI steps with External MCP servers (#13147)", () => {
     expect(result.success).toBe(false);
     expect(result.errorMessage).toBe(RUNBOOK_AI_CANCELLED_MESSAGE);
     expect(callNames()).toEqual([]);
-    expect(connectionCloseSpy).toHaveBeenCalledWith(SERVER_NAME);
+    expect(closedServers).toContain(SERVER_NAME);
   });
 
   test("executeMcpToolCall aborts an in-flight slow MCP tool call when cancellation is detected", async () => {
