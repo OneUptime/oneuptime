@@ -4,6 +4,9 @@ import HttpTemplateSmsProvider from "./HttpTemplate/HttpTemplateSmsProvider";
 import HttpTemplateCallProvider from "./HttpTemplate/HttpTemplateCallProvider";
 import SmppSmsProvider from "./Smpp/SmppSmsProvider";
 import SnppSmsProvider from "./Snpp/SnppSmsProvider";
+import AwsEndUserMessagingSmsProvider from "./Aws/AwsEndUserMessagingSmsProvider";
+import AwsEndUserMessagingCallProvider from "./Aws/AwsEndUserMessagingCallProvider";
+import AmazonSnsSmsProvider from "./Aws/AmazonSnsSmsProvider";
 import SmsProviderRegistry from "./SmsProviderRegistry";
 import OutboundCallProviderRegistry from "./OutboundCallProviderRegistry";
 import { ISmsProvider } from "./ISmsProvider";
@@ -34,7 +37,10 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerSmsIfMissing(HttpTemplateSmsProvider);
   registerSmsIfMissing(SmppSmsProvider);
   registerSmsIfMissing(SnppSmsProvider);
+  registerSmsIfMissing(AwsEndUserMessagingSmsProvider);
+  registerSmsIfMissing(AmazonSnsSmsProvider);
 
   registerCallIfMissing(GatewayOutboundCallProvider);
   registerCallIfMissing(HttpTemplateCallProvider);
+  registerCallIfMissing(AwsEndUserMessagingCallProvider);
 }
