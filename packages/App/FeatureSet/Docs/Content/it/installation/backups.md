@@ -166,7 +166,7 @@ Per Ceph, DigitalOcean Spaces, Hetzner Object Storage e qualsiasi storage con un
 
 Dopo ogni backup, i backup iniziati più di **Conserva i backup per (giorni)** fa vengono eliminati, nella destinazione e dall'elenco, tranne il backup riuscito più recente, che viene conservato per quanto vecchio sia. Disattivare i backup, o una licenza che scade, non ti lascia quindi mai senza un backup da ripristinare.
 
-Con i backup pianificati attivi, un aggiornamento che ha migrazioni del database da eseguire fa prima il backup di PostgreSQL, elencato come **Prima di un aggiornamento**: vedi [Il backup fatto prima di un aggiornamento](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). Anche il più recente di questi viene conservato, per quanto vecchio sia, finché il backup del prossimo aggiornamento non riesce.
+Con i backup pianificati attivi, un aggiornamento che ha migrazioni del database da eseguire fa prima il backup di PostgreSQL, elencato come **Prima di un aggiornamento**: vedi [Il backup fatto prima di un aggiornamento](/docs/installation/upgrading#il-backup-fatto-prima-di-un-aggiornamento). Anche il più recente di questi viene conservato, per quanto vecchio sia, finché il backup del prossimo aggiornamento non riesce.
 
 **Disattiva i backup pianificati**, nel menu della scheda di stato, ferma la pianificazione. **Esegui backup ora** funziona comunque e nessun backup viene eliminato. **Attiva** riavvia la pianificazione.
 
