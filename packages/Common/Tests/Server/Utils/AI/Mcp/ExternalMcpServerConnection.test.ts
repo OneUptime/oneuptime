@@ -87,9 +87,42 @@ describe("ExternalMcpServerConnection", () => {
         "oauthScope",
         "oauthTokenUrl",
         "projectId",
+        "toolCallTimeoutInSeconds",
         "url",
       ].sort(),
     );
+  });
+
+  test("wires per-server toolCallTimeoutInSeconds and falls back to EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS", async () => {
+    const prevToolTimeout: string | undefined =
+      process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+
+    try {
+      process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"] = "420000";
+
+      const { connection: defaultConn } = await connect({}, (fakeServer) => {
+        return {
+          url: fakeServer.url("/mcp"),
+          authType: ExternalMcpServerAuthType.None,
+        };
+      });
+      expect(defaultConn.callTimeoutMs).toBe(420_000);
+
+      const { connection: overrideConn } = await connect({}, (fakeServer) => {
+        return {
+          url: fakeServer.url("/mcp"),
+          authType: ExternalMcpServerAuthType.None,
+          toolCallTimeoutInSeconds: 900,
+        };
+      });
+      expect(overrideConn.callTimeoutMs).toBe(900_000);
+    } finally {
+      if (prevToolTimeout === undefined) {
+        delete process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+      } else {
+        process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"] = prevToolTimeout;
+      }
+    }
   });
 
   test("signs in with the stored bearer token and names itself OneUptime AI", async () => {
