@@ -1,6 +1,6 @@
 # WhatsApp एकीकरण
 
-अपने सेल्फ़-होस्टेड OneUptime सर्वर से [Meta WhatsApp Business Platform](https://business.facebook.com/) खाता कनेक्ट करें ताकि ऑन-कॉल रिस्पॉन्डर्स को अलर्ट, इंसिडेंट और वेरिफिकेशन कोड सीधे WhatsApp पर मिलें। अलर्ट भेजने के लिए केवल दो क्रेडेंशियल चाहिए — एक स्थायी **Access Token** और आपका संख्यात्मक **Phone Number ID** — और यह बिना किसी इनबाउंड पोर्ट के आउटबाउंड HTTPS पर काम करता है।
+अपने सेल्फ़-होस्टेड OneUptime सर्वर से [Meta WhatsApp Business Platform](https://business.facebook.com/) खाता कनेक्ट करें ताकि ऑन-कॉल रिस्पॉन्डर्स को अलर्ट, घटनाएं और वेरिफिकेशन कोड सीधे WhatsApp पर मिलें। अलर्ट भेजने के लिए केवल दो क्रेडेंशियल चाहिए — एक स्थायी **Access Token** और आपका संख्यात्मक **Phone Number ID** — और यह बिना किसी इनबाउंड पोर्ट के आउटबाउंड HTTPS पर काम करता है।
 
 :::cards
 - [Meta WhatsApp कनेक्ट करें](#meta-whatsapp-कनेक्ट-करें): System User टोकन बनाएं और एक ही चरण में क्रेडेंशियल सत्यापित करें।
