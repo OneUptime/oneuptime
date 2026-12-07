@@ -2977,6 +2977,13 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(page).toContain(
       "Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.",
     );
+
+    // A backup made during a rotation of ENCRYPTION_SECRET restores with both of its keys (#13025).
+    expect(restore).toContain("--table=EncryptionSecretPendingRehash");
+    expect(restore).toContain('elif [ "$KEY_CHECK_STATUS" -eq 4 ]; then');
+    expect(page).toContain(
+      "A backup made while `ENCRYPTION_SECRET` was being rotated needs both of that rotation's keys, as the installation that made it had them: the new one as `ENCRYPTION_SECRET`, and the one it replaced as `ENCRYPTION_SECRET_PREVIOUS`.",
+    );
   });
 
   it("npm run update merges new settings, pulls the images and starts, keeping your own values and asking for no sudo password", () => {
