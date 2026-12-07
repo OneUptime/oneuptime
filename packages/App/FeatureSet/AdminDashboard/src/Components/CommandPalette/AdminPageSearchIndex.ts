@@ -9,16 +9,58 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { PaletteCommand } from "Common/UI/Components/CommandPalette/Types";
 import { BILLING_ENABLED } from "Common/UI/Config";
 
+/*
+ * One page of the Admin Dashboard's search (Cmd+K). Its names are English,
+ * and the palette shows them in the reader's language (#13121), as the
+ * menus beside it do: the top menu and the Health side menu look their
+ * English up as written, and so does the palette, but for the names below
+ * that a menu names by a key of its own.
+ */
 export interface AdminPageIndexEntry {
   id: string;
   page?: PageMap | undefined;
   route?: Route | undefined;
+  // The page's name, as a menu names it.
   title: string;
+  /*
+   * The key the Settings side menu names the page by
+   * (t("sideMenu.settingsSso")), so the palette names it as the menu does:
+   * one name for a page, in every language.
+   */
+  titleKey?: string | undefined;
   category: string;
   breadcrumb?: Array<string> | undefined;
   icon: IconProp;
   iconColor?: string | undefined;
+  // Other names, in English: an English search finds the page in any language.
   keywords: Array<string>;
+}
+
+/*
+ * The groups and the places the palette names that a menu names by a key
+ * of its own, by their English: the Admin Dashboard every page's trail
+ * starts at, and the sections of the Settings side menu
+ * (Pages/Settings/SideMenu.tsx). A name not here is looked up as written.
+ */
+export const ADMIN_PALETTE_NAME_KEYS: ReadonlyMap<string, string> = new Map<
+  string,
+  string
+>([
+  ["Admin Dashboard", "breadcrumbs.adminDashboard"],
+  ["Basic", "sideMenu.basic"],
+  ["Notifications", "sideMenu.settingsNotifications"],
+  ["Shared with All Projects", "sideMenu.settingsSharedWithProjects"],
+  ["Server", "sideMenu.settingsServer"],
+]);
+
+/*
+ * How the palette reads a name in the reader's language: `text` looks an
+ * English name up as written, as the menus look theirs up; `key` reads a
+ * menu's key, with its English to fall back on.
+ */
+export interface AdminPaletteWords {
+  text: (english: string) => string;
+  key: (key: string, english: string) => string;
 }
 
 const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
@@ -391,6 +433,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-authentication",
     page: PageMap.SETTINGS_AUTHENTICATION,
     title: "Authentication",
+    titleKey: "sideMenu.settingsAuthentication",
     category: "Settings",
     breadcrumb: ["Settings", "Basic"],
     icon: IconProp.Lock,
@@ -408,6 +451,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-sso",
     page: PageMap.SETTINGS_SSO,
     title: "Single Sign-On",
+    titleKey: "sideMenu.settingsSso",
     category: "Settings",
     breadcrumb: ["Settings", "Basic"],
     icon: IconProp.ShieldCheck,
@@ -426,6 +470,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-products",
     page: PageMap.SETTINGS_PRODUCTS,
     title: "Products",
+    titleKey: "sideMenu.settingsProducts",
     category: "Settings",
     breadcrumb: ["Settings", "Basic"],
     icon: IconProp.Squares,
@@ -443,6 +488,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-smtp",
     page: PageMap.SETTINGS_SMTP,
     title: "Emails",
+    titleKey: "sideMenu.settingsEmails",
     category: "Settings",
     breadcrumb: ["Settings", "Notifications"],
     icon: IconProp.Email,
@@ -461,6 +507,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-call-and-sms",
     page: PageMap.SETTINGS_CALL_AND_SMS,
     title: "Call and SMS",
+    titleKey: "sideMenu.settingsCallSms",
     category: "Settings",
     breadcrumb: ["Settings", "Notifications"],
     icon: IconProp.Call,
@@ -471,6 +518,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-whatsapp",
     page: PageMap.SETTINGS_WHATSAPP,
     title: "WhatsApp",
+    titleKey: "sideMenu.settingsWhatsapp",
     category: "Settings",
     breadcrumb: ["Settings", "Notifications"],
     icon: IconProp.WhatsApp,
@@ -481,6 +529,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-telegram",
     page: PageMap.SETTINGS_TELEGRAM,
     title: "Telegram",
+    titleKey: "sideMenu.settingsTelegram",
     category: "Settings",
     breadcrumb: ["Settings", "Notifications"],
     icon: IconProp.Telegram,
@@ -491,6 +540,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-push-notifications",
     page: PageMap.SETTINGS_PUSH_NOTIFICATIONS,
     title: "Push Notifications",
+    titleKey: "sideMenu.settingsPushNotifications",
     category: "Settings",
     breadcrumb: ["Settings", "Notifications"],
     icon: IconProp.Notification,
@@ -503,6 +553,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-probes",
     page: PageMap.SETTINGS_PROBES,
     title: "Global Probes",
+    titleKey: "sideMenu.settingsGlobalProbes",
     category: "Settings",
     breadcrumb: ["Settings", "Shared with All Projects"],
     icon: IconProp.Signal,
@@ -513,6 +564,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-global-runners",
     page: PageMap.SETTINGS_GLOBAL_RUNNERS,
     title: "Global Runners",
+    titleKey: "sideMenu.settingsGlobalRunners",
     category: "Settings",
     breadcrumb: ["Settings", "Shared with All Projects"],
     icon: IconProp.Terminal,
@@ -523,6 +575,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-llm-providers",
     page: PageMap.SETTINGS_LLM_PROVIDERS,
     title: "Global LLM Providers",
+    titleKey: "sideMenu.settingsGlobalLlmProviders",
     category: "Settings",
     breadcrumb: ["Settings", "Shared with All Projects"],
     icon: IconProp.Brain,
@@ -544,6 +597,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-data-retention",
     page: PageMap.SETTINGS_DATA_RETENTION,
     title: "Data Retention",
+    titleKey: "sideMenu.settingsDataRetention",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
     icon: IconProp.Archive,
@@ -554,6 +608,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-ingestion-budgets",
     page: PageMap.SETTINGS_INGESTION_BUDGETS,
     title: "Ingestion Budgets",
+    titleKey: "sideMenu.settingsIngestionBudgets",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
     icon: IconProp.Gauge,
@@ -564,6 +619,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-api-key",
     page: PageMap.SETTINGS_API_KEY,
     title: "API Key",
+    titleKey: "sideMenu.settingsApiKey",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
     icon: IconProp.Key,
@@ -575,6 +631,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-configuration",
     page: PageMap.SETTINGS_CONFIGURATION,
     title: "Configuration",
+    titleKey: "sideMenu.settingsConfiguration",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
     icon: IconProp.Settings,
@@ -585,6 +642,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     id: "admin-settings-self-monitoring",
     page: PageMap.SETTINGS_SELF_MONITORING,
     title: "Monitor This OneUptime",
+    titleKey: "sideMenu.settingsSelfMonitoring",
     category: "Settings",
     breadcrumb: ["Settings", "Server"],
     icon: IconProp.Heartbeat,
@@ -661,9 +719,15 @@ export function getAdminPageIndexEntries(
   return entries;
 }
 
+/*
+ * The pages' commands, named in the reader's language (`words`). Each still
+ * answers to its English: the title as an alias, matched as the title is,
+ * and where it lives as words searched but never shown.
+ */
 export function buildAdminPageCommands(data: {
   navigate: (route: Route) => void;
   enterpriseSettingsPages?: ReadonlyArray<EnterpriseSettingsPage> | undefined;
+  words: AdminPaletteWords;
   isBillingEnabled?: boolean | undefined;
 }): Array<PaletteCommand> {
   const entries: Array<AdminPageIndexEntry> = getAdminPageIndexEntries(
@@ -673,19 +737,48 @@ export function buildAdminPageCommands(data: {
     },
   );
 
+  // A name in the reader's words, read by the menu's key where it has one.
+  const nameOf: (english: string, key?: string | undefined) => string = (
+    english: string,
+    key?: string | undefined,
+  ): string => {
+    const menuKey: string | undefined =
+      key || ADMIN_PALETTE_NAME_KEYS.get(english);
+
+    return menuKey
+      ? data.words.key(menuKey, english)
+      : data.words.text(english);
+  };
+
   return entries.map((entry: AdminPageIndexEntry): PaletteCommand => {
     const targetRoute: Route =
       entry.route ||
       RouteUtil.populateRouteParams(RouteMap[entry.page!] as Route);
+    const title: string = nameOf(entry.title, entry.titleKey);
+    const category: string = nameOf(entry.category);
+    const englishCrumbs: Array<string> = entry.breadcrumb || [];
+    const crumbs: Array<string> = englishCrumbs.map((crumb: string): string => {
+      return nameOf(crumb);
+    });
 
     return {
       id: entry.id,
-      title: entry.title,
-      category: entry.category,
-      breadcrumb: entry.breadcrumb,
+      title: title,
+      titleAliases: title === entry.title ? undefined : [entry.title],
+      category: category,
+      breadcrumb: entry.breadcrumb ? crumbs : undefined,
+      breadcrumbKeywords: entry.breadcrumb
+        ? englishCrumbs.filter((crumb: string, index: number): boolean => {
+            return crumb !== crumbs[index];
+          })
+        : undefined,
       icon: entry.icon,
       iconColor: entry.iconColor,
-      keywords: entry.keywords,
+      // Without a breadcrumb, a page is searched by its group, so by its English too.
+      keywords:
+        entry.breadcrumb || category === entry.category
+          ? entry.keywords
+          : [...entry.keywords, entry.category],
       searchPriority: 10,
       onSelect: (): void => {
         data.navigate(targetRoute);

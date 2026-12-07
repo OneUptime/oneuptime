@@ -16,6 +16,7 @@ import {
   PRODUCTS_MENU_KEYS,
   PROSE_LEADS,
   SHAPE_TABS,
+  SIDECAR_SETUP_FORMS,
 } from "./CloudDocsPages";
 import {
   DocsHeading,
@@ -27,6 +28,7 @@ import {
   dashboardLocale,
   drawnActionLabel,
   drawnCreateButton,
+  drawnDashboardLabel,
   isActionLabel,
 } from "./DocsDashboardLabels";
 import {
@@ -75,9 +77,11 @@ import { describe, expect, it } from "@jest/globals";
  *   - OneUptime's Dashboard named the way that language's Dashboard draws it
  *     (drawnActionLabel, Persian included; a table's create button by
  *     drawnCreateButton), and its menu paths drawn segment by segment;
- *   - the cloud consoles' labels and paths, the providers' names, the tab
- *     labels (the in-app guide's) and the resource type tables of Cloud
- *     Resources kept as written (CloudDocsPages says why).
+ *   - the setups' tabs, and the comparison tables' columns for them, named
+ *     as that language's Dashboard draws the in-app guide's tabs;
+ *   - the cloud consoles' labels and paths, the providers' names and the
+ *     resource type tables of Cloud Resources kept as written
+ *     (CloudDocsPages says why).
  *
  * A new bold word on the English pages fails "know every bold word" until
  * it is a Dashboard label or listed in CloudDocsPages.
@@ -137,6 +141,29 @@ function listed(
   page: string,
 ): Array<string> {
   return lists[page] || [];
+}
+
+// An English line that names the sidecar setup, as its tab does.
+const SIDECAR_SETUP: RegExp = /sidecar collector/i;
+
+/*
+ * A line, as a name is looked for in it: in lower case, without its diagram
+ * line breaks or its spaces, so a diagram label broken over two lines still
+ * names the setup, and so does a sentence that sets spaces round it.
+ */
+function comparableWords(line: string): string {
+  return line
+    .replace(/<br\s*\/?>/gi, "")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
+// The words a line of this language names the sidecar setup with.
+function sidecarSetupNames(language: string): Array<string> {
+  return [
+    drawnDashboardLabel(language, "Sidecar collector"),
+    ...listed(SIDECAR_SETUP_FORMS, language),
+  ].map(comparableWords);
 }
 
 function joined(segments: Array<string>): string {
@@ -319,6 +346,26 @@ describe("the lists this test keeps", () => {
           page,
           name,
           bold: true,
+        });
+      }
+    }
+  });
+
+  it("list as the sidecar setup's forms only words in lower case that a page of that language says", () => {
+    for (const language of Object.keys(SIDECAR_SETUP_FORMS)) {
+      const said: string = CLOUD_PAGE_NAMES.filter((page: string): boolean => {
+        return hasPage(language, page);
+      })
+        .map((page: string): string => {
+          return comparableWords(readPage(language, page));
+        })
+        .join("\n");
+
+      for (const form of listed(SIDECAR_SETUP_FORMS, language)) {
+        expect({ language, form, said: true }).toEqual({
+          language,
+          form: form.toLowerCase(),
+          said: said.includes(comparableWords(form)),
         });
       }
     }
@@ -522,10 +569,51 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       ).toEqual(Array.from(statedNumbers(english)).sort());
     });
 
-    it("keeps the tab labels: the in-app guide's names for the setups", () => {
-      expect(tabLabels(readPage(language, entry.page))).toEqual(
-        tabLabels(english),
+    it("names its tabs, and its table's columns for them, as this language's in-app guide names the setups", () => {
+      const translated: string = readPage(language, entry.page);
+
+      expect(tabLabels(translated)).toEqual(
+        tabLabels(english).map((label: string): string => {
+          return drawnDashboardLabel(language, label);
+        }),
       );
+
+      // A comparison table's head names the setups as the tabs do.
+      const translatedTables: Array<Array<Array<string>>> = tables(translated);
+
+      tables(english).forEach((table: Array<Array<string>>, index: number) => {
+        (table[0] || []).forEach((cell: string, cellIndex: number) => {
+          if (SHAPE_TABS.includes(cell)) {
+            expect(translatedTables[index]?.[0]?.[cellIndex]).toBe(
+              drawnDashboardLabel(language, cell),
+            );
+          }
+        });
+      });
+    });
+
+    it("names the sidecar setup as its tab does in every sentence and diagram label that names it", () => {
+      const translated: Array<string> = readPage(language, entry.page).split(
+        "\n",
+      );
+      const names: Array<string> = sidecarSetupNames(language);
+
+      englishPage(entry.page)
+        .split("\n")
+        .forEach((line: string, index: number) => {
+          if (!SIDECAR_SETUP.test(line)) {
+            return;
+          }
+
+          const words: string = comparableWords(translated[index] || "");
+
+          expect({
+            line: index + 1,
+            namesItAsItsTab: names.some((name: string): boolean => {
+              return words.includes(name);
+            }),
+          }).toEqual({ line: index + 1, namesItAsItsTab: true });
+        });
     });
 
     it("keeps every table cell that is only code, row by row", () => {
@@ -699,6 +787,21 @@ describe("the helpers, on these pages' shapes", () => {
     ).toBe(0);
     expect(arrowsOutsideConsolePaths("telemetry/cloud-aws-ecs", "a → b")).toBe(
       1,
+    );
+  });
+
+  // The guide on screen and the page's tabs name a setup alike (#13145).
+  it("name the setups' tabs in German as the in-app guide draws them", () => {
+    expect(drawnDashboardLabel("de", "Sidecar collector")).toBe(
+      dashboardLocale("de")["Sidecar collector"],
+    );
+    expect(drawnDashboardLabel("de", "Sidecar collector")).not.toBe(
+      "Sidecar collector",
+    );
+    expect(
+      new Set(tabLabels(readPage("de", "telemetry/cloud-aws-ecs"))),
+    ).toEqual(
+      new Set([dashboardLocale("de")["Sidecar collector"], "SDK direct"]),
     );
   });
 

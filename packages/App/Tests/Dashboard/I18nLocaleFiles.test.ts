@@ -613,6 +613,137 @@ describe("merge conflicts", () => {
     ).toEqual({ A: "Alpha 1" });
   });
 
+  /*
+   * A branch moves a key into its feature's block and adds keys of its own,
+   * one after the moved key; the other adds keys at the end of the file
+   * (#13080). The moved key keeps its new place, the key added after it goes
+   * with it, and the new keys at the end merge in sorted order - whichever
+   * branch is merged into which.
+   */
+  test("a key one branch moved keeps its new place, whichever way the merge goes", () => {
+    const base: LocaleTree = {
+      "Last Level": "Last Level",
+      Monitors: "Monitors",
+      Delete: "Delete",
+      Incidents: "Incidents",
+      "Last Migrated Version": "Last Migrated Version",
+      Status: "Status",
+    };
+    const moving: LocaleTree = {
+      "Last Level": "Last Level",
+      "Last Migrated Version": "Last Migrated Version",
+      "Last Migrated At": "Last Migrated At",
+      Monitors: "Monitors",
+      Delete: "Delete",
+      Incidents: "Incidents",
+      Status: "Status",
+      Version: "Version",
+    };
+    const adding: LocaleTree = insertEnglishKeys(base, {
+      Zone: "Zone",
+      Alpha: "Alpha",
+    }).tree;
+    const expected: Array<string> = [
+      "Last Level",
+      "Last Migrated Version",
+      "Last Migrated At",
+      "Monitors",
+      "Delete",
+      "Incidents",
+      "Status",
+      "Alpha",
+      "Version",
+      "Zone",
+    ];
+
+    expect(
+      Object.keys(mergeLocaleTrees({ ours: adding, theirs: moving, base })),
+    ).toEqual(expected);
+    expect(
+      Object.keys(mergeLocaleTrees({ ours: moving, theirs: adding, base })),
+    ).toEqual(expected);
+  });
+
+  // The keys an extraction added at the end do not follow the last key away.
+  test("keys added at the end stay there when the other branch moves the last key", () => {
+    const base: LocaleTree = { A: "A", B: "B", C: "C", Last: "Last" };
+    const moving: LocaleTree = { A: "A", Last: "Last", B: "B", C: "C" };
+    const adding: LocaleTree = insertEnglishKeys(base, {
+      Y: "Y",
+      X: "X",
+    }).tree;
+    const expected: Array<string> = ["A", "Last", "B", "C", "X", "Y"];
+
+    expect(
+      Object.keys(mergeLocaleTrees({ ours: adding, theirs: moving, base })),
+    ).toEqual(expected);
+    expect(
+      Object.keys(mergeLocaleTrees({ ours: moving, theirs: adding, base })),
+    ).toEqual(expected);
+  });
+
+  test("keys each branch moved to the same place merge the same either way", () => {
+    const base: LocaleTree = {
+      A: "A",
+      B: "B",
+      C: "C",
+      D: "D",
+      E: "E",
+      F: "F",
+      G: "G",
+    };
+    const ours: LocaleTree = {
+      A: "A",
+      F: "F",
+      B: "B",
+      C: "C",
+      D: "D",
+      E: "E",
+      G: "G",
+    };
+    const theirs: LocaleTree = {
+      A: "A",
+      D: "D",
+      B: "B",
+      C: "C",
+      E: "E",
+      F: "F",
+      G: "G",
+    };
+    const expected: Array<string> = ["A", "D", "F", "B", "C", "E", "G"];
+
+    expect(Object.keys(mergeLocaleTrees({ ours, theirs, base }))).toEqual(
+      expected,
+    );
+    expect(
+      Object.keys(mergeLocaleTrees({ ours: theirs, theirs: ours, base })),
+    ).toEqual(expected);
+  });
+
+  test("a key both branches moved keeps the current branch's place", () => {
+    const base: LocaleTree = { A: "A", B: "B", C: "C", D: "D", E: "E" };
+    const ours: LocaleTree = { A: "A", E: "E", B: "B", C: "C", D: "D" };
+    const theirs: LocaleTree = { A: "A", B: "B", E: "E", C: "C", D: "D" };
+
+    expect(Object.keys(mergeLocaleTrees({ ours, theirs, base }))).toEqual([
+      "A",
+      "E",
+      "B",
+      "C",
+      "D",
+    ]);
+    expect(
+      Object.keys(mergeLocaleTrees({ ours: theirs, theirs: ours, base })),
+    ).toEqual(["A", "B", "E", "C", "D"]);
+    // Without the common ancestor, no key counts as moved.
+    expect(Object.keys(mergeLocaleTrees({ ours: ours, theirs: base }))).toEqual(
+      ["A", "E", "B", "C", "D"],
+    );
+    expect(Object.keys(mergeLocaleTrees({ ours: base, theirs: ours }))).toEqual(
+      ["A", "B", "C", "D", "E"],
+    );
+  });
+
   test("uses git's stages of the file while the merge is in progress", () => {
     const stages: Record<number, string> = {
       1: serializeLocale({ A: "a", B: "b" }),

@@ -227,7 +227,7 @@ En säkerhetskopia som har skrivits är ännu inte en säkerhetskopia som går a
 
 Övningen körs vid säkerhetskopiornas tid på deras **Veckodag**, söndag om du inte har ställt in veckovisa säkerhetskopior på en annan dag. Den väntar på säkerhetskopian som körs då, så den återställer den säkerhetskopian. Sidan Säkerhetskopior visar när övningen körs, bredvid schemat.
 
-En övning behöver utrymme för en andra kopia av data. PostgreSQL:s tillfälliga databas tar lika mycket disk på PostgreSQL-servern som databasen gör. ClickHouse återställs bara när dess disk har ungefär 1.25 gånger säkerhetskopians storlek ledigt. Annars säger steget varför, och övningen återställer och kontrollerar bara PostgreSQL.
+En övning behöver utrymme för en andra kopia av data. PostgreSQL:s tillfälliga databas tar lika mycket disk på PostgreSQL-servern som databasen gör. ClickHouse återställs bara när dess disk har ungefär 1,25 gånger säkerhetskopians storlek ledigt. Annars säger steget varför, och övningen återställer och kontrollerar bara PostgreSQL.
 
 Statuskortet visar hur den senaste övningen gick, **Återställningsövningar** listar varje övning, och **Visa steg** visar vad varje steg fann. En övning som misslyckas skickas med e-post till varje huvudadministratör. Serverkonfiguration, i administratörspanelen, visar när en övning senast lyckades och hur lång tid återställningen tog. När övningar är påslagna och ingen har lyckats på 30 dagar säger den att säkerhetskopiorna inte är bevisat återställningsbara, och OneUptime-hälsa varnar.
 

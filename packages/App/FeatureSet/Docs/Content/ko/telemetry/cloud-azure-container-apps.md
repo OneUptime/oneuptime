@@ -15,7 +15,7 @@ Azure Container Apps의 트레이스, 로그, 메트릭을 OneUptime으로 보�
 flowchart TB
     detector["Azure 감지기:<br/>플랫폼과 복제본"] --> exporter
     manual["OTEL_RESOURCE_<br/>ATTRIBUTES: 리전과<br/>구독"] --> exporter
-    exporter["앱 또는<br/>사이드카 Collector"] -->|"HTTPS를 통한 OTLP"| ou["OneUptime"]
+    exporter["앱 또는<br/>사이드카 컬렉터"] -->|"HTTPS를 통한 OTLP"| ou["OneUptime"]
     ou --> env["클라우드 환경<br/>구독과 리전"]
     ou --> inst["인스턴스<br/>복제본마다 한 행"]
 ```
@@ -44,13 +44,13 @@ Container Apps에는 리소스 감지기가 있습니다. Collector의 `azurecon
 
 ## 텔레메트리가 앱을 떠나는 방식 선택하기
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | 사이드카 컬렉터 |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | 추가 컨테이너 | 없음 | 앱 안의 `otel-collector`. 복제본의 CPU와 메모리를 함께 씁니다 |
 | 속성을 설정하는 주체 | SDK와 앱의 `OTEL_RESOURCE_ATTRIBUTES` | Collector(통과하는 모든 데이터에 대해) |
 | 시크릿 | `oneuptime-otlp-headers`, 헤더 전체 | `oneuptime-token`, 토큰만 |
 
-세 번째 방법인 환경의 관리형 OpenTelemetry 에이전트를 쓰면 사이드카 없이 환경의 모든 앱 데이터를 전달할 수 있습니다. [환경의 관리형 OpenTelemetry 에이전트 사용하기](#환경의-관리형-opentelemetry-에이전트-사용하기)를 참고하세요. 아래의 각 단계에는 SDK direct와 사이드카 Collector 탭이 있습니다. 하나를 고르면 모든 단계가 그 방식을 따릅니다.
+세 번째 방법인 환경의 관리형 OpenTelemetry 에이전트를 쓰면 사이드카 없이 환경의 모든 앱 데이터를 전달할 수 있습니다. [환경의 관리형 OpenTelemetry 에이전트 사용하기](#환경의-관리형-opentelemetry-에이전트-사용하기)를 참고하세요. 아래의 각 단계에는 SDK direct와 사이드카 컬렉터 탭이 있습니다. 하나를 고르면 모든 단계가 그 방식을 따릅니다.
 
 ## 설정
 
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 SDK의 `OTEL_EXPORTER_OTLP_HEADERS`에는 `name=value` 헤더 전체가 필요하므로 시크릿에 이것을 담습니다.
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. **Application → Containers → Edit and deploy**를 열고, **Container** 탭에서 컨테이너를 선택한 다음 **Edit**를 클릭합니다.
 2. **Environment variables**에서 위의 각 변수를 원본 **Manual entry**로 추가하고, `OTEL_EXPORTER_OTLP_HEADERS`는 원본 **Reference a secret**으로 `oneuptime-otlp-headers`를 가리키게 추가합니다.
 3. **Save**를 클릭합니다.
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 사이드카는 같은 복제본에서 실행되므로 같은 `CONTAINER_APP_NAME`과 `CONTAINER_APP_REPLICA_NAME`을 봅니다. 사이드카의 `azurecontainerapps` 감지기가 이를 `cloud.provider`, `cloud.platform`, `service.name`, `azure.container_app.instance.id`로 바꾸고, `env` 감지기는 Collector 자신의 환경에 있는 `OTEL_RESOURCE_ATTRIBUTES`에서 `cloud.region`과 `cloud.account.id`를 읽습니다. 애플리케이션은 `http://localhost:4318`로 내보내기만 합니다.
 
 앱 정의를 내보내고, `template.containers`에 Collector를 추가한 다음 적용합니다:

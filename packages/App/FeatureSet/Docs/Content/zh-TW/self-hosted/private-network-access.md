@@ -12,7 +12,7 @@ OneUptime 會拒絕向解析到私有、回送或連結本機範圍的主機傳�
 | --- | --- | --- |
 | 工作流程、專案 Webhook、待命使用者 Webhook | **API 伺服器**的環境 | 拒絕私有位址 |
 | 資料來源、LLM 供應商、SMTP 伺服器、OIDC 探索及其他連線 | **API 伺服器**的環境 | 允許私有位址 |
-| API、Website、外部狀態頁面 和 自訂 JavaScript 程式碼 **監測器** | **探測器**本身的環境 | 拒絕私有位址 |
+| API、網站、外部狀態頁面、自訂 JavaScript 程式碼和合成監測器類型的**監測器** | **探測器**本身的環境 | 拒絕私有位址 |
 
 ```mermaid title="三個開關，各自負責一類連線"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["資料來源、LLM 供應商、<br/>SMTP 及其他連線"]
     end
     subgraph Probe["每個探測器"]
-        Monitors["API、Website、<br/>External Status Page 和<br/>Custom JavaScript Code<br/>監測器"]
+        Monitors["API、網站、<br/>外部狀態頁面、<br/>自訂 JavaScript 程式碼<br/>和合成監測器<br/>類型的監測器"]
     end
     Private["你的私有網路"]
     Webhooks -->|"預設關閉"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"預設關閉"| Private
 ```
 
-Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資料庫健康狀態、Synthetic 和 Network Path 等網路原生監測器類型使用各自的傳輸方式。本頁的設定管理的是會把任意回應內容傳回給專案的 HTTP 傳輸，也就是 API、Website、外部狀態頁面 和 自訂 JavaScript 程式碼 監測器。
+Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資料庫健康狀態和 Network Path 等網路原生監測器類型使用各自的傳輸方式。本頁的設定管理的是會把任意回應內容傳回給專案的請求，也就是 API、網站、外部狀態頁面、自訂 JavaScript 程式碼和合成監測器類型的監測器發出的請求，合成監測器的瀏覽器發出的請求及其指令碼的 HTTP 請求都包括在內。
 
 :::cards
 - [Webhook 和工作流程](#webhook-和工作流程): 允許 Webhook 向你的網路內傳送請求。
@@ -241,7 +241,7 @@ probes:
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — 執行該監測器的是私有（自訂）探測器，且它的開關是關閉的。請注意，這項設定是在探測器上，而不是在 API 伺服器上。
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 執行該監測器的是隨附（全域）探測器，且它的開關是關閉的。如果執行個體上的每個專案都可以存取那個網路，請依上文所述為該探測器開啟開關；否則，請在監測器上選擇一個私有探測器。
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 執行該監測器的是環境中有 `BILLING_ENABLED=true` 的全域探測器。在那裡，自動註冊的全域探測器無論開關如何設定都只存取公開網路；請在目標網路內部署一個私有探測器，並在監測器上選擇它。
-- _"Monitor target host ... could not be reached."_ — 目標為**主機名稱**的 API、Website 或 外部狀態頁面 監測器，在名稱解析到被拒絕的位址時和 DNS 失敗時都會回報這則訊息，這樣監測器就無法被用來探查有哪些內部名稱存在。隨之顯示的錯誤詳細資料在兩種情況下都會提到 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`，但不會說明屬於哪種情況。如果該名稱指向私有位址，請在探測器的啟動日誌中查看其私有網路政策；如果它是關閉的，解決方法與上面的訊息相同。設定 `LOG_LEVEL=DEBUG` 後，探測器還會記錄每個被拒絕名稱的確切原因。
+- _"Monitor target host ... could not be reached."_ — 目標為**主機名稱**的 API、網站、外部狀態頁面或合成監測器類型的監測器，在名稱解析到被拒絕的位址時和 DNS 失敗時都會回報這則訊息，這樣監測器就無法被用來探查有哪些內部名稱存在。隨之顯示的錯誤詳細資料在兩種情況下都會提到 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS`，但不會說明屬於哪種情況。如果該名稱指向私有位址，請在探測器的啟動日誌中查看其私有網路政策；如果它是關閉的，解決方法與上面的訊息相同。設定 `LOG_LEVEL=DEBUG` 後，探測器還會記錄每個被拒絕名稱的確切原因。
 - _"Request URL could not be reached."_ — **自訂 JavaScript 程式碼** 監測器也遵循相同的規則：請求**主機名稱**的指令碼，在名稱解析到被拒絕的位址時和 DNS 失敗時都會收到這則訊息。設定 `LOG_LEVEL=DEBUG` 後，探測器會記錄確切原因。
 - _"Webhook URL could not be reached."_ 或者，來自工作流程的 _"Request URL could not be reached."_ — 執行個體以 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`（或 `BILLING_ENABLED=true`）執行，因此被拒絕的**主機名稱**不會得到解釋：它要麼解析到被拒絕的位址，要麼根本沒有解析成功。設定 `LOG_LEVEL=DEBUG` 後，app 或 worker 會記錄是哪一種情況以及位址。
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 目標位於禁止層級。對於 Webhook，如果確實需要，請在 `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` 中寫明確切的主機或 CIDR。對於監測器，沒有任何例外。
@@ -252,7 +252,7 @@ probes:
 開放這項存取會實實在在地改變你的 OneUptime 執行個體能被用來存取的範圍，因此值得審慎對待：
 
 - **優先使用允許清單，而不是全面性的布林開關。** 寫明 `mattermost.internal` 的授權範圍，遠小於開放所有 RFC-1918 位址。
-- **任何能建立工作流程，或建立 API、Website、External Status Page、Custom JavaScript Code 監測器，或新增狀態頁面訂閱者的人，都能存取你允許的一切。** 請據此看待這些專案的成員資格。
+- **任何能建立工作流程，或建立 API、網站、外部狀態頁面、自訂 JavaScript 程式碼或合成監測器類型的監測器，或新增狀態頁面訂閱者的人，都能存取你允許的一切。** 請據此看待這些專案的成員資格。
 - **回應本文會被傳回。** 工作流程 API 元件會把狀態、標頭和本文傳回到工作流程日誌中，因此被允許的主機不僅可寫入，也可讀取。
 - **Webhook 請求從不跟隨重新導向。** 因此被允許的公開主機無法在第二個躍點把伺服器轉向內部主機。
 - **OneUptime 只連線到它檢查過的位址。** Webhook 的主機名稱只在檢查其 URL 時解析一次，請求會送往該次解析所核准的位址，因此片刻之後給出不同答案的名稱（DNS 重新綁定）永遠拿不到連線。TLS 仍依 URL 中的名稱驗證憑證。

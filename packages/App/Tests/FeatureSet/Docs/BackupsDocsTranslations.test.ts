@@ -48,10 +48,10 @@ import {
   linesLaidOutBackwards,
   listItemCount,
   navTitle,
+  numbersIn,
   prose,
   strayMarkers,
   tableShape,
-  toLatinDigits,
 } from "./DocsTranslationChecks";
 import { anchorInLanguage } from "./NetworkDocsLabels";
 import { describe, expect, it } from "@jest/globals";
@@ -102,11 +102,30 @@ const NAMES_LONGEST_FIRST: Array<string> = [...BACKUPS_NAMES].sort(
   },
 );
 
+/*
+ * 1.25 as each language writes a decimal number: Persian in its own digits
+ * and mark, a language with a decimal comma with its comma (#13239).
+ */
+const DECIMAL_WRITTEN_AS: Record<string, string> = {
+  de: "1,25",
+  fr: "1,25",
+  es: "1,25",
+  it: "1,25",
+  pt: "1,25",
+  nl: "1,25",
+  da: "1,25",
+  sv: "1,25",
+  no: "1,25",
+  ru: "1,25",
+  ja: "1.25",
+  ko: "1.25",
+  "zh-CN": "1.25",
+  "zh-TW": "1.25",
+  hi: "1.25",
+  fa: "۱٫۲۵",
+};
+
 const ONLY_CODE: RegExp = /^`[^`]+`$/;
-// A number as a table states it: 30, 3650, 02:00 as 02 and 00.
-const NUMBER: RegExp = /\d+(?:\.\d+)?/g;
-// \s takes the no-break spaces French and others group digits with.
-const DIGIT_GROUP: RegExp = /(\d)[\s.,'٬](\d{3})(?!\d)/g;
 const RIGHT_ARROW: string = "→";
 const INLINE_CODE_SPAN: RegExp = /`[^`\n]*`/g;
 const LINK_TARGET: RegExp = /\]\([^)\s]*\)/g;
@@ -186,35 +205,6 @@ function outsideBold(text: string): string {
 // A table row's text outside its bold spans.
 function outsideBoldSpans(row: Array<string>): string {
   return outsideBold(row.join(" | "));
-}
-
-/*
- * A text with its numbers' digit groups joined: 1,000 to 1000. One pass
- * joins every other group, so it runs until nothing changes.
- */
-function withoutDigitGroups(text: string): string {
-  let joined: string = text;
-  let previous: string = "";
-
-  while (joined !== previous) {
-    previous = joined;
-    joined = joined.replace(DIGIT_GROUP, "$1$2");
-  }
-
-  return joined;
-}
-
-// The numbers a text states, code left out, in Latin digits.
-function numbersIn(text: string): Array<string> {
-  return Array.from(
-    withoutDigitGroups(
-      toLatinDigits(text.replace(INLINE_CODE_SPAN, " ")),
-    ).matchAll(NUMBER),
-  )
-    .map((match: RegExpMatchArray): string => {
-      return match[0];
-    })
-    .sort();
 }
 
 // The widest label line of each of the page's diagrams, in this language.
@@ -383,6 +373,12 @@ describe("the lists this test keeps", () => {
     // Persian bolds each segment, joined by " > ".
     expect(drawnAdminPath("fa", BACKUPS_ADMIN_PATH_KEYS)).toContain(
       PERSIAN_PATH_SEPARATOR,
+    );
+  });
+
+  it("know how every language writes a decimal number", () => {
+    expect(Object.keys(DECIMAL_WRITTEN_AS).sort()).toEqual(
+      [...LANGUAGES].sort(),
     );
   });
 });
@@ -582,6 +578,19 @@ describe.each(LANGUAGES)("%s", (language: string) => {
     );
   });
 
+  it("writes a decimal number as this language does: the free disk a drill needs for ClickHouse (#13239)", () => {
+    const line: number = english()
+      .split("\n")
+      .findIndex((text: string): boolean => {
+        return text.includes("about 1.25 times the backup's size free");
+      });
+
+    expect(line).toBeGreaterThan(0);
+    expect(translatedPage(language).split("\n")[line]).toContain(
+      DECIMAL_WRITTEN_AS[language]!,
+    );
+  });
+
   it("closes every bold and code span it opens", () => {
     expect(unbalancedLines(translatedPage(language))).toEqual([]);
   });
@@ -730,6 +739,14 @@ describe("the helpers, on this page's shape", () => {
       numbersIn("`us-east-1` from 1 to 3,650 days, 30 by default"),
     ).toEqual(["1", "30", "3650"]);
     expect(numbersIn("از ۱ تا ۳۶۵۰ روز")).toEqual(["1", "3650"]);
+  });
+
+  it("read a decimal number in its language's own mark, Persian's ٫ or a decimal comma, as the English one (#13239)", () => {
+    expect(numbersIn("about 1.25 times")).toEqual(["1.25"]);
+    expect(numbersIn("حدود ۱٫۲۵ برابر")).toEqual(["1.25"]);
+    expect(numbersIn("etwa das 1,25-Fache")).toEqual(["1.25"]);
+    // A comma before three digits still groups them.
+    expect(numbersIn("3,650 Tage, 1,25-mal")).toEqual(["1.25", "3650"]);
   });
 
   it("find an untranslated line of prose, but not a line of names or code", () => {
