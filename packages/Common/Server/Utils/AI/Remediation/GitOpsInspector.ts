@@ -9,6 +9,7 @@ import {
   AiRemediationCommandGitOps,
   AiRemediationGitOpsOwner,
   AiRemediationRevertWatch,
+  GitOpsController,
 } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import OneUptimeDate from "../../../../Types/Date";
 import KubectlPolicy, {
@@ -118,6 +119,22 @@ export interface GitOpsReadCluster {
 }
 
 export default class GitOpsInspector {
+  /*
+   * Whether GitOpsInspector flagged this kubectl mutation as temporary because
+   * Argo CD or Flux reconciles the declared field(s) back on its own.
+   */
+  public static isTemporaryGitOpsMutation(
+    gitOps: AiRemediationCommandGitOps | undefined,
+  ): boolean {
+    return Boolean(
+      gitOps &&
+        gitOps.putsBack &&
+        gitOps.reconcilesOnItsOwn &&
+        (gitOps.controller === GitOpsController.ArgoCD ||
+          gitOps.controller === GitOpsController.Flux),
+    );
+  }
+
   public static toReadCluster(
     cluster: KubernetesClusterAiAccessStatus,
   ): GitOpsReadCluster | null {

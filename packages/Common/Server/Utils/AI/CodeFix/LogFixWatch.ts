@@ -14,6 +14,7 @@ import ObjectID from "../../../../Types/ObjectID";
 import { LogLoggingGap } from "../../../../Utils/Logs/LogInsight";
 import AIInsightService from "../../../Services/AIInsightService";
 import ServiceService from "../../../Services/ServiceService";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
   FixProductionVerdict,
@@ -223,7 +224,7 @@ export default class LogFixWatch {
         ? (baselineTo - baselineFrom) / HOUR_IN_MS
         : undefined;
 
-    const verdict: FixProductionVerdict = decideLogVerdict({
+    const targetVerdict: FixProductionVerdict = decideLogVerdict({
       kind: baseline.kind,
       deployedAt: shipped.deployedAt,
       now: run.now,
@@ -241,6 +242,15 @@ export default class LogFixWatch {
         serviceName: await LogFixWatch.serviceNameOf(fix, baseline),
       }),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
