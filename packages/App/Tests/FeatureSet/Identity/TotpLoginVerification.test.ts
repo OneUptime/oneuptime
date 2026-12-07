@@ -10,6 +10,7 @@ import {
   conformingAppCode,
   googleAuthenticatorCode,
 } from "Common/Tests/Server/TestingUtils/AuthenticatorApp";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import UserService from "Common/Server/Services/UserService";
 import PasswordHash from "Common/Server/Utils/PasswordHash";
 import TotpAuth from "Common/Server/Utils/TotpAuth";
@@ -748,5 +749,149 @@ describe("POST /login — reaching the second factor at all", () => {
     expect(logged).not.toContain(code);
     expect(logged).not.toContain(PASSWORD);
     expect(logged).not.toContain(totp.row.twoFactorSecret);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * A MASTER ADMIN'S SECOND STEP, WHILE THE SERVER REQUIRES TWO-FACTOR
+ * AUTHENTICATION OF EVERY MASTER ADMIN (#13125).
+ *
+ * A master admin whose own two-factor authentication is off, with an
+ * authenticator app set up, is asked for its code by their password, as if
+ * their own were on, and the code signs them in. From then on their own is
+ * on, as if they had turned it on themselves, so the profile, the Admin
+ * Dashboard and OneUptime Health say so, and turning the switch off later
+ * takes no second step out of their sign-in. Without the switch their
+ * password signs them in, and a code is refused as it always was for an
+ * account with two-factor authentication off.
+ * ---------------------------------------------------------------------------
+ */
+describe("a master admin the server requires two-factor authentication of", () => {
+  let getRequireTwoFactorAuthForMasterAdmins: jest.SpyInstance;
+
+  const storedMasterAdmin: () => Promise<User> = async (): Promise<User> => {
+    const user: User = await storedUser();
+    user.isMasterAdmin = true;
+    user.enableTwoFactorAuth = false;
+    return user;
+  };
+
+  const ownTwoFactorTurnedOn: (user: User) => boolean = (
+    user: User,
+  ): boolean => {
+    return (
+      UserService.updateOneById as unknown as jest.SpyInstance
+    ).mock.calls.some((call: Array<unknown>): boolean => {
+      const update: {
+        id: ObjectID;
+        data: JSONObject;
+        props: JSONObject;
+      } = call[0] as { id: ObjectID; data: JSONObject; props: JSONObject };
+
+      return (
+        update.id.toString() === user.id!.toString() &&
+        update.data["enableTwoFactorAuth"] === true &&
+        update.props["isRoot"] === true
+      );
+    });
+  };
+
+  beforeEach(() => {
+    getRequireTwoFactorAuthForMasterAdmins = jest
+      .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+      .mockResolvedValue(true);
+  });
+
+  it("their password stops at the second step, and hands out nothing", async () => {
+    const user: User = await storedMasterAdmin();
+    const totp: ReturnType<EnrolmentFunction> = enrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindBy.mockResolvedValue([totp.row] as never);
+
+    await invoke("/login", {
+      data: {
+        email: USER_EMAIL,
+        password: { _type: "HashedString", value: PASSWORD },
+      },
+    });
+
+    expect(createSession).not.toHaveBeenCalled();
+
+    const miscData: JSONObject = (
+      sendEntityResponse.mock.calls[0] as Array<unknown>
+    )[4] as JSONObject;
+
+    expect((miscData["miscData"] as JSONObject)["totpAuthList"]).toHaveLength(
+      1,
+    );
+  });
+
+  it("the code signs them in, and turns their own two-factor authentication on", async () => {
+    const user: User = await storedMasterAdmin();
+    const totp: ReturnType<EnrolmentFunction> = enrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(totp.row as never);
+
+    await verifyTotp({ code: totp.codeFromTheAuthenticatorApp() });
+
+    expect(loginSucceeded()).toBe(true);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(ownTwoFactorTurnedOn(user)).toBe(true);
+  });
+
+  it("a wrong code signs nobody in, and turns nothing on", async () => {
+    const user: User = await storedMasterAdmin();
+    const totp: ReturnType<EnrolmentFunction> = enrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(totp.row as never);
+
+    const right: string = totp.codeFromTheAuthenticatorApp();
+
+    await verifyTotp({ code: right === "000000" ? "111111" : "000000" });
+
+    expect(loginSucceeded()).toBe(false);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(ownTwoFactorTurnedOn(user)).toBe(false);
+  });
+
+  it("an account whose own is on already has nothing turned on again", async () => {
+    const user: User = await storedMasterAdmin();
+    user.enableTwoFactorAuth = true;
+    const totp: ReturnType<EnrolmentFunction> = enrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindOneBy.mockResolvedValue(totp.row as never);
+
+    await verifyTotp({ code: totp.codeFromTheAuthenticatorApp() });
+
+    expect(loginSucceeded()).toBe(true);
+    expect(ownTwoFactorTurnedOn(user)).toBe(false);
+    // Their own being on decides it: the switch is not read.
+    expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+  });
+
+  it("without the switch, their password signs them in, and turns nothing on", async () => {
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
+
+    const user: User = await storedMasterAdmin();
+    const totp: ReturnType<EnrolmentFunction> = enrolment();
+
+    jest.spyOn(UserService, "findOneBy").mockResolvedValue(user as never);
+    totpFindBy.mockResolvedValue([totp.row] as never);
+
+    await invoke("/login", {
+      data: {
+        email: USER_EMAIL,
+        password: { _type: "HashedString", value: PASSWORD },
+      },
+    });
+
+    expect(loginSucceeded()).toBe(true);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(ownTwoFactorTurnedOn(user)).toBe(false);
   });
 });

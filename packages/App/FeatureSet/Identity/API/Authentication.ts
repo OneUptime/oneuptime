@@ -107,6 +107,8 @@ import {
 } from "Common/Types/Accounts/EmailAddressChangedEmail";
 import SsoRequiredSignIn from "Common/Server/Utils/SsoRequiredSignIn";
 import SsoManagedSignIn from "Common/Server/Utils/SsoManagedSignIn";
+import MasterAdminTwoFactorRequirement from "Common/Server/Utils/MasterAdminTwoFactorRequirement";
+import { SIGN_UP_TWO_FACTOR_REQUIRED_FIELD } from "Common/Types/Accounts/MasterAdminTwoFactorRequirement";
 import UserService from "Common/Server/Services/UserService";
 import UserTotpAuthService from "Common/Server/Services/UserTotpAuthService";
 import UserTwoFactorBackupCodeService from "Common/Server/Services/UserTwoFactorBackupCodeService";
@@ -1293,6 +1295,9 @@ const claimInvitedAccount: ClaimInvitedAccountFunction = async (data: {
       isMasterAdmin: true,
       timezone: true,
       clockFormat: true,
+      // Whether it signs in with a second step (signInNewAccount, #13125).
+      enableTwoFactorAuth: true,
+      isPasswordGenerated: true,
     },
     props: {
       isRoot: true,
@@ -1556,7 +1561,17 @@ const signUpWithoutProvingTheAddress: SignUpWithoutProvingTheAddressFunction =
 
 /*
  * An account a sign-up has just made or claimed, signed in: its
- * permissions, a session and the answer the sign-up page signs in with.
+ * permissions, a session and the answer the sign-up page signs in with -
+ * unless it is required to use two-factor authentication (#13125), which a
+ * sign-up asks for none of: the first admin of a server that requires it of
+ * master admins, or an invited account made a master admin, or required to
+ * use it, before it was claimed. That account gets no session. The answer
+ * says so (SIGN_UP_TWO_FACTOR_REQUIRED_FIELD), and the sign-up page sends
+ * its person to sign in with their new password, which asks for their
+ * second step or has them set one up (Types/Accounts/SecondStepEnrolment),
+ * exactly as any later sign-in would. A requirement that cannot be read
+ * counts as one: the account is made, and nobody is signed in without the
+ * second step it may need.
  */
 type SignInNewAccountFunction = (data: {
   req: ExpressRequest;
@@ -1580,6 +1595,41 @@ const signInNewAccount: SignInNewAccountFunction = async (data: {
       new BadRequestException(
         "Your account was not created. Try again in a moment.",
       ),
+    );
+  }
+
+  let isTwoFactorAuthRequired: boolean = true;
+
+  try {
+    isTwoFactorAuthRequired =
+      await MasterAdminTwoFactorRequirement.isRequiredOf(savedUser);
+  } catch (err) {
+    logger.error(err, getLogAttributesFromRequest(req as RequestLike));
+  }
+
+  if (isTwoFactorAuthRequired) {
+    logger.info(
+      "User signed up, and signs in with two-factor authentication: " +
+        savedUser.email?.toString(),
+      getLogAttributesFromRequest(req as RequestLike),
+    );
+
+    registerSelfHostedDeploymentIfAsked({
+      req,
+      account: savedUser,
+      miscDataProps,
+    });
+
+    return Response.sendEntityResponse(
+      req,
+      res,
+      UserResponse.toResponseUser(savedUser),
+      User,
+      {
+        miscData: {
+          [SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]: true,
+        },
+      },
     );
   }
 
@@ -4580,6 +4630,8 @@ const login: LoginFunction = async (options: {
       timezone: true,
       clockFormat: true,
       enableTwoFactorAuth: true,
+      // Whether single sign-on made the account (#13125).
+      isPasswordGenerated: true,
     };
 
     /*
@@ -4783,6 +4835,20 @@ const login: LoginFunction = async (options: {
       }
 
       /*
+       * Whether this sign-in asks for a second step, at every stage: the
+       * account's own two-factor authentication is on, or the server
+       * requires it of the master admin it is (#13125,
+       * Utils/MasterAdminTwoFactorRequirement) - as a master admin's
+       * Require Two Factor Auth does of one person, with the same challenge,
+       * and the same setup at sign-in for an account with nothing set up.
+       * The server's switch is read only for a master admin it would cover
+       * whose own is off, and a read that fails throws: the sign-in is
+       * refused, never taken as one that needs no second step.
+       */
+      const isSecondStepRequired: boolean =
+        await MasterAdminTwoFactorRequirement.isRequiredOf(alreadySavedUser);
+
+      /*
        * Whether this account may set up its first second step here, at
        * sign-in - an authenticator app or a security key (#9764): not while
        * single sign-on manages its person's sign-in (SsoManagedSignIn,
@@ -4832,7 +4898,7 @@ const login: LoginFunction = async (options: {
        */
       const getEnrolmentRefusal: () => Promise<BadDataException | null> =
         async (): Promise<BadDataException | null> => {
-          if (!alreadySavedUser.enableTwoFactorAuth) {
+          if (!isSecondStepRequired) {
             return new BadDataException(
               "Two factor authentication is not required for this account.",
             );
@@ -4999,8 +5065,8 @@ const login: LoginFunction = async (options: {
         );
       }
 
-      if (alreadySavedUser.enableTwoFactorAuth && !isSecondStep) {
-        // If two factor auth is enabled then we will send the user to the two factor auth page.
+      if (isSecondStepRequired && !isSecondStep) {
+        // If two factor auth is required then we will send the user to the two factor auth page.
 
         const { totpAuthList, webAuthnList } = await fetchTotpAuthList(
           alreadySavedUser.id!,
@@ -5244,7 +5310,7 @@ const login: LoginFunction = async (options: {
            * no wrong code counted, and a sign-in link is not spent - the
            * key's answer, at /verify-webauthn-auth, finishes the sign-in.
            */
-          if (!alreadySavedUser.enableTwoFactorAuth) {
+          if (!isSecondStepRequired) {
             return Response.sendErrorResponse(
               req,
               res,
@@ -5304,7 +5370,7 @@ const login: LoginFunction = async (options: {
            * themselves are. Both exist so that a code is only ever spent when
            * spending it is the thing the user actually needs.
            */
-          if (!alreadySavedUser.enableTwoFactorAuth) {
+          if (!isSecondStepRequired) {
             return Response.sendErrorResponse(
               req,
               res,
@@ -5726,6 +5792,23 @@ const login: LoginFunction = async (options: {
           req,
           res,
           new BadDataException(MAGIC_LINK_INVALID_MESSAGE),
+        );
+      }
+
+      /*
+       * A second step the server alone required of this master admin
+       * (#13125) has signed them in: their own two-factor authentication is
+       * on from now on, as if they had turned it on themselves. Once the
+       * sign-in is decided, so a link another request spent turns nothing
+       * on. Never fails the sign-in.
+       */
+      if (
+        isSecondStep &&
+        isSecondStepRequired &&
+        !alreadySavedUser.enableTwoFactorAuth
+      ) {
+        await MasterAdminTwoFactorRequirement.turnOnForAccountSignedInWithIt(
+          alreadySavedUser.id!,
         );
       }
 

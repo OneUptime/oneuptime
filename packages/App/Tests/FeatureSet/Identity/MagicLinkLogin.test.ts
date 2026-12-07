@@ -129,10 +129,13 @@ jest.mock("Common/Server/Utils/Express", () => {
 
 /*
  * The server's settings: whether it requires SSO (read by the real
- * SsoRequiredSignIn), and whether a master admin turned sign-in links off.
+ * SsoRequiredSignIn), whether a master admin turned sign-in links off, and
+ * whether it requires two-factor authentication of every master admin (read
+ * by the real MasterAdminTwoFactorRequirement, #13125).
  */
 const getRequireSsoForLogin: jest.Mock = jest.fn();
 const getMagicLinkLoginTurnedOff: jest.Mock = jest.fn();
+const getRequireTwoFactorAuthForMasterAdmins: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Services/GlobalConfigService", () => {
   return {
@@ -143,6 +146,11 @@ jest.mock("Common/Server/Services/GlobalConfigService", () => {
       },
       getMagicLinkLoginTurnedOff: (...args: Array<unknown>): unknown => {
         return getMagicLinkLoginTurnedOff(...args);
+      },
+      getRequireTwoFactorAuthForMasterAdmins: (
+        ...args: Array<unknown>
+      ): unknown => {
+        return getRequireTwoFactorAuthForMasterAdmins(...args);
       },
     },
   };
@@ -877,6 +885,7 @@ beforeEach(async () => {
 
   getRequireSsoForLogin.mockResolvedValue(false);
   getMagicLinkLoginTurnedOff.mockResolvedValue(false);
+  getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
   verifyCaptcha.mockResolvedValue(undefined);
 
   createSession.mockResolvedValue({
@@ -1950,6 +1959,121 @@ describe("POST /login-with-magic-link - an account with two factor authenticatio
       expect(totpUpdateOneById).not.toHaveBeenCalled();
       expect(generateForUserIfNone).not.toHaveBeenCalled();
       expect(createSession).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * A sign-in link stands in for the password, and asks for the same second
+   * step: while the server requires two-factor authentication of every
+   * master admin (#13125), a master admin whose own is off is asked for
+   * theirs, or walked through setting one up, before the link is spent.
+   */
+  describe("a master admin, while the server requires it of every master admin", () => {
+    beforeEach(() => {
+      row!["enableTwoFactorAuth"] = false;
+      row!["isMasterAdmin"] = true;
+      getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    });
+
+    it("is sent to their second step, and neither the link is spent nor a session made", async () => {
+      const app: ReturnType<typeof authenticatorApp> = authenticatorApp();
+      totpFindBy.mockResolvedValue([app.row]);
+      await storeLink(TOKEN);
+
+      await signInWithLink(TOKEN);
+
+      expect(createSession).not.toHaveBeenCalled();
+      expect(setUserCookie).not.toHaveBeenCalled();
+      expect(isLinkStillStored()).toBe(true);
+      expect(
+        (sentMisc()["totpAuthList"] as Array<unknown> | undefined)?.length,
+      ).toBe(1);
+      expect(sentMisc()["accessToken"]).toBeUndefined();
+    });
+
+    it("finishes with the authenticator code, spending the link, and their own two-factor authentication is on from then", async () => {
+      const app: ReturnType<typeof authenticatorApp> = authenticatorApp();
+      totpFindBy.mockResolvedValue([app.row]);
+      totpFindOneBy.mockResolvedValue(app.row);
+      await storeLink(TOKEN);
+
+      await verifyTotp({ magicLinkToken: TOKEN, code: app.code() });
+
+      expect(signedIn()).toBe(true);
+      expect(row!["magicLinkToken"]).toBeNull();
+      expect(row!["enableTwoFactorAuth"]).toBe(true);
+      // Turned on once the link is spent: the sign-in is decided by then.
+      expect(sequence.indexOf("spend the link")).toBeLessThan(
+        sequence.indexOf("UserService.updateOneById(enableTwoFactorAuth)"),
+      );
+    });
+
+    it("a wrong code keeps the link, and turns nothing on", async () => {
+      const app: ReturnType<typeof authenticatorApp> = authenticatorApp();
+      totpFindOneBy.mockResolvedValue(app.row);
+      await storeLink(TOKEN);
+
+      await verifyTotp({
+        magicLinkToken: TOKEN,
+        code: wrongCodeFor(app.code()),
+      });
+
+      expect(createSession).not.toHaveBeenCalled();
+      expect(isLinkStillStored()).toBe(true);
+      expect(row!["enableTwoFactorAuth"]).toBe(false);
+    });
+
+    it("with nothing set up, is walked through setting one up, and the link is kept", async () => {
+      const pending: UserTotpAuth = new UserTotpAuth();
+      pending.id = ENROLMENT_ID;
+      pending.twoFactorSecret = TotpAuth.generateSecret();
+      pending.twoFactorOtpUrl = buildOtpauthUri({
+        secret: pending.twoFactorSecret,
+        label: USER_EMAIL,
+        algorithm: "SHA1",
+      });
+      pending.isVerified = false;
+      totpFindOneBy.mockResolvedValue(pending);
+      await storeLink(TOKEN);
+
+      await signInWithLink(TOKEN);
+
+      expect(sentMisc()["twoFactorEnrolmentRequired"]).toBe(true);
+      expect(createSession).not.toHaveBeenCalled();
+      expect(isLinkStillStored()).toBe(true);
+    });
+
+    it("without the switch, the link alone signs them in, as before", async () => {
+      getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
+      await storeLink(TOKEN);
+
+      await signInWithLink(TOKEN);
+
+      expect(signedIn()).toBe(true);
+      expect(row!["enableTwoFactorAuth"]).toBe(false);
+    });
+
+    it("one whose account single sign-on made is left out: the link alone signs them in, and the switch is not read", async () => {
+      row!["isPasswordGenerated"] = true;
+      await storeLink(TOKEN);
+
+      await signInWithLink(TOKEN);
+
+      expect(signedIn()).toBe(true);
+      expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+    });
+
+    it("a switch that cannot be read signs them in nowhere, and keeps the link", async () => {
+      getRequireTwoFactorAuthForMasterAdmins.mockRejectedValue(
+        new Error("connection refused"),
+      );
+      await storeLink(TOKEN);
+
+      await signInWithLink(TOKEN);
+
+      expect(createSession).not.toHaveBeenCalled();
+      expect(setUserCookie).not.toHaveBeenCalled();
+      expect(isLinkStillStored()).toBe(true);
     });
   });
 });
