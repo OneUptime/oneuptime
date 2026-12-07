@@ -258,7 +258,7 @@ async function runUpdate(directory, options) {
       typeof given.preUpgradeBackup === "function"
         ? given.preUpgradeBackup(git)
         : given.preUpgradeBackup,
-    // npm run upgrade's heading, name and checks (Upgrade.js, #12894).
+    // npm run upgrade's heading, name and checks (Upgrade.js, #12894; its name, #13098).
     heading: given.heading,
     command: given.command,
     beforeChanges: given.beforeChanges,
@@ -2413,6 +2413,209 @@ describe("the breaking changes in between (#12885)", () => {
       expect(result.git.commands().join("\n")).not.toContain(LEDGER_PATH);
     });
   });
+
+  /*
+   * npm run upgrade runs these checks first and passes its command
+   * (Upgrade.js): "n" stops the upgrade, and says to run npm run upgrade
+   * again, not npm run update, which skips the upgrade's own steps (#13098).
+   */
+  test("for npm run upgrade, n stops the upgrade and names npm run upgrade to run again", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: toRelease(),
+        heading: false,
+        command: "npm run upgrade",
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return "n";
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(asked).toEqual(["Go on with the upgrade? [Y/n]: "]);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ Upgrade stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run upgrade again.",
+      ]);
+      expect(result.out.text()).not.toContain("npm run update");
+      expect(result.backups).toEqual([]);
+      expect(moved(result.git)).toEqual([]);
+    });
+  });
+});
+
+/*
+ * npm run upgrade runs npm run update's steps first (Upgrade.js, #12894).
+ * What they say to run again names npm run upgrade: told to run npm run
+ * update, the person skipped the upgrade's checks of OneUptime Health, its
+ * migrations while the old release serves, and its comparison afterwards
+ * (#13098). npm run update's own words are as they were.
+ */
+describe("what npm run upgrade is told to run again (#13098)", () => {
+  const UPGRADE = "npm run upgrade";
+
+  test.each([
+    [
+      "a fetch that fails",
+      { rules: behindUpstream("18.3.0", [["fetch", failure(128)]]) },
+      "  ✗ git fetch could not get origin/release, so nothing was updated or restarted. git says why above; once it can reach it, run npm run upgrade again.",
+    ],
+    [
+      "files changed by hand",
+      {
+        rules: behindUpstream("18.3.0", [
+          [`merge-base --is-ancestor HEAD ${LATEST}`, failure()],
+        ]),
+      },
+      "  ✗ git pull could not bring release up to date, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run upgrade again.",
+    ],
+    [
+      "a branch that follows no remote branch",
+      {
+        rules: [
+          ["symbolic-ref", answer("my-changes\n")],
+          ["rev-parse --abbrev-ref", failure(128)],
+        ],
+      },
+      "  ✗ my-changes follows no branch of a remote, so npm run upgrade cannot tell which release to update to, and nothing was updated or restarted. Check out the release branch (git checkout release), then run npm run upgrade again.",
+    ],
+    [
+      "a backup that fails",
+      {
+        rules: behindUpstream("18.3.0"),
+        env: { ONEUPTIME_RUN_BACKUP: "true" },
+        backupFails: true,
+      },
+      "  ✗ Pre-update backup failed, so nothing new was pulled or started. Fix the backup error first, or re-run with ONEUPTIME_SKIP_BACKUP=true npm run upgrade.",
+    ],
+  ])("%s", (_case, given, said) => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const asUpgrade = await runUpdate(
+        directory,
+        Object.assign({ running: "18.0.0", command: UPGRADE }, given),
+      );
+
+      expect(asUpgrade.code).toBe(1);
+      expect(asUpgrade.out.lines).toContain(said);
+      expect(asUpgrade.out.text()).not.toContain("npm run update");
+
+      // npm run update's own run says npm run update, as before.
+      const asUpdate = await runUpdate(
+        directory,
+        Object.assign({ running: "18.0.0" }, given),
+      );
+
+      expect(asUpdate.out.lines).toContain(
+        said.split(UPGRADE).join("npm run update"),
+      );
+    });
+  });
+
+  test("a disk with no room for the new images names it", () => {
+    return inWorkspace("18.0.0", undefined, async (directory) => {
+      const said = [];
+      const result = await runUpdate(directory, {
+        running: "18.0.0",
+        rules: behindUpstream("18.3.0"),
+        command: UPGRADE,
+        checkBeforeUpdate: (options) => {
+          said.push(options.command);
+          return false;
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(said).toEqual([UPGRADE]);
+    });
+  });
+
+  /*
+   * The major-version guard's steps each run with another release's files:
+   * npm run upgrade where those files have it - this checkout's, which runs
+   * it now, or a release's whose package.json does - and npm run update,
+   * which every release has, elsewhere.
+   */
+  test("across major versions: each step runs npm run upgrade where its release has it, npm run update where not", () => {
+    return inWorkspace("18.3.0", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "14.0.108",
+        command: UPGRADE,
+        rules: upToDate([
+          [
+            "show 18.3.0:package.json",
+            answer(
+              JSON.stringify({
+                version: "18.3.0",
+                scripts: { upgrade: "node ./Scripts/Install/Upgrade.js" },
+              }),
+            ),
+          ],
+          [
+            "show 17.3.0:package.json",
+            answer(
+              JSON.stringify({
+                version: "17.3.0",
+                scripts: { update: "node ./Scripts/Install/Update.js" },
+              }),
+            ),
+          ],
+        ]),
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-9)).toEqual([
+        `    1. OneUptime 15.0.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-14-15`,
+        `       git checkout 15.0.0 && ${PIN} 15.0.0 && npm run update`,
+        `    2. OneUptime 16.0.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-15-16`,
+        `       git checkout 16.0.0 && ${PIN} 16.0.0 && npm run update`,
+        `    3. OneUptime 17.3.0. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-16-17`,
+        `       git checkout 17.3.0 && ${PIN} 17.3.0 && npm run update`,
+        `    4. OneUptime 18.3.0, back on the release branch. Its notes: ${UPGRADING_DOCS_URL}#upgrading-from-oneuptime-17-18`,
+        `       git checkout release && ${PIN} release && npm run upgrade`,
+        "    To skip them anyway, with a backup you have checked: ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade",
+      ]);
+    });
+  });
+
+  test("the short steps: the first runs in this checkout, which has npm run upgrade; each next one with the files the step before left", () => {
+    const steps = upgradeSteps({
+      currentMajor: 15,
+      targetMajor: 18,
+      targetVersion: "18.3.0",
+      newestRelease: (major) => {
+        return `${major}.2.0`;
+      },
+      understandsUpdateTo: () => {
+        return true;
+      },
+      branch: null,
+      tagPrefix: "",
+      command: UPGRADE,
+      hasCommand: (version) => {
+        return version === "17.2.0";
+      },
+    });
+
+    expect(
+      steps.map((step) => {
+        return step.command;
+      }),
+    ).toEqual([
+      "ONEUPTIME_UPDATE_TO=16.2.0 npm run upgrade",
+      "ONEUPTIME_UPDATE_TO=17.2.0 npm run update",
+      "ONEUPTIME_UPDATE_TO=18.3.0 npm run upgrade",
+    ]);
+  });
+
+  test("a folder that is no git checkout runs npm run upgrade in each release that has it", () => {
+    expect(
+      describeUpgradeSteps([{ major: 15 }, { major: 16 }], false, UPGRADE),
+    ).toEqual([
+      `    This folder is not a git checkout, so for 15 and 16 in turn: put that release's files here, set APP_TAG in config.env to it, read its notes (${UPGRADING_DOCS_URL}) and run npm run upgrade (npm run update in a release that has no npm run upgrade).`,
+    ]);
+  });
 });
 
 describe("merging config.env", () => {
@@ -3351,8 +3554,13 @@ describe("npm run update", () => {
         output: expect.any(String),
       });
       expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
-      // npm start's preflight, then the images the compose files name, for the removal of old ones (#12845).
+      /*
+       * npm start's preflight, the services it starts, for the containers
+       * of those it no longer does (#13069), then the images the compose
+       * files name, for the removal of old ones (#12845).
+       */
       expect(compose("config")).toEqual([
+        `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
       ]);

@@ -42,6 +42,8 @@ const TELEMETRY = "TELEMETRY_WAIT_FOR_ASYNC_INSERT";
 const TELEMETRY_WHY =
   "ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost";
 
+const DATABASE_TLS_CHECK = "DATABASE_SSL_REJECT_UNAUTHORIZED";
+
 const entryOf = (key) => {
   return CHANGED_DEFAULTS.find((entry) => {
     return entry.key === key;
@@ -228,6 +230,75 @@ describe("npm run update", () => {
         text: `SESSION_REPLAY_ENABLED_BY_DEFAULT in config.env is true, the default up to OneUptime 18.0.0. OneUptime ships false now: ${entryOf("SESSION_REPLAY_ENABLED_BY_DEFAULT").why}. To take the new default, set SESSION_REPLAY_ENABLED_BY_DEFAULT=false in config.env. To keep true, add ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT to config.env.`,
       },
     ]);
+  });
+
+  /*
+   * #13107: a new config.env checks PostgreSQL's certificate. Moving one
+   * that reaches PostgreSQL over TLS could cut OneUptime off from its
+   * database, where the certificate does not pass: that one is said, and
+   * left. Without TLS the setting changes nothing yet, and is moved.
+   */
+  test("checks PostgreSQL's certificate from now on where config.env reaches PostgreSQL without TLS", () => {
+    const result = update(
+      [
+        "DATABASE_SSL_REJECT_UNAUTHORIZED=false",
+        "DATABASE_SSL_CA=",
+        "DATABASE_SSL_KEY=",
+        "DATABASE_SSL_CERT=",
+        "DATABASE_SSL_ENABLED=",
+        "",
+      ].join("\n"),
+    );
+
+    expect(readSettings(result.contents).get(DATABASE_TLS_CHECK)).toBe("true");
+    expect(result.said).toEqual([
+      {
+        level: "ok",
+        text: `Changed DATABASE_SSL_REJECT_UNAUTHORIZED in config.env from false, the default up to OneUptime 18.4.0, to true: ${entryOf(DATABASE_TLS_CHECK).why}.`,
+      },
+    ]);
+  });
+
+  test.each([
+    ["a CA", "DATABASE_SSL_CA=/etc/oneuptime/rds-ca.pem"],
+    ["a client certificate", "DATABASE_SSL_CERT=/etc/oneuptime/client.crt"],
+    ["a client key", "DATABASE_SSL_KEY=/etc/oneuptime/client.key"],
+    ["DATABASE_SSL_ENABLED", "DATABASE_SSL_ENABLED=true"],
+  ])(
+    "leaves PostgreSQL's certificate unchecked where config.env reaches PostgreSQL over TLS, with %s, and says so",
+    (_name, line) => {
+      const contents = [
+        "DATABASE_SSL_REJECT_UNAUTHORIZED=false",
+        line,
+        "",
+      ].join("\n");
+      const result = update(contents);
+
+      expect(result.contents).toBe(contents);
+      expect(result.said).toEqual([
+        {
+          level: "warn",
+          text: `DATABASE_SSL_REJECT_UNAUTHORIZED in config.env is false, the default up to OneUptime 18.4.0. OneUptime ships true now: ${entryOf(DATABASE_TLS_CHECK).why}. It is left, as config.env reaches PostgreSQL over TLS, and OneUptime would not connect to a server whose certificate does not pass: check that yours does first. To take the new default, set DATABASE_SSL_REJECT_UNAUTHORIZED=true in config.env. To keep false, add ONEUPTIME_KEEP_OLD_DEFAULTS=DATABASE_SSL_REJECT_UNAUTHORIZED to config.env.`,
+        },
+      ]);
+    },
+  );
+
+  test("npm run doctor names it while config.env reaches PostgreSQL over TLS unchecked, in place of OneUptime Health's own finding", () => {
+    const findings = changedDefaultFindings(
+      [
+        "DATABASE_SSL_REJECT_UNAUTHORIZED=false",
+        "DATABASE_SSL_CA=/etc/oneuptime/rds-ca.pem",
+        "",
+      ].join("\n"),
+      SHIPPED,
+    );
+
+    expect(
+      findings.map((finding) => {
+        return [finding.component, finding.covers];
+      }),
+    ).toEqual([[DATABASE_TLS_CHECK, ["database-tls-unverified"]]]);
   });
 
   test("with ONEUPTIME_KEEP_OLD_DEFAULTS in config.env already, says to add the name to its list", () => {

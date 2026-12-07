@@ -56,6 +56,7 @@ const {
   imageName,
   tagsNamed,
   pinStep,
+  runPinStep,
   pinnedTag,
   recordingDocker,
   amd64LegPushes,
@@ -268,6 +269,47 @@ describe(`${RELEASE}: the e2e jobs run the amd64 images this run's builds push`,
     expect(pinnedTag(jobs["test-e2e-release-self-hosted"], workDir)).toBe(
       `${VERSION}-amd64`,
     );
+  });
+
+  /*
+   * The self-hosted job's pin step writes to $GITHUB_ENV, which only Actions
+   * sets: the suite gives each pin step a file of its own, so the steps run
+   * on a developer's machine too, and in Actions they no longer write into
+   * the env of the job running this suite (#13018).
+   */
+  test("runs every pin step with no GITHUB_ENV set, and leaves a GITHUB_ENV the suite runs with as it was", () => {
+    const saved = process.env.GITHUB_ENV;
+    const suiteEnv = path.join(workDir, "suite-github-env");
+    fs.writeFileSync(suiteEnv, "");
+    try {
+      delete process.env.GITHUB_ENV;
+      for (const name of E2E_JOBS) {
+        expect(pinnedTag(jobs[name], workDir)).toMatch(/-amd64$/);
+      }
+      process.env.GITHUB_ENV = suiteEnv;
+      for (const name of E2E_JOBS) {
+        expect(pinnedTag(jobs[name], workDir)).toMatch(/-amd64$/);
+      }
+    } finally {
+      if (saved === undefined) {
+        delete process.env.GITHUB_ENV;
+      } else {
+        process.env.GITHUB_ENV = saved;
+      }
+    }
+    expect(fs.readFileSync(suiteEnv, "utf8")).toBe("");
+  });
+
+  test("the self-hosted job's pin step turns session replay on, in config.env and for the job's later steps", () => {
+    const { configEnv, githubEnv } = runPinStep(
+      jobs["test-e2e-release-self-hosted"],
+      workDir,
+    );
+
+    expect(configEnv.split("\n")).toContain(
+      "SESSION_REPLAY_ENABLED_BY_DEFAULT=true",
+    );
+    expect(githubEnv).toBe("SESSION_REPLAY_ENABLED_BY_DEFAULT=true\n");
   });
 });
 

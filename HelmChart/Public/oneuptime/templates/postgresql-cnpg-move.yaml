@@ -252,6 +252,45 @@ spec:
               ORDER BY format('%I.%I', n.nspname, c.relname) COLLATE "C";
               SQL
               }
+              # The database's own settings and its roles' settings in it
+              # (ALTER DATABASE ... SET, ALTER ROLE ... IN DATABASE ... SET),
+              # which pg_dump leaves out of the copy (#13023), such as the
+              # statement_timeout HelmChart/Docs/Postgres.md sets behind the
+              # pooler: as (role, name, value) rows of SQL literals, role ''
+              # for the database's own. Not default_transaction_read_only,
+              # which this Job sets on the built-in PostgreSQL itself.
+              settings_sql() {
+                cat <<'SQL'
+              SELECT string_agg(format('(%L, %L, %L)', CASE WHEN s.setrole = 0 THEN '' ELSE r.rolname END, split_part(c, '=', 1), substr(c, strpos(c, '=') + 1)), ', ')
+              FROM pg_db_role_setting s
+              JOIN pg_database d ON d.oid = s.setdatabase
+              LEFT JOIN pg_roles r ON r.oid = s.setrole
+              CROSS JOIN LATERAL unnest(s.setconfig) AS c
+              WHERE d.datname = :'db' AND (s.setrole = 0 OR r.rolname IS NOT NULL)
+                AND NOT (s.setrole = 0 AND split_part(c, '=', 1) = 'default_transaction_read_only');
+              SQL
+              }
+              # Sets them on the new cluster's primary ($1), each on its own:
+              # one it cannot take (a role it lacks, a setting it does not
+              # know) is named in the log, and the move goes on. A list
+              # (search_path) goes as PostgreSQL wrote it, already quoted.
+              copy_settings() {
+                local rows out
+                rows=$(settings_sql | standalone_psql postgres) || {
+                  log "Could not read the settings of ${DATABASE} (see the error above), so none are copied: set them on ${CLUSTER} yourself (ALTER DATABASE ... SET, ALTER ROLE ... IN DATABASE ... SET)."
+                  return 0
+                }
+                [ -z "$rows" ] && return 0
+                out=$(printf '%s\n' \
+                  '\set ON_ERROR_STOP off' \
+                  'CREATE TEMP TABLE moved_settings (role text, name text, value text);' \
+                  "INSERT INTO moved_settings VALUES ${rows};" \
+                  "SELECT CASE WHEN role = '' THEN format('ALTER DATABASE %I SET %I TO %s', current_database(), name, v) ELSE format('ALTER ROLE %I IN DATABASE %I SET %I TO %s', role, current_database(), name, v) END FROM (SELECT role, name, CASE WHEN name IN ('search_path', 'temp_tablespaces', 'session_preload_libraries', 'local_preload_libraries') THEN value ELSE quote_literal(value) END AS v FROM moved_settings WHERE role = '' OR role IN (SELECT rolname FROM pg_roles)) AS s \gexec" \
+                  "SELECT 'Copied ' || string_agg(CASE WHEN role = '' THEN name ELSE name || ' of ' || role END, ', ') || '.' FROM moved_settings WHERE role = '' OR role IN (SELECT rolname FROM pg_roles) HAVING count(*) > 0;" \
+                  "SELECT 'Left out, as the new cluster has no such role: ' || string_agg(name || ' of ' || role, ', ') || '.' FROM moved_settings WHERE role <> '' AND role NOT IN (SELECT rolname FROM pg_roles) HAVING count(*) > 0;" \
+                  | cnpg_psql "$1" 2>&1)
+                log "The settings of ${DATABASE} that pg_dump does not copy: ${out//$'\n'/ }"
+              }
               fenced() {
                 echo "SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = :'db' AND s.setrole = 0 AND 'default_transaction_read_only=on' = ANY (s.setconfig);" | standalone_psql postgres
               }
@@ -495,6 +534,7 @@ spec:
                   LC_ALL=C comm -3 /work/source.sorted /work/target.sorted | head -n 40 >&2
                   fail "The copy in ${CLUSTER} does not have the same rows as the built-in PostgreSQL."
                 fi
+                copy_settings "$primary"
                 k annotate "$cluster" --overwrite \
                   oneuptime.com/move-state=done \
                   "oneuptime.com/moved-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \

@@ -5198,7 +5198,11 @@ describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
         .map((argument) => {
           return argument.slice("--table=".length);
         }),
-    ).toEqual([keyCheck.KEY_CHECK_TABLE, ...keyCheck.SAMPLE_TABLES]);
+    ).toEqual([
+      keyCheck.KEY_CHECK_TABLE,
+      keyCheck.PENDING_REHASH_TABLE,
+      ...keyCheck.SAMPLE_TABLES,
+    ]);
     expect(run.nodeArguments).toEqual([
       "./Scripts/Install/EncryptionKeyCheck.js",
     ]);
@@ -5232,6 +5236,104 @@ describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
     );
     expect(run.stderr).toContain(
       "To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env.",
+    );
+  });
+
+  /*
+   * A backup made during a rotation of ENCRYPTION_SECRET, onto a config.env
+   * with only one of its two keys (#13025): stopped as a wrong key is, with
+   * what to set instead - never ENCRYPTION_SECRET alone to the old key,
+   * which reads what the rotation encrypted again as empty.
+   */
+  test("a backup made during a rotation, and config.env without both of its keys: stopped with exit code 3 before it asks, naming both keys", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NODE_EXIT: String(keyCheck.EXIT_NEEDS_BOTH_KEYS) },
+    });
+
+    expect(run.status).toBe(3);
+    expect(changesMade(run)).toEqual([]);
+    expect(run.stdout).not.toContain("Starting restore");
+    expect(run.stderr).toContain(
+      "Restore stopped, and nothing was changed: this backup was made during a rotation of ENCRYPTION_SECRET, and config.env does not hold both of its keys.",
+    );
+    expect(run.stderr).toContain(
+      "Set ENCRYPTION_SECRET in config.env to the key that rotation went to, and ENCRYPTION_SECRET_PREVIOUS to the key it replaced, as the installation that made this backup had them (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env.",
+    );
+    expect(run.stderr).not.toContain(
+      "is not the key this backup was encrypted with",
+    );
+
+    const allowed = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_NODE_EXIT: String(keyCheck.EXIT_NEEDS_BOTH_KEYS) },
+      extraConfig: ["ALLOW_ENCRYPTION_SECRET_MISMATCH=true"],
+    });
+
+    expect(allowed.status).toBe(0);
+    expect(allowed.stdout).toContain(
+      "This backup was made during a rotation of ENCRYPTION_SECRET, config.env does not hold both of its keys, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway.",
+    );
+    expect(allowed.stdout).toContain("Restore Completed");
+    expect(allowed.stdout).toContain(REMINDER);
+  });
+
+  test("restored with ENCRYPTION_SECRET_PREVIOUS in config.env, it ends saying both keys read the backup, and to keep the previous one (#13025)", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: [
+        "ENCRYPTION_SECRET=new-key",
+        "ENCRYPTION_SECRET_PREVIOUS=old-key",
+      ],
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain(
+      "ENCRYPTION_SECRET and ENCRYPTION_SECRET_PREVIOUS in config.env read this backup. Run npm run rotate-encryption-secret -- --apply to encrypt again with ENCRYPTION_SECRET what it holds under ENCRYPTION_SECRET_PREVIOUS, and keep ENCRYPTION_SECRET_PREVIOUS until it lists nothing left to hash again.",
+    );
+    expect(run.stdout).not.toContain(
+      "ENCRYPTION_SECRET in config.env is this backup's key.",
+    );
+
+    // The same key twice is no previous key, as OneUptime reads it.
+    const same = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: [
+        "ENCRYPTION_SECRET=new-key",
+        "ENCRYPTION_SECRET_PREVIOUS=new-key",
+      ],
+    });
+
+    expect(same.stdout).toContain(
+      "ENCRYPTION_SECRET in config.env is this backup's key.",
+    );
+
+    /*
+     * Going back, the release that made the backup reads it, which may be
+     * one from before ENCRYPTION_SECRET_PREVIOUS: the check is told, and
+     * the end names no command of this release.
+     */
+    const rollback = runScript(RESTORE_PATH, {
+      input: "y\n",
+      args: ["--rollback"],
+      env: { STUB_APP_VERSION: "18.3.0" },
+      extraConfig: [
+        "ENCRYPTION_SECRET=new-key",
+        "ENCRYPTION_SECRET_PREVIOUS=old-key",
+      ],
+    });
+
+    expect(rollback.status).toBe(0);
+    expect(rollback.nodeArguments).toEqual([
+      "./Scripts/Install/EncryptionKeyCheck.js",
+      "--rollback",
+    ]);
+    expect(rollback.stdout).toContain(
+      "The keys in config.env read this backup, as its key check said before the restore.",
+    );
+    expect(rollback.stdout).not.toContain("npm run rotate-encryption-secret");
+    expect(same.stdout).not.toContain(
+      "ENCRYPTION_SECRET_PREVIOUS in config.env",
     );
   });
 

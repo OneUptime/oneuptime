@@ -15,12 +15,11 @@ const {
 const Update = require("./Update");
 const {
   ROLLING_BACK_URL,
+  ROLLBACK_COMMAND,
   versionOfBackup,
   backupsFolderOf,
 } = require("./RollbackCheck");
 const { unreadableFindingOf } = require("./ConfigFileAccess");
-
-const COMMAND = "npm run rollback";
 
 /*
  * WHY
@@ -159,7 +158,10 @@ const restoreBackup = (options) => {
  * Works out the release to go back to, then hands over to Update.js, which
  * checks it, offers a backup, restores the one named, moves the checkout and
  * merges config.env. Resolves to 1 when anything stops it, so npm run
- * rollback stops before pulling images or restarting anything.
+ * rollback stops before pulling images or restarting anything. What a stop
+ * there says to run again is npm run rollback (#13098): npm run update, run
+ * on its own, has no ONEUPTIME_UPDATE_TO, so it would go to no older
+ * release, run no rollback check and restore no backup.
  */
 const run = async (options) => {
   const given = options || {};
@@ -179,7 +181,7 @@ const run = async (options) => {
    */
   const unreadable = unreadableFindingOf(
     path.join(cwd, "config.env"),
-    COMMAND,
+    ROLLBACK_COMMAND,
     {
       fileSystem: given.fileSystem,
       uid: given.uid,
@@ -308,7 +310,7 @@ const run = async (options) => {
   return Update.run({
     cwd: cwd,
     log: log,
-    command: COMMAND,
+    command: ROLLBACK_COMMAND,
     fileSystem: given.fileSystem,
     uid: given.uid,
     platform: given.platform,

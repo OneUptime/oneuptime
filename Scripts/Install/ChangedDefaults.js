@@ -66,6 +66,20 @@ const BACKUP_PASSWORD_WHY =
 const BACKUP_DIRECTORY_WHY =
   "./Backups is the Backups folder beside config.env, which /Backups also means unless a folder /Backups exists at the server's root";
 
+// config.env reaches PostgreSQL over TLS: DATABASE_SSL_ENABLED, or a CA, client certificate or key.
+const reachesPostgresOverTls = (settings) => {
+  const value = (key) => {
+    return String(settings.get(key) || "").trim();
+  };
+
+  return (
+    value("DATABASE_SSL_ENABLED").toLowerCase() === "true" ||
+    value("DATABASE_SSL_CA") !== "" ||
+    value("DATABASE_SSL_CERT") !== "" ||
+    value("DATABASE_SSL_KEY") !== ""
+  );
+};
+
 /*
  * Each default a release changed on purpose:
  *
@@ -83,6 +97,10 @@ const BACKUP_DIRECTORY_WHY =
  *   healthFinding  the OneUptime Health finding that says what the old value
  *                  does while OneUptime runs with it: npm run doctor says
  *                  its own line in that one's place
+ *   tellWhen       for an "auto" one: a test of config.env's settings under
+ *                  which the new default could stop OneUptime, so npm run
+ *                  update says it and leaves it instead, with tellWhy
+ *   tellWhy        why it is left then, said after "as"
  */
 const CHANGED_DEFAULTS = [
   {
@@ -206,6 +224,25 @@ const CHANGED_DEFAULTS = [
     lastShippedIn: "18.4.0",
     why: "probe-2 fits its synthetic checks to a memory limit you give it, and with none runs 4 at once of up to 1.5 GiB, as before",
     migrate: "auto",
+  },
+  /*
+   * #13107: a new config.env has PostgreSQL's certificate checked. Without
+   * TLS to PostgreSQL the setting changes nothing yet, so it is moved; a
+   * config.env that reaches PostgreSQL over TLS keeps what it connects
+   * with, as a certificate that does not pass would cut OneUptime off from
+   * its database.
+   */
+  {
+    key: "DATABASE_SSL_REJECT_UNAUTHORIZED",
+    oldShipped: ["false"],
+    newDefault: "true",
+    lastShippedIn: "18.4.0",
+    why: "over TLS, OneUptime accepts only a certificate signed for DATABASE_HOST by the CA in DATABASE_SSL_CA, or by a public CA, so whoever can get between them cannot pose as the database",
+    migrate: "auto",
+    tellWhen: reachesPostgresOverTls,
+    tellWhy:
+      "config.env reaches PostgreSQL over TLS, and OneUptime would not connect to a server whose certificate does not pass: check that yours does first",
+    healthFinding: "database-tls-unverified",
   },
 ];
 
@@ -474,6 +511,7 @@ const commentLines = (text) => {
  */
 const applyChangedDefaults = (options) => {
   const keptThisTime = keptOf(options.keep);
+  const settings = readSettings(options.contents);
   const changed = [];
   const kept = [];
   const told = [];
@@ -493,7 +531,11 @@ const applyChangedDefaults = (options) => {
       item.entry.migrate === "auto" &&
       !item.changedBefore
     ) {
-      changed.push(item);
+      if (item.entry.tellWhen && item.entry.tellWhen(settings)) {
+        told.push(Object.assign({}, item, { leftAs: item.entry.tellWhy }));
+      } else {
+        changed.push(item);
+      }
     } else {
       told.push(item);
     }
@@ -526,7 +568,6 @@ const applyChangedDefaults = (options) => {
   }
 
   const said = [];
-  const settings = readSettings(options.contents);
 
   for (const group of groupsOf(changed)) {
     const entry = group[0].entry;
@@ -546,9 +587,11 @@ const applyChangedDefaults = (options) => {
   }
 
   for (const group of groupsOf(told)) {
+    const left = group[0].leftAs ? ` It is left, as ${group[0].leftAs}.` : "";
+
     said.push({
       level: "warn",
-      text: `${standsSentence(group)} To take the new default, ${takeIt(group)}. ${keepIt(group, settings, "")}`,
+      text: `${standsSentence(group)}${left} To take the new default, ${takeIt(group)}. ${keepIt(group, settings, "")}`,
     });
   }
 

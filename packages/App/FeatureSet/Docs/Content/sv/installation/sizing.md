@@ -175,6 +175,8 @@ ClickHouse-volymerna kommer från [lagringsformeln](#lagringsformel), inte från
 
 Begärandena är vad OneUptimes poddar och de inbyggda databaserna begär vid sitt minsta antal poddar, innan autoskalning lägger till några. Med `highAvailability` kör operatorerna databaserna i fler poddar, som var och en begär sitt eget: tre PostgreSQL-instanser, två repliker av varje ClickHouse-shard och tre ClickHouse Keeper-noder. Docker Compose kör allt på en server, så den går upp till `medium`, med filerna som raden anger (se [Docker Compose](/docs/installation/docker-compose)).
 
+Det här är en ny installations begäranden, med kö-Valkeyn (`valkey.queue`) från `medium` och uppåt. `helm upgrade` till en profil lägger inte till någon i en installation som körs utan, om inte `valkey.queue.enabled` säger det, och en sådan installation begär 9,9 CPU:er, 19,8 GiB på `medium`, 44,3 CPU:er, 131,3 GiB på `large` och 119,0 CPU:er, 348,0 GiB på `petabyte`.
+
 En profil dimensionerar bara nya volymer. För en installation som redan har sina volymer sätter du den större storleken och kör `helm upgrade`: charten utökar varje volym på plats, där dess lagringsklass tillåter det.
 
 Dessa nivåer dimensionerar OneUptimes backend. Agenten du installerar på varje övervakat kluster beskrivs på sidan [Kubernetes-agent](/docs/telemetry/kubernetes-agent), som också visar hur du minskar den datamängd den skickar.

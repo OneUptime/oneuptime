@@ -30,11 +30,14 @@ import { Job, Queue as BullQueue, Worker } from "bullmq";
  * for no stored job: BullMQ keeps a job whose id it still has, and adds
  * nothing for it.
  *
- * Valkey's own command counts (INFO commandstats) say what the adds cost.
- * Jobs are taken and finished by hand (Worker.getNextJob,
- * Job.moveToCompleted), as a worker takes and finishes them. The Worker
- * queue is renamed, so parallel Jest workers sharing one Valkey cannot
- * touch each other's jobs. The jest config maps "bullmq" to a stand-in, so
+ * The commands the suite sends for its queue, counted as they leave this
+ * Jest worker (QueueCommandCounts), say what the adds cost: Valkey's own
+ * counts (INFO commandstats) are the whole server's, and the other Jest
+ * worker's suites use the same Valkey (#13119). Jobs are taken and finished
+ * by hand (Worker.getNextJob, Job.moveToCompleted), as a worker takes and
+ * finishes them. The Worker queue is renamed, so parallel Jest workers
+ * sharing one Valkey cannot touch each other's jobs, and its keys are the
+ * suite's own. The jest config maps "bullmq" to a stand-in, so
  * this suite hands Queue the real one, as QueueDeduplicatedAddsValkey.test.ts
  * does, and needs Valkey as it does. Locally:
  *
@@ -63,7 +66,7 @@ jest.mock("../../../../Server/Infrastructure/Queue", () => {
 
 import SecurityAutomaticResponsePolicy from "../../../../Models/DatabaseModels/SecurityAutomaticResponsePolicy";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
-import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
+import Redis from "../../../../Server/Infrastructure/Redis";
 import SecurityAutomaticResponsePolicyService from "../../../../Server/Services/SecurityAutomaticResponsePolicyService";
 import SecurityAutomaticResponse, {
   SecurityAutomaticResponseRecordedDetection,
@@ -79,6 +82,10 @@ import {
   SecurityAutomaticResponsePolicyKind,
 } from "../../../../Types/SecurityAutomaticResponse/SecurityAutomaticResponsePolicy";
 import SecurityDetectionSource from "../../../../Types/SecurityCase/SecurityDetectionSource";
+import {
+  countQueueCommands,
+  QueueCommandCount,
+} from "../../Infrastructure/QueueCommandCounts";
 import type { SpyInstance } from "jest-mock";
 
 jest.setTimeout(300_000);
@@ -93,34 +100,8 @@ const NOW: Date = new Date("2026-12-03T10:00:20.000Z");
 let worker: Worker | null = null;
 let now: Date = new Date(NOW);
 
-function client(): ClientType {
-  return Redis.getClient()!;
-}
-
 function queue(): ReturnType<typeof Queue.getQueue> {
   return Queue.getQueue(QueueName.Worker);
-}
-
-// Valkey's count of each command since the last reset.
-async function commandCounts(): Promise<Record<string, number>> {
-  const info: string = (await client().info("commandstats")) as string;
-  const counts: Record<string, number> = {};
-
-  for (const line of info.split("\n")) {
-    const match: RegExpMatchArray | null = line.match(
-      /^cmdstat_([^:]+):calls=(\d+)/,
-    );
-
-    if (match) {
-      counts[match[1]!] = Number(match[2]);
-    }
-  }
-
-  return counts;
-}
-
-async function resetCommandCounts(): Promise<void> {
-  await client().config("RESETSTAT");
 }
 
 // The next job, as a worker takes it: held until it is finished.
@@ -287,19 +268,19 @@ describe("a batch's decisions, against a real Valkey", () => {
        */
       jest.spyOn(BullQueue.prototype, "addBulk");
 
-    await resetCommandCounts();
-    expect(
-      await screen([
-        ...addresses.map(
-          (address: string): SecurityAutomaticResponseRecordedDetection => {
-            return detection(address);
-          },
-        ),
-        detection(addresses[0]!),
-      ]),
-    ).toBe(300);
-    const counts: Record<string, number> = await commandCounts();
+    const { result: screened, counts }: QueueCommandCount<number> =
+      await countQueueCommands(QueueName.Worker, () => {
+        return screen([
+          ...addresses.map(
+            (address: string): SecurityAutomaticResponseRecordedDetection => {
+              return detection(address);
+            },
+          ),
+          detection(addresses[0]!),
+        ]);
+      });
 
+    expect(screened).toBe(300);
     expect(
       addBulk.mock.calls.map(
         (call: Parameters<ReturnType<typeof Queue.getQueue>["addBulk"]>) => {
@@ -333,16 +314,20 @@ describe("a write's confirmations, against a real Valkey", () => {
        */
       jest.spyOn(BullQueue.prototype, "addBulk");
 
-    await resetCommandCounts();
-    await RealTimeJobs.enqueueAll([
-      confirmation("event-a"),
-      confirmation("event-b"),
-      confirmation("event-c"),
-    ]);
-    const counts: Record<string, number> = await commandCounts();
+    const { counts }: QueueCommandCount<void> = await countQueueCommands(
+      QueueName.Worker,
+      () => {
+        return RealTimeJobs.enqueueAll([
+          confirmation("event-a"),
+          confirmation("event-b"),
+          confirmation("event-c"),
+        ]);
+      },
+    );
 
     expect(addBulk).toHaveBeenCalledTimes(1);
     expect(counts["hgetall"]).toBeUndefined();
+    expect(counts["evalsha"]).toBe(3);
     expect(await queue().getDelayedCount()).toBe(3);
 
     // Its few seconds over, a worker takes the first.

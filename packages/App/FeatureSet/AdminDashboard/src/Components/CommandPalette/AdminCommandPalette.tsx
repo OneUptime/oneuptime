@@ -3,7 +3,10 @@ import { EnterpriseSettingsPage } from "../../Enterprise/EnterprisePlugins";
 import AdminModelAPI from "../../Utils/ModelAPI";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { buildAdminPageCommands } from "./AdminPageSearchIndex";
+import {
+  AdminPaletteWords,
+  buildAdminPageCommands,
+} from "./AdminPageSearchIndex";
 import Project from "Common/Models/DatabaseModels/Project";
 import User from "Common/Models/DatabaseModels/User";
 import Route from "Common/Types/API/Route";
@@ -21,6 +24,7 @@ import { DASHBOARD_URL } from "Common/UI/Config";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import Navigation from "Common/UI/Utils/Navigation";
 import ThemeUtil, { ThemePreference } from "Common/UI/Utils/Theme";
+import useTranslateValue from "Common/UI/Utils/Translation";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -46,6 +50,7 @@ const NO_SETTINGS_PAGES: ReadonlyArray<EnterpriseSettingsPage> = [];
 
 const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
+  const { translateString, language } = useTranslateValue();
   const [isOpen, setIsOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -81,19 +86,58 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   const enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> =
     getAdminDashboardPlugins().SettingsPages || NO_SETTINGS_PAGES;
 
+  /*
+   * Built again only when the reader's language or the Settings pages
+   * change, not on every render (#13121): translateString is made anew
+   * each render, but reads its words through t and the language, which
+   * change only when the language does.
+   */
   const commands: Array<PaletteCommand> = useMemo((): Array<PaletteCommand> => {
+    /*
+     * Every name in the reader's language, as the menus beside the palette
+     * name it (#13121): English looked up as written, as they look theirs
+     * up, and a menu's own key read.
+     */
+    const tx: (english: string) => string = (english: string): string => {
+      return translateString(english) ?? english;
+    };
+
+    const words: AdminPaletteWords = {
+      text: tx,
+      key: (key: string, english: string): string => {
+        return t(key, english);
+      },
+    };
+
+    // An action's name in the reader's words, still found by its English.
+    const actionName: (
+      shown: string,
+      english: string,
+    ) => { title: string; titleAliases: Array<string> | undefined } = (
+      shown: string,
+      english: string,
+    ): { title: string; titleAliases: Array<string> | undefined } => {
+      return {
+        title: shown,
+        titleAliases: shown === english ? undefined : [english],
+      };
+    };
+
     const pageCommands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate: (route: Route): void => {
         Navigation.navigate(route);
       },
       enterpriseSettingsPages: enterpriseSettingsPages,
+      words: words,
     });
+
+    const actionsCategory: string = tx("Actions");
 
     const actionCommands: Array<PaletteCommand> = [
       {
         id: "admin-action-exit",
-        title: t("header.exitAdmin", "Exit Admin"),
-        category: "Actions",
+        ...actionName(t("header.exitAdmin", "Exit Admin"), "Exit Admin"),
+        category: actionsCategory,
         icon: IconProp.ArrowCircleRight,
         iconColor: "slate",
         keywords: ["dashboard", "leave admin", "back to dashboard", "exit"],
@@ -103,8 +147,8 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
       },
       {
         id: "admin-action-theme-light",
-        title: "Switch to Light Theme",
-        category: "Actions",
+        ...actionName(tx("Switch to Light Theme"), "Switch to Light Theme"),
+        category: actionsCategory,
         icon: IconProp.Sun,
         iconColor: "amber",
         keywords: ["appearance", "theme", "light mode"],
@@ -114,8 +158,8 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
       },
       {
         id: "admin-action-theme-dark",
-        title: "Switch to Dark Theme",
-        category: "Actions",
+        ...actionName(tx("Switch to Dark Theme"), "Switch to Dark Theme"),
+        category: actionsCategory,
         icon: IconProp.Moon,
         iconColor: "indigo",
         keywords: ["appearance", "theme", "dark mode"],
@@ -125,8 +169,8 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
       },
       {
         id: "admin-action-sign-out",
-        title: t("userProfile.signOut", "Sign Out"),
-        category: "Actions",
+        ...actionName(t("userProfile.signOut", "Sign Out"), "Sign Out"),
+        category: actionsCategory,
         icon: IconProp.Logout,
         iconColor: "slate",
         keywords: ["logout", "sign out"],
@@ -137,7 +181,7 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
     ];
 
     return [...pageCommands, ...actionCommands];
-  }, [enterpriseSettingsPages, t]);
+  }, [enterpriseSettingsPages, t, language]);
 
   const searchProviders: Array<PaletteSearchProvider> =
     useMemo((): Array<PaletteSearchProvider> => {

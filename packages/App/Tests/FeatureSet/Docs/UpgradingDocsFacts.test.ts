@@ -60,6 +60,8 @@ interface ChangedDefault {
   newDefault: string;
   lastShippedIn: string;
   migrate: "auto" | "tell";
+  // When it holds for config.env, an "auto" default is told and left (#13107).
+  tellWhen?: unknown;
 }
 
 const changedDefaultsScript: {
@@ -336,9 +338,11 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     expect(update).toContain('} = require("./RunningVersion");');
     expect(update).toMatch(/runGit\(\["fetch"\]/);
     expect(update).toMatch(/\["merge",\s*"--ff-only"/);
-    expect(
-      update.indexOf("const backupResult = handlePreUpdateBackup("),
-    ).toBeLessThan(update.indexOf("if (!moveCheckout(plan,"));
+    // The backup is offered, and its answer read, before the checkout moves.
+    expect(update.indexOf("if (!backupResult.ok) {")).toBeGreaterThan(0);
+    expect(update.indexOf("if (!backupResult.ok) {")).toBeLessThan(
+      update.indexOf("!moveCheckout(plan, {"),
+    );
     expect(page).toContain(
       "On Docker Compose, `npm run update` ends with **OneUptime is up!**",
     );
@@ -466,7 +470,22 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(job).toContain("{{- $useHook := .Values.migrate.hook }}");
     expect(job).toContain(
-      '"helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}',
+      '{{- $hookEvent := include "oneuptime.migrate.hook" . }}',
+    );
+    expect(job).toContain('"helm.sh/hook": {{ $hookEvent }}');
+
+    /*
+     * post-install on an install and pre-upgrade on an upgrade, but
+     * post-upgrade on one that brings the database the Job waits for, which
+     * Helm applies only after every pre-upgrade hook (#13023): helm upgrade
+     * waits for it all the same.
+     */
+    const helpers: string = source(`${CHART}/templates/_helpers.tpl`);
+
+    expect(
+      helpers.slice(helpers.indexOf('{{- define "oneuptime.migrate.hook" -}}')),
+    ).toMatch(
+      /^\{\{- define "oneuptime\.migrate\.hook" -\}\}\n\{\{- if \.Values\.migrate\.hook -\}\}\n\{\{- if \.Release\.IsInstall -\}\}\npost-install\n\{\{- else if include "oneuptime\.migrate\.databaseComesLater" \. -\}\}\npost-upgrade\n\{\{- else -\}\}\npre-upgrade\n/,
     );
   });
 
@@ -586,8 +605,16 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
         }
       ).scripts["update"],
     ).toMatch(/^node \.\/Scripts\/Install\/Update\.js && /);
-    // "n" stops it; nobody at the terminal goes on.
-    expect(review).toContain('given.prompt("Go on with the update? [Y/n]: ")');
+    /*
+     * "n" stops it; nobody at the terminal goes on.
+     * "Go on with the update?", or the upgrade for npm run upgrade (#13098).
+     */
+    expect(review).toContain(
+      'const action = /\\bupgrade$/.test(command) ? "upgrade" : "update";',
+    );
+    expect(review).toContain(
+      "given.prompt(`Go on with the ${action}? [Y/n]: `)",
+    );
     expect(review).toContain(
       'if (answer === "" || answer === "y" || answer === "yes") {',
     );
@@ -692,9 +719,11 @@ describe("Upgrading: settings whose default changed, held to the list npm run up
         entry.newDefault === "" ? "empty" : `\`${entry.newDefault}\``,
       );
       expect(row![4]).toMatch(
-        entry.migrate === "auto"
-          ? /^Sets the new default$/
-          : /^Says so, and leaves (it|them)$/,
+        entry.migrate === "tell"
+          ? /^Says so, and leaves (it|them)$/
+          : entry.tellWhen
+            ? /^Sets the new default, unless .+: then says so, and leaves (it|them)$/
+            : /^Sets the new default$/,
       );
     }
   });
@@ -1134,8 +1163,10 @@ describe("Upgrading: release channels, held to what promotes and follows them (#
     expect(page).toContain(
       "- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`.",
     );
+    // ${command}: npm run update, or npm run upgrade that runs it (#13098).
+    expect(update).toContain('const UPDATE_COMMAND = "npm run update";');
     expect(update).toContain(
-      "Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.",
+      "Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which ${command} follows from now on.",
     );
     expect(page).toContain(
       "When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.",
@@ -1304,8 +1335,12 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
     expect(update).toContain(
       "step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;",
     );
+    // npm run update, or npm run upgrade where that release has it (#13098).
     expect(update).toContain(
-      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;",
+      "line = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && ${commandWith(step.version)}`;",
+    );
+    expect(update).toContain(
+      "if (scriptOf(command) === scriptOf(UPDATE_COMMAND)) {\n      return UPDATE_COMMAND;\n    }",
     );
     expect(page).toContain(
       "```bash\ngit checkout release\nnode ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release\nnpm run update\n```",

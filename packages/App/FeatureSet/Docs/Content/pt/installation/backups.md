@@ -227,7 +227,7 @@ Um backup que foi gravado ainda não é um backup que se restaura. Ative o **Tes
 
 O teste roda no horário dos backups, no **Dia da semana** deles, domingo, a menos que você tenha definido os backups semanais para outro dia. Ele espera o backup que roda nesse momento, para restaurar esse backup. A página Backups mostra quando o teste roda, ao lado do agendamento.
 
-Um teste precisa de espaço para uma segunda cópia dos dados. O banco de dados temporário do PostgreSQL ocupa no servidor do PostgreSQL tanto disco quanto o banco de dados. O ClickHouse só é restaurado quando o disco dele tem livre cerca de 1.25 vez o tamanho do backup. Caso contrário, a etapa diz por quê, e o teste restaura e verifica só o PostgreSQL.
+Um teste precisa de espaço para uma segunda cópia dos dados. O banco de dados temporário do PostgreSQL ocupa no servidor do PostgreSQL tanto disco quanto o banco de dados. O ClickHouse só é restaurado quando o disco dele tem livre cerca de 1,25 vez o tamanho do backup. Caso contrário, a etapa diz por quê, e o teste restaura e verifica só o PostgreSQL.
 
 O cartão de status mostra como foi o último teste, **Testes de restauração** lista todos os testes, e **Ver etapas** mostra o que cada etapa encontrou. Um teste que falha é enviado por e-mail a todos os administradores mestres. A Configuração do servidor, no Admin Dashboard, mostra quando um teste passou pela última vez e quanto tempo a restauração levou. Com os testes ativados e nenhum aprovado em 30 dias, ela diz que não está comprovado que os backups se restauram, e a Integridade do OneUptime avisa.
 

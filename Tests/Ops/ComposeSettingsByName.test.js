@@ -96,14 +96,15 @@ const keptOutOfApp = (name) => {
 
 /*
  * Files of the server's code whose reads no Docker Compose app container
- * makes, by file, with what they read: a name read in them alone need not
- * reach the app. Any other read of the same name still does.
+ * makes with what the compose files hand it, by file, with what they read:
+ * a name read in them alone need not reach the app. Any other read of the
+ * same name still does.
  */
 const NOT_READ_IN_COMPOSE_APP = {
   "ProbeDeployment.ts":
     "the probes' PROBE_DEPLOYED_BY, PROBE_HELM_VALUES_PATH, PROBE_AUTOSCALER and PROBE_AUTOSCALER_MAX_REPLICAS, which the Helm chart sets on each probe: the probe reads them (Probe/Config.ts) and reports them to the app (#12962)",
   "MigratedVersion.ts":
-    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrate Job (App/Migrate.ts), which only the Helm chart runs: on Docker Compose, npm run update reads it, from the shell it runs in (#12864)",
+    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrations (App/Migrate.ts), which the Helm chart's migrate Job runs, and on Docker Compose npm run upgrade's one-off app container, which npm run upgrade hands it from its own environment (docker compose run -e, Upgrade.js's MIGRATE_COMMAND, #13238), as npm run update reads it, from the shell it runs in (#12864): no app container that serves reads it",
 };
 
 const readOnlyOutsideComposeApp = (name) => {

@@ -227,7 +227,7 @@ En sikkerhetskopi som er skrevet, er ennå ikke en sikkerhetskopi som kan gjenop
 
 Øvelsen kjører på sikkerhetskopienes tidspunkt på deres **Ukedag**, søndag med mindre du setter ukentlige sikkerhetskopier til en annen dag. Den venter på sikkerhetskopien som kjører da, så den gjenoppretter den sikkerhetskopien. Siden Sikkerhetskopier viser når øvelsen kjører, ved siden av tidsplanen.
 
-En øvelse trenger plass til en kopi til av dataene. Den midlertidige databasen til PostgreSQL tar like mye disk på PostgreSQL-serveren som databasen gjør. ClickHouse gjenopprettes bare når disken har omtrent 1.25 ganger sikkerhetskopiens størrelse ledig. Ellers sier trinnet hvorfor, og øvelsen gjenoppretter og kontrollerer bare PostgreSQL.
+En øvelse trenger plass til en kopi til av dataene. Den midlertidige databasen til PostgreSQL tar like mye disk på PostgreSQL-serveren som databasen gjør. ClickHouse gjenopprettes bare når disken har omtrent 1,25 ganger sikkerhetskopiens størrelse ledig. Ellers sier trinnet hvorfor, og øvelsen gjenoppretter og kontrollerer bare PostgreSQL.
 
 Statuskortet viser hvordan den siste øvelsen gikk, **Gjenopprettingsøvelser** lister opp hver øvelse, og **Vis trinn** viser hva hvert trinn fant. En øvelse som mislykkes, sendes på e-post til hver hovedadministrator. Serveroppsett i Admin Dashboard viser når en øvelse sist besto, og hvor lang tid gjenopprettingen tok. Med øvelser slått på og ingen bestått på 30 dager sier den at sikkerhetskopiene ikke er bevist gjenopprettbare, og OneUptime-tilstand advarer.
 

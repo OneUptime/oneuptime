@@ -47,7 +47,7 @@ ECS डिटेक्टर ये रिसोर्स एट्रिब्�
 
 ## चुनें कि टेलीमेट्री टास्क से कैसे बाहर जाए
 
-| | Sidecar collector | SDK direct |
+| | Sidecar कलेक्टर | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | अतिरिक्त कंटेनर | हर टास्क में `otel-collector` | कोई नहीं |
 | हर टास्क का CPU और मेमोरी | हाँ, `awsecscontainermetrics` रिसीवर से | नहीं |
@@ -65,7 +65,7 @@ ECS डिटेक्टर ये रिसोर्स एट्रिब्�
 > टोकन एक सीक्रेट है। इसे AWS Secrets Manager में रखें और टास्क परिभाषा से `secrets` और `valueFrom` के ज़रिए इसका संदर्भ दें। किसी सामान्य `environment` प्रविष्टि में रखा टोकन टास्क परिभाषा पढ़ सकने वाले हर व्यक्ति को दिखता है, और हर `describe-task-definition` आउटपुट और CloudFormation diff में दिखाई देता है।
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS सीक्रेट का मान जैसा है वैसा ह�
 ### टास्क परिभाषा में सेटिंग्स जोड़ें
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → फ़ैमिली चुनें → **Create new revision**।
 2. **Container - 1** (आपका एप्लिकेशन) के नीचे **Environment variables** खोलें और नीचे दिए एप्लिकेशन वेरिएबल जोड़ें।
 3. **+ Add container**: नाम `otel-collector`, इमेज `otel/opentelemetry-collector-contrib:latest` (काम करने लगे तो एक संस्करण पिन करें), **Essential container: No**। **Docker configuration → Command** में `--config=env:OTEL_COLLECTOR_CONFIG` डालें।

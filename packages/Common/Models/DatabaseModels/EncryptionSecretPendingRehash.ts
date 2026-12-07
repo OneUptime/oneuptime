@@ -26,7 +26,9 @@ import { Column, Entity, Index } from "typeorm";
  * when the credential is presented. What is left is what still needs the
  * previous secret once it is taken out: API keys and tokens to reissue, and
  * users who must reset their password. `npm run rotate-encryption-secret`
- * lists them.
+ * lists them. Once it is taken out, the rotation has ended: the first
+ * OneUptime process started without it empties the list, and logs how many
+ * were left (RotationEnd, #13025).
  */
 @TableAccessControl({
   create: [],
