@@ -166,7 +166,7 @@ Para Ceph, DigitalOcean Spaces, Hetzner Object Storage e qualquer armazenamento 
 
 Depois de cada backup, os backups iniciados há mais de **Manter backups por (dias)** são excluídos, no destino e da lista, exceto o backup bem-sucedido mais recente, que é mantido por mais antigo que seja. Desativar os backups, ou uma licença que expira, nunca deixa você sem um backup para restaurar.
 
-Com os backups agendados ativados, uma atualização que tem migrações de banco de dados a executar faz primeiro o backup do PostgreSQL, listado como **Antes de uma atualização**: veja [O backup feito antes de uma atualização](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). O mais recente desses backups também é mantido, por mais antigo que seja, até que o backup da próxima atualização dê certo.
+Com os backups agendados ativados, uma atualização que tem migrações de banco de dados a executar faz primeiro o backup do PostgreSQL, listado como **Antes de uma atualização**: veja [O backup feito antes de uma atualização](/docs/installation/upgrading#o-backup-feito-antes-de-uma-atualização). O mais recente desses backups também é mantido, por mais antigo que seja, até que o backup da próxima atualização dê certo.
 
 **Desativar backups agendados**, no menu do cartão de status, interrompe o agendamento. **Fazer backup agora** continua funcionando, e nenhum backup é excluído. **Ativar** inicia o agendamento de novo.
 
