@@ -180,7 +180,7 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 
 Eine Sonde betreibt das Release des Images, aus dem sie gestartet wurde. Um sie zu aktualisieren, starten Sie sie mit derselben Sonden-ID und demselben Schlüssel erneut aus dem Image des Releases, das OneUptime betreibt, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Das Image `oneuptime/probe:release` ist immer das neueste Release, das neuer sein kann als ein selbst gehostetes OneUptime.
 
-Eine Sonde eines Servers, der dem stabilen Kanal folgt, kann stattdessen `oneuptime/probe:stable` betreiben, das neueste stabile Release: siehe [Release-Kanäle](/docs/installation/upgrading#release-channels).
+Eine Sonde eines Servers, der dem stabilen Kanal folgt, kann stattdessen `oneuptime/probe:stable` betreiben, das neueste stabile Release: siehe [Release-Kanäle](/docs/installation/upgrading#release-kanäle).
 
 :::tabs
 @tab Docker

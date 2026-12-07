@@ -166,7 +166,7 @@ Für Ceph, DigitalOcean Spaces, Hetzner Object Storage und jeden Speicher mit ei
 
 Nach jedem Backup werden die Backups gelöscht, die vor mehr als **Backups aufbewahren (Tage)** gestartet sind, am Ziel und aus der Liste, außer dem neuesten erfolgreichen Backup, das behalten wird, egal wie alt es ist. Ausgeschaltete Backups oder eine abgelaufene Lizenz lassen Sie also nie ohne ein Backup zum Wiederherstellen.
 
-Sind geplante Backups eingeschaltet, sichert ein Upgrade, das Datenbankmigrationen auszuführen hat, zuerst PostgreSQL, aufgeführt als **Vor einer Aktualisierung**: siehe [Das vor einem Upgrade erstellte Backup](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). Das neueste davon wird ebenfalls behalten, egal wie alt es ist, bis das Backup des nächsten Upgrades erfolgreich ist.
+Sind geplante Backups eingeschaltet, sichert ein Upgrade, das Datenbankmigrationen auszuführen hat, zuerst PostgreSQL, aufgeführt als **Vor einer Aktualisierung**: siehe [Das vor einem Upgrade erstellte Backup](/docs/installation/upgrading#das-vor-einem-upgrade-erstellte-backup). Das neueste davon wird ebenfalls behalten, egal wie alt es ist, bis das Backup des nächsten Upgrades erfolgreich ist.
 
 **Geplante Backups ausschalten** im Menü der Statuskarte stoppt den Zeitplan. **Jetzt sichern** funktioniert weiterhin, und kein Backup wird gelöscht. **Einschalten** startet den Zeitplan wieder.
 
