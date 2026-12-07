@@ -934,6 +934,7 @@ export default class InsightTriageRunner {
       "log",
       "metric",
       "codeOwners",
+      "correlation",
     ];
 
     for (const section of sections) {
