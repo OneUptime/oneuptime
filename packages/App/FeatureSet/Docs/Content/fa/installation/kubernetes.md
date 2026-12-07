@@ -68,15 +68,15 @@ bash diagnose.sh
 
 این اسکریپت release و فضای نام آن را خودش پیدا می‌کند؛ وقتی نمی‌تواند، آن‌ها را با `--namespace` و `--release` نام ببرید. تا وقتی OneUptime پاسخ نمی‌دهد، اسکریپت را از `https://oneuptime.com/install/diagnose` دانلود کنید، که اسکریپت آخرین نسخه است و نسخه‌های پیشین را هم بررسی می‌کند. وقتی چیزی نیاز به رفع دارد با کد `1` تمام می‌شود، و وقتی نتوانسته است بررسی‌ای را اجرا کند با کد `2`.
 
-### Check it without bash
+### آن را بدون bash بررسی کنید
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+روی رایانه‌ای بدون bash، از جمله Windows، [CLI OneUptime](/docs/cli/index) release را فقط با `kubectl` بررسی می‌کند:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+release و فضای نام آن را همان‌گونه پیدا می‌کند که `diagnose.sh` پیدا می‌کند، و `--namespace`، `--release`، `--context`، `--logs` و `--json` را همان‌گونه می‌پذیرد. آنچه را که اول از همه خراب می‌شود بررسی می‌کند، با همان شناسه‌هایی که `diagnose.sh` به یافته‌هایش می‌دهد و همان کدهای خروج: هر پاد و اینکه چرا یکی راه نمی‌افتد، گره‌ها، Job مهاجرت یک ارتقا، حجم‌ها، مقیاس‌دهی خودکار، آنچه چارت در مقادیر شما یافت، آنچه OneUptime می‌گوید در خودش ایراد دارد، و نشانی‌ای که مردم باز می‌کنند، از رایانهٔ شما. `diagnose.sh` همچنین پایگاه‌های داده را از درون پادهایشان، مصرف منابع و ingress را بررسی می‌کند، و بستهٔ پشتیبانی را می‌نویسد.
 
 ## از داده‌هایتان پشتیبان بگیرید
 
@@ -103,15 +103,15 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ### به OneUptime از نسخه‌های پشتیبانتان خبر دهید
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+OneUptime نمی‌تواند اسنپ‌شات‌های شما را ببیند، مگر آنکه به آن خبر دهند. ابزار پشتیبان‌گیری‌تان را طوری تنظیم کنید که هر بار پشتیبان‌گیری‌ای تمام می‌شود این فرمان را اجرا کند، و برای پشتیبان‌گیری‌ای که ناموفق ماند `failed` را به‌جای `succeeded` بگذارد:
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+این فرمان در پاد برنامهٔ OneUptime اجرا می‌شود، که کلید خوشه را در خود دارد، و به OneUptime می‌گوید که همان لحظه یک پشتیبان‌گیری تمام شد. آن را هر جا که `kubectl` به خوشهٔ شما می‌رسد اجرا کنید.
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+این فرمان می‌تواند اندازهٔ پشتیبان را هم، با `--size-bytes`، و زمان پایانش را، با `--finished-at`، بگوید، مانند `--finished-at 2026-12-04T03:00:00Z`. بدون `--finished-at`، OneUptime زمان اجرای فرمان را در نظر می‌گیرد.
 
 آن‌گاه بخش نسخه‌های پشتیبان در صفحهٔ **راه‌اندازی سرور** در Admin Dashboard نشان می‌دهد آخرین پشتیبان‌گیری کی تمام شد. اگر آخرین آن‌ها ناموفق بوده باشد این را می‌گوید، و اگر 7 روز هیچ‌کدام تمام نشده باشد، نسخه‌های پشتیبانتان را قدیمی نشان می‌دهد.
 
@@ -146,14 +146,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+با هر ابزار دیگری، اسکریپتی را که پشتیبان‌گیری‌هایتان را اجرا می‌کند با این فرمان به پایان ببرید، تا پشتیبان‌گیری ناموفق هم همین را بگوید:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+اگر پشتیبان‌گیری‌هایتان نمی‌توانند این فرمان را اجرا کنند، به‌جای آن در مورد نسخه‌های پشتیبان روی **از این سرور پشتیبان گرفته می‌شود** کلیک کنید، و OneUptime حرف شما را می‌پذیرد.
 
 ## کلیدهایتان را نگه دارید
 

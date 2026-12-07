@@ -108,6 +108,21 @@ function placeholderSet(s) {
   );
 }
 
+/*
+ * The placeholders a value must keep. A one form may name its count or not:
+ * English says "Show 1 more", while Russian's one form also serves 21 and 31,
+ * so it says "Показать ещё {{count}}". Every other placeholder must be there.
+ */
+function placeholdersToKeep(key, value) {
+  const placeholders = placeholderSet(value);
+
+  if (key.endsWith("_one")) {
+    placeholders.delete("{{count}}");
+  }
+
+  return placeholders;
+}
+
 function eqSet(a, b) {
   if (a.size !== b.size) {
     return false;
@@ -157,7 +172,7 @@ for (const [fs_name, dir] of Object.entries(LOCALE_DIRS)) {
       if (typeof lv !== "string") {
         continue;
       }
-      if (!eqSet(placeholderSet(en[k]), placeholderSet(lv))) {
+      if (!eqSet(placeholdersToKeep(k, en[k]), placeholdersToKeep(k, lv))) {
         phBad.push(k.replace(/\u0000/g, "."));
       }
       if (lv === en[k]) {
