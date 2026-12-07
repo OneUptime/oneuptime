@@ -237,7 +237,10 @@ database migration, still ends the pod after three more tries.
 
 While a pod applies the database migrations itself, with
 `migrate.enabled: false`, `/status/ready` answers 503 with the migration it
-applies and since when, and its log says so every 30 seconds.
+applies and since when, and its log says so every 30 seconds. With the migrate
+Job (`migrate.enabled: true`, the default), a pod waits for the Job to apply
+the migrations its code needs: `/status/ready` answers 503 with the ones it
+waits for and since when, and the Job's log says how they go.
 
 The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
 profiles) do not wait for ClickHouse: they start without it, as they queue
