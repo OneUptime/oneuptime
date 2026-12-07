@@ -17,7 +17,7 @@ services:
     # runs as a non-root user that cannot read the journal. Replace it
     # with the one-line custom image from README.md ("Shipping Proxmox
     # service logs") when you enable that pipeline.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # The container's name, from .env: a second cluster's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring

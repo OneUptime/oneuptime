@@ -90,6 +90,16 @@ const WRITERS: Record<string, Classification> = {
       "type: CodeTaskContextType.Alert,",
     ],
   },
+  "packages/Common/Server/Utils/AI/Remediation/GitOpsLastingFixTrigger.ts": {
+    kind: "isAFixOfItsRecord",
+    // Links the task to its suggestion (triggeredByAutoRemediationSuggestionId) and omits private records from context.
+    mustContain: [
+      "suggestionId: suggestionId.toString(),",
+      "if (!privateRecord && suggestion.incidentId)",
+      "type: CodeTaskContextType.Incident,",
+      "type: CodeTaskContextType.Alert,",
+    ],
+  },
   "packages/Common/Server/Utils/AI/SRE/SubjectCodeFixRun.ts": {
     kind: "isAFixOfItsRecord",
     mustContain: [
@@ -170,7 +180,7 @@ const WRITERS: Record<string, Classification> = {
 
 // A write of a Code task's turn, or of a pull request record.
 const WRITES_CODE_WORK: RegExp =
-  /\.runType\s*=\s*AIRunType\.CodeFix\b|\bCodeTaskRuns\.(?:start|startForOneUptime|reply|retry)\(|new AIAgentTaskPullRequest\(\)|\bAIAgentTaskPullRequestService\.(?:create|createMany|insert)\(/;
+  /\.runType\s*=\s*AIRunType\.CodeFix\b|\bCodeTaskRuns\.(?:start|startForOneUptime|startForDeclaredCodeChange|reply|retry)\(|new AIAgentTaskPullRequest\(\)|\bAIAgentTaskPullRequestService\.(?:create|createMany|insert)\(/;
 
 // A row of either table written with SQL of a file's own.
 const INSERTS_CODE_WORK: RegExp =
