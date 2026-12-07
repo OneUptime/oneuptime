@@ -74,6 +74,19 @@ const WRITERS: Record<string, Classification> = {
     kind: "carriesItsContext",
     why: "A request or a reply asked in Code, and a turn asked again: the incidents and alerts a person added to it are its context, read under their permissions (CodeTaskContextBuilder).",
   },
+  /*
+   * A Code task an MCP client starts (start_code_task, #13202): the
+   * incident and alert it names are its context, read under the caller's
+   * permissions, and named again as what the task carries.
+   */
+  "packages/App/FeatureSet/MCP/Tools/ClosedLoopTools.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "type: CodeTaskContextType.Incident, id: incidentId.toString(), }); carries.incidentIds.push(incidentId.toString());",
+      "type: CodeTaskContextType.Alert, id: alertId.toString(), }); carries.alertIds.push(alertId.toString());",
+      "...(hasCarried ? { carries } : {}),",
+    ],
+  },
   "packages/Common/Server/Utils/Incident/PostmortemActionItemCodeTasks.ts": {
     kind: "namesWhatItCarries",
     mustContain: [
