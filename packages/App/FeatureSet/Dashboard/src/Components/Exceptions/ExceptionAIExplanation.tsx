@@ -387,7 +387,7 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
           {isExplaining ? (
             <TelemetryAiActivityPanel
               steps={progressSteps}
-              fallbackTitle="Explaining this exception…"
+              fallbackTitle={translationKey("Explaining this exception…")}
               startedAtMs={startedAtMs}
               onCancel={cancelExplain}
               dataTestId="exception-ai-explanation-progress"
@@ -473,7 +473,7 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
         {isExplaining ? (
           <TelemetryAiActivityPanel
             steps={progressSteps}
-            fallbackTitle="Refreshing explanation…"
+            fallbackTitle={translationKey("Refreshing explanation…")}
             startedAtMs={startedAtMs}
             onCancel={cancelExplain}
             dataTestId="exception-ai-explanation-progress"

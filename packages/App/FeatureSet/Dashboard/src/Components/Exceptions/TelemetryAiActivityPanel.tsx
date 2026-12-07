@@ -87,12 +87,6 @@ const STEP_COPY: Record<TelemetryAiStepId, StepCopy> = {
     done: translationKey("Scanned recent exceptions"),
     failed: translationKey("Could not scan recent exceptions"),
   },
-  [TelemetryAiStepId.CheckDigestCache]: {
-    pending: translationKey("Check recent summary"),
-    running: translationKey("Checking recent summary"),
-    done: translationKey("Checked recent summary"),
-    failed: translationKey("Could not check recent summary"),
-  },
   [TelemetryAiStepId.WriteDigest]: {
     pending: translationKey("Prioritize and summarize exceptions"),
     running: translationKey("Prioritizing and summarizing exceptions"),
@@ -105,12 +99,6 @@ const STEP_COPY: Record<TelemetryAiStepId, StepCopy> = {
     running: translationKey("Reading similar exceptions"),
     done: translationKey("Read similar exceptions"),
     failed: translationKey("Could not read similar exceptions"),
-  },
-  [TelemetryAiStepId.CheckDuplicateCache]: {
-    pending: translationKey("Check recent comparison"),
-    running: translationKey("Checking recent comparison"),
-    done: translationKey("Checked recent comparison"),
-    failed: translationKey("Could not check recent comparison"),
   },
   [TelemetryAiStepId.CompareExceptions]: {
     pending: translationKey("Compare stack traces with OneUptime AI"),

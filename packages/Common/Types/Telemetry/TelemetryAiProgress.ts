@@ -35,12 +35,10 @@ export enum TelemetryAiStepId {
 
   // Exceptions "What's new" digest (ExceptionDigester)
   ReadRecentExceptions = "read_recent_exceptions",
-  CheckDigestCache = "check_digest_cache",
   WriteDigest = "write_digest",
 
   // Exception "Similar exceptions" duplicate check (ExceptionDuplicateChecker)
   ReadSimilarExceptions = "read_similar_exceptions",
-  CheckDuplicateCache = "check_duplicate_cache",
   CompareExceptions = "compare_exceptions",
 }
 

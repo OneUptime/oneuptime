@@ -330,7 +330,7 @@ const ExceptionAIDigest: FunctionComponent = (): ReactElement => {
           {isSummarizing ? (
             <TelemetryAiActivityPanel
               steps={progressSteps}
-              fallbackTitle="Summarizing recent exceptions…"
+              fallbackTitle={translationKey("Summarizing recent exceptions…")}
               startedAtMs={startedAtMs}
               onCancel={cancelSummarize}
               dataTestId="exception-ai-digest-progress"

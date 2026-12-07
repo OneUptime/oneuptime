@@ -351,7 +351,7 @@ const ExceptionSimilar: FunctionComponent<ComponentProps> = (
         {isChecking ? (
           <TelemetryAiActivityPanel
             steps={progressSteps}
-            fallbackTitle="Checking similar exceptions…"
+            fallbackTitle={translationKey("Checking similar exceptions…")}
             startedAtMs={startedAtMs}
             onCancel={cancelCheck}
             isCompact={true}
