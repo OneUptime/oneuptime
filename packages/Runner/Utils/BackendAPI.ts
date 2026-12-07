@@ -10,10 +10,12 @@ import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
 import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import {
   getInfrastructureFixTaskContext,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
   ImplicatedSpan,
   PerformanceFinding,
+  RumUxFixTaskContext,
   TelemetryLeakFixTaskContext,
 } from "Common/Types/AI/CodeFixTaskContext";
 import { CodeTaskAgentDetails } from "Common/Types/AI/CodeTask";
@@ -95,7 +97,13 @@ interface CodeRepositoriesResponse {
 }
 
 interface SubjectTaskDetailsResponse {
-  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
+  subjectType:
+    | "incident"
+    | "alert"
+    | "trace"
+    | "service"
+    | "infrastructure"
+    | "rum";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
@@ -113,6 +121,8 @@ interface SubjectTaskDetailsResponse {
   infrastructureFix?: unknown;
   // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
   telemetryLeakFix?: unknown;
+  // A frontend RUM UX regression fix (FixRumUx) only.
+  rumUxFix?: unknown;
 }
 
 interface RepositoryTokenResponse {
@@ -241,7 +251,13 @@ export interface CodeRepositoryInfo {
  * stack trace before the name-match / only-repository fallbacks).
  */
 export interface SubjectTaskDetails {
-  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
+  subjectType:
+    | "incident"
+    | "alert"
+    | "trace"
+    | "service"
+    | "infrastructure"
+    | "rum";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
@@ -272,6 +288,12 @@ export interface SubjectTaskDetails {
    * every other recipe.
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
+  /*
+   * A frontend RUM UX regression fix (FixRumUx, #13208) only: route, failing
+   * selector/component hint, frustration breakdown, source-mapped JS errors,
+   * network errors, Web Vitals, and funnel evidence. None for other recipes.
+   */
+  rumUxFix?: RumUxFixTaskContext | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -880,6 +902,7 @@ export default class BackendAPI {
         data.infrastructureFix,
       ),
       telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
+      rumUxFix: getRumUxFixTaskContext(data.rumUxFix),
     };
   }
 
