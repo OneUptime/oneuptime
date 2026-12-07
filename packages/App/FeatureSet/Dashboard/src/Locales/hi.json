@@ -69720,6 +69720,7 @@
   "{{lane}} updated to {{level}}": "{{lane}} updated to {{level}}",
   "{{rate}}% verified": "{{rate}}% verified",
   "{{received}}/{{required}} approvals": "{{received}}/{{required}} approvals",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes",
   "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.": "पेज अब भी वहाँ भेजे जाते हैं, लेकिन पिछले पेज बाउंस हो गए। जाँचें कि पता आपका है और उस पर ईमेल आ सकते हैं, या कोई दूसरी विधि जोड़ें।",
   "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.": "पेज अब भी वहाँ भेजे जाते हैं, लेकिन पिछले पेज डिलीवर नहीं हुए। जाँचें कि इनमें से हर एक आपका है और उस पर संदेश आ सकते हैं, या कोई दूसरी विधि जोड़ें।",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} के पास सिर्फ़ ऐसी विधियाँ बचेंगी जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए, इसलिए जब तक वे कोई और विधि नहीं जोड़ते, पेज शायद उन तक न पहुँचें।",

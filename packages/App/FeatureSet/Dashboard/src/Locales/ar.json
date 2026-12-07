@@ -69720,6 +69720,7 @@
   "{{lane}} updated to {{level}}": "تم تحديث {{lane}} إلى {{level}}",
   "{{rate}}% verified": "تم التحقق بنسبة {{rate}}%",
   "{{received}}/{{required}} approvals": "الموافقات: {{received}}/{{required}}",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes",
   "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.": "لا تزال الاستدعاءات تُرسل إليها، لكن آخرها ارتدّ. تأكد من أن العنوان عنوانك ويمكنه تلقي البريد الإلكتروني، أو أضف طريقة أخرى.",
   "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.": "لا تزال الاستدعاءات تُرسل إليها، لكن آخرها لم يُسلَّم. تأكد من أن كلًّا منها لك ويمكنه تلقي الرسائل، أو أضف طريقة أخرى.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "لن يبقى لدى {{name}} سوى طرق لم تُسلَّم آخر الاستدعاءات المرسلة إليها، لذا قد لا تصله الاستدعاءات حتى يضيف طريقة أخرى.",

@@ -69720,6 +69720,7 @@
   "{{lane}} updated to {{level}}": "{{lane}} updated to {{level}}",
   "{{rate}}% verified": "{{rate}}% verified",
   "{{received}}/{{required}} approvals": "{{received}}/{{required}} approvals",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes",
   "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.": "Le notifiche vengono ancora inviate lì, ma le ultime sono state respinte. Controlla che l'indirizzo sia tuo e possa ricevere email, oppure aggiungi un altro metodo.",
   "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.": "Le notifiche vengono ancora inviate lì, ma le ultime non sono state consegnate. Controlla che ciascuno sia tuo e possa ricevere messaggi, oppure aggiungi un altro metodo.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "A {{name}} resteranno solo metodi le cui ultime notifiche non sono state consegnate, quindi le notifiche potrebbero non raggiungere questa persona finché non aggiunge un altro metodo.",

@@ -69720,6 +69720,7 @@
   "{{lane}} updated to {{level}}": "{{lane}} updated to {{level}}",
   "{{rate}}% verified": "{{rate}}% verified",
   "{{received}}/{{required}} approvals": "{{received}}/{{required}} approvals",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes",
   "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.": "Вызовы по-прежнему отправляются туда, но последние вернулись как недоставленные. Убедитесь, что адрес ваш и может получать почту, или добавьте другой метод.",
   "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.": "Вызовы по-прежнему отправляются туда, но последние не были доставлены. Убедитесь, что каждый из них ваш и может получать сообщения, или добавьте другой метод.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "У пользователя {{name}} останутся только методы, последние вызовы через которые не доставлены, поэтому вызовы могут до него не дойти, пока он не добавит другой метод.",

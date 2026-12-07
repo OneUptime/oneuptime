@@ -69720,6 +69720,7 @@
   "{{lane}} updated to {{level}}": "{{lane}} updated to {{level}}",
   "{{rate}}% verified": "{{rate}}% verified",
   "{{received}}/{{required}} approvals": "{{received}}/{{required}} approvals",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes",
   "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.": "Vakttilkallinger sendes fortsatt dit, men de siste ble returnert. Sjekk at adressen er din og kan motta e-post, eller legg til en annen metode.",
   "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.": "Vakttilkallinger sendes fortsatt dit, men de siste ble ikke levert. Sjekk at hver av dem er din og kan motta meldinger, eller legg til en annen metode.",
   "The only methods {{name}} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} har da bare metoder igjen der de siste vakttilkallingene ikke ble levert, så vakttilkallinger når kanskje ikke frem til vedkommende før en annen metode er lagt til.",
