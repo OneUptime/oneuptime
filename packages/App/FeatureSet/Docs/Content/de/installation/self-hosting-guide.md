@@ -44,6 +44,8 @@ npm start
 ```
 
 **Es hat funktioniert, wenn** `npm start` mit **OneUptime is up!** und der zu öffnenden Adresse endet. Der erste Start dauert einige Minuten, während Docker die Images herunterlädt. Hält `npm start` vorher an, sagt es, was zu ändern ist. [Docker Compose](/docs/installation/docker-compose) hat alle Details.
+
+Nur zum Ausprobieren startet der [eigenständige Schnellstart](/docs/installation/docker-compose#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) OneUptime aus einer einzigen Datei, ohne Klonen und ohne Node.js, aber ohne die Skripte, die es aktualisieren, sichern und prüfen.
 @tab Kubernetes
 Legen Sie eine `values.yaml` mit Ihrem Domainnamen oder Ihrer IP-Adresse an, ohne `http://`:
 
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Betreiben Sie schon einen Reverse Proxy, etwa Caddy, Nginx oder einen Load Balancer? Behalten Sie `PROVISION_SSL=false`, setzen Sie `HTTP_PROTOCOL=https` und `TRUSTED_PROXY_HOPS=2`, und lesen Sie [Einen eigenen Reverse Proxy verwenden](/docs/installation/docker-compose#einen-eigenen-reverse-proxy-verwenden).
+
+Haben Sie bereits ein Zertifikat, von Ihrer eigenen Zertifizierungsstelle, ein Wildcard-Zertifikat oder ein gekauftes? Behalten Sie `PROVISION_SSL=false`, und lesen Sie [Ein eigenes Zertifikat verwenden](/docs/installation/docker-compose#ein-eigenes-zertifikat-verwenden).
 @tab Kubernetes
 Setzen Sie diese Werte in `values.yaml` und wenden Sie sie dann an:
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Um TLS stattdessen an einem eigenen Ingress-Controller zu beenden, lassen Sie `ssl.provision` aus und setzen nur `httpProtocol: https`.
+Um TLS stattdessen an einem eigenen Ingress-Controller zu terminieren, lassen Sie `ssl.provision` aus, setzen `httpProtocol: https` und setzen `ingress.enabled: true` mit der `ingress.className` Ihres Controllers. Das Chart macht den Service seines Gateways dann intern und setzt `trustedProxyHops`, sodass OneUptime die eigene Adresse jedes Besuchers sieht.
+
+Um stattdessen ein Zertifikat bereitzustellen, das Sie schon haben, lassen Sie `ssl.provision` aus und nennen in `ssl.certificate.existingSecret` ein Secret vom Typ `kubernetes.io/tls`, das es enthält: siehe [Ein eigenes Zertifikat verwenden](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**Es hat funktioniert, wenn** `https://oneuptime.example.com` ohne Zertifikatswarnung öffnet. Das erste Zertifikat kommt meist innerhalb weniger Minuten. Probieren Sie OneUptime auf `localhost` aus? Überspringen Sie diesen Schritt: Ein Zertifikat braucht einen Domainnamen.
+**Es hat funktioniert, wenn** `https://oneuptime.example.com` ohne Zertifikatswarnung öffnet. Das erste Zertifikat kommt meist innerhalb weniger Minuten. Probieren Sie OneUptime auf `localhost` aus? Überspringen Sie diesen Schritt: Ein Zertifikat braucht einen Domainnamen. Von da an prüft OneUptime-Zustand im Admin Dashboard das Zertifikat, das Besucher unter dieser Adresse erhalten, gleich wer es ausliefert, und sendet den Master-Admins eine E-Mail, wenn Browser es ablehnen oder es bald abläuft. Ein Server, der seine eigene Adresse nicht öffnen kann, etwa hinter Hairpin-NAT oder Split-DNS, meldet, dass er nicht prüfen konnte: Ein SSL-Zertifikat-Monitor für die Adresse, in einem beliebigen Projekt, überwacht das Zertifikat stattdessen von außen.
 
 ## Das Admin-Konto anlegen
 
-Öffnen Sie Ihre Adresse, etwa `https://oneuptime.example.com`, und registrieren Sie sich. Das erste Konto auf einem neuen Server wird sein Master-Admin, der das Admin Dashboard unter `/admin` öffnen kann.
+Öffnen Sie den Registrierungslink, der das Einrichtungstoken Ihres Servers enthält, und registrieren Sie sich. Das erste Konto auf einem neuen Server wird sein Master-Admin, der das Admin Dashboard unter `/admin` öffnen kann. Nur dieser Link kann es anlegen: Eine Registrierung ohne das Token wird abgelehnt. Bei Docker Compose gibt `npm start` den Link aus, sobald OneUptime läuft, und `npm run status-check` gibt ihn erneut aus. Beim Helm-Chart gibt `helm install` den Befehl aus, der ihn ausliest. Damit OneUptime das Konto stattdessen beim Start anlegt, siehe [Docker Compose](/docs/installation/docker-compose) oder [Kubernetes und Helm](/docs/installation/kubernetes).
 
 **Es hat funktioniert, wenn** `/admin` das Admin Dashboard öffnet. Solange E-Mail, HTTPS oder die Entscheidung über Registrierungen noch offen sind, öffnet es auf **Diesen Server fertig einrichten**.
 
 ## Den Server fertig einrichten
 
-Die Seite **Server-Einrichtung** des Admin Dashboards unter `/admin/setup` listet auf, was ein neuer Server braucht, das Wichtigste zuerst. E-Mail, HTTPS und wer sich registrieren darf, sind Pflicht. SMS und Anrufe, eine globale Sonde, Backups und Update-Prüfungen werden empfohlen. Jeder Punkt hat eine Schaltfläche, die die Stelle öffnet, an der er eingestellt wird, und `npm start` gibt am Ende die Adresse dieser Seite aus.
+Die Seite **Server-Einrichtung** des Admin Dashboards unter `/admin/setup` listet auf, was ein neuer Server braucht, das Wichtigste zuerst. E-Mail, HTTPS und wer sich registrieren darf, sind Pflicht. Zwei-Faktor-Authentifizierung für jeden Master-Administrator, SMS und Anrufe, eine globale Sonde, Backups und Update-Prüfungen werden empfohlen: Jeder Master-Administrator aktiviert die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard, und bis dahin nennen die Checkliste und die Seite OneUptime-Zustand alle, die das noch nicht getan haben. Jeder Punkt hat eine Schaltfläche, die die Stelle öffnet, an der er eingestellt wird, und `npm start` gibt am Ende die Adresse dieser Seite aus.
 
 :::steps
 ### E-Mail einrichten
@@ -143,7 +149,7 @@ Er prüft jeden Container, `config.env`, ob `HOST` diesen Server erreicht, das Z
 Führen Sie das Diagnoseskript des Charts gegen Ihren Cluster aus, wie die [Fehlerbehebungsanleitung des Charts](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) zeigt. Es liest nur und endet mit einer Zusammenfassung dessen, was es gefunden hat, das Schlimmste zuerst.
 :::
 
-**Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. Auf Kubernetes enthält die Zusammenfassung keinen Befund `CRITICAL`.
+**Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. Unter Kubernetes beendet sich das Diagnoseskript genauso: mit `0`, wenn seine Zusammenfassung keinen Befund `CRITICAL` hat und jede Prüfung lief, mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn es eine Prüfung nicht ausführen konnte, die seine Zusammenfassung dann unter `COULD NOT CHECK` auflistet.
 
 ## Etwas überwachen und alarmiert werden
 

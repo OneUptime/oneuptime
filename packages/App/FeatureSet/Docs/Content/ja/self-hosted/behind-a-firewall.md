@@ -21,6 +21,7 @@
 | 誰かが自分の Telegram アカウントをリンクする | Telegram | はい。または Telegram をポーリングすれば、何も許可せずに済みます |
 | 誰かが Slack または Microsoft Teams のメッセージでボタンをクリックする | Slack または Microsoft | いいえ。どちらも固定のアドレスを公開していません |
 | WhatsApp がメッセージの配信または既読を報告する | Meta | いいえ。Meta は固定のアドレスを公開していません |
+| サーバーのメールサービスが、メールのバウンス、迷惑メールとしての報告、配信を報告する | Amazon SNS、SendGrid、Mailgun、Postmark または Resend | メールサービスが送信元のアドレスを公開している場合のみ |
 
 セルフホストのサーバーはこれらのプロバイダーと直接通信し、OneUptime 自身のサーバーを経由することはありません。そのため、許可すべき OneUptime のアドレスの一覧はありません。
 
@@ -78,6 +79,10 @@
 ### WhatsApp
 
 アラートと確認応答に内向きのアクセスは不要です。Meta は配信通知と既読通知を `/api/notification/whatsapp/webhook` に送信します。これがないと、Meta がメッセージを受け付けた後に、そのメッセージが配信されたか、読まれたか、失敗したかを OneUptime の WhatsApp ログに表示できません。Meta はすべてのリクエストに署名しますが、固定のアドレスは公開していません。
+
+### メール
+
+メールの送信には、内向きの接続は一切必要ありません。バウンスと迷惑メールの報告を読み取るには、サーバーのメールサービスがそれらを `POST /api/notification/email/events/<mail service>` (たとえば `/api/notification/email/events/sendgrid`) に送信します。これがないと、メールサービスが受け付けた後にバウンスしたメールは、メールのログで **成功** のままになります。各メールサービスはイベントに署名し、OneUptime は保存した内容で署名されていないイベントをすべて拒否します: [バウンスと迷惑メールの報告を読み取る](/docs/emails/email-providers#バウンスと迷惑メールの報告を読み取る) を参照してください。
 
 ### Slack と Microsoft Teams
 

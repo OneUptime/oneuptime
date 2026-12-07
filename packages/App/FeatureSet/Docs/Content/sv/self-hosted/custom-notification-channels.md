@@ -187,6 +187,14 @@ En begäran räknas som levererad när din tjänst svarar med en 2xx-status inom
 
 Utfallet av varje försök finns i personens jourlogg, med kanalens namn och den status som din tjänst svarade med, aldrig URL:en. Ett larm som inte levereras stoppar inte jourpolicyn: om ingen bekräftar eskalerar den som vanligt. Behåll en e-post- eller sms-regel längre ner i dina regler om din tjänst är det enda sättet att nå personer.
 
+### När en kanal slutar leverera
+
+På sidan **Anpassade kanaler** visar varje kanals **Status** hur det går med dess larm. **Misslyckas** anger sedan när de inte har kommit fram, och varför: statusen som din tjänst svarade med, till exempel HTTP 503, eller att den inte svarade i tid, nekade anslutningen, har ett värdnamn som inte hittas eller ett TLS-certifikat som OneUptime inte godtar. **Fungerar** anger när ett larm senast kom fram, och **Otestad** att inget larm eller test har gått igenom den än. URL:en nämns aldrig.
+
+Medan en påslagen kanal misslyckas listar OneUptime-hälsa i administratörspanelen den, som något att åtgärda när den larmar alla. Huvudadministratörer får veta det via sina [Aviseringar om avbrott](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera), och en gång till när kanalerna levererar igen.
+
+Nästa larm eller **Skicka test** som går fram rensar det. Om du sparar en annan URL eller signeringshemlighet blir kanalen **Otestad** igen.
+
 ## Testbegäranden
 
 **Skicka test**, på sidan i Admin Dashboard eller bland en persons aviseringsmetoder, skickar en begäran med `event` satt till `test`, personen som tryckte som `user`, och `notificationId`, `record` och `actions` satta till `null`. Använd den för att prova din tjänst innan ett riktigt larm kommer.

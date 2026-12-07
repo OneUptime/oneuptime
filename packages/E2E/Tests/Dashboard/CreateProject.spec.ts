@@ -2,6 +2,7 @@ import {
   BASE_URL,
   E2E_SIGNUP_PASSWORD,
   IS_BILLING_ENABLED,
+  registerUrl,
 } from "../../Config";
 import { Page, expect, test, Response, Locator } from "@playwright/test";
 import URL from "Common/Types/API/URL";
@@ -19,21 +20,13 @@ test.describe.skip("Project Creation", () => {
     page: Page;
   }) => {
     // Register a new user first
-    let pageResult: Response | null = await page.goto(
-      URL.fromString(BASE_URL.toString())
-        .addRoute("/accounts/register")
-        .toString(),
-    );
+    let pageResult: Response | null = await page.goto(registerUrl().toString());
 
     while (pageResult?.status() === 504 || pageResult?.status() === 502) {
       try {
         pageResult = await page.reload();
       } catch {
-        pageResult = await page.goto(
-          URL.fromString(BASE_URL.toString())
-            .addRoute("/accounts/register")
-            .toString(),
-        );
+        pageResult = await page.goto(registerUrl().toString());
       }
     }
 

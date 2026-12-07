@@ -12,6 +12,7 @@ import JsonToCsv from "./JsonToCsv";
 import logger, { getLogAttributesFromRequest } from "./Logger";
 import PublicCacheHeaders from "./PublicCacheHeaders";
 import { sendUnexplainedError } from "./UnexplainedServerError";
+import { withServerErrorReference } from "./ServerErrorReference";
 import AnalyticsDataModel, {
   AnalyticsBaseModelType,
 } from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
@@ -27,6 +28,8 @@ import Dictionary from "../../Types/Dictionary";
 import { isEmptyErrorPhrase } from "../../Types/Exception/ErrorMessageRule";
 import { getErrorDetails } from "../../Types/Exception/BadDataExceptionWithDetails";
 import Exception from "../../Types/Exception/Exception";
+import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailableException";
+import { RETRY_AFTER_HEADER } from "../../Utils/RetryAfter";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import ListData from "../../Types/ListData";
 import MimeType from "../../Types/File/MimeType";
@@ -618,6 +621,38 @@ export default class Response {
     });
   }
 
+  /*
+   * A 503 that says when to try again - such as a ClickHouse this process
+   * has not connected to yet (#12925) - is answered with Retry-After, which
+   * probes and collectors wait for before they send the request again. A
+   * Retry-After the route set itself is kept.
+   */
+  public static setRetryAfterOf(res: ExpressResponse, error: unknown): void {
+    if (!(error instanceof ServiceUnavailableException)) {
+      return;
+    }
+
+    const seconds: number | undefined = error.retryAfterSeconds;
+
+    if (
+      typeof seconds !== "number" ||
+      !Number.isFinite(seconds) ||
+      seconds <= 0 ||
+      typeof res.setHeader !== "function"
+    ) {
+      return;
+    }
+
+    if (
+      typeof res.getHeader === "function" &&
+      res.getHeader(RETRY_AFTER_HEADER) !== undefined
+    ) {
+      return;
+    }
+
+    res.setHeader("Retry-After", String(Math.ceil(seconds)));
+  }
+
   @CaptureSpan()
   public static sendErrorResponse(
     _req: ExpressRequest,
@@ -626,6 +661,8 @@ export default class Response {
     options?: ErrorResponseOptions | undefined,
   ): void {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
+
+    Response.setRetryAfterOf(res, error);
 
     oneUptimeResponse.logBody = { message: error.message }; // To be used in 'auditLog' middleware to log response data;
     /*
@@ -669,12 +706,22 @@ export default class Response {
       return;
     }
 
-    // Anything the exception adds goes beside its message, never over it.
+    /*
+     * Anything the exception adds goes beside its message, never over it.
+     * A failure's answer names the request's reference beside them, which
+     * the error line above carries with its stack (#12828).
+     */
     const details: JSONObject = getErrorDetails(error);
 
-    oneUptimeResponse
-      .status(status)
-      .send({ ...details, message: error.message });
+    oneUptimeResponse.status(status).send(
+      withServerErrorReference(
+        { ...details, message: error.message },
+        {
+          status: status,
+          requestId: (_req as OneUptimeRequest | undefined)?.requestId,
+        },
+      ),
+    );
   }
 
   @CaptureSpan()

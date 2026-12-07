@@ -16,6 +16,7 @@ import AmazonSesMailProvider from "./MailProviders/AmazonSesMailProvider";
 import MailgunMailProvider from "./MailProviders/MailgunMailProvider";
 import PostmarkMailProvider from "./MailProviders/PostmarkMailProvider";
 import ResendMailProvider from "./MailProviders/ResendMailProvider";
+import MailProviderMessageId from "./MailProviders/MailProviderMessageId";
 import SMTPOAuthService from "./SMTPOAuthService";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
@@ -46,6 +47,7 @@ import Port from "Common/Types/Port";
 import StatusPageSubscriberUnsubscribe from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import { IsDevelopment } from "Common/Server/EnvironmentConfig";
 import EmailLogService from "Common/Server/Services/EmailLogService";
+import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
 import { recordSendResult } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import DataSourceEgressGuard, {
@@ -1642,6 +1644,10 @@ export default class MailService {
     return await TransporterPool.getTransporter(emailServer, options);
   }
 
+  /*
+   * Sends the email, and answers the id the mail service gave it, when it
+   * says one (MailProviderMessageId, #12950): what its events name it by.
+   */
   private static async transportMail(
     mail: EmailMessage,
     options: {
@@ -1650,7 +1656,7 @@ export default class MailService {
       timeout?: number | undefined;
       inlineImages?: Array<EmailInlineImage> | undefined;
     },
-  ): Promise<void> {
+  ): Promise<string | null> {
     const inlineImages: Array<EmailInlineImage> = options.inlineImages || [];
 
     /*
@@ -1670,39 +1676,43 @@ export default class MailService {
           options.timeout,
           inlineImages,
         );
-        return;
+        // Microsoft Graph's sendMail answers no id, and posts no events.
+        return null;
       case MailTransportType.AmazonSES:
-        await new AmazonSesMailProvider().send(mail, options.emailServer, {
-          timeoutMs: options.timeout,
-          inlineImages: inlineImages,
-        });
-        return;
+        return await new AmazonSesMailProvider().send(
+          mail,
+          options.emailServer,
+          {
+            timeoutMs: options.timeout,
+            inlineImages: inlineImages,
+          },
+        );
       case MailTransportType.Mailgun:
-        await new MailgunMailProvider().send(mail, options.emailServer, {
+        return await new MailgunMailProvider().send(mail, options.emailServer, {
           timeoutMs: options.timeout,
           inlineImages: inlineImages,
         });
-        return;
       case MailTransportType.Postmark:
-        await new PostmarkMailProvider().send(mail, options.emailServer, {
-          timeoutMs: options.timeout,
-          inlineImages: inlineImages,
-        });
-        return;
+        return await new PostmarkMailProvider().send(
+          mail,
+          options.emailServer,
+          {
+            timeoutMs: options.timeout,
+            inlineImages: inlineImages,
+          },
+        );
       case MailTransportType.Resend:
-        await new ResendMailProvider().send(mail, options.emailServer, {
+        return await new ResendMailProvider().send(mail, options.emailServer, {
           timeoutMs: options.timeout,
           inlineImages: inlineImages,
         });
-        return;
       case MailTransportType.SendGrid:
-        await this.transportViaProjectSendGrid(
+        return await this.transportViaProjectSendGrid(
           mail,
           options.emailServer,
           options.timeout,
           inlineImages,
         );
-        return;
       default:
         break;
     }
@@ -1766,7 +1776,8 @@ export default class MailService {
           logger.debug("SMTP Email Provider Response:");
           logger.debug(JSON.stringify(sendMailResponse, null, 2));
 
-          return; // Success, exit the function
+          // Success: the id the server's answer names the email by, else its Message-ID.
+          return MailProviderMessageId.fromSmtpAnswer(sendMailResponse);
         } catch (error) {
           lastError = error;
           /*
@@ -1823,12 +1834,12 @@ export default class MailService {
     emailServer: EmailServer,
     timeout: number | undefined,
     inlineImages: Array<EmailInlineImage>,
-  ): Promise<void> {
+  ): Promise<string | null> {
     if (!emailServer.apiKey) {
       throw new BadDataException("SendGrid needs an API Key.").asUserError();
     }
 
-    await new SendGridMailProvider().sendWithOwnClient(
+    return await new SendGridMailProvider().sendWithOwnClient(
       mail,
       {
         apiKey: emailServer.apiKey,
@@ -1979,6 +1990,8 @@ export default class MailService {
       {
         channel: NotificationDeliveryChannel.Email,
         isOnCallPage: Boolean(options?.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options?.projectId,
       },
       async (dispatch: NotificationDispatch): Promise<void> => {
         /*
@@ -2041,6 +2054,15 @@ export default class MailService {
      * OneUptime's own (rendering the template).
      */
     let hasReachedMailService: boolean = false;
+
+    /*
+     * The id the mail service gave the email (#12950), kept on its Email Log
+     * row when it went through the server's own settings: their mail
+     * service's events, which the server reads (EmailEvents), name it by
+     * this. Not a project's own mail server's: the server reads none of its
+     * events.
+     */
+    let providerMessageId: string | null = null;
 
     /*
      * The address it is sent from, once known: what tells an Amazon SES
@@ -2285,9 +2307,13 @@ export default class MailService {
             message: EmailMessage,
             images: Array<EmailInlineImage>,
           ): Promise<void> => {
-            await new SendGridMailProvider().send(message, config, {
-              inlineImages: images,
-            });
+            providerMessageId = await new SendGridMailProvider().send(
+              message,
+              config,
+              {
+                inlineImages: images,
+              },
+            );
           },
         });
 
@@ -2308,6 +2334,7 @@ export default class MailService {
           emailLog: emailLog,
           userOnCallLogTimelineId: options?.userOnCallLogTimelineId,
           imagesRefused: imagesRefused,
+          providerMessageId: providerMessageId,
         });
 
         return;
@@ -2393,7 +2420,7 @@ export default class MailService {
           message: EmailMessage,
           images: Array<EmailInlineImage>,
         ): Promise<void> => {
-          await this.transportMail(message, {
+          providerMessageId = await this.transportMail(message, {
             emailServer: emailServer,
             projectId: projectId,
             timeout: timeout,
@@ -2412,6 +2439,14 @@ export default class MailService {
         );
       }
 
+      // Or the project's own mail server took it (ProjectSendingStatus, #12937).
+      if (providerConfig === NotificationProviderConfig.Project) {
+        await ProjectSendingOutcomes.recordEmailSucceeded({
+          projectId: projectId,
+          smtpConfigId: emailServer.id,
+        });
+      }
+
       await recordInServerEmailLog(
         true,
         this.getSentStatusMessage(imagesRefused),
@@ -2421,6 +2456,10 @@ export default class MailService {
         emailLog: emailLog,
         userOnCallLogTimelineId: options.userOnCallLogTimelineId,
         imagesRefused: imagesRefused,
+        providerMessageId:
+          providerConfig === NotificationProviderConfig.Global
+            ? providerMessageId
+            : null,
       });
     } catch (err: any) {
       let message: string | undefined = err.message;
@@ -2474,6 +2513,30 @@ export default class MailService {
             recipient: recipient,
           },
         );
+      }
+
+      /*
+       * The project's own mail server or provider refused it, or was not
+       * reached: written on that config, for its owners
+       * (ProjectSendingStatus, #12937), whose problem it is worked out as
+       * for the server's - an address that does not exist is not the
+       * config's.
+       */
+      if (
+        hasReachedMailService &&
+        providerConfig === NotificationProviderConfig.Project
+      ) {
+        await ProjectSendingOutcomes.recordEmailFailed({
+          projectId: options?.projectId,
+          smtpConfigId: options?.emailServer?.id,
+          reason: statusMessage,
+          scope: EmailSendFailure.classify(
+            EmailSendFailure.readError(err, {
+              fromEmail: sentFrom,
+              toEmail: mail.toEmail.toString(),
+            }),
+          ),
+        });
       }
 
       logger.error(err);
@@ -2532,12 +2595,18 @@ export default class MailService {
     emailLog: EmailLog | undefined;
     userOnCallLogTimelineId: ObjectID | undefined;
     imagesRefused: Error | null;
+    // The id the server's own mail service gave the email (#12950).
+    providerMessageId: string | null;
   }): Promise<void> {
     const statusMessage: string = this.getSentStatusMessage(data.imagesRefused);
 
     if (data.emailLog) {
       data.emailLog.status = MailStatus.Success;
       data.emailLog.statusMessage = statusMessage;
+
+      if (data.providerMessageId) {
+        data.emailLog.providerMessageId = data.providerMessageId;
+      }
 
       await EmailLogService.create({
         data: data.emailLog,

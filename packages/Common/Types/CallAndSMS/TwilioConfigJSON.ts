@@ -3,6 +3,7 @@ import TwilioConfigUses, { TwilioConfigUse } from "./TwilioConfigUse";
 import TwilioPhoneNumbers from "./TwilioPhoneNumbers";
 import BadDataException from "../Exception/BadDataException";
 import { JSONObject } from "../JSON";
+import ObjectID from "../ObjectID";
 import Phone from "../Phone";
 import { refusedValue } from "../../Utils/RefusedValue";
 import { toCallVoiceValue } from "../Call/CallVoice";
@@ -66,6 +67,15 @@ export default class TwilioConfigJSON {
 
     if (callVoice) {
       json["callVoice"] = callVoice;
+    }
+
+    /*
+     * The project's config it is (#12937), so how its sends go is written
+     * on it. Left out for the server's own account, as an older receiver
+     * expects.
+     */
+    if (config.projectCallSmsConfigId) {
+      json["projectCallSmsConfigId"] = config.projectCallSmsConfigId.toString();
     }
 
     return json;
@@ -149,6 +159,22 @@ export default class TwilioConfigJSON {
 
     if (callVoice) {
       config.callVoice = callVoice;
+    }
+
+    /*
+     * Which project config it is (#12937): only for writing down how its
+     * sends went, so one that is not an id - an older sender's, a typo - is
+     * none, never a reason to refuse the config.
+     */
+    const projectCallSmsConfigId: string = TwilioConfigJSON.textOf(
+      json["projectCallSmsConfigId"],
+    );
+
+    if (
+      projectCallSmsConfigId &&
+      ObjectID.isValidUUID(projectCallSmsConfigId)
+    ) {
+      config.projectCallSmsConfigId = new ObjectID(projectCallSmsConfigId);
     }
 
     return config;

@@ -58,6 +58,8 @@ Il raccoglitore è attivo per impostazione predefinita. Le sue impostazioni sono
 | PROBE_SFLOW_RECEIVER_PORT           | La porta sFlow; `0` smette di ascoltarla                            | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | Datagrammi accettati al minuto, su tutti i dispositivi e le porte   | 6000    |
 
+Su `probe-1`, la sonda che un OneUptime self-hosted esegue con Docker Compose, imposta le prime quattro in `config.env` come `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` e `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`, poi esegui `npm start`.
+
 Questi 6.000 datagrammi al minuto sono condivisi da tutti i dispositivi che esportano verso la sonda. Con centinaia di dispositivi, aumenta `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` o distribuisci i dispositivi su più sonde: i datagrammi oltre il limite vengono scartati, e il log della sonda dice quanti (vedi [Risoluzione dei problemi](#risoluzione-dei-problemi)). Un parco Meraki non ha bisogno di alcuna esportazione: vedi [Cisco Meraki senza NetFlow](#cisco-meraki-senza-netflow).
 
 ### Cisco IOS XE (Flexible NetFlow)

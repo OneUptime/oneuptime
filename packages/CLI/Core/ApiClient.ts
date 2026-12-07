@@ -8,6 +8,7 @@ import Protocol from "Common/Types/API/Protocol";
 import Hostname from "Common/Types/API/Hostname";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import { COUNT_BY_GROUP_ROUTE } from "Common/Types/Database/CountByGroup";
+import type { InstallationHealthAnswer } from "Common/Types/InstallationHealth/InstallationHealth";
 
 export type ApiOperation =
   | "create"
@@ -227,7 +228,13 @@ export async function getServerVersion(apiUrl: string): Promise<string | null> {
 export interface AdminDoctorResult {
   status: "ok" | "skipped" | "error";
   statusCode: number;
-  data?: JSONObject | undefined;
+  /*
+   * The server's answer when it answered 200: what OneUptime Health lists
+   * (#12810). It came over the network, from a server of any version or a
+   * proxy in front of it: read it with readInstallationHealthAnswer
+   * (Utils/ServerHealth) rather than trusting its shape.
+   */
+  data?: InstallationHealthAnswer | undefined;
   message?: string | undefined;
 }
 
@@ -243,7 +250,16 @@ export async function getAdminDoctorHealth(options: {
   const url: URL = URL.fromString(options.apiUrl);
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
     await API.get<JSONObject>({
-      url: new URL(url.protocol, url.hostname, new Route(ADMIN_DOCTOR_PATH)),
+      /*
+       * live=true: checked now, as npm run doctor does, rather than the
+       * answer the Workers stored up to 5 minutes ago (#12786). A server
+       * older than that ignores it.
+       */
+      url: new URL(
+        url.protocol,
+        url.hostname,
+        new Route(ADMIN_DOCTOR_PATH),
+      ).addQueryParam("live", "true"),
       headers: buildHeaders(options.apiKey),
       options: { sameServerRedirectsOnly: true },
     });
@@ -272,7 +288,7 @@ export async function getAdminDoctorHealth(options: {
   return {
     status: "ok",
     statusCode: response.statusCode,
-    data: response.data,
+    data: response.data as unknown as InstallationHealthAnswer,
   };
 }
 

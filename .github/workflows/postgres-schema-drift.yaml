@@ -489,6 +489,9 @@ jobs:
           DOMAIN_LOOKUP_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DOMAIN_LOOKUP_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DOMAIN_LOOKUP_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          ENCRYPTION_SECRET_ROTATION_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          ENCRYPTION_SECRET_ROTATION_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          ENCRYPTION_SECRET_ROTATION_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           EXCEPTION_ACTIVITY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EXCEPTION_ACTIVITY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EXCEPTION_ACTIVITY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -537,6 +540,7 @@ jobs:
           RUN_POSTGRES_AUTO_REMEDIATION_RULE_RUNNER_TESTS: "true"
           RUN_POSTGRES_DATA_STORE_PROBE_CLAIM_TESTS: "true"
           RUN_POSTGRES_DOMAIN_LOOKUP_INDEX_TESTS: "true"
+          RUN_POSTGRES_ENCRYPTION_SECRET_ROTATION_TESTS: "true"
           RUN_POSTGRES_EXCEPTION_ACTIVITY_TESTS: "true"
           RUN_POSTGRES_INCIDENT_CALL_TRANSCRIPT_TESTS: "true"
           RUN_POSTGRES_LINKABLE_MONITORS_TESTS: "true"
@@ -613,6 +617,7 @@ jobs:
           Tests/Server/Services/DataStoreProbeClaimPostgres.test.ts
           Tests/Server/Services/IncidentCallTranscriptRemovalPostgres.test.ts
           Tests/Server/Services/InstanceTokenSigningKeyPostgres.test.ts
+          Tests/Server/Utils/EncryptionSecretRotation/EncryptionSecretRotationPostgres.test.ts
           Tests/Server/Services/StateTimelineRowsKeptPostgres.test.ts
           Tests/Server/Services/MonitorGroupDailyUptimePostgres.test.ts
           Tests/Server/Services/MonitorStatusTimelineMonitoringOffPostgres.test.ts
@@ -1909,6 +1914,8 @@ jobs:
           LINK_CODE_WORK_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           LINK_CODE_WORK_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           LINK_CODE_WORK_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MIGRATION_RUN_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MIGRATION_RUN_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           NETWORK_ENDPOINT_WRITE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NETWORK_ENDPOINT_WRITE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           NETWORK_ENDPOINT_WRITE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1918,6 +1925,9 @@ jobs:
           PLAN_CUTOFF_NOTICE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PLAN_CUTOFF_NOTICE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PLAN_CUTOFF_NOTICE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          POSTGRES_HEALTH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          POSTGRES_HEALTH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          POSTGRES_HEALTH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RECORD_NUMBERS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RECORD_NUMBERS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RECORD_NUMBERS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1932,8 +1942,10 @@ jobs:
           RUNBOOK_VARIABLES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_AI_DAILY_LIMIT_TESTS: "true"
           RUN_POSTGRES_GUIDED_SETUP_RUN_TESTS: "true"
+          RUN_POSTGRES_HEALTH_READINGS_TESTS: "true"
           RUN_POSTGRES_INCIDENT_FORM_TESTS: "true"
           RUN_POSTGRES_LINK_CODE_WORK_TESTS: "true"
+          RUN_POSTGRES_MIGRATION_RUN_TESTS: "true"
           RUN_POSTGRES_NETWORK_ENDPOINT_WRITE_TESTS: "true"
           RUN_POSTGRES_OLDER_ROWS_PURGE_TESTS: "true"
           RUN_POSTGRES_PLAN_CUTOFF_NOTICE_TESTS: "true"
@@ -1973,6 +1985,10 @@ jobs:
           Tests/Server/Types/Workflow/Components/UpdateMergesCustomFieldsPostgres.test.ts
           Tests/Server/Types/Workflow/Components/RecordFieldsWithNoValuePostgres.test.ts
           Tests/Server/Services/GuidedSetupRunPostgres.test.ts
+          Tests/Server/Utils/Database/MigrationRunPostgres.test.ts
+          Tests/Server/Utils/Database/ClickhouseSchemaSyncPostgres.test.ts
+          Tests/Server/Utils/InstanceHealth/PostgresReadingsPostgres.test.ts
+          Tests/Server/Utils/InstanceHealth/DatastoreErrorReadingsPostgres.test.ts
           --forceExit
 
       - name: Test how bursty probe results are where they are evaluated, against how probes asked before
@@ -2001,6 +2017,9 @@ jobs:
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           EXPO_PUSH_RECEIPTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          GLOBAL_PROBE_MONITOR_MOVE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          GLOBAL_PROBE_MONITOR_MOVE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          GLOBAL_PROBE_MONITOR_MOVE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           INSTANCE_INGEST_LOSS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INSTANCE_INGEST_LOSS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           INSTANCE_INGEST_LOSS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2049,6 +2068,7 @@ jobs:
           RUN_POSTGRES_CODE_REPOSITORY_RUNNER_TESTS: "true"
           RUN_POSTGRES_DASHBOARD_LABEL_TESTS: "true"
           RUN_POSTGRES_EXPO_PUSH_RECEIPTS_TESTS: "true"
+          RUN_POSTGRES_GLOBAL_PROBE_MONITOR_MOVE_TESTS: "true"
           RUN_POSTGRES_INSTANCE_INGEST_LOSS_TESTS: "true"
           RUN_POSTGRES_INSTANCE_RECEIVING_TESTS: "true"
           RUN_POSTGRES_LLM_LOG_USAGE_INDEX_TESTS: "true"
@@ -2092,6 +2112,8 @@ jobs:
           Tests/Server/Services/ProbeMonitorStepsPostgres.test.ts
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
+          Tests/Server/Utils/Probe/GlobalProbeMonitorMovePostgres.test.ts
+          Tests/Server/Utils/Probe/GlobalProbeAddToMonitorsPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/DropMonitorProbeMonitorProjectIndexPostgres.test.ts
           Tests/Server/Utils/Monitor/MonitorProbeLastResultsPostgres.test.ts

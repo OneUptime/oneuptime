@@ -66,14 +66,14 @@ npm run dev
 
 ### 開啟 OneUptime
 
-開啟 `http://localhost` 並註冊。第一個帳號會成為主管理員，可以在 `http://localhost/admin` 開啟 Admin Dashboard。
+開啟 App 啟動時寫入其日誌的註冊連結（位於以 `Create the admin account at` 開頭的那一行），然後註冊。只有帶有 `config.env` 中設定權杖的連結才能建立第一個帳號。第一個帳號會成為主管理員，可以在 `http://localhost/admin` 開啟 Admin Dashboard。
 :::
 
 ## 修改程式碼
 
 編輯 `packages/` 下的檔案並儲存：容器會接收這些變更。
 
-在開啟提取要求之前，請在您的電腦上、容器之外檢查您的變更。為此只需安裝一次相依套件：在存放庫根目錄執行 `npm install`（用於 ESLint 和移轉工具），然後執行 `npm run install-modules`，它會刪除並重新安裝每個套件的 `node_modules`，需要一些時間。
+在開啟提取要求之前，請在您的電腦上、容器之外檢查您的變更。為此只需安裝一次相依套件：在存放庫根目錄執行 `npm install`（用於 ESLint 和遷移工具），然後執行 `npm run install-modules`，它會刪除並重新安裝每個套件的 `node_modules`，需要一些時間。
 
 :::steps
 ### 編譯您修改的部分
@@ -111,12 +111,12 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
-### 資料庫移轉
+### 資料庫遷移
 
-| 資料庫 | 如何新增移轉 |
+| 資料庫 | 如何新增遷移 |
 | --- | --- |
-| PostgreSQL | 修改模型，然後執行 `npm run generate-postgres-migration`，不要手寫移轉。在 `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts` 中註冊新檔案：在列入那裡之前，它不會執行。`npm run check-postgres-schema-drift` 會列出仍然缺少的陳述式。 |
-| ClickHouse | 參照既有的移轉，在 `packages/App/FeatureSet/Workers/DataMigrations` 中手寫移轉。 |
+| PostgreSQL | 修改模型，然後執行 `npm run generate-postgres-migration`，不要手寫遷移。在 `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts` 中註冊新檔案：在列入那裡之前，它不會執行。`npm run check-postgres-schema-drift` 會列出仍然缺少的陳述式。 |
+| ClickHouse | 參照既有的遷移，在 `packages/App/FeatureSet/Workers/DataMigrations` 中手寫遷移。 |
 
 ## 參考
 

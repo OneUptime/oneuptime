@@ -1949,11 +1949,11 @@ describe("the rest of the logs' sentences, in every Dashboard language (#8434)",
     }),
   ];
 
-  // With a call still ringing (#11525).
-  test("forty-seven keys, each its own", () => {
-    expect(SENTENCES).toHaveLength(35);
+  // With a call still ringing (#11525), and a level none of whose pages was delivered (#12945).
+  test("forty-eight keys, each its own", () => {
+    expect(SENTENCES).toHaveLength(36);
     expect(new Set(KEYS).size).toBe(KEYS.length);
-    expect(KEYS).toHaveLength(47);
+    expect(KEYS).toHaveLength(48);
   });
 
   test("English has each, as itself, and its one forms", () => {

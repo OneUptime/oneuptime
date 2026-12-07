@@ -10,12 +10,14 @@ import RunnerLiveStatus, {
 
 /*
  * getRunnerLiveStatus is the whole reason the Runner UI stopped rendering the
- * connectionStatus column. That column is written exactly twice in a Runner's
- * life — Disconnected by RunnerService.onBeforeCreate, Connected by the first
- * heartbeat — and nothing ever writes it again, so it reports every Runner
- * that has ever connected as connected forever, and reports a Runner that was
- * created five seconds ago and never started as disconnected. Both readings
- * are wrong in the direction that costs an operator the most.
+ * connectionStatus column. That column was written exactly twice in a
+ * Runner's life — Disconnected by RunnerService.onBeforeCreate, Connected by
+ * the first heartbeat — and nothing wrote it again, so it reported every
+ * Runner that had ever connected as connected forever, and reports a Runner
+ * that was created five seconds ago and never started as disconnected. Both
+ * readings are wrong in the direction that costs an operator the most. Workers
+ * Runner:UpdateLiveStatus now ages it out once a minute (#12963), but it
+ * still trails lastAlive, so the UI keeps deriving liveness from lastAlive.
  *
  * These tests pin the replacement, and — the load-bearing half — pin that the
  * dashboard and the server are still deciding "is this Runner alive" from the
@@ -313,9 +315,10 @@ describe("the alive window is shared with the server", () => {
   });
 
   /*
-   * Guards the reason the UI stopped trusting the column at all: if someone
-   * later adds a job that ages connectionStatus out, this test failing is the
-   * prompt to revisit the derived status.
+   * Guards the reason the UI stopped trusting the column at all: a job that
+   * ages connectionStatus out lives outside RunnerService (Workers
+   * Runner:UpdateLiveStatus, #12963, pinned below), and the derived status
+   * stays, since the column trails lastAlive by up to a minute.
    *
    * Two writers are legitimate and neither is an ageing-out job: the
    * onBeforeCreate default, and markDisconnected — the Runner's own explicit
@@ -337,7 +340,42 @@ describe("the alive window is shared with the server", () => {
     expect(disconnectedWrites).toBe(2);
     expect(source).toMatch(/public async markDisconnected\(/);
 
-    // Still no timer, cron or ageing-out job touches the column.
+    // Still no timer, cron or ageing-out job touches the column here.
     expect(source).not.toMatch(/setInterval|cron|ageOut|markStale/i);
+  });
+
+  /*
+   * The one job that ages the column out (#12963): it reads this same
+   * window, and writes only Disconnected - a heartbeat writes Connected,
+   * and a Runner that signed off stays signed off until it heartbeats.
+   */
+  test("Workers Runner:UpdateLiveStatus ages connectionStatus out on the shared window, writing only Disconnected", () => {
+    const job: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "..",
+        "..",
+        "..",
+        "..",
+        "App",
+        "FeatureSet",
+        "Workers",
+        "Jobs",
+        "Runner",
+        "UpdateLiveStatus.ts",
+      ),
+      "utf8",
+    );
+
+    expect(job).toContain(
+      'import { RUNNER_ALIVE_WINDOW_IN_MINUTES } from "Common/Types/Runner/RunnerLiveStatus";',
+    );
+    expect(job).not.toMatch(/const\s+RUNNER_ALIVE_WINDOW_IN_MINUTES\s*:/);
+    expect(job).toMatch(
+      /data: \{\s*connectionStatus: RunnerConnectionStatus\.Disconnected,\s*\}/,
+    );
+    expect(job).not.toMatch(
+      /data: \{\s*connectionStatus: RunnerConnectionStatus\.Connected/,
+    );
   });
 });

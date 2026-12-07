@@ -145,5 +145,9 @@ describe("the IRC section of the Components guide", () => {
     expect(section).toContain(`at most ${IRC_MAX_LINES} IRC lines`);
     expect(section).toContain("`DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`");
     expect(section).toContain("`NODE_EXTRA_CA_CERTS`");
+    // The setting that sets it on each install (#12974).
+    expect(section).toContain(
+      "`TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes",
+    );
   });
 });

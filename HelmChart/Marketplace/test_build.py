@@ -373,6 +373,20 @@ class BuildTest(unittest.TestCase):
         public = build.ValuesEditor((build.PUBLIC_CHART / "values.yaml").read_text())
         self.assertEqual(public.get_scalar(["instanceCheckIn", "disabled"]), "false")
 
+    def test_every_edition_carries_the_version_it_packages_the_chart_as(self) -> None:
+        # The chart's notes warn when chartDefaultsVersion is not the chart's
+        # version, as after `helm upgrade --reuse-values` (#12863): a values.yaml
+        # that kept the public chart's would warn every marketplace install.
+        charts = {"aws": "oneuptime", "azure": "oneuptime", "google-cloud": "chart/oneuptime"}
+
+        for marketplace in build.MARKETPLACES:
+            build.build(marketplace, "1.2.3", self.out / marketplace)
+            chart: Path = self.out / marketplace / charts[marketplace]
+            values = build.ValuesEditor((chart / "values.yaml").read_text())
+
+            self.assertEqual(values.get_value(["chartDefaultsVersion"]), "1.2.3", marketplace)
+            self.assertIn("\nversion: 1.2.3\n", (chart / "Chart.yaml").read_text(), marketplace)
+
     def test_writes_the_plan_for_the_mirror(self) -> None:
         build.build("aws", "1.2.3", self.out)
         plan = json.loads((self.out / "images.json").read_text())

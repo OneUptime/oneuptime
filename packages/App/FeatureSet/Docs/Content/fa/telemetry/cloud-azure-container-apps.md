@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **میزبانی شخصی:** از `YOUR-ONEUPTIME-HOST:443` استفاده کنید. OneUptime با میزبانی شخصی OTLP/gRPC را فقط روی TLS می‌پذیرد: [OTLP روی gRPC](/docs/telemetry/open-telemetry#otlp-روی-grpc) را ببینید.
+- **خودمیزبان:** وقتی OneUptime شما خودش HTTPS ارائه می‌دهد از `YOUR-ONEUPTIME-HOST:443` استفاده کنید، یا از `YOUR-ONEUPTIME-HOST:4317` با `--insecure true`، جایی که OTLP/gRPC را بدون TLS می‌پذیرد: [OTLP روی gRPC](/docs/telemetry/open-telemetry#otlp-روی-grpc) را ببینید.
 - **ویژگی‌ها را همچنان برنامه‌ها تنظیم می‌کنند.** عامل `OTEL_EXPORTER_OTLP_ENDPOINT` و `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` خودش را در هر برنامه می‌گذارد، پس این دو را از برنامه حذف کنید و `OTEL_SERVICE_NAME` و `OTEL_RESOURCE_ATTRIBUTES` را نگه دارید. عامل همان چیزی را که برنامه‌ها می‌فرستند ارسال می‌کند، پس `cloud.*` و شناسهٔ رپلیکا همچنان از هر برنامه می‌آیند.
 - **`OTEL_RESOURCE_ATTRIBUTES` شما برنده است.** عامل هم `OTEL_RESOURCE_ATTRIBUTES` را تنظیم می‌کند، و مقداری که روی برنامه تنظیم شود جای آن را می‌گیرد: نام Container App و شناسهٔ رپلیکا را در مقدار خود بگنجانید، یا آن‌ها را در کد تنظیم کنید.
 

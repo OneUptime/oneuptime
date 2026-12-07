@@ -58,7 +58,9 @@ Test" workflow provides both:
   turns on `ComposeDatabaseRuntime.test.js`, which starts PostgreSQL from
   `docker-compose.yml` for real (on a free port, in a project of its own that
   it removes with its volume), and `ComposeDatastorePasswordRuntime.test.js`,
-  which does the same with its ClickHouse and Valkey (they publish no port).
+  which does the same with its ClickHouse and Valkey (they publish no port),
+  and `ClickhouseBackupRuntime.test.js`, which runs `backup.sh` and
+  `restore.sh` against ClickHouse as `docker-compose.base.yml` runs it.
   The workflow sets it on the jest step, and the first suite checks that it
   does.
 - **docker, the App image, and the datastore images.**
@@ -197,13 +199,102 @@ reads from `system.text_log`.
 
 `backup.sh` emits one custom-format (`--format=custom`) dump; `restore.sh` feeds
 it to `pg_restore`. The tests pin the flags and, more importantly, assert
-end-to-end that the artifact name `backup.sh` writes (`db-$(date +%d).backup`)
-is a name `DATABASE_RESTORE_FILENAME` in `config.example.env` can actually
-refer to — the coherence that was previously missing, when `backup.sh` wrote
+end-to-end that the dump `backup.sh` writes is the one `restore.sh` restores —
+the coherence that was previously missing, when `backup.sh` wrote
 `db-DD.sql`/`db-DD.tar` and the shipped restore default was `db-31.backup`.
 
-Both scripts are also checked with `bash -n`, and with `shellcheck` when it is
-on PATH (skipped, not failed, when it is not).
+Dumps are named for when they were made and the OneUptime that made them
+(`db-2026-12-04T0215Z-v18.3.0.backup`, #12903), by
+`Scripts/Install/BackupDumps.sh`, which both scripts source. The tests run its
+retention (with `BACKUP_KEEP_DAYS=7` and a backup a day, 7 dumps after 10
+days), the room check that refuses a run, and `restore.sh`'s choice of the
+newest dump unless told which, with the scripts' `docker`, `df` and `node`
+stubbed. Old `db-DD.backup` names still restore by name.
+
+`restore.sh` restores into a new database and switches OneUptime to it
+(#12896). With `docker` and `npm` stubbed, the tests run each step in order -
+stop OneUptime, save the database as it is, restore into
+`<name>_restore_<time>`, `npm run migrate` on it, rename both databases in one
+statement, clear the cached permissions in Valkey
+(`Scripts/Install/ClearPermissionCaches.sh`, against a stubbed `valkey-cli`),
+`npm start` - and fail each step in turn: the step is named, the new database
+dropped, OneUptime started again, and nothing renamed.
+
+With `BACKUP_OFFSITE_DESTINATION` set, `backup.sh` copies each good dump off
+the server (#12899, `Scripts/Install/BackupOffsite.sh`), with rclone in a
+container. With `docker` stubbed by an rclone that copies into a local folder,
+the tests run each destination's settings (S3 with keys, an instance role or
+an S3-compatible endpoint; SFTP with a key and `known_hosts`, mounted
+read-only; a folder, written as the user that backs up), the size check, the
+deletion of old copies there (never the one just made, nor a file `backup.sh`
+did not name), `config.env` encrypted by OpenSSL and read back with the
+command the run prints (when `openssl` is on PATH), and a copy that fails:
+the run ends with an error, and
+OneUptime is told the backup succeeded and its copy failed. No key or
+passphrase is on a command line, or in what the scripts print.
+`BackupOffsite.sh --test`, which `npm run doctor` runs
+(`Scripts/Install/BackupOffsiteCheck.js`, tested in
+`BackupOffsiteCheck.test.js`), is run the same way.
+
+ClickHouse's part (`Scripts/Install/BackupClickhouse.sh`) runs against a
+stand-in `clickhouse-client` that records each statement and the password it
+was given. `--with-clickhouse` exports each table that holds rows once - no
+Distributed table, view or Security Events vault (#12901, #12909) - deletes
+an export that fails half way, and is refused when the folder has no room
+for it. `restore.sh --with-clickhouse` restores into
+`<database>_restore_<time>`, drops the live database's materialized views,
+sets it aside as `<database>_old_<time>` and switches, before `npm run
+migrate`; each step that fails, before or after the switch, leaves
+ClickHouse's database as it was, or says how to put it back. Security
+Events' vaults are listed in both the script and `AnalyticsTableName.ts`, and
+a test fails when the two lists differ. The native backup
+(`--clickhouse-native-backup`, #12902) goes to `clickhouse-client` on its
+standard input, runs in the background and is followed in `system.backups`;
+an S3 destination's keys are on no command line and hidden in what ClickHouse
+answers; the record beside the dump says where it went, and
+`restore.sh --clickhouse-native-restore` restores it beside ClickHouse's
+database, then switches, as it restores an export.
+
+The scripts and the library are also checked with `bash -n`, and with
+`shellcheck` when it is on PATH (skipped, not failed, when it is not).
+
+### `RestoreRuntime.test.js`
+
+`restore.sh` against a real PostgreSQL (`RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`,
+in a throwaway `postgres:15` container). `backup.sh` dumps a database of
+"release N"; "release N+1" adds a table with foreign keys to it and the data
+changes; `restore.sh` must give back exactly what was dumped - rows,
+constraints, indexes and sequences - with N+1's table made again, empty, by
+N+1's migration, and keep the database it replaced, untouched, as
+`<name>_old_<time>`. A dump cut short, a migration that fails, a user that
+may not create databases and one that may not rename the database (it does
+not own it) each leave the database as it was. Docker Compose's
+part (stopping and starting OneUptime, `npm run migrate` in the app's image,
+Valkey) is stubbed; the stubbed migration runs N+1's SQL on the database
+`restore.sh` names.
+
+### `ClickhouseBackupRuntime.test.js`
+
+`backup.sh --with-clickhouse` and `restore.sh --with-clickhouse` against a
+real ClickHouse (`RUN_COMPOSE_DATABASE_RUNTIME_TESTS=1`), run as
+`docker-compose.base.yml` runs it - its image, environment and drop-ins - with
+a throwaway `postgres:15` beside it (#12901, #12909). ClickHouse holds
+OneUptime's kind of schema: Local tables under Distributed tables, two
+aggregates fed by materialized views, 250 days of rows (a partition each),
+and Security Events' vaults. The export holds the four tables that hold rows,
+nothing else; after the data changes, the restore gives back exactly what was
+backed up - `count()` of every Local table, `countMerge` and `sumMerge` of
+every aggregate - with each view once, the Distributed tables made again and
+the vaults empty, and keeps the database it replaced as `oneuptime_old_<time>`.
+After ClickHouse restarts, a new row is counted once. A restore whose
+migration fails leaves ClickHouse's database as it was. `docker compose exec
+... clickhouse` runs in the ClickHouse container; the stubbed `npm run
+migrate` makes the Distributed tables, views and vaults. ClickHouse's password
+is never on a command line. `backup.sh
+--clickhouse-native-backup=File('clickhouse-{BACKUP}/')`, in ClickHouse's own
+volume, and `restore.sh --clickhouse-native-restore` give back the same, and a
+native backup to S3 that ClickHouse cannot make says why with no key in its
+output or on a command line (#12902).
 
 ### `ComposeDataStorePorts.test.js`
 
@@ -227,7 +318,10 @@ client containers `backup.sh` and `restore.sh` run reach it. `npm start`'s
 first step (`Scripts/Install/GenerateDatabasePassword.js`) asks this Docker
 whether the bundled database exists, gives a placeholder `DATABASE_PASSWORD` a
 random value while it does not, and PostgreSQL is created with that value;
-once the database exists, `config.env` is left alone. The Docker Compose
+once the database exists, `config.env` is left alone. With no PostgreSQL
+volume and an image no registry has, it still gives `DATABASE_PASSWORD` and
+`ENCRYPTION_SECRET` random values, from Docker's answer that the volume does
+not exist, and creates nothing (#12850). The Docker Compose
 guide's "Change the database password" block is run as written, pasted whole:
 while PostgreSQL is not running it changes nothing, and while it runs it
 changes the password in PostgreSQL and in `config.env`. Its
@@ -276,10 +370,15 @@ further start changes nothing.
 Every branch of `Scripts/Install/GenerateDatabasePassword.js` with Docker
 stubbed: what counts as a shipped value, which line of `config.env` changes and
 which never do, what it decides for a new install, an existing database, an
-external database or a check that cannot tell, and that it never stops
-`npm start`. npm itself runs the root `start` script in a throwaway copy, with a
-recording `docker` on PATH: the step runs before `docker compose up` with
-`ignore-scripts` on or off, which a `prestart` hook would not.
+external database or a check that cannot tell. It asks Docker whether the
+database's volume exists before it runs a container, so a new install whose
+server cannot pull the PostgreSQL image still gets random values. When it
+cannot tell and a placeholder is left, it stops `npm start` before
+`docker compose up` unless `ONEUPTIME_ALLOW_PLACEHOLDER_SECRETS` is true;
+otherwise it never stops it (#12850). npm itself runs the root `start` script
+in a throwaway copy, with a recording `docker` on PATH: the step runs before
+`docker compose up` with `ignore-scripts` on or off, which a `prestart` hook
+would not, and a stop leaves Compose unstarted.
 
 ### `CheckIngressPorts.test.js`
 
@@ -294,6 +393,20 @@ the loopback address. The guide's own blocks, read from the page, a port
 written with an address, ports 80 and 443 and a hop count of 1 say nothing,
 and the step never stops `npm start`; npm itself runs the start script in a
 throwaway copy to show the warning comes before Compose starts.
+
+### `PointCnameRecordsAtHost.test.js`
+
+`Scripts/Install/PointCnameRecordsAtHost.js`, a step of `npm start` before
+`docker compose up`. `STATUS_PAGE_CNAME_RECORD` and `DASHBOARD_CNAME_RECORD`,
+the address a project's custom domain is told to point its CNAME record at,
+ship as `oneuptime.yourcompany.com` (#12849). While either holds it and `HOST`
+is a domain name, the step sets it to `HOST`'s name without the port and says
+so; an IP address or `localhost` leaves both, a value of the operator's own is
+never changed, nor any other line, and a second run changes nothing. npm
+itself runs the start script in a throwaway copy to show Compose is given the
+new values. The installer's own change is in `HomeInstallScript.test.js`, and
+the app's reading of the placeholder in `packages/Common`
+(`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
 
 ### `ComposeVisitorAddresses.test.js`
 
@@ -318,6 +431,36 @@ warns of nothing for a config.env without the settings. With docker's compose
 plugin on PATH, every form Preflight stops on (an address with no port after
 it, port 0) is held to what Compose renders, a port left to Docker, and every
 other form to a port of its own.
+
+### `ComposeQuickstartParity.test.js`
+
+`compose.quickstart.yml` runs the full install's settings (#12838). Its app,
+ingress, probe-1 and global-runner take theirs from a block
+`Scripts/Install/GenerateQuickstart.js` writes from `docker-compose.base.yml`,
+each with the default `config.example.env` gives it, never a public
+placeholder; the script's pure parts are tested on their own. With docker's
+compose plugin on PATH, the committed file is what the script writes, and the
+two stacks are rendered: with nothing set, and with every setting those
+services read given a value of its own (in `.env` beside the quickstart, in
+config.env for the full install), each setting is the full install's, but for
+the few the test's allowlist names and explains, such as the secrets the
+quickstart's services read from its volumes. `GLOBAL_EMAIL_*` in `.env`, a
+password with `$` and `#` in single quotes among them, reach the app. probe-1
+drops every capability the full install's drops, sets no new privileges, keeps
+Chromium's sandbox, and reads `compose.quickstart.seccomp.json`, a copy of the
+probe's seccomp profile byte for byte, which init-secrets names too, so a
+folder without it stops the start before any container is replaced.
+
+### `ComposeQuickstartBackupDocs.test.js`
+
+The Docker Compose guide's "Back up the quickstart" and "Restore the
+quickstart" (#12839) hold to `compose.quickstart.yml`. The backup dumps the
+database as the user and database PostgreSQL was created with, and copies both
+volumes init-secrets writes the keys to, `ENCRYPTION_SECRET` and the probe's
+key among them. The restore puts them back before PostgreSQL is created, which
+takes its password from them, init-secrets keeps a key that is there, and the
+restore waits for PostgreSQL on 127.0.0.1 as its health check does. The file's
+header links the steps, and the update downloads both files.
 
 ### `MergeEnvTemplateNames.test.js`
 

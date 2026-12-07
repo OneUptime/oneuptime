@@ -267,10 +267,12 @@ export default class VersionUtil {
   }
 
   /*
-   * Whether taking the available update crosses a major version. Major
-   * upgrades are the ones with breaking changes and manual migration steps —
-   * OneUptime's upgrade guide requires applying them one major at a time — so
-   * they are the only ones worth interrupting an administrator over.
+   * Whether taking the available update crosses a major version. OneUptime's
+   * upgrade guide requires applying major versions one at a time, each with
+   * its own notes to follow. A major version ships a new product; breaking
+   * changes ship in minor releases too (RELEASING.md), so whether an update
+   * carries one is what its releases' notes list, not this
+   * (Types/UpdateCheck/NewerReleases.ts).
    *
    * Implies isUpdateAvailable: false whenever there is no update to take.
    */

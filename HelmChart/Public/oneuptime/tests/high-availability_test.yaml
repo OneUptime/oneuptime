@@ -1,0 +1,850 @@
+# highAvailability: true (#12912) runs a new install's PostgreSQL and
+# ClickHouse highly available on the bundled operators: CloudNativePG with a
+# primary and two standbys, the Altinity operator with two replicas and a
+# three-node ClickHouse Keeper, with the queue Valkey. It moves no data: an
+# install whose data is in the built-in StatefulSets keeps it there, and NOTES
+# says how to move it. The chart tells the two apart by looking at the cluster,
+# which the kubernetesProvider stands in for here; under `helm template` it
+# asks for postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled
+# instead.
+suite: highAvailability runs a new install's databases on the operators
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/postgresql-cnpg-scheduledbackup.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/clickhouse-altinity-chi.yaml
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/clickhouse-keeper.yaml
+  - templates/valkey-statefulset.yaml
+  - templates/secrets.yaml
+  - templates/app.yaml
+  - templates/database-layout-guard.yaml
+  - templates/NOTES.txt
+tests:
+  # ---------------------------------------------------------------------------
+  # Off by default: nothing changes.
+  # ---------------------------------------------------------------------------
+  - it: is off by default, with the built-in StatefulSets as before
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+          any: true
+      - template: templates/clickhouse-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-clickhouse-shard0
+          any: true
+      - template: templates/postgresql-cnpg-cluster.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-altinity-chi.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-keeper.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: highAvailability
+
+  # ---------------------------------------------------------------------------
+  # A new install.
+  # ---------------------------------------------------------------------------
+  # (The operators themselves: tests/high-availability-operators_test.yaml.)
+  - it: runs a new install's PostgreSQL on CloudNativePG, a primary and two standbys
+    kubernetesProvider: &cluster
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities: &crds
+      apiVersions:
+        - postgresql.cnpg.io/v1
+        - clickhouse.altinity.com/v1
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 3
+      - template: templates/postgresql-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/secrets.yaml
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-postgresql-cnpg-superuser
+          any: true
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-postgresql-cnpg-rw.oneuptime.svc.cluster.local
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_READ_REPLICA_HOST
+            value: ou-postgresql-cnpg-ro.oneuptime.svc.cluster.local
+
+  - it: runs a new install's ClickHouse on the Altinity operator, two replicas with a three-node Keeper and PodDisruptionBudgets
+    kubernetesProvider: *cluster
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+        equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 2
+      - template: templates/clickhouse-altinity-chi.yaml
+        containsDocument:
+          kind: PodDisruptionBudget
+          apiVersion: policy/v1
+          name: ou-clickhouse-altinity
+          any: true
+      - template: templates/clickhouse-keeper.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.replicas
+          value: 3
+      - template: templates/clickhouse-keeper.yaml
+        containsDocument:
+          kind: PodDisruptionBudget
+          apiVersion: policy/v1
+          name: ou-clickhouse-keeper
+          any: true
+      - template: templates/clickhouse-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/secrets.yaml
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-clickhouse-altinity
+          any: true
+      - template: templates/secrets.yaml
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-altinity-clickhouse-operator
+          any: true
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_HOST
+            value: ou-clickhouse-altinity.oneuptime.svc.cluster.local
+
+  - it: turns on the queue Valkey for a new install, and leaves the cache Valkey a single pod, saying so
+    kubernetesProvider: *cluster
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/valkey-statefulset.yaml
+        documentIndex: 1
+        equal:
+          path: metadata.name
+          value: ou-valkey-queue
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\nNote: highAvailability leaves the cache Valkey \\(ou-valkey\\) a single\npod, which OneUptime waits for while it restarts\\. For a cache that fails over,\npoint OneUptime at a replicated Valkey of your own with Sentinel\n\\(valkey\\.enabled: false and externalValkey\\.sentinel\\)\\.\n"
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "WARNING: highAvailability|adds the queue Valkey"
+      - template: templates/database-layout-guard.yaml
+        hasDocuments:
+          count: 0
+
+  - it: leaves the queue Valkey off with a queue Valkey of yours
+    kubernetesProvider: *cluster
+    capabilities: *crds
+    set:
+      highAvailability: true
+      externalValkey.queue.host: queue.example.internal
+    template: templates/valkey-statefulset.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: leaves the queue Valkey off when valkey.queue.enabled says false
+    kubernetesProvider: *cluster
+    capabilities: *crds
+    set:
+      highAvailability: true
+      valkey.queue.enabled: false
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: adds the queue Valkey
+
+  - it: keeps a new install's PostgreSQL on the built-in StatefulSet when an earlier install's volume is there, and says how to move it
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-postgresql-0
+            namespace: oneuptime
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+          any: true
+      - template: templates/postgresql-cnpg-cluster.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-altinity-chi.yaml
+        containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+          any: true
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\nWARNING: highAvailability is on, but OneUptime's PostgreSQL is still a single\npod, the built-in StatefulSet ou-postgresql, which holds this\ninstall's data\\. highAvailability moves no data: it starts a new install's\ndatabases on the operators\\. To move this one onto CloudNativePG, run:\n\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --reset-then-reuse-values --set postgresOperator\\.cnpg\\.enabled=true --set postgresOperator\\.cnpg\\.migrateFrom=standalone\n\nand then follow what it prints \\(HelmChart/Docs/MigratePostgresStandaloneToOperator\\.md\\)\\.\n"
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "OneUptime's ClickHouse is still a single"
+
+  - it: keeps a new install's ClickHouse on the built-in StatefulSet when an earlier install's volume is there
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-clickhouse-shard0-0
+            namespace: oneuptime
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/clickhouse-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-clickhouse-shard0
+          any: true
+      - template: templates/clickhouse-altinity-chi.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-keeper.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 3
+
+  # ---------------------------------------------------------------------------
+  # An existing install: its data stays where it is.
+  # ---------------------------------------------------------------------------
+  - it: switches nothing on an existing install whose data is in the built-in StatefulSets
+    release:
+      upgrade: true
+    kubernetesProvider: &existing
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+          any: true
+      - template: templates/postgresql-cnpg-cluster.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-clickhouse-shard0
+          any: true
+      - template: templates/clickhouse-altinity-chi.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-keeper.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/database-layout-guard.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-postgresql.oneuptime.svc.cluster.local
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLICKHOUSE_HOST
+            value: ou-clickhouse.oneuptime.svc.cluster.local
+
+  - it: says on an existing install how to move each database, and its queues
+    release:
+      upgrade: true
+    kubernetesProvider: *existing
+    capabilities: *crds
+    set:
+      highAvailability: true
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "--set postgresOperator\\.cnpg\\.enabled=true --set postgresOperator\\.cnpg\\.migrateFrom=standalone\n"
+      - matchRegexRaw:
+          pattern: "\nWARNING: highAvailability is on, but OneUptime's ClickHouse is still a single\npod, the built-in StatefulSet ou-clickhouse-shard0, which holds this\ninstall's telemetry\\. highAvailability moves no data: it starts a new install's\ndatabases on the operators\\. To switch this one to the Altinity operator, run:\n\n  helm upgrade ou oneuptime/oneuptime --namespace oneuptime --reset-then-reuse-values --set clickhouseOperator\\.altinity\\.enabled=true --set clickhouseOperator\\.altinity\\.migrateFrom=standalone\n\nand then follow what it prints \\(HelmChart/Docs/MigrateClickhouseStandaloneToOperator\\.md\\)\\.\n"
+      - matchRegexRaw:
+          pattern: "\nNote: highAvailability adds the queue Valkey \\(ou-valkey-queue\\), which\nkeeps OneUptime's queued jobs on a volume, to a new install only\\. To move this\ninstall's queues to it, set valkey\\.queue\\.enabled: true\\. That is safe on a\nrunning install: the worker pods move the jobs waiting in the cache Valkey\nover to it\\.\n"
+
+  - it: starts the move with migrateFrom alone, which highAvailability lets stand for the operator value
+    release:
+      upgrade: true
+    kubernetesProvider: *existing
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.migrateFrom: standalone
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+          any: true
+      - template: templates/secrets.yaml
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-postgresql-cnpg-superuser
+          any: true
+      - template: templates/database-layout-guard.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "OneUptime's PostgreSQL is still a single"
+
+  - it: still installs the Altinity operator's own credentials for an existing install, as the operator comes with highAvailability
+    release:
+      upgrade: true
+    kubernetesProvider: *existing
+    capabilities: *crds
+    set:
+      highAvailability: true
+    template: templates/secrets.yaml
+    asserts:
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-altinity-clickhouse-operator
+          any: true
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-clickhouse-altinity
+          any: true
+        not: true
+      - containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-postgresql-cnpg-superuser
+          any: true
+        not: true
+
+  - it: keeps an install on the operators in every upgrade after the first
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Service":
+          gvr:
+            version: "v1"
+            resource: "services"
+          namespaced: true
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Service
+          apiVersion: v1
+          metadata:
+            name: ou-postgresql-cnpg-rw
+            namespace: oneuptime
+        - kind: Service
+          apiVersion: v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-valkey-queue
+            namespace: oneuptime
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 3
+      - template: templates/postgresql-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-altinity-chi.yaml
+        containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+          any: true
+      - template: templates/clickhouse-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "WARNING: highAvailability|adds the queue Valkey"
+
+  - it: keeps PostgreSQL on CloudNativePG when an upgrade finds the cluster's Secret and no built-in StatefulSet
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Secret":
+          gvr:
+            version: "v1"
+            resource: "secrets"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: ou-postgresql-cnpg-superuser
+            namespace: oneuptime
+        - kind: Secret
+          apiVersion: v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+    capabilities: *crds
+    set:
+      highAvailability: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+          any: true
+      - template: templates/clickhouse-altinity-chi.yaml
+        containsDocument:
+          kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          name: ou-clickhouse-altinity
+          any: true
+
+  # ---------------------------------------------------------------------------
+  # helm template (Argo CD, Flux): the operator values decide.
+  # ---------------------------------------------------------------------------
+  - it: asks for the operator values when it cannot look at the cluster
+    set:
+      highAvailability: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability is true, but the chart is rendered without a cluster to look at (helm template, as Argo CD and Flux render it, or a dry run on the client), so it cannot tell a new install, whose databases it runs on the operators, from one whose data is in the built-in PostgreSQL and ClickHouse, which must stay there. Set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled yourself: true for a new install, false for an install with data in the built-in databases, whose install notes then say how to move it."
+
+  - it: asks for both, with only one of them set
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability is true, but the chart is rendered without a cluster to look at (helm template, as Argo CD and Flux render it, or a dry run on the client), so it cannot tell a new install, whose databases it runs on the operators, from one whose data is in the built-in PostgreSQL and ClickHouse, which must stay there. Set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled yourself: true for a new install, false for an install with data in the built-in databases, whose install notes then say how to move it."
+
+  - it: runs both databases highly available with the operator values set true
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 3
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+        equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 2
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 2
+      - template: templates/database-layout-guard.yaml
+        hasDocuments:
+          count: 0
+
+  - it: keeps the built-in databases with the operator values set false, and says how to move them
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: false
+      clickhouseOperator.altinity.enabled: false
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+          any: true
+      - template: templates/clickhouse-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-clickhouse-shard0
+          any: true
+      - template: templates/postgresql-cnpg-cluster.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/clickhouse-altinity-chi.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/secrets.yaml
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-altinity-clickhouse-operator
+          any: true
+        not: true
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "--set postgresOperator\\.cnpg\\.enabled=true --set postgresOperator\\.cnpg\\.migrateFrom=standalone\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "--set clickhouseOperator\\.altinity\\.enabled=true --set clickhouseOperator\\.altinity\\.migrateFrom=standalone\n"
+
+  - it: sizes a database its operator value puts on the operator, and leaves the other built-in
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - template: templates/postgresql-statefulset.yaml
+        containsDocument:
+          kind: StatefulSet
+          apiVersion: apps/v1
+          name: ou-postgresql
+          any: true
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+        equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 2
+
+  # ---------------------------------------------------------------------------
+  # Sizes: at least three instances and two replicas, unless set.
+  # ---------------------------------------------------------------------------
+  - it: keeps instances and replicas you set
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 5
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.cluster.replicasCount: 3
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 5
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+        equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 3
+
+  - it: leaves the operators' sizes as they were without it
+    capabilities: *crds
+    set:
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 1
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+        equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 1
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+
+  - it: names highAvailability when the instances it sets are too few for the synchronous replicas
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.synchronousReplicas: 3
+      clickhouseOperator.altinity.enabled: true
+    template: templates/postgresql-cnpg-cluster.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.synchronousReplicas is 3, but postgresOperator.cnpg.instances is 1, which highAvailability makes 3: the cluster has 2 standby(s), and every commit would wait for 3, so PostgreSQL would take no writes. Set postgresOperator.cnpg.instances to 5 (synchronousReplicas + 2, so writes go on while one standby restarts), or lower synchronousReplicas."
+
+  # ---------------------------------------------------------------------------
+  # Databases of your own.
+  # ---------------------------------------------------------------------------
+  - it: asks whether OneUptime uses a PostgreSQL of yours or one on CloudNativePG, with the built-in one off
+    set:
+      highAvailability: true
+      postgresql.enabled: false
+      externalPostgres.host: postgres.example.internal
+      clickhouseOperator.altinity.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability is true, which installs the CloudNativePG operator, but postgresql.enabled is false, so the chart cannot tell whether OneUptime uses a PostgreSQL of yours (externalPostgres) or one on CloudNativePG. Set postgresOperator.cnpg.enabled: false to use yours, and leave the operator out, or true to run it on CloudNativePG."
+
+  - it: asks whether OneUptime uses a ClickHouse of yours or one on the Altinity operator, with the built-in one off
+    set:
+      highAvailability: true
+      clickhouse.enabled: false
+      externalClickhouse.host: clickhouse.example.internal
+      postgresOperator.cnpg.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "highAvailability is true, which installs the Altinity operator, but clickhouse.enabled is false, so the chart cannot tell whether OneUptime uses a ClickHouse of yours (externalClickhouse) or one on the Altinity operator. Set clickhouseOperator.altinity.enabled: false to use yours, and leave the operator out, or true to run it on the operator."
+
+  - it: sizes CloudNativePG with the built-in PostgreSQL turned off and the operator on, as the sizing page's command does
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Cluster
+        equal:
+          path: spec.instances
+          value: 3
+      - template: templates/clickhouse-altinity-chi.yaml
+        documentSelector:
+          path: kind
+          value: ClickHouseInstallation
+        equal:
+          path: spec.configuration.clusters[0].layout.replicasCount
+          value: 2
+
+  - it: runs the other database highly available beside a PostgreSQL of yours
+    capabilities: *crds
+    set:
+      highAvailability: true
+      postgresql.enabled: false
+      externalPostgres.host: postgres.example.internal
+      postgresOperator.cnpg.enabled: false
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - template: templates/database-layout-guard.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/postgresql-cnpg-cluster.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/postgresql-statefulset.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "OneUptime's PostgreSQL is still a single"
+
+  # ---------------------------------------------------------------------------
+  # Values.
+  # ---------------------------------------------------------------------------
+  - it: takes only true or false
+    set:
+      highAvailability: "yes"
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/highAvailability': got string, want boolean

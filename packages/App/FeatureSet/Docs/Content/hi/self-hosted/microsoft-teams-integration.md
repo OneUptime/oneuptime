@@ -102,6 +102,8 @@ Incoming Webhook या Teams वर्कफ़्लो URL इस बॉट �
 > [!IMPORTANT]
 > सीक्रेट का **Value** कॉपी करें, उसका **Secret ID** नहीं। मान वाली स्ट्रिंग लंबी होती है।
 
+ध्यान रखें कि सीक्रेट कब समाप्त होता है, और उससे पहले अगला सीक्रेट बनाएँ: समाप्त हुआ सीक्रेट बॉट को हर प्रोजेक्ट में पोस्ट करने से रोक देता है। OneUptime स्वास्थ्य एक दिन के भीतर यह बताता है, देखें [जब OneUptime स्वास्थ्य कहे कि Microsoft Teams ऐप काम नहीं करता](#जब-oneuptime-स्वास्थ्य-कहे-कि-microsoft-teams-ऐप-काम-नहीं-करता)।
+
 ### चरण 4: Bot Service बनाएँ
 
 Azure पोर्टल में एक **Azure Bot** संसाधन बनाएँ:
@@ -390,6 +392,22 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 जब `MICROSOFT_TEAMS_APP_CLIENT_ID` GUID नहीं होता, तो **ऐप मैनिफेस्ट Zip डाउनलोड करें** पैकेज बनाने से मना कर देता है, क्योंकि Teams को ऐप और बॉट ID के लिए GUID चाहिए। ऐप पंजीकरण के ओवरव्यू पेज से **Application (client) ID** फिर से कॉपी करें, उसे सेट करें और कॉन्फ़िगरेशन लागू करें।
+
+### जब OneUptime स्वास्थ्य कहे कि Microsoft Teams ऐप काम नहीं करता
+
+किसी भी प्रोजेक्ट के लिए पोस्ट करने से पहले, बॉट `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` और `MICROSOFT_TEAMS_APP_TENANT_ID` से Microsoft Entra ID में साइन इन करता है। जब Entra वह साइन-इन अस्वीकार करता है, तो हर प्रोजेक्ट की Teams पोस्ट एक साथ विफल हो जाती हैं। OneUptime को यह विफल होने वाली पहली पोस्ट पर पता चलता है, और वह ऐप को ख़ुद भी दिन में एक बार जाँचता है, और विफल रहने तक घंटे में एक बार, इसलिए कुछ भी पोस्ट न होने पर भी Admin Dashboard में **OneUptime स्वास्थ्य** और **सर्वर सेटअप** एक दिन के भीतर यह बताते हैं। `npm run doctor` वही निष्कर्ष प्रिंट करता है, Entra के कोड के साथ।
+
+| Entra का कोड | इसका मतलब | क्या करें |
+| --- | --- | --- |
+| `AADSTS7000222` | क्लाइंट सीक्रेट समाप्त हो गया है। | ऐप पंजीकरण में **Certificates & secrets** खोलें और नया क्लाइंट सीक्रेट बनाएँ, जैसा [चरण 3](#चरण-3-क्लाइंट-सीक्रेट-बनाएँ) में है। `MICROSOFT_TEAMS_APP_CLIENT_SECRET` को उसके **Value** पर सेट करें और कॉन्फ़िगरेशन लागू करें, जैसा [चरण 6](#चरण-6-oneuptime-एनवायरनमेंट-वेरिएबल-कॉन्फ़िगर-करें) में है। |
+| `AADSTS7000215` | सीक्रेट ऐप के सीक्रेट में से एक नहीं है: अक्सर उसके **Value** के बजाय उसका **Secret ID** कॉपी कर लिया गया। | `MICROSOFT_TEAMS_APP_CLIENT_SECRET` को सीक्रेट के **Value** पर सेट करें। |
+| `AADSTS700016` | टेनेंट में इस क्लाइंट ID वाला कोई ऐप नहीं है। | `MICROSOFT_TEAMS_APP_CLIENT_ID` को **Application (client) ID** पर और `MICROSOFT_TEAMS_APP_TENANT_ID` को **Directory (tenant) ID** पर सेट करें, दोनों ऐप के **Overview** से। |
+| `AADSTS90002` या `AADSTS900023` | Entra उस ID वाले किसी टेनेंट को नहीं जानता। | `MICROSOFT_TEAMS_APP_TENANT_ID` को ऐप के **Overview** पर दिए **Directory (tenant) ID** पर सेट करें। |
+| `AADSTS7000112` | ऐप अक्षम है। | **Enterprise applications** के अंतर्गत ऐप की **Properties** खोलें और **Enabled for users to sign-in?** को Yes पर सेट करें। |
+
+कोई भी दूसरा कोड Entra के अपने पहले वाक्य के साथ दिखाया जाता है। अगला सफल साइन-इन होते ही निष्कर्ष हट जाता है: अगली पोस्ट, या अगली घंटेवार जाँच।
+
+जब सर्वर सेटअप कहता है कि OneUptime Microsoft Teams ऐप नहीं जाँच सका, तो Entra से कोई जवाब नहीं आया: आउटबाउंड प्रॉक्सी या नेटवर्क ने अनुरोध अस्वीकार कर दिया, या Entra उपलब्ध नहीं था। इससे क्रेडेंशियल के बारे में कुछ पता नहीं चलता। जाँचें कि सर्वर `login.microsoftonline.com` (US Government क्लाउड में `login.microsoftonline.us`) तक पहुँच सकता है, और अगर आउटबाउंड प्रॉक्सी है तो उसके ज़रिए: बॉट अपने टोकन प्रॉक्सी के रास्ते से माँगता है।
 
 ### कनेक्ट करना पूरा नहीं हुआ
 

@@ -121,7 +121,7 @@ Een server waarvan het certificaat door hemzelf of door uw eigen CA is onderteke
 Als veel stappen diensten aanroepen die uw eigen CA heeft ondertekend, bewaar dan het certificaat ervan in een [runbookvariabele](/docs/runbooks/variables) en schrijf alleen `{{global.variables.INTERNAL_CA}}` in **CA-certificaat**. De stap leest de variabele bij elke uitvoering, dus als de CA verandert, wijzigt u de variabele één keer. Een gewone variabele is genoeg, want een certificaat is geen geheim; een geheime werkt ook, en wordt verborgen in wat de stap vastlegt. Een variabele die er niet is, of die geen certificaat bevat, laat de stap mislukken voordat er iets wordt verzonden, en de fout noemt de variabele. Zolang **Zelfondertekende certificaten toestaan** aan staat, leest de stap de variabele niet.
 
 > [!TIP]
-> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `NODE_EXTRA_CA_CERTS` in op haar containers.
+> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `TRUSTED_CA_CERTIFICATES_FILE` in op Docker Compose, of `ssl.trustedCaBundle` op Kubernetes. Zie [Uw eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen).
 
 Via de API en Terraform is de schakelaar `allowSelfSignedCertificates` in de configuratie van de stap, `true` of `false`, en het CA-certificaat haar `caCertificate`: de PEM als tekst, of één variabeleverwijzing alleen. Opslaan wordt geweigerd als `caCertificate` geen van beide is, of een privésleutel bevat.
 

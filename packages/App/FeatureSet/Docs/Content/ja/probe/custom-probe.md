@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **OneUptime Cloud では Growth プラン。** プローブの作成に必要です。セルフホストのインストールにはプランの制限はありません。
 - **プローブを作成する権限。** プロジェクト所有者、プロジェクト管理者、プロジェクトメンバーが持っており、ロールでプローブの作成が許可されている人も持っています。
-- **監視したいネットワーク内のマシン。** Docker、Docker Compose、Kubernetes のいずれか、プローブがチェックするサービスへの経路、`ONEUPTIME_URL` への外向きの HTTPS が必要です。
+- **監視したいネットワーク内のマシン。** Docker、Docker Compose、Kubernetes のいずれか、プローブがチェックするサービスへの経路、`ONEUPTIME_URL` への外向きの HTTPS が必要です。インターネットへの外向きの HTTPS は任意です。 [プローブがインターネットに接続できなくなったとき](#プローブがインターネットに接続できなくなったとき) を参照してください。
 
 ## プローブをインストールする
 
@@ -39,6 +39,8 @@ sequenceDiagram
 ### プローブを作成する
 
 **モニター → 設定 → プローブ** を開き、 **プローブを作成** をクリックします。 **名前** と **説明** を入力します。どちらも必須です。 **その他の項目** には **プローブロゴ** 、すべての新しいモニターでこのプローブが最初から選択されるようにする **新しいモニターに追加** 、そして **ラベル** があります。
+
+セルフホストの OneUptime では、代わりにマスター管理者が、すべてのプロジェクトで使えるグローバルプローブを、管理者ダッシュボードの **設定 > グローバルプローブ** で作成できます。そこでは、 **その他の項目** にある **新しいモニターに追加** が最初からオンになっています: このページで **新しいモニターにグローバルプローブを追加** をオフにしたプロジェクトを除き、新しいモニターはこのプローブが選択された状態で始まります。既存のモニターにプローブを加えるには、プローブのメニューで **既存のモニターに追加** を選びます。プローブを加える前に、対象となるモニターの数が表示されます。プローブがチェックするすべてのモニターに加えますが、それらのプロジェクトのモニターと、ネットワークデバイス用に作られたモニター (デバイスのプローブを使い続けます) には加えません。誰かがプローブを外したモニターにも、もう一度加わります。
 
 ### ID とキーをコピーする
 
@@ -55,28 +57,36 @@ sequenceDiagram
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -d oneuptime/probe:release
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 その後、 `docker compose up -d` で起動します。
 @tab Kubernetes
+Deployment がプローブのキーを持たないよう、先にキーを Secret に入れます。
+
+```bash
+kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
+```
+
 ```yaml title="oneuptime-probe.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -91,12 +101,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -105,6 +119,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 
 その後、 `kubectl apply -f oneuptime-probe.yaml` で適用します。
@@ -120,7 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 ホストネットワーク (`--network host`、 `network_mode: host`) を使うと、プローブはホスト自身のネットワークを IPv6 も含めて使えます。ホストネットワークなしで実行する前に、 [IPv6 の宛先を監視する](#ipv6-の宛先を監視する) をお読みください。
 
+どの構成でも、プローブはクラッシュした後やホストが再起動した後にもう一度起動します。Docker と Docker Compose では、インストールスクリプトも設定する `unless-stopped` 再起動ポリシーによって、Kubernetes では Deployment によって起動します。`--restart` のない古いコマンドで起動したプローブは、再起動後も停止したままです。 `docker update --restart unless-stopped oneuptime-probe` でポリシーを付けてください。
+
+どの構成でも、インストールスクリプトやプローブのページのコマンドと同じく、この OneUptime が動かしているリリースのイメージ `oneuptime/probe:{{PROBE_IMAGE_TAG}}` からプローブを起動するため、プローブは OneUptime が渡すすべてのチェックを実行します。このドキュメントには、それを配信している OneUptime のリリースが書かれています。セルフホストの OneUptime では、そこでこのドキュメントを開くか、プローブのページからコマンドをコピーしてください。
+
 ホストのネットワークを使わない場合 (上の Kubernetes の Deployment や、Docker のブリッジネットワーク) 、プローブのチェックはホスト自身のアドレスからマシンを出ていきますが、プローブはコンテナーの中からそのアドレスを見られません。 `PROBE_HOST_IP_ADDRESSES` でそのアドレスを伝えると、 [セキュリティイベント](/docs/telemetry/security-events) はプローブのポーリング、検出、モニターチェックをプローブ自身の作業と見分けます。Kubernetes の Deployment では、デュアルスタックのノードの両方のアドレスを持つ `status.hostIPs` から設定します。1.29 より前の Kubernetes では `status.hostIP` を使います。Docker のブリッジネットワークでは、 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20` のようにホストのアドレスを自分で指定します。
+
+Kubernetes の Deployment では `enableServiceLinks: false` も設定します。設定しないと、Kubernetes は namespace 内のすべての Service について変数をプローブに渡し、`redis`、`database`、`clickhouse` という名前の Service があると、`REDIS_PORT=tcp://10.96.12.7:6379` のような値が OneUptime の設定の名前で渡されます。プローブはそれを無視し、ログにそう記録します。メモリ上限が 2Gi のプローブは、合成チェックを一度に一つ実行します。一度にもっと多くのチェックを実行するのに必要なものは [合成モニター](/docs/monitor/synthetic-monitor) を参照してください。Kubernetes は、`/status/live` が応答しなくなるとプローブを再起動し、`/status/ready` が OneUptime に接続したと答えた時点で準備完了と見なします。
 
 ### 接続を確認する
 
@@ -142,42 +178,58 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 ## プローブを更新する
 
-プローブは、起動元のイメージのバージョンで動きます。更新するには、同じプローブ ID とキーで、より新しいイメージからプローブを起動し直します。 `oneuptime/probe:release` イメージは常に最新のバージョンです。
+プローブは、起動したイメージのリリースを実行します。更新するには、同じプローブ ID とキーで、OneUptime が動かしているリリースのイメージ `oneuptime/probe:{{PROBE_IMAGE_TAG}}` からもう一度起動します。`oneuptime/probe:release` イメージは常に最新のリリースで、セルフホストの OneUptime より新しいことがあります。
+
+stable チャネルに従うサーバーのプローブは、代わりに最新の stable リリースである `oneuptime/probe:stable` を実行できます: [リリースチャネル](/docs/installation/upgrading#リリースチャネル) を参照してください。
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 その後、 [プローブを実行する](#プローブを実行する) のコマンドをもう一度実行します。
 @tab Docker Compose
+
+`docker-compose.yml` でプローブの `image` を `oneuptime/probe:{{PROBE_IMAGE_TAG}}` に設定してから、次を実行します。
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-`<version>` は `17.1.0` のように実行するバージョンに置き換え、同じイメージを `oneuptime-probe.yaml` にも書いてください。そうすれば、ファイルをもう一度適用してもそのイメージのままです。
+ファイルをもう一度適用しても同じイメージになるよう、`oneuptime-probe.yaml` にも同じイメージを書きます。
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` はプローブのフォルダーにあります。`ONEUPTIME_PROBE_DIR` を設定しない限り `./oneuptime-probe` です。OneUptime にどのリリースを動かしているかを問い合わせ、そのリリースのイメージからプローブを起動し、そのリリースをプローブの `.env` に書き込みます。OneUptime に接続できないときは何も変更せず、そう表示します。インストールスクリプトが `update.sh` を書き込むようになる前にインストールしたプローブでは、同じ ID とキーで `install.sh` をもう一度実行してください。
+
+誰も `update.sh` を実行しなくてもプローブを OneUptime のリリースに合わせておくには、`install.sh` を実行するときに `ONEUPTIME_PROBE_DAILY_UPDATE=true` を設定します。実行したユーザーの crontab に、`update.sh` を一日一回実行する設定が追加されます。
 :::
 
 プローブのページの **プローブステータス** に、実行中のバージョンが表示されます。17.1.0 より古いプローブは [ワンタイムコードのシークレット](/docs/monitor/monitor-secrets#ワンタイムコードでサインインする) のコードを作れません。そのことはプローブのページに表示され、プローブがチェックするモニターのフォームにも表示されます。JSON の配列、単一の値、またはテキストである API モニターのリクエストボディを送るには古すぎるプローブも同じです。
+
+セルフホストの OneUptime をアップグレードする前に `oneuptime/probe:release` から起動したプローブのように、OneUptime より新しいリリースのプローブも、そのページにそう表示され、起動に使う OneUptime のリリースのイメージが示されます。
 
 プローブが OneUptime よりメジャーリリース 1 つ以上遅れると、その所有者に 1 回だけ、足りないものとこのセクションへのリンクが通知されます。所有者のいないプローブはプロジェクト所有者に通知します。再び通知されるのは、より新しいメジャーリリースに遅れたとき、または更新後に再び遅れたときだけです。受け取り方は各自が **ユーザー設定 → 通知設定** の **プローブがメジャーリリース 1 つ分遅れている** で選びます。最初はメールです。マイナーリリースだけ遅れているプローブは、そのページにそう表示され、誰にも通知されません。
 
 ## チェックイン時にプローブが送るもの
 
-プローブのすべてのリクエストには、ID とキー、動作しているリリース、できることが含まれ、1 分に 1 回、自身を識別するアドレスを添えてチェックインします。チェックの結果以外に、ネットワークについて送られるものはありません。
+プローブが送るすべてのリクエストには、プローブの ID とキー、動かしているリリース、できることが含まれます。また毎分、自身が認識しているアドレスと、前回のチェックイン以降に起きた問題を添えてチェックインします。チェックの結果と、警告やエラーの内容のほかに、ネットワークについての情報は送られません。
 
 | フィールド | 送信 | OneUptime の使い方 |
 | --- | --- | --- |
 | `probeVersion` | すべてのリクエスト | プローブが動作しているリリースを保持します。プローブのページと **カスタムプローブ** は、OneUptime より古いときにそう表示し、メジャーリリース 1 つ分遅れたときに所有者へ 1 回通知します。 |
 | `probeCapabilities` | すべてのリクエスト | プローブにできる作業だけを渡します。より新しいプローブが必要なチェックは、プローブを更新するよう伝える文とともに失敗します。 |
 | `probeInterfaceAddresses` | 1 分に 1 回 | プローブのネットワークインターフェースのアドレスと、 `PROBE_HOST_IP_ADDRESSES` で渡されたアドレスを保持します。 [セキュリティイベント](/docs/telemetry/security-events) はこれらで、ネットワークフロー内のプローブ自身のポーリング、検出、モニターチェックを見分け、ブロックリストはこれらを決してブロックしません。ループバック、リンクローカル、マルチキャストのアドレスは除かれます。 |
+| `recentProblems` | チェックインのとき、新しいものがある場合 | プローブがログに記録した警告とエラー（最大で直近 50 件）、OneUptime に接続できなかった各時点、起動時に表示した設定（一度送られ、その後は毎時）を、Valkey にのみ 24 時間保持します。キーとパスワードは、ログと同じように隠されます。プローブのページの **最近の問題** と **起動時の設定** に、プロジェクト所有者とプロジェクト管理者向けに表示されます。プローブを `PROBE_SEND_RECENT_LOGS=false` で起動した場合は送られません。 |
 
 OneUptime は、プローブのチェックイン元のアドレスも OneUptime から見えるとおりに保持します。ネットワークに NAT がある場合はその NAT のアドレスです。プローブのページは、プローブを読める人に、 **プローブステータス** の下に両方を **チェックイン元アドレス** と **インターフェースのアドレス** として表示し、まだチェックインしていないプローブにはどちらも表示しません。
 
@@ -198,30 +250,32 @@ OneUptime は、プローブのチェックイン元のアドレスも OneUptime
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -238,12 +292,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -258,6 +316,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 :::
 
@@ -267,7 +341,7 @@ spec:
 - **モニターの HTTP チェック** : Website、API、外部ステータスページ、Custom Code、SSL 証明書、合成、ドメインのモニター。SSL 証明書と合成のモニターは `HTTPS_PROXY_URL` を使い、それだけが設定されている場合は `HTTP_PROXY_URL` を使います。
 - **その他のチェックは通りません。** Ping、Port、DNS、SNMP など HTTP ではないチェックは直接接続します。
 
-`NO_PROXY` のエントリーは、ホスト名 (`api.internal`)、先頭にドットか `*.` を付けてその下のすべての名前を表すドメイン (`.internal.example.com`)、そのどちらかに `:port` を付けたもの、またはすべてを表す `*` です。IP の範囲は読み取られないので、アドレスを 1 つずつ並べてください。小文字の `http_proxy`、 `https_proxy`、 `no_proxy`、そして `HTTP_PROXY` と `HTTPS_PROXY` も使えます。
+`NO_PROXY` のエントリーには、ホスト名（`api.internal`）、配下のすべての名前を表す先頭のドットまたは `*.` 付きのドメイン（`.internal.example.com`）、それらに `:port` を付けたもの、アドレス（`10.0.0.5`、`fd00::5`）、アドレス範囲（`10.0.0.0/8`、`fd00::/8`）、すべてを表す `*` を指定できます。範囲に一致するのは URL にその範囲のアドレスを含むモニターで、その範囲に名前解決されるホスト名は一致しません。そうした名前も挙げてください。どのモニターもこのリストを同じように読み、プローブは読み取れないエントリーごとに起動時に警告をログに記録して、そのエントリーを無視します。小文字の `http_proxy`、`https_proxy`、`no_proxy` と、`HTTP_PROXY`、`HTTPS_PROXY` も使えます。
 
 ## IPv6 の宛先を監視する
 
@@ -312,7 +386,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選び、プローブの外向きの IPv6 をホストのアドレスの背後でマスカレードします。それより古いバージョンでは、明示的な IPv6 サブネット (例: `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) と、 `/etc/docker/daemon.json` の `"ip6tables": true` と `"experimental": true` が必要です。Docker Compose では、 `network_mode: host` を外し、プローブのネットワークに `enable_ipv6: true` を設定します。
@@ -356,6 +430,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | このプローブが証明書失効リスト（CRL）を保持するメモリ（メガバイト）。最小値は 1。各 CRL は発行者の次回更新まで（最長 1 時間）保持され、その後は変更されている場合にのみ再ダウンロードされます。モニターが使う CRL が収まらない場合、プローブは一部を期限前にダウンロードし、1 時間に 1 回まで警告をログに記録します。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | プローブが同時にポーリングするネットワークデバイスの数。多くのデバイスをポーリングするプローブでは値を上げてください。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | ネットワークモニターのチェック失敗後にプローブが同時に実行するトレースルートの最大数、1 から 64 まで。 |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | `false` にすると、プローブがそれまでのインターネット接続を失っている間も、公開アドレスのチェックの失敗をプローブの復帰まで保留せず、すべて報告します。 [プローブがインターネットに接続できなくなったとき](#プローブがインターネットに接続できなくなったとき) を参照してください。 |
 
 合成モニターが動作する上限 (同時に動く数、メモリ、ディスク) は [合成モニター](/docs/monitor/synthetic-monitor) のページにあります。
 
@@ -373,6 +448,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するネットワーク機器ポーリング結果の最大件数（1〜100）。 |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | プローブがネットワーク機器ポーリング結果の途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。 |
+| `PROBE_SEND_RECENT_LOGS` | `true` | `false` にすると、プローブがログに記録した警告とエラー、OneUptime に接続できなかった時点、起動時の設定を、チェックインで一切送りません。それらはプローブ自身のログに残ります。 [チェックイン時にプローブが送るもの](#チェックイン時にプローブが送るもの) を参照してください。 |
 
 ### ネットワーク検出
 
@@ -425,10 +501,12 @@ Syslog レシーバーが転送するメッセージは 1 分あたり最大 `PR
 
 プローブから OneUptime へのリクエストが成功しなくなると、プローブは `Disconnected` とされます。失敗した各リクエストがどこで止まったかはプローブのログに書かれているので、推測する必要はほとんどありません。
 
+プローブが再び OneUptime に接続できるようになると、ホストでシェルを使わずに、同じ内容をプローブのページで読めます。 **最近の問題** には、OneUptime に接続できなかった期間、失敗したリクエストの数、どこで止まったか、接続のセルフテストの結果が表示され、プローブがログに記録した警告とエラーが一覧表示されます。 **起動時の設定** には、起動時に表示した環境のブロックが表示されます。どちらもプロジェクト所有者とプロジェクト管理者に 24 時間表示されます。グローバルプローブのものは、Admin Dashboard の **OneUptime のヘルス > グローバルプローブ** にあります。プローブが OneUptime に接続できない間は何も送れないため、ログを読んでください。
+
 :::steps
 #### 起動時に出力される環境ブロックを読む
 
-すべてのプローブは起動時に 1 つの JSON ブロックを出力します。使っている OneUptime の URL、リクエストの期限、プロキシ設定、引き継いだ DNS リゾルバー、Node と OS のバージョン、TLS 検証が無効化されているかどうかが含まれます。問題を報告するときは必ずこのブロックを添えてください。
+どのプローブも起動時に、使用している OneUptime の URL、リクエストの期限、プロキシの設定、継承した DNS リゾルバー、Node と OS のバージョン、TLS の検証を無効にしているかどうかを含む JSON ブロックを一つ表示します。プローブのページの **起動時の設定** にも表示されます。問題を報告するときは、必ずこのブロックを含めてください。
 
 #### 失敗レポートを見つける
 
@@ -478,14 +556,48 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 
 デバイスのポーリングが遅れている間、プローブのページには、1 分あたりにポーリングしているデバイス数、各デバイスを設定どおりの頻度でポーリングするのに必要な数、遅れずにポーリングするために `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` をいくつに設定し、コピーをいくつ動かせばよいかが表示されます。オーナーに届く通知にも同じ内容が書かれています。セルフホストの OneUptime が自分で動かすプローブについては、管理者ダッシュボードの OneUptime のヘルスに、何を設定すればよいかが表示されます。
 
+### プローブがインターネットに接続できなくなったとき
+
+インターネットに接続できるプローブは、起動時と十分ごとに、まだ接続できるかを確認します。プロキシの設定を通じて、google.com、facebook.com、microsoft.com、youtube.com、apple.com に HTTPS で問い合わせます。そのどれかに接続できていたのに、どれにも接続できなくなった場合、プローブは外への経路を失っています（ファイアウォールやプロキシの変更、ホストの DNS リゾルバーの障害、NAT ゲートウェイの停止など）。そうなると、公開アドレスのチェックはすべて失敗します。そのときプローブは次のようにします。
+
+- そのことを示す行を一行ログに記録し、いつからか、なぜかをチェックインで報告します。Admin Dashboard の OneUptime のヘルスにそのプローブが表示され、カスタムプローブのページの **インターネット接続** にもそう表示されます。
+- OneUptime Cloud のプローブと同じように、公開アドレスのチェックの失敗結果を、サイトに再び接続できるまで保留します。そのため、それらのモニターは一斉にダウンせず、ステータスを保ちます。チェックが失敗するとサイトにもう一度問い合わせるため、保留は最初の失敗から始まります。プライベートアドレス（RFC 1918、CGNAT、IPv6 のユニークローカルアドレス、単一ラベルの名前、`.local` や `.internal` で終わる名前、そうしたアドレスに名前解決される名前）のチェックは引き続き報告され、Test Monitor の実行もすべて報告されます。
+
+`PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` を設定すると、失敗したチェックをすべてそのまま報告します。エアギャップのネットワークにあるプローブのように、起動してからこれらのサイトに一度も接続できていないプローブは、結果を保留しません。これまでどおりすべてのチェックを報告します。
+
+複数のプローブが同じモニターをチェックしている場合、OneUptime は、ほかのプローブが成功するチェックに失敗するプローブも示します。過去 10 分間にほかのプローブが稼働中と確認したモニターのうち 10 個以上について、そのチェックの 80% を超えて失敗している場合です。OneUptime のヘルスと、カスタムプローブのページの **ほかのプローブ** にそう表示されます。
+
 ### その他の問題
 
 :::details プローブが起動直後に停止する
-ログに足りないものが示されます: `PROBE_KEY is not set`、 `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`、または `PROBE_ID is not set`。3 つとも設定されていても ID とキーがどのプローブとも一致しない場合、プローブは 30 秒間隔で 10 回試してから、 `Unable to register probe after 10 attempts` で停止します。 **ID とキーを表示** で ID とキーをもう一度コピーしてください。
+ログには、足りないものが示されます: `PROBE_KEY is not set`、`Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`、または `PROBE_ID is not set` です。三つとも設定されていても ID とキーがどのプローブとも一致しない場合、OneUptime はそれを拒否し、プローブはすぐに停止して、OneUptime の応答 `No probe has this ID and key` をログに記録します。 **ID とキーを表示** で ID とキーをもう一度コピーしてください。
+
+ID がプローブのもので、キーがそのプローブのキーでない場合は、プローブのページの接続ステータスの下にもそう表示されます。プローブが最後に拒否された日時と、どのアドレスからだったかが 24 時間表示されます。
+:::
+
+:::details OneUptime に接続できない間にプローブが起動した
+プローブは試行を続け、OneUptime が応答するとすぐに接続します。最初の失敗から 30 秒後、その後は失敗のたびに倍の間隔で、最大 5 分ごとに試行します。各失敗は、何が問題だったかと次に試行する時刻とともに、`Failed to register probe` で始まる行としてログに記録されます。接続するまで、`/status/ready` はまだ登録されていないと応答します。
+:::
+
+:::details ホストの再起動後にプローブが「切断済み」になる
+プローブが再起動ポリシーなしで起動されたため、停止したままになっています。`docker start oneuptime-probe` で起動してから、`docker update --restart unless-stopped oneuptime-probe` でポリシーを付けると、次の再起動後は自動的に起動します。
 :::
 
 :::details 誰かがキーをリセットするまでプローブは動いていた
 プローブのページの **プローブキーをリセット** は新しいキーを作り、古いキーはすぐに使えなくなります。 **ID とキーを表示** で新しいキーをコピーし、 `PROBE_KEY` に設定して、プローブを再起動してください。
+
+それまでは、プローブのページの接続ステータスの下にそう表示されます。プローブが最後に拒否された日時、どのアドレスからだったか、送ってくるキーがリセット前のものであることです。
+:::
+
+:::details セルフホストのグローバルプローブが二つ表示され、古いほうが「切断済み」のままになる
+グローバルプローブはキーだけで識別されます。新しいキーで起動すると、同じ名前の新しいグローバルプローブとして登録され、すべてのモニターは古いほうに残り、古いほうは **切断済み** のままになります。これは、Argo CD や `gitops: argocd` なしの `helm template` で Helm チャートを使った場合のように、キーがもう一度生成されたときに起こります。そのときサーバーのログには、新しいプローブの名前とすべきことが示されます。OneUptime がモニターを自動で移すことはありません。`REGISTER_PROBE_KEY` を持つ人なら誰でも任意の名前のプローブを登録できるため、名前は何の証明にもならないからです。一日を超えて **切断済み** のグローバルプローブは、新しいモニターに割り当てられなくなります。
+
+モニターを再びチェックさせるには、Admin Dashboard の **設定 > グローバルプローブ** で次のどちらかを行います。
+
+- プローブに古いキーを戻します。古い行で **ID とキーを表示** を選び、そのキーをプローブの `PROBE_KEY`（Helm チャートの値ではプローブの `key`、`config.env` では `GLOBAL_PROBE_1_KEY`）に設定して、プローブを再起動してから、新しい行を削除します。
+- または、古い行で **モニターを移動** を選び、新しいプローブを選びます。古いプローブのモニターは、すべてのプロジェクトのものが一度に新しいプローブに移ります。すでに両方で実行されているモニターは両方を保ちます。その後、古い行を削除します。
+
+キーが再び変わらないよう固定してください。Helm チャートでは、プローブの `key` か `existingSecret`、または `gitops: argocd` を設定します（チャートの [Argo CD と `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) を参照）。
 :::
 
 :::details モニターがプライベートアドレスに届かないと言う

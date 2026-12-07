@@ -18,7 +18,10 @@ flowchart TB
     member -->|"Nee"| unreachable["Unreachable"]
     member -->|"Ja"| usable{"Geverifieerde methode<br/>op een actief kanaal?"}
     usable -->|"Nee"| unreachable
-    usable -->|"Ja"| rules{"Een regel voor<br/>elke ernst?"}
+    usable -->|"Ja"| delivered{"Zijn de laatste oproepen<br/>afgeleverd?"}
+    delivered -->|"Op geen enkele methode"| unreachable
+    delivered -->|"Op één methode niet"| setup
+    delivered -->|"Ja"| rules{"Een regel voor<br/>elke ernst?"}
     rules -->|"Nee"| setup["Needs setup"]
     rules -->|"Ja"| ready["Gereed"]
 ```
@@ -28,10 +31,12 @@ Een responder is iedereen die een bereikbaarheidsbeleid kan oproepen: een persoo
 | Status | Wat die betekent |
 | --- | --- |
 | **Gereed** | De persoon heeft een geverifieerde methode op een kanaal dat het project heeft aangezet, en een regel voor elke ernst, op elk tabblad van de eigen bereikbaarheidsregels. |
-| **Moet worden ingesteld** | De persoon is bereikbaar, maar voor sommige ernstniveaus is er geen regel. De rij telt deze gaten. |
-| **Onbereikbaar** | Niets bereikt de persoon: geen geverifieerde methode, elke geverifieerde methode staat op een kanaal dat het project heeft uitgezet, of de persoon is geen lid van het project. |
+| **Moet worden ingesteld** | De persoon is bereikbaar, maar voor sommige ernstniveaus is er geen regel, of de laatste oproepen naar een van de methoden van de persoon zijn niet afgeleverd. De rij telt de gaten, of zegt **Niet afgeleverd**. |
+| **Onbereikbaar** | Niets bereikt de persoon: geen geverifieerde methode, elke geverifieerde methode staat op een kanaal dat het project heeft uitgezet of de laatste oproepen ernaar zijn niet afgeleverd, of de persoon is geen lid van het project. |
 
 Een gat is een ernst zonder regel, op het tabblad voor incidenten, incidentepisodes, waarschuwingen of waarschuwingsepisodes. Een regel die een ernst bewust uitzet, is geen gat. Een oproep die op een gat stuit, bereikt de persoon toch via de geverifieerde methoden, tenzij het project die terugval heeft uitgezet: zie [Als geen regel past](/docs/notifications/index#als-geen-regel-past).
+
+Gereedheid kijkt ook naar wat er is geworden van de laatste oproepen naar elk sms- en WhatsApp-nummer. Zijn de laatste 3 in de afgelopen 30 dagen allemaal mislukt om een reden die bij het nummer ligt, zoals Twilio-fout 30003 (de telefoon staat uit of is buiten bereik), 30005 (het nummer is onbekend) of 21610 (de persoon antwoordde STOP), dan telt dat nummer niet meer als een manier om de persoon te bereiken. **Dekking** op de rij markeert het als **Niet afgeleverd** en zegt waarom, met de foutcode. Er worden nog steeds oproepen naar verstuurd, en de volgende die wordt afgeleverd, laat het weer meetellen. Een mislukking die niet bij het nummer ligt, zoals een fout van uw Twilio-account, telt niet mee. Telefoonoproepen, e-mails en pushmeldingen worden niet zo beoordeeld.
 
 Als het project iedereen met dienst om een telefoonmethode vraagt, onder **Telefoon voor mensen met dienst**, krijgt een responder zonder geverifieerd nummer voor sms, telefoongesprekken of WhatsApp ook de markering **Geen telefoonmethode**, wat de status ook is, en Inrichtingsstatus noemt hem. Niemand wordt buitengesloten: een oproep bereikt hem nog steeds via de methoden die hij heeft.
 
@@ -46,7 +51,7 @@ Boven de lijst tellen de tegels **Ontvangers**, **Gereed**, **Moet worden ingest
 | Kolom | Wat die toont |
 | --- | --- |
 | **Ontvanger** | De persoon, met het e-mailadres. |
-| **Status** | **Gereed**, **Onbereikbaar**, of hoeveel gaten de persoon heeft. |
+| **Status** | **Gereed**, **Onbereikbaar**, hoeveel gaten de persoon heeft, of **Niet afgeleverd**. |
 | **Kanalen** | Een segment per kanaal: gevuld voor een geverifieerde methode, hol voor een die nog niet is geverifieerd. |
 | **Dekking** | Voor hoeveel ernstniveaus er een regel is, op elk tabblad, van allemaal. |
 | **Bereikt via** | Hoe het beleid de persoon bereikt: elk team dat de persoon via een escalatieregel oproept, met zijn naam, of **Direct**, **Schema** of **Overschrijving**. |
@@ -87,7 +92,7 @@ Een manier die iemand niet heeft geverifieerd, wordt weggelaten, en die persoon 
 
 ## De wekelijkse e-mail over gereedheid
 
-Eén keer per week controleert OneUptime elk project dat een bereikbaarheidsbeleid heeft. Is iemand daarin **Onbereikbaar** of **Moet worden ingesteld**, dan krijgen de Projecteigenaren één e-mail die deze mensen in twee groepen toont, wie helemaal niet kan worden opgeroepen en wie met gaten bereikbaar is, tot 20 namen per groep, met een link naar de pagina Gereedheid.
+Eén keer per week controleert OneUptime elk project dat een bereikbaarheidsbeleid heeft. Is iemand daarin **Onbereikbaar** of **Moet worden ingesteld**, dan krijgen de Projecteigenaren één e-mail die deze mensen in groepen toont: wie helemaal niet kan worden opgeroepen, wie met gaten bereikbaar is, en wie bereikbaar is maar van wie de laatste oproepen naar één methode niet zijn afgeleverd, tot 20 namen per groep, met een link naar de pagina Gereedheid.
 
 Een week waarin iedereen gereed is, verstuurt niets, dus de e-mail betekent altijd dat er iets moet worden opgelost. Kan iemand helemaal niet worden opgeroepen, dan begint het onderwerp met `[Action Required]`.
 
@@ -111,6 +116,8 @@ De **Tijdlijn van bereikbaarheidsschema's** en de agendafeeds tonen eerdere dien
 
 :::details Iemand is onbereikbaar, maar heeft een geverifieerd telefoonnummer
 De methoden van die persoon staan misschien allemaal op kanalen die het project heeft uitgezet: sms, oproepen, WhatsApp en Telegram staan in een nieuw project uit. Zie [Een kanaal aanzetten voor je project](/docs/notifications/notification-methods#een-kanaal-aanzetten-voor-je-project).
+
+Of de laatste oproepen naar het nummer zijn niet afgeleverd: **Dekking** op de rij zegt dat dan, met de foutcode. Het nummer kan van eigenaar zijn gewisseld, de telefoon kan uitstaan, of de persoon heeft STOP geantwoord. Vraag de persoon het nummer te controleren onder **Gebruikersinstellingen → Meldingsmethoden**, of een andere methode toe te voegen. De volgende oproep die erop wordt afgeleverd, laat het weer meetellen.
 :::
 
 :::details Iemand ontbreekt in de lijst

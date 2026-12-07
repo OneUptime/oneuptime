@@ -419,6 +419,8 @@ const ExecutionView: FunctionComponent<
               startedAt: true,
               completedAt: true,
               failureReason: true,
+              requeueCount: true,
+              lastRequeuedAt: true,
               createdAt: true,
               incident: { _id: true, title: true },
               alert: { _id: true, title: true },
@@ -885,6 +887,43 @@ const ExecutionView: FunctionComponent<
               />
             ) : null;
           })()}
+
+          {/*
+           * Its job in the queue was lost before a worker took it, and
+           * OneUptime queued it again (#12934): why it started late.
+           */}
+          {execution.requeueCount && execution.lastRequeuedAt ? (
+            <div
+              className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm px-4 py-3 mb-6 flex items-start gap-3"
+              data-testid="runbook-execution-requeued"
+            >
+              <Icon
+                icon={IconProp.Refresh}
+                size={SizeProp.Regular}
+                className="text-amber-500 mt-0.5 shrink-0"
+              />
+              <div>
+                <div className="font-medium">
+                  {translator.translateText("Queued again")}
+                </div>
+                <div className="mt-0.5 text-amber-700 leading-relaxed">
+                  {translator.translatePlural(
+                    {
+                      one: "This run's job in OneUptime's queue was lost before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again at {{time}}.",
+                      other:
+                        "This run's job in OneUptime's queue was lost {{count}} times before a worker took it, for example because the queue's server restarted, so OneUptime queued the run again each time, the last at {{time}}.",
+                    },
+                    execution.requeueCount,
+                    {
+                      time: OneUptimeDate.getDateAsLocalFormattedString(
+                        execution.lastRequeuedAt,
+                      ),
+                    },
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {execution.failureReason ? (
             <div className="rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm px-4 py-3 mb-6 flex items-start gap-3">

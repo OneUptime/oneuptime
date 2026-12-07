@@ -197,11 +197,14 @@ function asName(words: ProbeWords): OneName {
 /*
  * Names a text writes that are not words, beside the ones wordsOf knows: an
  * environment variable (PROBE_KEY), a list of a JSON object's fields
- * ({probeName, isConnected}), and an endpoint's path, which no language
- * translates (/metrics/probe-scheduling, in OneUptime Health's fix).
+ * ({probeName, isConnected}), an endpoint's path, which no language
+ * translates (/metrics/probe-scheduling, in OneUptime Health's fix), a Helm
+ * value with Probe inside its name (registerProbeKey), and one of
+ * OneUptime's images with its tag (oneuptime/probe:{{serverRelease}}, in
+ * OneUptime Health's release fixes).
  */
 const NAMES_NOT_WORDS: RegExp =
-  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\{[A-Za-z_][\w]*(?:,\s*[A-Za-z_][\w]*)+\}|(?<![\w/])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+/g;
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\{[A-Za-z_][\w]*(?:,\s*[A-Za-z_][\w]*)+\}|(?<![\w/])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+|\b[a-z]+Probe[A-Z][A-Za-z0-9]*\b|\boneuptime\/[a-z0-9_-]+(?::(?:\{\{\w+\}\}|[\w.-]+))?/g;
 
 /*
  * The other word a text says for a probe, or the explorer word where its

@@ -85,6 +85,8 @@ export const LIVE_CUSTOM_DOMAIN_STATES: ReadonlyArray<CustomDomainState> = [
   CustomDomainState.CertificateIssued,
   CustomDomainState.RenewalFailed,
   CustomDomainState.UsesUploadedCertificate,
+  // Still valid: it is renewed before it expires (#12972).
+  CustomDomainState.UploadedCertificateExpiring,
   CustomDomainState.VerifiedWithoutFreeCertificate,
 ];
 

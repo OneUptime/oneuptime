@@ -1,6 +1,8 @@
 import { EncryptionSecret } from "../EnvironmentConfig";
 import BadDataException from "../../Types/Exception/BadDataException";
 import HashedString from "../../Types/HashedString";
+import ObjectID from "../../Types/ObjectID";
+import PreviousEncryptionSecret from "./EncryptionSecretRotation/PreviousEncryptionSecret";
 import { getThreadpoolSize } from "./LibuvThreadpool";
 import crypto from "crypto";
 
@@ -45,6 +47,17 @@ import crypto from "crypto";
  * The salt is NOT in this string — it lives in the row's own salt column
  * (see TableColumn.hashSaltColumn), which is where the previous scheme put
  * it and where the write path keeps it in step with the hash.
+ *
+ * WHILE ENCRYPTION_SECRET IS ROTATED (#12875)
+ *
+ * The pepper is ENCRYPTION_SECRET, so a hash written before a rotation
+ * matches no password under the new one, and nothing can hash it again
+ * without the password. While ENCRYPTION_SECRET_PREVIOUS is set, a password
+ * that does not match under ENCRYPTION_SECRET is checked under it too
+ * (verifyUnderPreviousSecret), and the caller hashes it again under the new
+ * one once it matches (DatabaseService.verifyHashedColumnValue). A sign-in
+ * with no password to check then spends what a wrong one costs: two
+ * derivations (spendVerificationTime).
  */
 
 /*
@@ -204,9 +217,9 @@ export default class PasswordHash {
    * The pepper step. Keyed with the instance's EncryptionSecret, so the
    * database alone cannot be attacked offline.
    */
-  private static applyPepper(plainValue: string): Buffer {
+  private static applyPepper(plainValue: string, secret: ObjectID): Buffer {
     return crypto
-      .createHmac("sha256", EncryptionSecret.toString())
+      .createHmac("sha256", secret.toString())
       .update(plainValue, "utf8")
       .digest();
   }
@@ -216,6 +229,7 @@ export default class PasswordHash {
     plainValue: string;
     salt: string;
     params: ScryptParams;
+    secret: ObjectID;
   }): Promise<string> {
     await PasswordHash.takeDerivationTurn();
 
@@ -254,13 +268,14 @@ export default class PasswordHash {
     plainValue: string;
     salt: string;
     params: ScryptParams;
+    secret: ObjectID;
   }): Promise<string> {
     const { N, r, p } = data.params;
 
     return new Promise<string>(
       (resolve: (value: string) => void, reject: (error: Error) => void) => {
         crypto.scrypt(
-          PasswordHash.applyPepper(data.plainValue),
+          PasswordHash.applyPepper(data.plainValue, data.secret),
           data.salt,
           KEY_LENGTH_IN_BYTES,
           {
@@ -309,6 +324,7 @@ export default class PasswordHash {
       plainValue: data.plainValue,
       salt: data.salt,
       params: CURRENT_PARAMS,
+      secret: EncryptionSecret,
     });
 
     return `${PasswordHash.getCurrentPrefix()}${derivedKey}`;
@@ -336,6 +352,37 @@ export default class PasswordHash {
     storedValue: string;
     salt?: string | null | undefined;
   }): Promise<boolean> {
+    return await PasswordHash.verifyWith({ ...data, secret: EncryptionSecret });
+  }
+
+  /**
+   * While ENCRYPTION_SECRET is rotated (#12875): whether a password matches
+   * a stored value written with ENCRYPTION_SECRET_PREVIOUS as its pepper -
+   * one written before the rotation, not hashed again yet. False when none
+   * is set. Ask only once verify has said no, and hash it again under the
+   * current secret once this says yes.
+   */
+  public static async verifyUnderPreviousSecret(data: {
+    plainValue: string;
+    storedValue: string;
+    salt?: string | null | undefined;
+  }): Promise<boolean> {
+    const previousSecret: ObjectID | null = PreviousEncryptionSecret.get();
+
+    if (!previousSecret) {
+      return false;
+    }
+
+    return await PasswordHash.verifyWith({ ...data, secret: previousSecret });
+  }
+
+  // verify, with `secret` as the pepper.
+  private static async verifyWith(data: {
+    plainValue: string;
+    storedValue: string;
+    salt?: string | null | undefined;
+    secret: ObjectID;
+  }): Promise<boolean> {
     if (!data.plainValue || !data.storedValue) {
       return false;
     }
@@ -354,7 +401,7 @@ export default class PasswordHash {
       const matchesLegacyScheme: boolean =
         await PasswordHash.verifyLegacy(data);
 
-      await PasswordHash.spendVerificationTime(data.plainValue);
+      await PasswordHash.spendDerivation(data.plainValue);
 
       return matchesLegacyScheme;
     }
@@ -374,6 +421,7 @@ export default class PasswordHash {
       plainValue: data.plainValue,
       salt: data.salt,
       params: parsed.params,
+      secret: data.secret,
     });
 
     return HashedString.isEqual(derivedKey, parsed.derivedKey);
@@ -384,12 +432,13 @@ export default class PasswordHash {
     plainValue: string;
     storedValue: string;
     salt?: string | null | undefined;
+    secret: ObjectID;
   }): Promise<boolean> {
     const matchesSelectedLegacyScheme: boolean = await HashedString.verifyValue(
       {
         plainValue: data.plainValue,
         hashedValue: data.storedValue,
-        encryptionSecret: EncryptionSecret,
+        encryptionSecret: data.secret,
         salt: data.salt || null,
       },
     );
@@ -410,7 +459,7 @@ export default class PasswordHash {
     return await HashedString.verifyValue({
       plainValue: data.plainValue,
       hashedValue: data.storedValue,
-      encryptionSecret: EncryptionSecret,
+      encryptionSecret: data.secret,
       salt: null,
     });
   }
@@ -427,8 +476,25 @@ export default class PasswordHash {
    * derives a key from what was typed, at today's parameters, with a fresh
    * salt, and throws it away. Nothing typed, nothing spent: an empty
    * password is refused before any account is read.
+   *
+   * While ENCRYPTION_SECRET is rotated (#12875) a wrong password is checked
+   * under both secrets (verifyUnderPreviousSecret): two derivations, so this
+   * spends two as well.
    */
   public static async spendVerificationTime(plainValue: string): Promise<void> {
+    if (!plainValue) {
+      return;
+    }
+
+    await PasswordHash.spendDerivation(plainValue);
+
+    if (PreviousEncryptionSecret.get()) {
+      await PasswordHash.spendDerivation(plainValue);
+    }
+  }
+
+  // One derivation, at today's parameters with a fresh salt, thrown away.
+  private static async spendDerivation(plainValue: string): Promise<void> {
     if (!plainValue) {
       return;
     }
@@ -437,6 +503,7 @@ export default class PasswordHash {
       plainValue: plainValue,
       salt: PasswordHash.generateSalt(),
       params: CURRENT_PARAMS,
+      secret: EncryptionSecret,
     });
   }
 

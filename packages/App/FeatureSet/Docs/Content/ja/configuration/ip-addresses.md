@@ -49,13 +49,10 @@ Helm チャートの `ipWhitelist` の値を設定します。
 ipWhitelist: "203.0.113.1,203.0.113.2"
 ```
 @tab Docker Compose
-`config.env` はこの設定をアプリに渡しません。`docker-compose.yml` と同じ場所にある `docker-compose.override.yml` で、`app` サービスの環境変数に追加し、OneUptime を再起動してください。
+`config.env` で `IP_WHITELIST` を設定し、`npm start` をもう一度実行してください。
 
-```yaml title="docker-compose.override.yml"
-services:
-  app:
-    environment:
-      IP_WHITELIST: "203.0.113.1,203.0.113.2"
+```bash title="config.env"
+IP_WHITELIST=203.0.113.1,203.0.113.2
 ```
 :::
 

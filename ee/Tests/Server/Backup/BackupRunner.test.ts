@@ -610,6 +610,23 @@ describe("BackupRunner", () => {
       expect(storage.keysUnder(`${FOLDER}${reading["name"]}/`)).toHaveLength(2);
     });
 
+    test("never deletes a backup the weekly restore drill is reading (#12907)", async () => {
+      const reading: StoredRow = seedBackup(60);
+      tables.runs.rows.push(
+        runRow({
+          kind: BackupRunKind.Drill,
+          trigger: BackupRunTrigger.Scheduled,
+          status: BackupRunStatus.Running,
+          restoredBackupRunId: reading["_id"],
+        }),
+      );
+
+      await runner.run({ run: queue() });
+
+      expect(tables.runs.get(String(reading["_id"]))).toBeDefined();
+      expect(storage.keysUnder(`${FOLDER}${reading["name"]}/`)).toHaveLength(2);
+    });
+
     test("a backup at a previous destination loses its row, and its files there are left alone", async () => {
       const elsewhere: StoredRow = seedBackup(50, {
         destinationFingerprint: "another-destination",
@@ -669,6 +686,26 @@ describe("BackupRunner", () => {
         }),
       );
       expect(tables.runs.get(String(old["_id"]))).toBeDefined();
+    });
+
+    // What an upgrade's rollback restores (#12908).
+    test("keeps the newest backup taken before an upgrade, however old, until the next one succeeds", async () => {
+      const beforeOldUpgrade: StoredRow = seedBackup(90, {
+        trigger: BackupRunTrigger.BeforeUpgrade,
+      });
+      const beforeLastUpgrade: StoredRow = seedBackup(45, {
+        trigger: BackupRunTrigger.BeforeUpgrade,
+      });
+      const nightly: StoredRow = seedBackup(40);
+
+      await runner.run({ run: queue() });
+
+      expect(tables.runs.get(String(beforeLastUpgrade["_id"]))).toBeDefined();
+      expect(
+        storage.keysUnder(`${FOLDER}${beforeLastUpgrade["name"]}/`),
+      ).toHaveLength(2);
+      expect(tables.runs.get(String(beforeOldUpgrade["_id"]))).toBeUndefined();
+      expect(tables.runs.get(String(nightly["_id"]))).toBeUndefined();
     });
 
     test("with a retention of a day, yesterday's backup goes and the new one is the newest kept", async () => {

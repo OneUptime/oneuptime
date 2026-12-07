@@ -100,7 +100,7 @@ Listen viser hver slags post, du kan arbejde med, og dens kommando, for eksempel
 | `oneuptime login [api-key] [instance-url]` | Bekræfter og gemmer en API-nøgle og en adresse som en kontekst | [Godkendelse](/docs/cli/authentication#log-ind) |
 | `oneuptime context list`, `use`, `current`, `delete` | Viser, skifter, oplyser og sletter gemte kontekster | [Godkendelse](/docs/cli/authentication#kontekster) |
 | `oneuptime whoami` | Viser den URL og API-nøgle, som den næste kommando vil bruge, og med `--check` om OneUptime tager imod nøglen | [Godkendelse](/docs/cli/authentication#tjek-hvad-clien-vil-bruge) |
-| `oneuptime doctor` | Kontrollerer legitimationsoplysninger, servertilgængelighed, versionsmatch for CLI og administratortilstand | [Kommandoreference](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Kontrollerer legitimationsoplysninger, servertilgængelighed og versionsmatch for CLI og viser med en master-API-nøgle, hvad serverens egne tjek har fundet | [Kommandoreference](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Forespørger eller følger applikationslogfiler filtreret efter tjeneste, alvorlighedsgrad eller tid | [Kommandoreference](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | Udskriver et shell-fuldførelsesscript til `bash`, `zsh` eller `fish` | [Kommandoreference](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Registrerer en udrulning eller en anden ændring til grafer og OneUptime AI | [Udrulninger og ændringer](/docs/telemetry/change-events) |

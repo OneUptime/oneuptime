@@ -29,7 +29,7 @@ flowchart TB
 
 ## 켜기
 
-OneUptime에 OpenTelemetry 내보내기가 설정될 때까지는 아무것도 기록되지 않습니다. 내보내기가 없으면 메트릭은 비용이 들지 않고 어디에도 보관되지 않습니다. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요.
+OneUptime에 OpenTelemetry 내보내기가 설정될 때까지는 아무것도 기록되지 않습니다. 내보내기가 없으면 메트릭은 비용이 들지 않고 어디에도 보관되지 않습니다. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | 전화를 받을 때까지, 그렇지 않으면 끝날 때까지 |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | 재지 않음: 영수증은 Apple이나 Google이 푸시를 받았는지 알려 줄 뿐, 언제인지는 알려 주지 않습니다 |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Meta가 상태를 보고할 때까지 |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | 메일 서비스가 보고할 때까지 |
 
-벨이 울리다 끊겼거나, 통화 중이었거나, 거절된 전화는 `not_answered`입니다. 더 이상 없는 앱으로 보낸 푸시는 `undelivered`이며, 읽은 WhatsApp 메시지는 전달된 것으로 셉니다. `notification.provider.config`가 `project`인 것은 프로젝트 자체의 Twilio 계정으로 보낸 SMS와 전화뿐입니다.
+벨이 울리다 끊겼거나, 통화 중이었거나, 거절된 전화는 `not_answered`입니다. 더 이상 없는 앱으로 보낸 푸시는 `undelivered`이고, 읽은 WhatsApp 메시지는 전달된 것으로 세며, 영구적으로 반송된 이메일은 `undelivered`입니다. 스팸으로 표시된 이메일은 도착했으므로 신고율에만 셉니다. `notification.provider.config`가 `project`인 것은 프로젝트 자체의 Twilio 계정으로 보낸 SMS와 전화뿐입니다.
 
 상태는 공급자가 보고할 수 있는 곳에서만 도착합니다.
 
 - SMS와 전화: Twilio를 통해, Twilio가 서버의 `HOST`에 도달할 수 있을 때([Twilio 통합](/docs/self-hosted/twilio-integration#3-네트워크-액세스-설정) 참조). SMS 및 전화 게이트웨이는 아무것도 보고하지 않습니다.
 - WhatsApp: Meta의 웹훅이 설치에 맞게 설정되어 있을 때.
 - 푸시: Expo의 영수증에서. OneUptime은 푸시 약 15분 후에 이를 읽으며, 푸시 릴레이를 거친 경우도 마찬가지입니다. 푸시를 보낸 설치가 이를 셉니다.
-- 이메일, Telegram, 웹훅, 채팅, 사용자 지정 채널은 최종 상태를 보고하지 않습니다.
+- 이메일: 서버 자체 설정으로 보낸 이메일에 대해, 서버가 메일 서비스의 이벤트를 읽을 때([반송과 스팸 신고 읽기](/docs/emails/email-providers#반송과-스팸-신고-읽기) 참조).
+- Telegram, 웹훅, 채팅, 사용자 지정 채널은 최종 상태를 보고하지 않습니다.
 
 ## 호출 시간을 재는 방법
 

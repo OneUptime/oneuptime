@@ -15,11 +15,14 @@ Beredskap besvarar en fråga innan en incident gör det: om något utlöstes jus
 ```mermaid title="Så avgörs en mottagares status"
 flowchart TB
     who["Någon som en policy<br/>kan larma"] --> member{"Medlem i<br/>projektet?"}
-    member -->|"Nej"| unreachable["Unreachable"]
+    member -->|"Nej"| unreachable["Onåbar"]
     member -->|"Ja"| usable{"En verifierad metod<br/>på en påslagen kanal?"}
     usable -->|"Nej"| unreachable
-    usable -->|"Ja"| rules{"En regel för varje<br/>allvarlighetsgrad?"}
-    rules -->|"Nej"| setup["Needs setup"]
+    usable -->|"Ja"| delivered{"Levererades deras<br/>senaste larm?"}
+    delivered -->|"Inte på någon metod"| unreachable
+    delivered -->|"Inte på en metod"| setup
+    delivered -->|"Ja"| rules{"En regel för varje<br/>allvarlighetsgrad?"}
+    rules -->|"Nej"| setup["Behöver konfigureras"]
     rules -->|"Ja"| ready["Klar"]
 ```
 
@@ -28,10 +31,12 @@ En mottagare är vem som helst som en jourpolicy kan larma: en person som nämns
 | Status | Vad den betyder |
 | --- | --- |
 | **Klar** | Personen har en verifierad metod på en kanal som projektet har slagit på, och en regel för varje allvarlighetsgrad, på varje flik i sina jourregler. |
-| **Behöver konfigureras** | Personen kan nås, men vissa allvarlighetsgrader saknar regel. Raden räknar dessa luckor. |
-| **Onåbar** | Inget når personen: ingen verifierad metod, varje verifierad metod finns på en kanal som projektet har stängt av, eller personen är inte medlem i projektet. |
+| **Behöver konfigureras** | Personen kan nås, men vissa allvarlighetsgrader saknar regel, eller de senaste larmen som skickades till en av personens metoder levererades inte. Raden räknar luckorna, eller säger **Inte levererat**. |
+| **Onåbar** | Inget når personen: ingen verifierad metod, varje verifierad metod finns på en kanal som projektet har stängt av eller dess senaste larm levererades inte, eller personen är inte medlem i projektet. |
 
 En lucka är en allvarlighetsgrad utan regel, på fliken för incidenter, incidentepisoder, larm eller larmepisoder. En regel som avsiktligt stänger av en allvarlighetsgrad är ingen lucka. En utlarmning som träffar en lucka når ändå personen på hens verifierade metoder, om inte projektet har stängt av den reservlösningen: se [När ingen regel matchar](/docs/notifications/index#när-ingen-regel-matchar).
+
+Beredskap tittar också på vad som hände med de senaste larmen som skickades till varje nummer för SMS och WhatsApp. När de 3 senaste under de senaste 30 dagarna alla misslyckades av en orsak som gäller numret, till exempel Twilio-fel 30003 (telefonen är avstängd eller utom räckhåll), 30005 (numret är okänt) eller 21610 (personen svarade STOP), räknas det numret inte längre som att det når personen. **Täckning** på personens rad markerar det **Inte levererat** och säger varför, med felkoden. Larm skickas fortfarande till det, och nästa som levereras gör att det räknas igen. Ett fel som inte gäller numret, till exempel ett som gäller ditt Twilio-konto, räknas inte. Samtal, e-post och push-aviseringar bedöms inte på det här sättet.
 
 När projektet ber alla i jour om en telefonmetod, under **Telefon för personer i jour**, markeras en mottagare utan ett verifierat nummer för SMS, telefonsamtal eller WhatsApp också med **Ingen telefonmetod**, oavsett status, och Inställningarnas hälsa nämner hen. Ingen blir utelåst: ett larm når hen fortfarande på de metoder hen har.
 
@@ -46,7 +51,7 @@ Ovanför listan räknar rutorna **Mottagare**, **Klar**, **Behöver konfigureras
 | Kolumn | Vad den visar |
 | --- | --- |
 | **Mottagare** | Personen, med e-postadress. |
-| **Status** | **Klar**, **Onåbar**, eller hur många luckor personen har. |
+| **Status** | **Klar**, **Onåbar**, hur många luckor personen har, eller **Inte levererat**. |
 | **Kanaler** | Ett segment per kanal: ifyllt för en verifierad metod, ihåligt för en som inte är verifierad än. |
 | **Täckning** | Hur många allvarlighetsgrader som har en regel, på varje flik, av alla. |
 | **Nås via** | Hur policyerna når personen: varje team som larmar personen via en eskaleringsregel, med sitt namn, eller **Direkt**, **Schema** eller **Åsidosättning**. |
@@ -87,7 +92,7 @@ Ett sätt som någon inte har verifierat utelämnas, och personen behåller sina
 
 ## Det veckovisa e-postmeddelandet om beredskap
 
-En gång i veckan kontrollerar OneUptime varje projekt som har en jourpolicy. När någon där är **Onåbar** eller **Behöver konfigureras** får Projektägare ett e-postmeddelande som listar dem i två grupper, vem som inte kan larmas alls och vem som kan nås med luckor, upp till 20 namn i varje, med en länk till sidan Beredskap.
+En gång i veckan kontrollerar OneUptime varje projekt som har en jourpolicy. När någon där är **Onåbar** eller **Behöver konfigureras** får Projektägare ett e-postmeddelande som listar dem i grupper, vem som inte kan larmas alls, vem som kan nås med luckor och vem som kan nås men vars senaste larm till en metod inte levererades, upp till 20 namn i varje, med en länk till sidan Beredskap.
 
 En vecka då alla är klara skickas inget, så e-postmeddelandet betyder alltid att något behöver åtgärdas. När någon inte kan larmas alls börjar ämnesraden med `[Action Required]`.
 
@@ -111,6 +116,8 @@ Tiden registreras när personer går på och av jour: från det att ett schema s
 
 :::details Någon kan inte nås men har ett verifierat telefonnummer
 Personens metoder kan alla finnas på kanaler som projektet har stängt av: SMS, samtal, WhatsApp och Telegram är avstängda i ett nytt projekt. Se [Slå på en kanal för ditt projekt](/docs/notifications/notification-methods#slå-på-en-kanal-för-ditt-projekt).
+
+Eller så levererades inte de senaste larmen som skickades till numret: **Täckning** på personens rad säger det då, med felkoden. Numret kan ha bytt ägare, telefonen kan vara avstängd, eller personen kan ha svarat STOP. Be personen kontrollera det under **Användarinställningar → Aviseringsmetoder**, eller lägga till en annan metod. Nästa larm som levereras till det gör att det räknas igen.
 :::
 
 :::details Någon saknas i listan
