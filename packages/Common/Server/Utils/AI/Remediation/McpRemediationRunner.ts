@@ -105,7 +105,6 @@ import {
 } from "./RemediationRoundRun";
 import RemediationReadAudience from "./RemediationReadAudience";
 import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
-import { JSONObject } from "../../../../Types/JSON";
 import {
   PolicyActionCategory,
   PolicyExecutionPlane,

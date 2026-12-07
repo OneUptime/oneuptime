@@ -139,6 +139,25 @@ enum AIInsightType {
    * every span.
    */
   MetricMissingRequestMetrics = "MetricMissingRequestMetrics",
+  /*
+   * A RUM application route where user frustration signals (rage clicks,
+   * dead clicks, error clicks, refresh rage, or custom frustration signals)
+   * jumped sharply above its 24-hour per-session baseline over the last hour
+   * or following a release.
+   */
+  RumFrustrationSpike = "RumFrustrationSpike",
+  /*
+   * A RUM application or route whose Core Web Vitals p75 (LCP, INP, or CLS)
+   * crossed into the Poor threshold or regressed significantly compared to
+   * its prior baseline.
+   */
+  RumWebVitalsRegression = "RumWebVitalsRegression",
+  /*
+   * A product analytics funnel step whose conversion rate dropped sharply
+   * compared to its prior baseline, optionally correlated with client errors,
+   * slow/failing network calls, or a recent release/deploy.
+   */
+  ProductFunnelDrop = "ProductFunnelDrop",
 }
 
 export default AIInsightType;
