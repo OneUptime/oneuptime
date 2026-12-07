@@ -3,6 +3,7 @@ import GatewayOutboundCallProvider from "./GatewayOutboundCallProvider";
 import HttpTemplateSmsProvider from "./HttpTemplate/HttpTemplateSmsProvider";
 import HttpTemplateCallProvider from "./HttpTemplate/HttpTemplateCallProvider";
 import SmppSmsProvider from "./Smpp/SmppSmsProvider";
+import SnppSmsProvider from "./Snpp/SnppSmsProvider";
 import SmsProviderRegistry from "./SmsProviderRegistry";
 import OutboundCallProviderRegistry from "./OutboundCallProviderRegistry";
 import { ISmsProvider } from "./ISmsProvider";
@@ -32,6 +33,7 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerSmsIfMissing(GatewaySmsProvider);
   registerSmsIfMissing(HttpTemplateSmsProvider);
   registerSmsIfMissing(SmppSmsProvider);
+  registerSmsIfMissing(SnppSmsProvider);
 
   registerCallIfMissing(GatewayOutboundCallProvider);
   registerCallIfMissing(HttpTemplateCallProvider);
