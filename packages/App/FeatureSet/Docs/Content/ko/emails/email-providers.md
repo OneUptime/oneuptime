@@ -377,7 +377,7 @@ IAM 사용자의 정책이 자격 증명에 대한 `ses:SendEmail` 을 허용하
 역할의 정책이 자격 증명에 대한 `ses:SendEmail` 을 허용하지 않습니다. 위의 정책을 추가하세요. 또는 Amazon EKS에서 역할의 신뢰 정책이 클러스터의 OIDC 공급자와 OneUptime 서비스 계정에 대한 `sts:AssumeRoleWithWebIdentity` 를 허용하지 않습니다.
 :::
 
-:::details "This role lets OneUptime sign in without this config's external ID" 또는 "This role is in this OneUptime's own AWS account"
+:::details "이 역할은 이 구성의 외부 ID 없이 OneUptime의 로그인을 허용하므로" 또는 "이 역할은 이 OneUptime 자체의 AWS 계정에 있으며"
 [AWS 계정의 IAM 역할로 로그인](#aws-계정의-iam-역할로-로그인) 에서 설명하듯이 OneUptime은 이 역할을 통해 보내지 않습니다. 구성의 **AWS에서 역할 설정** 에 표시되는 `sts:ExternalId` 조건을 역할의 신뢰 정책에 추가하거나 자신의 AWS 계정에 역할을 만든 다음, 테스트 이메일을 보내세요.
 :::
 
