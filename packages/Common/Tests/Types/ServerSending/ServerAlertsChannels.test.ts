@@ -25,8 +25,9 @@ import { describe, expect, test } from "@jest/globals";
  * TELEGRAM STOP SENDING (#12938).
  *
  * Each is a subject of the Outage Notifications, as email is: working ->
- * failing is told, and failing -> working again, at most once an hour,
- * never through the channel that stopped, with for how long and, for SMS
+ * failing is told, at most once an hour, and failing -> working again on
+ * the next look (#13065), never through the channel that stopped, with
+ * for how long and, for SMS
  * and calls, Twilio's error code and what it means - never Twilio's own
  * words, which can name a recipient, and never a clock time.
  */
@@ -295,35 +296,51 @@ describe.each(CASES)(
         ),
       ).toEqual([]);
 
-      // Working again within the hour: it waits.
-      expect(
-        about(
-          planAt({
-            now: new Date(NOW.getTime() + 20 * 60 * 1000),
-            state: afterFailing,
-            ...entry.working,
-          }),
-          entry.subject,
-        ),
-      ).toEqual([]);
+      // Working again twenty minutes on: told on that look (#13065).
+      const working: ServerAlertPlan = planAt({
+        now: new Date(NOW.getTime() + 20 * 60 * 1000),
+        state: afterFailing,
+        ...entry.working,
+      });
 
-      // Working again once the hour is over: told.
-      expect(
-        about(
-          planAt({
-            now: new Date(NOW.getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
-            state: afterFailing,
-            ...entry.working,
-          }),
-          entry.subject,
-        ),
-      ).toEqual([
+      expect(about(working, entry.subject)).toEqual([
         {
           subject: entry.subject,
           condition: ServerAlertCondition.Working,
           channels: entry.channels,
         },
       ]);
+
+      const afterWorking: ServerAlertState = ServerAlertsUtil.afterSending({
+        state: working.state,
+        message: about(working, entry.subject)[0]!,
+        sentThrough: [entry.channels[0]!],
+        now: new Date(NOW.getTime() + 20 * 60 * 1000),
+      });
+
+      // Failing again within the hour of that: it waits for the hour.
+      expect(
+        about(
+          planAt({
+            now: new Date(NOW.getTime() + 30 * 60 * 1000),
+            state: afterWorking,
+            ...entry.failing,
+          }),
+          entry.subject,
+        ),
+      ).toEqual([]);
+      expect(
+        about(
+          planAt({
+            now: new Date(
+              NOW.getTime() + 20 * 60 * 1000 + SERVER_ALERT_MIN_INTERVAL_MS,
+            ),
+            state: afterWorking,
+            ...entry.failing,
+          }),
+          entry.subject,
+        ),
+      ).toHaveLength(1);
     });
 
     test("its words say for how long, where to look, and never the provider's words", () => {

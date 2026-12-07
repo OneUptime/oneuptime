@@ -27,7 +27,8 @@ import { describe, expect, test } from "@jest/globals";
  * keeps: failing while one is marked offline, working once none is - by
  * the rules of every subject: only a change, the first look told once of
  * one offline already and only noting the rest (#12787), at most once an
- * hour, through push, SMS and the Admin Notification Email.
+ * hour but for the all-clear, on the next look (#13065), through push, SMS
+ * and the Admin Notification Email.
  * Nothing is said of them while they were not read.
  */
 
@@ -224,17 +225,40 @@ describe("whether the global Runners work, as Outage Notifications tell it", () 
     ).toEqual([]);
   });
 
-  test("back within the hour waits; once the hour is over, it is told", () => {
+  test("back is told on the next look, however soon after the message that it stopped (#13065)", () => {
+    for (const toldMinutesAgo of [
+      5,
+      SERVER_ALERT_MIN_INTERVAL_MS / MINUTE + 1,
+    ]) {
+      expect(
+        aboutGlobalRunners(
+          planOf({
+            state: {
+              [ServerAlertSubject.GlobalRunners]: told(
+                ServerAlertCondition.Failing,
+                toldMinutesAgo,
+              ),
+            },
+            globalRunners: RUNNING,
+          }),
+        ).map((message: ServerAlertMessage): ServerAlertCondition => {
+          return message.condition;
+        }),
+      ).toEqual([ServerAlertCondition.Working]);
+    }
+  });
+
+  test("offline again within the hour of the message that it is back waits; once the hour is over, it is told", () => {
     expect(
       aboutGlobalRunners(
         planOf({
           state: {
             [ServerAlertSubject.GlobalRunners]: told(
-              ServerAlertCondition.Failing,
+              ServerAlertCondition.Working,
               10,
             ),
           },
-          globalRunners: RUNNING,
+          globalRunners: OFFLINE,
         }),
       ),
     ).toEqual([]);
@@ -244,16 +268,16 @@ describe("whether the global Runners work, as Outage Notifications tell it", () 
         planOf({
           state: {
             [ServerAlertSubject.GlobalRunners]: told(
-              ServerAlertCondition.Failing,
+              ServerAlertCondition.Working,
               SERVER_ALERT_MIN_INTERVAL_MS / MINUTE + 1,
             ),
           },
-          globalRunners: RUNNING,
+          globalRunners: OFFLINE,
         }),
       ).map((message: ServerAlertMessage): ServerAlertCondition => {
         return message.condition;
       }),
-    ).toEqual([ServerAlertCondition.Working]);
+    ).toEqual([ServerAlertCondition.Failing]);
   });
 
   test("while they cannot be read, what was told stands", () => {

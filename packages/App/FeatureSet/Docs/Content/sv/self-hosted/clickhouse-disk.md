@@ -26,7 +26,7 @@ Den fullaste disken räknas: i ett kluster är det den fullaste disken av alla s
 | 5 procentenheter under tröskeln (75 %) | Felfri igen. Nästa gång disken blir full får du veta det igen. |
 | Under 85 % efter en avisering om avbrott | En avisering om avbrott säger att disken har utrymme igen. |
 
-Varje e-postmeddelande skickas en gång. En avisering om avbrott skickas högst en gång i timmen.
+Varje e-postmeddelande skickas en gång. Aviseringen om avbrott som säger att disken har utrymme igen skickas inom 5 minuter, och varje annan högst en gång i timmen.
 
 Det här är på för varje server, ny eller uppgraderad. När en server uppgraderas från en version där det var avstängt slås det på: se [Uppgradering](/docs/installation/upgrading#andra-ändringar-i-18).
 
