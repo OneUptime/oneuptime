@@ -1,4 +1,10 @@
 import CallService from "../Services/CallService";
+import { processTelnyxCallStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
+import { processVonageCallStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
+import {
+  processPlivoAnswerWebhook,
+  processPlivoCallStatusCallback,
+} from "../Providers/Plivo/PlivoDeliveryCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -1001,6 +1007,129 @@ router.post(
           ? fromPhoneNumber.toString()
           : null,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/telnyx-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureBase64: string | undefined =
+        typeof req.headers["telnyx-signature-ed25519"] === "string"
+          ? req.headers["telnyx-signature-ed25519"]
+          : undefined;
+      const timestampHeader: string | undefined =
+        typeof req.headers["telnyx-timestamp"] === "string"
+          ? req.headers["telnyx-timestamp"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processTelnyxCallStatusCallback({
+          callLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          signatureBase64,
+          timestampHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/vonage-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string | undefined =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : undefined;
+      const authorizationHeader: string | undefined =
+        typeof req.headers["authorization"] === "string"
+          ? req.headers["authorization"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processVonageCallStatusCallback({
+          callLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          authorizationHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/plivo-answer/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const outcome: { statusCode: number; xml: string } =
+        await processPlivoAnswerWebhook({ callLogIdRaw, token });
+
+      if (outcome.statusCode === 200) {
+        res.setHeader("Content-Type", "text/xml");
+      }
+
+      res.status(outcome.statusCode).send(outcome.xml);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/plivo-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const proto: string =
+        typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"]
+          : req.protocol || "https";
+      const host: string =
+        typeof req.headers["host"] === "string" ? req.headers["host"] : "";
+      const fullUrl: string = host
+        ? `${proto}://${host}${req.originalUrl || req.url}`
+        : req.originalUrl || req.url;
+
+      const outcome: { statusCode: number; message: string } =
+        await processPlivoCallStatusCallback({
+          callLogIdRaw,
+          token,
+          fullUrl,
+          body: (req.body || {}) as JSONObject,
+          signatureHeader:
+            typeof req.headers["x-plivo-signature-v3"] === "string"
+              ? req.headers["x-plivo-signature-v3"]
+              : undefined,
+          nonce:
+            typeof req.headers["x-plivo-signature-v3-nonce"] === "string"
+              ? req.headers["x-plivo-signature-v3-nonce"]
+              : undefined,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }

@@ -340,10 +340,10 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
     }}
       AND `;
 
-    // Written so idx_service_type skips granules of other entity types (#12641).
     statement.append(primaryEntityTypeIs(ServiceType.RealUserMonitor));
     statement.append(
-      SQL` AND primaryEntityId IN (${{
+      SQL`
+      AND primaryEntityId IN (${{
         type: TableColumnType.ObjectID,
         value: new Includes(data.rumApplicationIds),
       }})

@@ -278,14 +278,15 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{time}} (UTC)",
     "⌘ / Ctrl + ↵",
     /*
-     * A label before its value, as the shared tables join them (#11625):
-     * Arabic's colon is the same, and it writes only its comma its own way
-     * (JoiningMarksInReadersLanguage).
+     * A label before its value, as the shared tables join them (#11625),
+     * and a stacked progress bar segment's hover, its label before its
+     * count (Feedback's panels), as the Dashboard's own Arabic list keeps
+     * it: Arabic's colon is the same, and it writes only its comma its own
+     * way (JoiningMarksInReadersLanguage).
      */
     "{{label}}:",
-    "{{label}}: {{identifier}}",
-    // A bar segment's hover, its label and how many (StackedProgressBar), joined the same way.
     "{{label}}: {{count}}",
+    "{{label}}: {{identifier}}",
     /*
      * Names every language writes as English (AdminOwnPagesStringsLocales'
      * READ_AS_WRITTEN): an app a OneUptime Health finding is about (#12944),
@@ -310,15 +311,15 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     // A title and its full stop, as the Server list keeps it: Arabic's full stop is the same.
     "{{title}}.",
     /*
-     * An HTTP SMS gateway's choices, in Settings > Call and SMS (#13352): the
-     * gateways its presets are named for, by their own names, and the HTTP
-     * methods it is called with, as HTTPS is kept.
+     * The SMS and call provider forms (#13352), as every language writes
+     * them (the Dashboard's i18n/SameAsEnglish.json): a request's HTTP
+     * method, kept in Latin letters as HTTPS is, and two providers' names.
      */
-    "SMSEagle",
-    "Teltonika",
     "GET",
     "POST",
     "PUT",
+    "SMSEagle",
+    "Teltonika",
   ],
 };
 

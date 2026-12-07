@@ -411,6 +411,66 @@ export interface CostOptimizationFixBaseline {
   to: string;
 }
 
+// Which LLM failure mode an LlmQuality production watch verifies (#13210).
+export enum LlmQualityFixKind {
+  BadAnswerRate = "BadAnswerRate",
+  ToolLoop = "ToolLoop",
+  CostRegression = "CostRegression",
+}
+
+/*
+ * LlmQuality (#13210): pre-merge OpenTelemetry gen_ai.* quality, tool-loop,
+ * cost/token, and p99-latency baseline captured once on the first check after
+ * a FixLlmQuality (or LLM insight fix) PR merges. Strictly aggregate metrics
+ * and redacted labels only — never prompts, completions, raw tool arguments,
+ * or end-user PII.
+ */
+export interface LlmQualityFixBaseline {
+  kind: LlmQualityFixKind;
+  // The service whose gen_ai.* spans are measured and whose deploys ship the fix.
+  serviceId: string;
+  serviceName?: string | undefined;
+  model?: string | undefined;
+  operationName?: string | undefined;
+  agentName?: string | undefined;
+  provider?: string | undefined;
+  // ToolLoop target metadata (privacy-safe tool name + signature hash only).
+  loopedToolName?: string | undefined;
+  loopedSignatureHash?: string | undefined;
+  toolLoopMode?: "repeated_tool_call" | "turns_spike" | "both" | undefined;
+  // CostRegression driver from #13209.
+  regressionDriver?:
+    | "cost_per_call"
+    | "tokens_per_call"
+    | "cost_per_conversation"
+    | "tokens_per_conversation"
+    | undefined;
+  // Originating AIInsight(s) resolved on Verified or reopened on Regressed.
+  insightId?: string | undefined;
+  insightIds?: Array<string> | undefined;
+  // Pre-merge aggregate sample counts over [from, to].
+  callCount: number;
+  conversationCount?: number | undefined;
+  // BadAnswerRate baseline figures.
+  badAnswerCount?: number | undefined;
+  badAnswerRatePercent?: number | undefined;
+  // ToolLoop baseline figures.
+  loopedConversationCount?: number | undefined;
+  toolLoopRatePercent?: number | undefined;
+  avgTurnsPerConversation?: number | undefined;
+  // CostRegression baseline figures (deduplicated via LlmCountedCallsSql).
+  avgCostPerCallUsd?: number | undefined;
+  avgTokensPerCall?: number | undefined;
+  avgCostPerConversationUsd?: number | undefined;
+  avgTokensPerConversation?: number | undefined;
+  // Latency non-regression guardrail baseline figures over [from, to].
+  p99LatencyMs?: number | undefined;
+  latencySpanCount?: number | undefined;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
 /*
  * Production verdict comment posted back on the merged pull request once
  * FixProductionVerifier settles a terminal Verified or Regressed verdict
@@ -537,6 +597,7 @@ export interface FixProductionBaseline {
   missingStackTrace?: MissingStackTraceFixBaseline | undefined;
   rumUx?: RumUxFixBaseline | undefined;
   costOptimization?: CostOptimizationFixBaseline | undefined;
+  llmQuality?: LlmQualityFixBaseline | undefined;
   verdictComment?: FixProductionVerdictCommentEvidence | undefined;
   revert?: FixProductionRevertEvidence | undefined;
   round2FollowUp?: FixProductionFollowUpEvidence | undefined;

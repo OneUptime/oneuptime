@@ -19,6 +19,14 @@ import {
 import type { SpyInstance } from "jest-mock";
 import React from "react";
 
+/*
+ * What a spy on a generic method sees: its signature with the type parameters
+ * at their constraints, which is what jest.spyOn gives.
+ */
+type MethodOf<Method extends (...args: Array<never>) => unknown> = (
+  ...args: Parameters<Method>
+) => ReturnType<Method>;
+
 describe("EntityDropdown", () => {
   const options: Array<DropdownOption> = [
     { value: "members", label: "Members" },
@@ -483,7 +491,7 @@ describe("EntityDropdown", () => {
       incident.title = "   ";
       incident.incidentNumberWithPrefix = "INC-42";
 
-      const getListSpy: SpyInstance = jest
+      const getListSpy: SpyInstance<MethodOf<typeof ModelAPI.getList>> = jest
         .spyOn(ModelAPI, "getList")
         .mockResolvedValue({
           data: [incident],
@@ -546,7 +554,7 @@ describe("EntityDropdown", () => {
       incident.title = "Database degraded";
       incident.incidentNumberWithPrefix = "INC-99";
 
-      const getListSpy: SpyInstance = jest
+      const getListSpy: SpyInstance<MethodOf<typeof ModelAPI.getList>> = jest
         .spyOn(ModelAPI, "getList")
         .mockResolvedValue({
           data: [incident],

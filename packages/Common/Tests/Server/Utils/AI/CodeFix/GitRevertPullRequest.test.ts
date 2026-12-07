@@ -420,7 +420,10 @@ describe("GitRevertPullRequest.createRevertPullRequest", () => {
       getFileContent: jest
         .fn<CodeHostReader["getFileContent"]>()
         .mockImplementation(
-          async (args: { branchName: string; filePath: string }) => {
+          async (args: {
+            filePath: string;
+            branchName?: string | undefined;
+          }) => {
             if (args.branchName === `${MERGE_SHA}~1`) {
               return makeFileContent(
                 args.filePath,
@@ -565,7 +568,7 @@ describe("GitRevertPullRequest.createRevertPullRequest", () => {
 
   test("falls back to Runner CodeTaskRuns when a subsequent commit modified the file on base branch", async () => {
     fileReaderMock.getFileContent.mockImplementation(
-      async (args: { branchName: string; filePath: string }) => {
+      async (args: { filePath: string; branchName?: string | undefined }) => {
         if (args.branchName === "main") {
           return makeFileContent(
             args.filePath,

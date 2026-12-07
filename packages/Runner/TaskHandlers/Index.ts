@@ -26,6 +26,7 @@ export { default as FixInfrastructureCodeTaskHandler } from "./FixInfrastructure
 export { default as FixSensitiveDataInTelemetryTaskHandler } from "./FixSensitiveDataInTelemetryTaskHandler";
 export { default as FixRumUxTaskHandler } from "./FixRumUxTaskHandler";
 export { default as FixCostOptimizationTaskHandler } from "./FixCostOptimizationTaskHandler";
+export { default as FixLlmQualityTaskHandler } from "./FixLlmQualityTaskHandler";
 export { default as GitHubTaskHandlerBase } from "./GitHubTaskHandlerBase";
 export { default as GitHubIssueFixTaskHandler } from "./GitHubIssueFixTaskHandler";
 export { default as GitHubPullRequestRevisionTaskHandler } from "./GitHubPullRequestRevisionTaskHandler";

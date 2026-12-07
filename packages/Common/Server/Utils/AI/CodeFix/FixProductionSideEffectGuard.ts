@@ -15,7 +15,9 @@ import {
   DbJSONResponse,
   Results,
 } from "../../../Services/AnalyticsDatabaseService";
-import ExceptionInstanceService from "../../../Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../../Services/ExceptionInstanceService";
 import ServiceLevelObjectiveService from "../../../Services/ServiceLevelObjectiveService";
 import SloHistoryService from "../../../Services/SloHistoryService";
 import TelemetryExceptionService from "../../../Services/TelemetryExceptionService";
@@ -837,6 +839,7 @@ export default class FixProductionSideEffectGuard {
       value: data.serviceId,
     }}`;
 
+    statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
     statement.append(FixProductionSideEffectGuard.querySettings());
 
     return statement;
