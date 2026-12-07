@@ -1787,7 +1787,10 @@ export default class Queue {
       const completedCount: number = counts["completed"] || 0;
       const failedCount: number = counts["failed"] || 0;
       const rawDelayedCount: number = counts["delayed"] || 0;
-      const { delayed: delayedCount, scheduled: scheduledCount }: {
+      const {
+        delayed: delayedCount,
+        scheduled: scheduledCount,
+      }: {
         delayed: number;
         scheduled: number;
       } = splitDelayedAndScheduledCounts(rawDelayedCount, repeatableCount);
@@ -1829,7 +1832,10 @@ export default class Queue {
         this.getJobSchedulerCount(queue),
       ]);
     const waitingCount: number = rawWaitingCount + prioritizedCount;
-    const { delayed: delayedCount, scheduled: scheduledCount }: {
+    const {
+      delayed: delayedCount,
+      scheduled: scheduledCount,
+    }: {
       delayed: number;
       scheduled: number;
     } = splitDelayedAndScheduledCounts(rawDelayedCount, repeatableCount);

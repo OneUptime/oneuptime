@@ -957,9 +957,11 @@ describe("Queue.getQueueStats — Delayed vs Scheduled separation (#13006)", () 
       const workerObs: Array<{
         value: number;
         attrs: Record<string, string>;
-      }> = observed.filter((entry) => {
-        return entry.attrs["messaging.destination.name"] === QueueName.Worker;
-      });
+      }> = observed.filter(
+        (entry: { value: number; attrs: Record<string, string> }): boolean => {
+          return entry.attrs["messaging.destination.name"] === QueueName.Worker;
+        },
+      );
 
       expect(workerObs).toEqual(
         expect.arrayContaining([
