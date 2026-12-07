@@ -471,7 +471,7 @@ OneUptime 15 让它存储的机密对读取数据库转储或备份的人毫无�
 
 ## 从 OneUptime 13 → 14 升级
 
-OneUptime 14 将应用程序分为两个版本，你拉取的镜像决定你运行哪一个。**Community Edition**（Apache-2.0，标签 `release` 和 `<version>`）包含 SAML SSO、OpenID Connect、全局 SSO 和“Require SSO to sign in”。它不包含仓库的 `ee/` 目录，因此 SCIM 预配、团队合规设置、审计日志、管理员仪表板的 **Health** 仪表板以及管理员仪表板的 **Query Console** 根本不在该镜像中。**Enterprise Edition**（标签 `enterprise-release` 和 `enterprise-<version>`）包含它们，并在运行时检查 Enterprise 许可证，这是 OneUptime 13 从未做过的。单点登录不依赖该许可证。
+OneUptime 14 将应用程序分为两个版本，你拉取的镜像决定你运行哪一个。**Community Edition**（Apache-2.0，标签 `release` 和 `<version>`）包含 SAML SSO、OpenID Connect、全局 SSO 和“Require SSO to sign in”。它不包含仓库的 `ee/` 目录，因此 SCIM 预配、团队合规设置、审计日志、管理员仪表板的 **健康状况** 仪表板以及管理员仪表板的 **查询控制台** 根本不在该镜像中。**Enterprise Edition**（标签 `enterprise-release` 和 `enterprise-<version>`）包含它们，并在运行时检查 Enterprise 许可证，这是 OneUptime 13 从未做过的。单点登录不依赖该许可证。
 
 上面的 [Community Edition 与 Enterprise Edition 镜像](#community-edition-与-enterprise-edition-镜像) 是此变更的参考：每个版本包含什么、每种部署方式要设置什么，以及许可证起什么作用。本节是升级本身。请从 13 升级——如果你仍在 12，请先完成 12 → 13。
 
@@ -479,7 +479,7 @@ OneUptime 14 将应用程序分为两个版本，你拉取的镜像决定你运�
 
 ### 你需要做什么
 
-1. **决定此安装运行哪个版本。** 如果你使用 SCIM 预配、团队合规设置或审计日志，或者需要管理员仪表板的 **Health** 仪表板，那就是 Enterprise Edition。否则无需决定：Community Edition 就是你现在使用的版本，它包含 SAML SSO 和 OpenID Connect。
+1. **决定此安装运行哪个版本。** 如果你使用 SCIM 预配、团队合规设置或审计日志，或者需要管理员仪表板的 **健康状况** 仪表板，那就是 Enterprise Edition。否则无需决定：Community Edition 就是你现在使用的版本，它包含 SAML SSO 和 OpenID Connect。
 2. **使用 Helm 时，在 values 文件中设置版本:** `image.type: enterprise-edition`（默认值为 `community-edition`）。不要改动 `image.tag`——chart 会自行添加 `enterprise-` 前缀，因此 `image.tag: release` 会拉取 `oneuptime/app:enterprise-release`。这个值不是新的。如果你已经在使用 `enterprise-edition`，则无需更改：你已经拉取的标签现在包含 `ee/`。
 3. **使用 Docker Compose 时，在 `config.env` 中设置 `APP_TAG=enterprise-release`**（或用 `enterprise-<version>` 固定版本）。`APP_TAG=release` 是 Community 镜像。这是唯一会让 13 上的安装停下来的一项：在 13 上，使用 Compose 的 Enterprise 安装是 `APP_TAG=release` 加上 `IS_ENTERPRISE_EDITION=true`，而现在这种组合会 **拒绝启动**，而不是以 SCIM 预配和审计日志记录被悄悄停止的 Community Edition 身份启动。只要 `IS_ENTERPRISE_EDITION=true`，`npm run update` 就会替你重写 `APP_TAG`（`release` 变为 `enterprise-release`，固定的 `13.0.8` 变为 `enterprise-13.0.8`），并输出它所做的更改。如果你改为手动拉取镜像，请先自己设置 `APP_TAG`。
 4. **在 Enterprise Edition 上激活许可证。** 没有许可证的安装从其首次启动 Enterprise Edition 起获得 14 天的试用期——对升级来说，这一天是你升级的那天，而不是你第一次安装 OneUptime 的那天。主管理员可以在管理员仪表板的 设置 > 许可证 中激活它；与网络隔离的安装则使用签名令牌激活。请参阅 [许可](/docs/self-hosted/enterprise#许可)。
