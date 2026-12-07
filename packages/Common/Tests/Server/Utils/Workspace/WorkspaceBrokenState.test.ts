@@ -123,6 +123,9 @@ import {
   WorkspacePostRefusalScope,
 } from "../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import { SlackRefusalException } from "../../../../Server/Utils/Workspace/Slack/SlackRefusal";
+import WorkspaceAppOutcomes, {
+  WorkspaceAppOutcome,
+} from "../../../../Server/Utils/Workspace/WorkspaceAppOutcomes";
 import logger from "../../../../Server/Utils/Logger";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission from "../../../../Types/Permission";
@@ -446,6 +449,149 @@ describe("the connection", () => {
       Date,
     );
     expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+  });
+});
+
+describe("the server's own Microsoft Teams bot refused (#13054)", () => {
+  const told: Array<WorkspaceAppOutcome> = [];
+
+  beforeEach(() => {
+    told.length = 0;
+    WorkspaceAppOutcomes.register(
+      async (outcome: WorkspaceAppOutcome): Promise<void> => {
+        told.push(outcome);
+      },
+    );
+  });
+
+  afterEach(() => {
+    WorkspaceAppOutcomes.register(null);
+  });
+
+  function teamsPost(data: {
+    response?: WorkspaceSendMessageResponse | undefined;
+    thrown?: unknown;
+  }): WorkspacePostOutcome {
+    return {
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      connection: {
+        id: new ObjectID(TEAMS_CONNECTION),
+        brokenSince: connectionRows.get(TEAMS_CONNECTION)!.brokenSince,
+      } as WorkspacePostOutcome["connection"],
+      payload: payload({
+        channel: "Incidents",
+        rules: [rule(INCIDENTS_RULE)],
+        workspaceType: WorkspaceType.MicrosoftTeams,
+      }),
+      ...(data.response ? { response: data.response } : {}),
+      ...(data.thrown !== undefined ? { thrown: data.thrown } : {}),
+    };
+  }
+
+  // What the Bot Framework's connector throws: @azure/core-rest-pipeline's RestError.
+  function botFrameworkRefusal(
+    message: string,
+    answer: { statusCode: number; code?: string | undefined },
+  ): Error {
+    const error: Error = new Error(message);
+    error.name = "RestError";
+    Object.assign(error, answer);
+    return error;
+  }
+
+  const BOT_REFUSED: WorkspacePostRefusal = {
+    scope: WorkspacePostRefusalScope.App,
+    code: "401 Unauthorized",
+  };
+
+  test("a post the Bot Framework refused with a 401 marks no project's connection, nor its rule, and emails nobody", async () => {
+    await record([
+      teamsPost({
+        thrown: botFrameworkRefusal(
+          "Authorization has been denied for this request.",
+          { statusCode: 401 },
+        ),
+      }),
+    ]);
+
+    expect(connectionRows.get(TEAMS_CONNECTION)).toEqual({
+      brokenSince: null,
+      brokenReason: null,
+    });
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenSince).toBeNull();
+    expect(writes).toEqual([]);
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+    expect(told).toEqual([
+      {
+        kind: "microsoft-teams-post",
+        outcome: { isPosted: false, refusal: "401" },
+      },
+    ]);
+  });
+
+  test("a tenant's Teams admin turning the app off (403 BotDisabledByAdmin) is still that project's connection's", async () => {
+    await record([
+      teamsPost({
+        thrown: botFrameworkRefusal(
+          "The bot is disabled by the tenant admin.",
+          {
+            statusCode: 403,
+            code: "BotDisabledByAdmin",
+          },
+        ),
+      }),
+    ]);
+
+    expect(connectionRows.get(TEAMS_CONNECTION)!.brokenSince).toBeInstanceOf(
+      Date,
+    );
+    expect(connectionRows.get(TEAMS_CONNECTION)!.brokenReason).toBe(
+      "403 BotDisabledByAdmin",
+    );
+    expect(sendEmailToOwnersAndWait).toHaveBeenCalledTimes(1);
+    expect(told).toEqual([]);
+  });
+
+  test("a refusal of the bot in a channel's answer tells OneUptime Health with the Bot Framework's words", async () => {
+    await record([teamsPost({ response: refused("Incidents", BOT_REFUSED) })]);
+
+    expect(connectionRows.get(TEAMS_CONNECTION)!.brokenSince).toBeNull();
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenSince).toBeNull();
+    expect(writes).toEqual([]);
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+    expect(told).toEqual([
+      {
+        kind: "microsoft-teams-post",
+        outcome: { isPosted: false, refusal: "401 Unauthorized" },
+      },
+    ]);
+  });
+
+  test("a Teams post that goes out tells it the bot is taken again; Slack's posts tell it nothing", async () => {
+    await record([teamsPost({ response: posted("Incidents") })]);
+
+    expect(told).toEqual([
+      { kind: "microsoft-teams-post", outcome: { isPosted: true } },
+    ]);
+
+    told.length = 0;
+    await record([slackPost({ response: posted("incidents") })]);
+
+    expect(told).toEqual([]);
+  });
+
+  test("a connection marked before, by a refusal of the bot, is cleared by the next post that goes out", async () => {
+    connectionRows.get(TEAMS_CONNECTION)!.brokenSince = EARLIER;
+    connectionRows.get(TEAMS_CONNECTION)!.brokenReason = "401 Unauthorized";
+
+    await record([teamsPost({ response: refused("Incidents", BOT_REFUSED) })]);
+
+    // Still refused: left as it was, for the post that goes out to clear.
+    expect(connectionRows.get(TEAMS_CONNECTION)!.brokenSince).toBe(EARLIER);
+
+    await record([teamsPost({ response: posted("Incidents") })]);
+
+    expect(connectionRows.get(TEAMS_CONNECTION)!.brokenSince).toBeNull();
   });
 });
 

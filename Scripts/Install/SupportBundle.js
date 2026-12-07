@@ -743,6 +743,15 @@ const whyNoBundleOf = (answer, where) => {
     return `it was not asked ${where}`;
   }
 
+  // Read in the app's container from the file ONEUPTIME_SECRET_FILE names, when it is set (#13114).
+  if (answer.skipped && answer.keyFile && answer.keyFileError) {
+    return `the app's container could not read the key's file, ${answer.keyFile} (ONEUPTIME_SECRET_FILE: ${answer.keyFileError}), so it was not asked ${where}`;
+  }
+
+  if (answer.skipped && answer.keyFile) {
+    return `the key in ${answer.keyFile}, which ONEUPTIME_SECRET_FILE names in the app's container, is one OneUptime refuses, so it was not asked ${where}`;
+  }
+
   if (answer.skipped) {
     return `the app's container runs with an ONEUPTIME_SECRET OneUptime refuses, so it was not asked ${where}`;
   }
@@ -1053,6 +1062,7 @@ module.exports = {
   archiveNameOf,
   tarOf,
   defaultRequest,
+  whyNoBundleOf,
   askForTheBundle,
   writeSupportBundle,
   keepWhatIsSaid,

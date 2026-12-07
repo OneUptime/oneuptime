@@ -379,6 +379,15 @@ export interface TelemetryViewerProps<T> {
   bulk?: TelemetryViewerBulk<T> | undefined;
 
   /*
+   * Optional column header bar rendered inside the list card directly above
+   * the scrollable rows (e.g. sortable Duration / Time columns in the traces
+   * explorer). Shown whenever the list has rows and no error, and stays pinned
+   * above the scroll container so column labels and sort arrows remain visible
+   * while scrolling through rows.
+   */
+  listHeader?: ReactNode | undefined;
+
+  /*
    * The addresses the search also matched by the project's IP Address Hash
    * token (#10418): the results say so, once, above them
    * (HashedAddressSearchNote). Empty or left out, nothing is said.
@@ -1255,6 +1264,8 @@ function TelemetryViewerInner<T>(props: TelemetryViewerProps<T>): ReactElement {
           ) : (
             <></>
           )}
+
+          {!listError && props.items.length > 0 && props.listHeader}
 
           {!listError && (
             <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">

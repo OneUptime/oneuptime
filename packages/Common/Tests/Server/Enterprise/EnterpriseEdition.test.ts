@@ -724,13 +724,14 @@ describe("EnterpriseEdition runtime state (isFeatureActive)", () => {
     }
   });
 
-  test("the runtime features are SCIM, audit logging, retention overrides, status pages without Powered by OneUptime and custom notification channels, in lapse-log order", () => {
+  test("the runtime features are SCIM, audit logging, retention overrides, status pages without Powered by OneUptime, custom notification channels and help and support settings, in lapse-log order", () => {
     expect([...RUNTIME_ENTERPRISE_FEATURES]).toEqual([
       EnterpriseFeature.SCIM,
       EnterpriseFeature.AuditLogs,
       EnterpriseFeature.TelemetryRetention,
       EnterpriseFeature.StatusPageBranding,
       EnterpriseFeature.CustomNotificationChannels,
+      EnterpriseFeature.HelpAndSupport,
     ]);
     expect(RUNTIME_ENTERPRISE_FEATURES as ReadonlyArray<string>).not.toContain(
       "sso",

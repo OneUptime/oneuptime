@@ -407,6 +407,8 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 そのほかのコードは、Entra 自身の説明の最初の文とともに表示されます。この検出事項は、次にサインインが成功したとき（次の投稿か、次の 1 時間ごとの確認）に消えます。
 
+Bot Framework が Microsoft Teams ボットを拒否していると OneUptime のヘルスに表示された場合、Entra はボットをサインインさせていますが、Bot Framework がその投稿を `401` または `BotNotRegistered` で拒否しています。Azure Bot が、これらの設定で指定したアプリを受け付けていません。Azure Portal で Azure Bot を開いてください。その **Configuration** には **Microsoft App ID** として `MICROSOFT_TEAMS_APP_CLIENT_ID`、**App Tenant ID** として `MICROSOFT_TEAMS_APP_TENANT_ID` が表示され、アプリの種類は [ステップ 4](#ステップ-4-bot-service-を作成する) のとおり **Single Tenant** である必要があります。また、[ステップ 5](#ステップ-5-ボットに-microsoft-teams-チャネルを追加する) のとおり **Channels** に **Microsoft Teams** が含まれている必要があります。どのプロジェクトもこの 1 つのボットとして投稿するため、このことでプロジェクトの Microsoft Teams カードに印は付きません。接続し直しても解決しません。この検出事項は、次に投稿が届いた時点で消えます。
+
 OneUptime が Microsoft Teams アプリを確認できなかったとサーバーの設定に表示される場合は、Entra から応答がありませんでした。送信プロキシやネットワークがリクエストを拒否したか、Entra が利用できなかったということで、認証情報については何もわかりません。サーバーが `login.microsoftonline.com`（米国政府向けクラウドでは `login.microsoftonline.us`）に、送信プロキシがある場合はそれを経由して到達できることを確認してください。ボットはプロキシの経路でトークンを要求します。
 
 ### 接続が完了しなかった

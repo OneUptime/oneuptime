@@ -6,11 +6,15 @@
  * Node.js (`docker compose exec -T app node -e <this file>`), so what runs
  * there is exactly what is written here. It asks the app at 127.0.0.1, on
  * the port the container serves on (PORT), with the key the container runs
- * with (ONEUPTIME_SECRET), URI-encoded as every caller sends it, and prints
- * one line: the mark, then JSON - { status, body } of the answer, { error }
- * when none came, or { skipped: true } for a key the app refuses from every
- * caller (unset, "secret" or a please-change-this placeholder). It never
- * prints the key, so the key never leaves the container.
+ * with - the file ONEUPTIME_SECRET_FILE names when it is set, as the app
+ * reads it (#12881, #13114), else ONEUPTIME_SECRET - URI-encoded as every
+ * caller sends it, and prints one line: the mark, then JSON - { status,
+ * body } of the answer, { error } when none came, or { skipped: true } for
+ * a key the app refuses from every caller (unset, "secret" or a
+ * please-change-this placeholder), or a file it could not read
+ * (keyFileError). With a file, the answer names it (keyFile), so the doctor
+ * names it too. It never prints the key, so the key never leaves the
+ * container.
  *
  * Common's ClusterKeyGuard holds it as one of the installation's own tools
  * that present the key (CLUSTER_KEY_ROUTE_TOOL_CALLERS): in the header of
@@ -32,11 +36,31 @@ const MAXIMUM_BODY_LENGTH = 4 * 1024 * 1024;
 
 let isSaid = false;
 
-// Prints the one answer line, once.
+/*
+ * The key's file, when ONEUPTIME_SECRET_FILE names one: the app reads the
+ * key from it, without the spaces and line breaks around it (#12881,
+ * Common/Server/Utils/SecretFiles.ts). readKey keeps why it could not.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+const readKey = (file) => {
+  try {
+    return require("fs").readFileSync(file, "utf8").trim();
+  } catch (error) {
+    keyFileError = String((error && (error.code || error.message)) || error);
+    return "";
+  }
+};
+
+// Prints the one answer line, once, naming the key's file when there is one.
 const say = (answer) => {
   if (!isSaid) {
     isSaid = true;
-    process.stdout.write(ANSWER_MARK + JSON.stringify(answer) + "\n");
+    process.stdout.write(
+      ANSWER_MARK +
+        JSON.stringify(keyFile ? Object.assign({ keyFile }, answer) : answer) +
+        "\n",
+    );
   }
 };
 
@@ -55,7 +79,7 @@ const isShippedSecretValue = (value) => {
   );
 };
 
-const secret = process.env.ONEUPTIME_SECRET || "";
+const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 
 if (!isShippedSecretValue(secret)) {
   /*
@@ -88,5 +112,5 @@ if (!isShippedSecretValue(secret)) {
       say({ error: (cause && cause.code) || "ERROR" });
     });
 } else {
-  say({ skipped: true });
+  say(keyFileError ? { skipped: true, keyFileError } : { skipped: true });
 }

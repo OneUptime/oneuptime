@@ -71,6 +71,7 @@ export default class GitHubIssueFixTaskHandler extends GitHubTaskHandlerBase {
       agent: agent,
       repositoryPath: cloneResult.repositoryPath,
       prompt: prompt,
+      ...(details.memoryBrief ? { memoryBrief: details.memoryBrief } : {}),
     });
 
     if (agentResult.filesModified.length === 0) {
@@ -146,6 +147,8 @@ export default class GitHubIssueFixTaskHandler extends GitHubTaskHandlerBase {
       title: this.buildPullRequestTitle(details),
       body: prBody,
       verification,
+      changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
+      repositoryPath: cloneResult.repositoryPath,
     });
 
     const resultData: TaskResultData = {

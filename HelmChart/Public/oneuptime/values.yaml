@@ -3052,6 +3052,16 @@ mcpOAuth:
   disabled: false
   disableClientIdMetadataDocuments: false
 
+# Outbound timeouts (in milliseconds) when OneUptime AI connects to External
+# MCP servers configured in Project Settings -> AI -> External MCP Servers.
+# Raise toolCallTimeoutInMs (up to 3600000 = 1 hour) if your external MCP
+# tools run long-lived operations such as nested AI agents (e.g. kAgent).
+# Individual servers can also override toolCallTimeoutInMs in Project Settings.
+externalMcp:
+  connectTimeoutInMs: 20000
+  listTimeoutInMs: 30000
+  toolCallTimeoutInMs: 300000
+
 # If you would like to attach status page to custom domains use this setting.
 # For example, lets say you would like the status page to be hosted on status.yourcompany.com, then
 # 1. Create a A record in your DNS provider with the name "oneuptime.yourcompany.com" and value to Public IP of the server oneuptime is deployed on.
@@ -3608,8 +3618,12 @@ topologySpreadConstraints: []
 
 # Chart-wide escape hatches, applied to every OneUptime workload the chart runs:
 # app, worker, ingest, every probe, home, telemetry-writer, nginx, pgbouncer,
-# the migrate Job, test-server, the e2e cron, and vLLM. Empty by default, so an
-# install that leaves them alone renders exactly the manifests it always did.
+# the migrate Job, the encryption key's rotation Job, test-server, the e2e
+# cron, and vLLM. Empty by default, so an install that leaves them alone
+# renders exactly the manifests it always did. helm test, the doctor CronJob
+# and the CloudNativePG backup report, which present the cluster key, take
+# only an ONEUPTIME_SECRET_FILE of extraEnv, with the extraVolumeMounts that
+# hold its file and their extraVolumes, so they read the key OneUptime reads.
 #
 # A service that sets its own extraEnv / extraVolumes / extraVolumeMounts is
 # MERGED with the chart-wide list (distinct names/mountPaths from both are

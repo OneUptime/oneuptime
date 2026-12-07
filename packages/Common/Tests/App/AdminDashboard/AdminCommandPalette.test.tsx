@@ -19,6 +19,7 @@ import AdminCommandPalette, {
   ADMIN_COMMAND_PALETTE_TOGGLE_EVENT,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminCommandPalette";
 import { buildAdminPageCommands } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import * as AdminPageSearchIndex from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
 import AdminHeaderSearch from "../../../../App/FeatureSet/AdminDashboard/src/Components/Header/Search";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -98,6 +99,63 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
     sendEmailCommand?.onSelect();
     expect(navigate).toHaveBeenCalledTimes(2);
     expect(navigate.mock.calls[1]![0].toString()).toBe("/admin/more/email");
+  });
+
+  test("omits Help and Support on Community Edition, skips unavailable EE pages, and matches NavBar billing visibility", () => {
+    const navigate: ReturnType<typeof jest.fn<(route: Route) => void>> =
+      jest.fn<(route: Route) => void>();
+
+    const selfHostedCommands: Array<PaletteCommand> = buildAdminPageCommands({
+      navigate,
+      isBillingEnabled: false,
+      enterpriseSettingsPages: [
+        {
+          path: "visible-plugin",
+          component: (): React.ReactElement => {
+            return <div />;
+          },
+          title: "Visible Plugin",
+          section: "Basic",
+          isAvailable: (): boolean => {
+            return true;
+          },
+        },
+        {
+          path: "hidden-plugin",
+          component: (): React.ReactElement => {
+            return <div />;
+          },
+          title: "Hidden Plugin",
+          section: "Basic",
+          isAvailable: (): boolean => {
+            return false;
+          },
+        },
+      ],
+    });
+
+    const selfHostedIds: Array<string> = selfHostedCommands.map(
+      (c: PaletteCommand) => {
+        return c.id;
+      },
+    );
+    expect(selfHostedIds).not.toContain("admin-settings-help-and-support");
+    expect(selfHostedIds).toContain("admin-ee-settings-visible-plugin");
+    expect(selfHostedIds).not.toContain("admin-ee-settings-hidden-plugin");
+    expect(selfHostedIds).toContain("admin-page-server-setup");
+    expect(selfHostedIds).not.toContain("admin-page-enterprise-licenses");
+
+    const cloudCommands: Array<PaletteCommand> = buildAdminPageCommands({
+      navigate,
+      isBillingEnabled: true,
+      enterpriseSettingsPages: [],
+    });
+
+    const cloudIds: Array<string> = cloudCommands.map((c: PaletteCommand) => {
+      return c.id;
+    });
+    expect(cloudIds).toContain("admin-page-enterprise-licenses");
+    expect(cloudIds).not.toContain("admin-page-server-setup");
   });
 
   test("opens on Cmd/Ctrl+K and Header Search button, filters settings, and searches live Users and Projects", async () => {
@@ -180,5 +238,31 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
     const navigatedRoute: Route = (Navigation.navigate as unknown as jest.Mock)
       .mock.calls[0]![0] as Route;
     expect(navigatedRoute.toString()).toContain(USER_ID.toString());
+  });
+
+  /*
+   * The Community Edition has no settings pages of its own: a new empty
+   * array at each render changed the commands' memo's dependencies, so the
+   * whole page index was built again at each render: each time the palette
+   * opened or closed, among others.
+   */
+  test("builds its page commands once on the Community Edition, not again at each render", async () => {
+    jest.spyOn(AdminPageSearchIndex, "buildAdminPageCommands");
+
+    render(<AdminCommandPalette />);
+
+    // Each opens or closes it, and renders it again.
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    expect(AdminPageSearchIndex.buildAdminPageCommands).toHaveBeenCalledTimes(
+      1,
+    );
   });
 });

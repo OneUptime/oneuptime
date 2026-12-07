@@ -38,6 +38,7 @@ const {
   redactedConfigOf,
   scrubberOf,
   secretNameTestOf,
+  whyNoBundleOf,
 } = require("../../Scripts/Install/SupportBundle");
 const {
   readSettings,
@@ -459,6 +460,84 @@ const leaksOf = (archive) => {
 
   return leaks;
 };
+
+/*
+ * #13114: in the app's container, the key comes from the file
+ * ONEUPTIME_SECRET_FILE names when it is set, as the app reads it (#12881):
+ * a file it could not read, or a key in it the app refuses from every
+ * caller, is said with the file.
+ */
+describe("the bundle asked inside the app's container, with the key in a file", () => {
+  const INSIDE = "inside the app's container";
+
+  test("why no bundle came names the key's file and why it could not be read", () => {
+    expect(
+      whyNoBundleOf(
+        {
+          skipped: true,
+          keyFile: "/run/secrets/oneuptime_secret",
+          keyFileError: "EACCES",
+        },
+        INSIDE,
+      ),
+    ).toBe(
+      "the app's container could not read the key's file, /run/secrets/oneuptime_secret (ONEUPTIME_SECRET_FILE: EACCES), so it was not asked inside the app's container",
+    );
+    expect(
+      whyNoBundleOf(
+        { skipped: true, keyFile: "/run/secrets/oneuptime_secret" },
+        INSIDE,
+      ),
+    ).toBe(
+      "the key in /run/secrets/oneuptime_secret, which ONEUPTIME_SECRET_FILE names in the app's container, is one OneUptime refuses, so it was not asked inside the app's container",
+    );
+    // Without a file, as before.
+    expect(whyNoBundleOf({ skipped: true }, INSIDE)).toBe(
+      "the app's container runs with an ONEUPTIME_SECRET OneUptime refuses, so it was not asked inside the app's container",
+    );
+  });
+
+  test("the script in the container reads the file, and asks nothing when it cannot", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "bundle-key-file-"));
+    const missing = path.join(folder, "missing");
+
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          fs.readFileSync(
+            path.join(
+              REPO_ROOT,
+              "Scripts/Install/SupportBundleInAppContainer.js",
+            ),
+            "utf8",
+          ),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            // Nothing listens there: were it asked, the answer would be an error.
+            PORT: "1",
+            ONEUPTIME_SECRET: "a-key-the-app-does-not-read",
+            ONEUPTIME_SECRET_FILE: missing,
+          },
+        },
+      );
+
+      expect(result.stdout.trim()).toBe(
+        `oneuptime-doctor-answer:${JSON.stringify({
+          keyFile: missing,
+          skipped: true,
+          keyFileError: "ENOENT",
+        })}`,
+      );
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("the doctor's scrub, from the patterns the app reads", () => {
   const patterns = readSecretPatterns();

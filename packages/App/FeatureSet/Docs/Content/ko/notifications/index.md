@@ -93,7 +93,7 @@ flowchart TB
 
 규칙이 없는 종류와 심각도로 호출될 수 있습니다. 예를 들어 참여한 뒤에 추가된 심각도입니다. 그래도 OneUptime은 인증된 것으로 호출합니다.
 
-1. 가지고 있는 모든 무료 알림 방법: 푸시 디바이스, 이메일 주소, Slack, Microsoft Teams, Mattermost.
+1. 가지고 있는 모든 무료 알림 방법: 푸시 디바이스, 이메일 주소, Slack, Microsoft Teams, Mattermost. Slack과 Microsoft Teams는 프로젝트의 연결이 작동하는 동안에만 사용됩니다.
 2. 그중 아무것도 없으면 유료 알림 방법 하나를 SMS, 전화, WhatsApp, Telegram 순서로. 인증되어 있고 프로젝트에서 켠 채널에 있는 첫 번째 것입니다.
 3. 그것도 없으면 웹훅.
 

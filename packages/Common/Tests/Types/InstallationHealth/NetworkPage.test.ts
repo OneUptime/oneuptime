@@ -30,6 +30,8 @@ import NetworkPageUtil, {
   NETWORK_PAGE_TITLES,
   NETWORK_PAGE_WORDS,
   NetworkPageAnswer,
+  NetworkPageCertificateFact,
+  NetworkPageCustomDomainCounts,
   NetworkPageFacts,
   NetworkPageRow,
   NetworkPageRowState,
@@ -201,8 +203,8 @@ const facts: (data?: Partial<NetworkPageFacts>) => NetworkPageFacts = (
     servedCertificate: null,
     visitors: null,
     customDomainCounts: null,
+    customDomainCertificates: null,
     tlsCertificateIssues: null,
-    uploadedCertificatesExpiring: null,
     network: null,
     ...data,
   };
@@ -758,63 +760,72 @@ describe("Visitor addresses", () => {
 });
 
 describe("Custom domains", () => {
-  const issue: (
-    data: Partial<InstallationHealthTlsCertificateIssue> & { domain: string },
-  ) => InstallationHealthTlsCertificateIssue = (
-    data: Partial<InstallationHealthTlsCertificateIssue> & { domain: string },
-  ): InstallationHealthTlsCertificateIssue => {
+  const COUNTS: NetworkPageCustomDomainCounts = {
+    total: 12,
+    verified: 10,
+    issued: 8,
+    uploaded: 2,
+  };
+
+  const certificate: (
+    data: Partial<NetworkPageCertificateFact> & { domain: string },
+  ) => NetworkPageCertificateFact = (
+    data: Partial<NetworkPageCertificateFact> & { domain: string },
+  ): NetworkPageCertificateFact => {
     return {
-      status: "healthy",
-      daysUntilExpiry: 40,
-      recentOrderFailures: 0,
-      lastOrderError: null,
       isPrimaryHost: false,
+      status: "healthy",
+      recentOrderFailures: 0,
       lastOrderCause: null,
-      projectIds: ["aaaaaaaa-0000-4000-8000-0000000000aa"],
       ...data,
     };
   };
 
+  // HOST's own, failing to renew, as OneUptime Health reads it.
+  const hostIssue: InstallationHealthTlsCertificateIssue = {
+    domain: "oneuptime.example.com",
+    status: "expiring_soon",
+    daysUntilExpiry: 5,
+    recentOrderFailures: 4,
+    lastOrderError: null,
+    isPrimaryHost: true,
+    lastOrderCause: CertificateOrderFailureCause.Connection,
+  };
+
   test("counted by state, with why renewals fail, most domains first; HOST's own certificate is Your address's", () => {
     const page: NetworkPageAnswer = pageOf({
-      customDomainCounts: { total: 12, verified: 10, issued: 8, uploaded: 2 },
-      tlsCertificateIssues: [
-        issue({
-          domain: "status.one.example",
-          status: "expiring_soon",
-          daysUntilExpiry: 9,
-          recentOrderFailures: 3,
-          lastOrderCause: CertificateOrderFailureCause.CnameRemoved,
-        }),
-        issue({
-          domain: "status.two.example",
-          recentOrderFailures: 1,
-          lastOrderCause: CertificateOrderFailureCause.CnameRemoved,
-        }),
-        issue({
-          domain: "status.three.example",
-          status: "expired",
-          daysUntilExpiry: 0,
-          recentOrderFailures: 2,
-          lastOrderCause: CertificateOrderFailureCause.Caa,
-        }),
-        issue({
-          domain: "oneuptime.example.com",
-          status: "expiring_soon",
-          daysUntilExpiry: 5,
-          recentOrderFailures: 4,
-          isPrimaryHost: true,
-          lastOrderCause: CertificateOrderFailureCause.Connection,
-          projectIds: [],
-        }),
-      ],
-      uploadedCertificatesExpiring: [
-        {
-          projectId: "bbbbbbbb-0000-4000-8000-0000000000bb",
-          projectName: "Acme",
-          domains: ["status.acme.example"],
-        },
-      ],
+      customDomainCounts: COUNTS,
+      customDomainCertificates: NetworkPageUtil.countCustomDomainCertificates({
+        certificates: [
+          certificate({
+            domain: "status.one.example",
+            status: "expiring_soon",
+            recentOrderFailures: 3,
+            lastOrderCause: CertificateOrderFailureCause.CnameRemoved,
+          }),
+          certificate({
+            domain: "status.two.example",
+            recentOrderFailures: 1,
+            lastOrderCause: CertificateOrderFailureCause.CnameRemoved,
+          }),
+          certificate({
+            domain: "status.three.example",
+            status: "expired",
+            recentOrderFailures: 2,
+            lastOrderCause: CertificateOrderFailureCause.Caa,
+          }),
+          // Expired and failing to renew, so read twice: one domain.
+          certificate({
+            domain: "Status.Three.Example",
+            status: "expired",
+            recentOrderFailures: 2,
+            lastOrderCause: CertificateOrderFailureCause.Caa,
+          }),
+          certificate({ ...hostIssue }),
+        ],
+        uploadedExpiring: 1,
+      }),
+      tlsCertificateIssues: [hostIssue],
     });
 
     expect(page.customDomains).toEqual({
@@ -831,35 +842,49 @@ describe("Custom domains", () => {
       ],
     });
 
-    const customDomainIds: Array<string> = page.findings.customDomains.map(
-      (finding: InstallationHealthFinding): string => {
-        return finding.id;
-      },
-    );
-
-    // The projects' domains, linked to their projects, and the uploaded certificate.
-    expect(customDomainIds).toContain(
-      InstallationHealthFindingId.TlsCustomDomainCertificates,
-    );
-    expect(customDomainIds).toContain(
-      InstallationHealthFindingId.UploadedCertificatesExpiring,
-    );
-    expect(
-      page.findings.customDomains.some(
-        (finding: InstallationHealthFinding): boolean => {
-          return JSON.stringify(finding).includes("oneuptime.example.com");
-        },
-      ),
-    ).toBe(false);
-
     // HOST's own: under Your address, on the certificate's row.
     expect(
       rowOf(NetworkPageUtil.getAddressRows(page), "certificate").finding?.id,
     ).toContain(InstallationHealthFindingId.TlsCertificateExpiry);
   });
 
+  test("a project's custom domain is counted, never named: no finding on the page is about it (#13012)", () => {
+    const page: NetworkPageAnswer = pageOf({
+      customDomainCounts: COUNTS,
+      customDomainCertificates: NetworkPageUtil.countCustomDomainCertificates({
+        certificates: [
+          certificate({
+            domain: "status.one.example",
+            status: "expired",
+            recentOrderFailures: 3,
+            lastOrderCause: CertificateOrderFailureCause.Connection,
+          }),
+        ],
+        uploadedExpiring: 1,
+      }),
+      // Even from a reader that sends it beside HOST's.
+      tlsCertificateIssues: [
+        {
+          domain: "status.one.example",
+          status: "expired",
+          daysUntilExpiry: 0,
+          recentOrderFailures: 3,
+          lastOrderError: "Timeout during connect (likely firewall problem)",
+          isPrimaryHost: false,
+          lastOrderCause: CertificateOrderFailureCause.Connection,
+        },
+      ],
+    });
+
+    expect(page.customDomains).toMatchObject({ failing: 1, expiring: 1 });
+    expect(page.findings).toEqual({ address: [], visitors: [], outbound: [] });
+    expect(JSON.stringify(page)).not.toContain("status.one.example");
+  });
+
   test("custom domains that could not be counted say so: null, never none", () => {
     expect(pageOf().customDomains).toBeNull();
+    // Their certificates unread: never shown as none failing.
+    expect(pageOf({ customDomainCounts: COUNTS }).customDomains).toBeNull();
   });
 });
 

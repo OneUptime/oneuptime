@@ -358,8 +358,19 @@ describe("the pages are reachable, and the old list addresses forward", () => {
     expect(sideMenuSource).toMatch(
       /title: t\("sideMenu\.settingsSso"\),\s*(?:isTitleTranslated: true,\s*)?to: RouteUtil\.populateRouteParams\(\s*RouteMap\[PageMap\.SETTINGS_SSO\] as Route,/,
     );
-    expect(sideMenuSource).not.toContain("SETTINGS_GLOBAL_SSO");
-    expect(sideMenuSource).not.toContain("SETTINGS_GLOBAL_OIDC");
+    /*
+     * A provider's own page is opened from Single Sign-On, so Single
+     * Sign-On stays lit on it (#13246; Common's AdminMenusFolded renders
+     * that): its activeRoutes name the two provider pages. That is the one
+     * place the menu names them, and the lists it names nowhere.
+     */
+    expect(sideMenuSource).toMatch(
+      /RouteMap\[PageMap\.SETTINGS_SSO\] as Route,\s*\),\s*\}\}\s*activeRoutes=\{\[\s*RouteUtil\.populateRouteParams\(\s*RouteMap\[PageMap\.SETTINGS_GLOBAL_SSO_VIEW\] as Route,\s*\),\s*RouteUtil\.populateRouteParams\(\s*RouteMap\[PageMap\.SETTINGS_GLOBAL_OIDC_VIEW\] as Route,\s*\),\s*\]\}/,
+    );
+    expect(sideMenuSource.match(/\bSETTINGS_GLOBAL_(?:SSO|OIDC)\w*/g)).toEqual([
+      "SETTINGS_GLOBAL_SSO_VIEW",
+      "SETTINGS_GLOBAL_OIDC_VIEW",
+    ]);
     expect(sideMenuSource).not.toMatch(/"Global (SSO|OIDC)"/);
   });
 

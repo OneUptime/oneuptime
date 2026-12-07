@@ -493,6 +493,7 @@ const queueStats: (overrides: Partial<QueueStats>) => QueueStats = (
     completed: 0,
     failed: 0,
     delayed: 0,
+    scheduled: 0,
     repeatable: 0,
     total: 0,
     ...overrides,
@@ -1007,18 +1008,28 @@ describe("the overview roll-up", () => {
       .spyOn(Queue, "getQueueStats")
       .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
         if (queueName === QueueName.Workflow) {
-          return queueStats({ waiting: 3, delayed: 1 });
+          return queueStats({
+            waiting: 3,
+            delayed: 1,
+            scheduled: 4,
+            repeatable: 4,
+          });
         }
 
         if (queueName === QueueName.Worker) {
-          return queueStats({ failed: 2, waiting: 5 });
+          return queueStats({
+            failed: 2,
+            waiting: 5,
+            scheduled: 277,
+            repeatable: 277,
+          });
         }
 
         if (queueName === QueueName.Telemetry) {
           throw new Error("queue unavailable");
         }
 
-        return queueStats({ delayed: 2 });
+        return queueStats({ delayed: 2, scheduled: 3, repeatable: 3 });
       });
 
     // Every queue but the three above: healthy, with two delayed jobs each.
@@ -1053,6 +1064,7 @@ describe("the overview roll-up", () => {
         failedJobs: 2,
         waitingJobs: 8,
         delayedJobs: 1 + 2 * otherQueues.length,
+        scheduledJobs: 4 + 277 + 3 * otherQueues.length,
       },
     });
     expect(queuesRead()).toEqual(SUPPORT_QUEUE_NAMES);
@@ -1116,6 +1128,8 @@ describe("the overview roll-up", () => {
       failedJobs: 0,
       waitingJobs: 0,
       delayedJobs: 3 * SUPPORT_QUEUE_NAMES.length,
+      // Main's #13270: recurring schedules, counted apart from delayed jobs.
+      scheduledJobs: 0,
     });
   });
 
@@ -1199,6 +1213,7 @@ describe("the overview roll-up", () => {
         failedJobs: 0,
         waitingJobs: 0,
         delayedJobs: 0,
+        scheduledJobs: 0,
       },
     });
   });

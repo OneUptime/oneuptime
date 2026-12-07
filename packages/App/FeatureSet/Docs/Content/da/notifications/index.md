@@ -93,7 +93,7 @@ Når du er med i en vagtpolitik, og din opsætning ikke er færdig, viser klokke
 
 Et tilkald kan nå dig for en slags og en alvorlighed, du ikke har en regel for: for eksempel en alvorlighed, der er tilføjet, efter du blev medlem. OneUptime tilkalder dig alligevel, via det, du har bekræftet:
 
-1. Hver gratis metode, du har: push-enheder, e-mailadresser, Slack, Microsoft Teams og Mattermost.
+1. Hver gratis metode, du har: push-enheder, e-mailadresser, Slack, Microsoft Teams og Mattermost. Slack og Microsoft Teams bruges kun, mens projektets forbindelse til dem virker.
 2. Har du ingen af dem, én betalt metode, i denne rækkefølge: sms, et telefonopkald, WhatsApp, Telegram. Det er den første, du har bekræftet, på en kanal, projektet har slået til.
 3. Har du heller ingen af dem, en webhook.
 

@@ -99,6 +99,32 @@ export interface ComponentProps {
    */
   isMirroredRightToLeft?: boolean | undefined;
 }
+/*
+ * Unprefixed base Tailwind dimension utilities on an Icon's className.
+ * Token-bounded so substrings like "min-h-0", "text-yellow-500" or "shadow-sm"
+ * are not mistaken for explicit height/width, and responsive-only variants
+ * like "sm:h-5" still keep a base size below the breakpoint.
+ */
+const EXPLICIT_HEIGHT_CLASS_REGEX: RegExp =
+  /(?:^|\s)!?h-(?:\d+(?:\.\d+)?|\d+\/\d+|px|full|auto|screen|svh|lvh|dvh|min|max|fit|\[[^\]]+\])(?=\s|$)/;
+const EXPLICIT_WIDTH_CLASS_REGEX: RegExp =
+  /(?:^|\s)!?w-(?:\d+(?:\.\d+)?|\d+\/\d+|px|full|auto|screen|svw|lvw|dvw|min|max|fit|\[[^\]]+\])(?=\s|$)/;
+const EXPLICIT_SIZE_CLASS_REGEX: RegExp =
+  /(?:^|\s)!?size-(?:\d+(?:\.\d+)?|\d+\/\d+|px|full|auto|min|max|fit|\[[^\]]+\])(?=\s|$)/;
+
+const SIZE_PROP_CLASSES: Readonly<
+  Record<SizeProp, { height: string; width: string }>
+> = {
+  [SizeProp.ExtraSmall]: { height: "h-1", width: "w-1" },
+  [SizeProp.Smaller]: { height: "h-2", width: "w-2" },
+  [SizeProp.Small]: { height: "h-3", width: "w-3" },
+  [SizeProp.Regular]: { height: "h-4", width: "w-4" },
+  [SizeProp.Five]: { height: "h-5", width: "w-5" },
+  [SizeProp.Large]: { height: "h-6", width: "w-6" },
+  [SizeProp.Larger]: { height: "h-8", width: "w-8" },
+  [SizeProp.ExtraLarge]: { height: "h-10", width: "w-10" },
+};
+
 const Icon: FunctionComponent<ComponentProps> = ({
   size = SizeProp.Regular,
   icon,
@@ -112,26 +138,32 @@ const Icon: FunctionComponent<ComponentProps> = ({
   "data-testid": dataTestId,
   isMirroredRightToLeft,
 }: ComponentProps): ReactElement => {
-  let sizeClassName: string = "";
-  if (className && !(className?.includes("h-") && className?.includes("w-"))) {
-    if (size === SizeProp.Large) {
-      sizeClassName = "h-6 w-6";
-    } else if (size === SizeProp.Larger) {
-      sizeClassName = "h-8 w-8";
-    } else if (size === SizeProp.ExtraLarge) {
-      sizeClassName = "h-10 w-10";
-    } else if (size === SizeProp.ExtraSmall) {
-      sizeClassName = "h-1 w-1";
-    } else if (size === SizeProp.Small) {
-      sizeClassName = "h-3 w-3";
-    } else if (size === SizeProp.Smaller) {
-      sizeClassName = "h-2 w-2";
-    } else if (size === SizeProp.Five) {
-      sizeClassName = "h-5 w-5";
-    } else if (size === SizeProp.Regular) {
-      sizeClassName = "h-4 w-4";
-    }
+  const trimmedClassName: string = className?.trim() || "";
+  const hasExplicitSizeClass: boolean =
+    EXPLICIT_SIZE_CLASS_REGEX.test(trimmedClassName);
+  const hasExplicitHeight: boolean =
+    hasExplicitSizeClass ||
+    EXPLICIT_HEIGHT_CLASS_REGEX.test(trimmedClassName) ||
+    style?.height !== undefined;
+  const hasExplicitWidth: boolean =
+    hasExplicitSizeClass ||
+    EXPLICIT_WIDTH_CLASS_REGEX.test(trimmedClassName) ||
+    style?.width !== undefined;
+
+  const sizeDimensions: { height: string; width: string } =
+    SIZE_PROP_CLASSES[size] || SIZE_PROP_CLASSES[SizeProp.Regular];
+
+  const sizeClassParts: Array<string> = [];
+
+  if (!hasExplicitHeight) {
+    sizeClassParts.push(sizeDimensions.height);
   }
+
+  if (!hasExplicitWidth) {
+    sizeClassParts.push(sizeDimensions.width);
+  }
+
+  const sizeClassName: string = sizeClassParts.join(" ");
 
   let strokeWidth: string = "";
 
@@ -176,6 +208,18 @@ const Icon: FunctionComponent<ComponentProps> = ({
         }
       | undefined,
   ): ReactElement => {
+    const svgClassName: string = [
+      textColor,
+      sizeClassName,
+      strokeWidth,
+      trimmedClassName,
+      isIconMirroredRightToLeft({ icon, isMirroredRightToLeft })
+        ? ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     return (
       <div
         role={ariaLabel ? "img" : undefined}
@@ -187,11 +231,7 @@ const Icon: FunctionComponent<ComponentProps> = ({
               onClick();
             }
           }}
-          className={`${textColor} ${sizeClassName} ${strokeWidth} ${className}${
-            isIconMirroredRightToLeft({ icon, isMirroredRightToLeft })
-              ? ` ${ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME}`
-              : ""
-          }`}
+          className={svgClassName}
           style={color ? { color: color.toString(), ...style } : { ...style }}
           xmlns="http://www.w3.org/2000/svg"
           fill="none"
@@ -668,6 +708,7 @@ const Icon: FunctionComponent<ComponentProps> = ({
         strokeLinecap="round"
         strokeLinejoin="round"
       ></path>,
+      { viewBox: "0 0 48 48" },
     );
   } else if (icon === IconProp.Alert) {
     return getSvgWrapper(
@@ -752,16 +793,19 @@ const Icon: FunctionComponent<ComponentProps> = ({
       />,
     );
   } else if (icon === IconProp.UpDownArrow) {
+    // Heroicons 24x24 outline chevron-up-down (was a 20x20 solid path drawn unfilled).
     return getSvgWrapper(
       <path
-        fillRule="evenodd"
-        d="M10 3a.75.75 0 01.55.24l3.25 3.5a.75.75 0 11-1.1 1.02L10 4.852 7.3 7.76a.75.75 0 01-1.1-1.02l3.25-3.5A.75.75 0 0110 3zm-3.76 9.2a.75.75 0 011.06.04l2.7 2.908 2.7-2.908a.75.75 0 111.1 1.02l-3.25 3.5a.75.75 0 01-1.1 0l-3.25-3.5a.75.75 0 01.04-1.06z"
-        clipRule="evenodd"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M8.25 15 12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9"
       />,
     );
   } else if (icon === IconProp.ErrorSolid) {
     return getSvgWrapper(
       <path
+        fill="currentColor"
+        stroke="none"
         fillRule="evenodd"
         d="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12zM12 8.25a.75.75 0 01.75.75v3.75a.75.75 0 01-1.5 0V9a.75.75 0 01.75-.75zm0 8.25a.75.75 0 100-1.5.75.75 0 000 1.5z"
         clipRule="evenodd"
@@ -786,11 +830,12 @@ const Icon: FunctionComponent<ComponentProps> = ({
       </>,
     );
   } else if (icon === IconProp.Home) {
+    // Heroicons 24x24 outline home (was a 20x20 solid path drawn unfilled).
     return getSvgWrapper(
       <path
-        fillRule="evenodd"
-        d="M9.293 2.293a1 1 0 011.414 0l7 7A1 1 0 0117 11h-1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-3a1 1 0 00-1-1H9a1 1 0 00-1 1v3a1 1 0 01-1 1H5a1 1 0 01-1-1v-6H3a1 1 0 01-.707-1.707l7-7z"
-        clipRule="evenodd"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="m2.25 12 8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25"
       />,
     );
   } else if (icon === IconProp.GitHub) {
@@ -1129,11 +1174,16 @@ const Icon: FunctionComponent<ComponentProps> = ({
       />,
     );
   } else if (icon === IconProp.Activity) {
+    /*
+     * Centered ECG / pulse waveform for live activity, health, traffic and
+     * operational events. This used to duplicate ChatBubbleLeftRight, so
+     * Instance Overview, CPU tiles, SLI, and event pages drew chat bubbles.
+     */
     return getSvgWrapper(
       <path
         strokeLinecap="round"
         strokeLinejoin="round"
-        d="M20.25 8.511c.884.284 1.5 1.128 1.5 2.097v4.286c0 1.136-.847 2.1-1.98 2.193-.34.027-.68.052-1.02.072v3.091l-3-3c-1.354 0-2.694-.055-4.02-.163a2.115 2.115 0 01-.825-.242m9.345-8.334a2.126 2.126 0 00-.476-.095 48.64 48.64 0 00-8.048 0c-1.131.094-1.976 1.057-1.976 2.192v4.286c0 .837.46 1.58 1.155 1.951m9.345-8.334V6.637c0-1.621-1.152-3.026-2.76-3.235A48.455 48.455 0 0011.25 3c-2.115 0-4.198.137-6.24.402-1.608.209-2.76 1.614-2.76 3.235v6.226c0 1.621 1.152 3.026 2.76 3.235.577.075 1.157.14 1.74.194V21l4.155-4.155"
+        d="M2.25 12H6l3-8.25 6 16.5L18 12h3.75"
       />,
     );
   } else if (icon === IconProp.Billing) {
@@ -1241,11 +1291,16 @@ const Icon: FunctionComponent<ComponentProps> = ({
       strokeWidth: "2.25",
     });
   } else if (icon === IconProp.Circle) {
+    /*
+     * A clean circle matching CheckCircle's 9-unit radius (used for pending
+     * checklist items and Kubernetes pods). It used to duplicate IconProp.More
+     * (three ellipsis dots inside a circle).
+     */
     return getSvgWrapper(
       <path
         strokeLinecap="round"
         strokeLinejoin="round"
-        d="M8.625 12a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
+        d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
       />,
     );
   } else if (icon === IconProp.Public) {
@@ -1411,12 +1466,29 @@ const Icon: FunctionComponent<ComponentProps> = ({
       />,
     );
   } else if (icon === IconProp.Brain) {
+    /*
+     * Two symmetric cerebral hemispheres with clean cortical folds, distinct
+     * from IconProp.Sparkles (which Brain used to duplicate, causing AI
+     * Features and LLM Providers to share an icon in Settings).
+     */
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M9 13a4.5 4.5 0 0 0 3-4M15 13a4.5 4.5 0 0 1-3-4"
+        />
+      </>,
     );
   } else if (icon === IconProp.FlowDiagram) {
     // Flow diagram icon matching home page workflows - two boxes at top, one at bottom, connected (rotated 180°)
@@ -1655,11 +1727,18 @@ const Icon: FunctionComponent<ComponentProps> = ({
     );
   } else if (icon === IconProp.Camera) {
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0ZM18.75 10.5h.008v.008h-.008V10.5Z"
+        />
+      </>,
     );
   } else if (icon === IconProp.Cloud) {
     return getSvgWrapper(
@@ -1687,19 +1766,33 @@ const Icon: FunctionComponent<ComponentProps> = ({
     );
   } else if (icon === IconProp.Cog || icon === IconProp.Cog6Tooth) {
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+        />
+      </>,
     );
   } else if (icon === IconProp.Cog8Tooth) {
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 0 1 1.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.559.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.894.149c-.424.07-.764.383-.929.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 0 1-1.449.12l-.738-.527c-.35-.25-.806-.272-1.203-.107-.398.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 0 1-.12-1.45l.527-.737c.25-.35.272-.806.108-1.204-.165-.397-.506-.71-.93-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.765-.383.93-.78.165-.398.143-.854-.108-1.204l-.526-.738a1.125 1.125 0 0 1 .12-1.45l.773-.773a1.125 1.125 0 0 1 1.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894Z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 0 1 1.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.559.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.894.149c-.424.07-.764.383-.929.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 0 1-1.449.12l-.738-.527c-.35-.25-.806-.272-1.203-.107-.398.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 0 1-.12-1.45l.527-.737c.25-.35.272-.806.108-1.204-.165-.397-.506-.71-.93-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.765-.383.93-.78.165-.398.143-.854-.108-1.204l-.526-.738a1.125 1.125 0 0 1 .12-1.45l.773-.773a1.125 1.125 0 0 1 1.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+        />
+      </>,
     );
   } else if (icon === IconProp.CommandLine) {
     return getSvgWrapper(
@@ -1888,11 +1981,18 @@ const Icon: FunctionComponent<ComponentProps> = ({
     );
   } else if (icon === IconProp.Fire) {
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M15.362 5.214A8.252 8.252 0 0 1 12 21 8.25 8.25 0 0 1 6.038 7.047 8.287 8.287 0 0 0 9 9.601a8.983 8.983 0 0 1 3.361-6.867 8.21 8.21 0 0 0 3 2.48Z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M15.362 5.214A8.252 8.252 0 0 1 12 21 8.25 8.25 0 0 1 6.038 7.047 8.287 8.287 0 0 0 9 9.601a8.983 8.983 0 0 1 3.361-6.867 8.21 8.21 0 0 0 3 2.48Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M12 18a3.75 3.75 0 0 0 .495-7.468 5.99 5.99 0 0 0-1.925 3.547 5.975 5.975 0 0 1-2.133-1.001A3.75 3.75 0 0 0 12 18Z"
+        />
+      </>,
     );
   } else if (icon === IconProp.FolderMinus) {
     return getSvgWrapper(
@@ -2015,11 +2115,12 @@ const Icon: FunctionComponent<ComponentProps> = ({
       />,
     );
   } else if (icon === IconProp.InboxStack) {
+    // Official Heroicons v2 inbox-stack (previous path clipped past x=23.25).
     return getSvgWrapper(
       <path
         strokeLinecap="round"
         strokeLinejoin="round"
-        d="M7.875 14.25l1.214.859a1.5 1.5 0 0 0 1.822 0l1.214-.859m-4.25 0h4.25m-4.25 0V12a2.25 2.25 0 0 1 2.25-2.25h0A2.25 2.25 0 0 1 14.25 12v2.25m-8.625 0H3a2.25 2.25 0 0 1-2.25-2.25V6A2.25 2.25 0 0 1 3 3.75h18A2.25 2.25 0 0 1 23.25 6v6A2.25 2.25 0 0 1 21 14.25h-2.625m-11.25 0V18A2.25 2.25 0 0 0 9.375 20.25h5.25A2.25 2.25 0 0 0 16.875 18v-3.75m-11.25 0h11.25"
+        d="M7.875 14.25l1.214 1.942a2.25 2.25 0 0 0 1.908 1.058h2.006c.776 0 1.497-.4 1.908-1.058l1.214-1.942M2.41 9h4.636a2.25 2.25 0 0 1 1.872 1.002l.164.246a2.25 2.25 0 0 0 1.872 1.002h2.092a2.25 2.25 0 0 0 1.872-1.002l.164-.246A2.25 2.25 0 0 1 16.954 9h4.636M2.41 9a2.25 2.25 0 0 0-.16.832V12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 12V9.832c0-.287-.055-.57-.16-.832M2.41 9a2.25 2.25 0 0 1 .382-.632l3.285-3.832a2.25 2.25 0 0 1 1.708-.786h8.43c.657 0 1.281.287 1.709.786l3.284 3.832c.163.19.291.404.382.632M4.5 20.25h15A2.25 2.25 0 0 0 21.75 18v-2.625c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125V18a2.25 2.25 0 0 0 2.25 2.25Z"
       />,
     );
   } else if (icon === IconProp.InformationCircle) {
@@ -2281,7 +2382,7 @@ const Icon: FunctionComponent<ComponentProps> = ({
       <path
         strokeLinecap="round"
         strokeLinejoin="round"
-        d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5m.75-9 3-3 2.148 2.148A12.061 12.061 0 0 1 16.5 7.605"
+        d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5M9 11.25v1.5M12 9v3.75m3-6v6"
       />,
     );
   } else if (icon === IconProp.PresentationChartLine) {
@@ -2289,7 +2390,7 @@ const Icon: FunctionComponent<ComponentProps> = ({
       <path
         strokeLinecap="round"
         strokeLinejoin="round"
-        d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5M9 11.25v1.5M12 9v3.75m3-6v6"
+        d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5m.75-9 3-3 2.148 2.148A12.061 12.061 0 0 1 16.5 7.605"
       />,
     );
   } else if (icon === IconProp.Printer) {
@@ -2310,11 +2411,18 @@ const Icon: FunctionComponent<ComponentProps> = ({
     );
   } else if (icon === IconProp.QrCode) {
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 3.75 9.375v-4.5ZM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 0 1-1.125-1.125v-4.5ZM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 13.5 9.375v-4.5Z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 3.75 9.375v-4.5ZM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 0 1-1.125-1.125v-4.5ZM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 13.5 9.375v-4.5Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M6.75 6.75h.75v.75h-.75v-.75ZM6.75 16.5h.75v.75h-.75v-.75ZM16.5 6.75h.75v.75h-.75v-.75ZM13.5 13.5h.75v.75h-.75v-.75ZM13.5 19.5h.75v.75h-.75v-.75ZM19.5 13.5h.75v.75h-.75v-.75ZM19.5 19.5h.75v.75h-.75v-.75ZM16.5 16.5h.75v.75h-.75v-.75Z"
+        />
+      </>,
     );
   } else if (icon === IconProp.QuestionMarkCircle) {
     return getSvgWrapper(
@@ -2474,11 +2582,18 @@ const Icon: FunctionComponent<ComponentProps> = ({
     );
   } else if (icon === IconProp.Tag) {
     return getSvgWrapper(
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M9.568 3H5.25A2.25 2.25 0 0 0 3 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 0 0 5.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 0 0 9.568 3Z"
-      />,
+      <>
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M9.568 3H5.25A2.25 2.25 0 0 0 3 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 0 0 5.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 0 0 9.568 3Z"
+        />
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M6 6h.008v.008H6V6Z"
+        />
+      </>,
     );
   } else if (icon === IconProp.Ticket) {
     return getSvgWrapper(
@@ -3026,18 +3141,13 @@ const Icon: FunctionComponent<ComponentProps> = ({
       </>,
     );
   } else if (icon === IconProp.Gauge) {
-    // Gauge/speedometer icon — semicircular meter with needle
+    // Gauge/speedometer icon — circular meter with ticks and needle
     return getSvgWrapper(
       <>
         <path
           strokeLinecap="round"
           strokeLinejoin="round"
           d="M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z"
-        />
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M12 21c-4.97 0-9-4.03-9-9"
         />
         <path
           strokeLinecap="round"

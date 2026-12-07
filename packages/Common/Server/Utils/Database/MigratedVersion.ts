@@ -35,6 +35,11 @@ import { DataSource, DataSourceOptions } from "typeorm";
  * handed ONEUPTIME_ALLOW_MAJOR_SKIP from the environment it runs in. Outside
  * Kubernetes, what it says to run is `npm run upgrade`'s (#13238).
  *
+ * A refusal is kept where OneUptime Health reads it, as the migrate Job's
+ * run that failed (MigrationRun, #13116): the old release's pods, which
+ * answer it during the upgrade, say why the new release never started, and
+ * which major versions to take in turn, once the Job and its log are gone.
+ *
  * Versions are read as Update.js reads them: "18.3.0", "v18.3.0" and
  * "enterprise-18.3.0" are major 18; "release", "unknown" (an image built
  * without APP_VERSION) and the like have none, and are never compared or
@@ -67,6 +72,16 @@ export class MajorVersionSkipError extends Error {
     super(message);
     this.name = "MajorVersionSkipError";
   }
+}
+
+/*
+ * An upgrade the check refused, handed over before it is thrown, with a
+ * connection of the check's own to write it through: no pool is connected
+ * yet. The connection is closed once the write is through.
+ */
+export interface MajorVersionRefusal {
+  error: MajorVersionSkipError;
+  dataSource: DataSource;
 }
 
 export default class MigratedVersion {
@@ -236,12 +251,18 @@ export default class MigratedVersion {
    * database the Job cannot reach fails connect() right after, which retries.
    * What it says to run is the Helm chart's in a Kubernetes pod, and npm run
    * upgrade's anywhere else (#13238).
+   *
+   * A refusal goes to `onRefused` first, on another such connection, for
+   * the Job's run to say it (#13116). It never stands in the way of the
+   * refusal: a write that fails is said in the log, and the refusal is
+   * thrown all the same.
    */
   public static async refuseMajorVersionSkip(data: {
     options: DataSourceOptions;
     targetVersion?: string | undefined;
     allowMajorSkip?: boolean | undefined;
     onKubernetes?: boolean | undefined;
+    onRefused?: ((refusal: MajorVersionRefusal) => Promise<void>) | undefined;
   }): Promise<void> {
     const targetVersion: string = data.targetVersion ?? AppVersion;
 
@@ -257,7 +278,19 @@ export default class MigratedVersion {
     });
 
     if (jump.blocked) {
-      throw new MajorVersionSkipError(jump.message || "");
+      const error: MajorVersionSkipError = new MajorVersionSkipError(
+        jump.message || "",
+      );
+
+      if (data.onRefused) {
+        await this.handOverRefusal({
+          options: data.options,
+          error: error,
+          onRefused: data.onRefused,
+        });
+      }
+
+      throw error;
     }
 
     if (jump.warning) {
@@ -271,7 +304,57 @@ export default class MigratedVersion {
    * the database cannot be read (connect() then says why).
    */
   public static async read(options: DataSourceOptions): Promise<string | null> {
-    const readOptions: Record<string, unknown> = {
+    try {
+      return await this.onConnectionOfItsOwn(
+        options,
+        (dataSource: DataSource): Promise<string | null> => {
+          return this.queryRecorded(dataSource);
+        },
+      );
+    } catch (error) {
+      if (!NOT_THERE_YET_CODES.includes(this.getErrorCode(error) || "")) {
+        logger.warn(
+          `Could not read the version this database is migrated to, so whether this upgrade skips a major version is not checked: ${this.getErrorMessage(
+            error,
+          )}`,
+        );
+      }
+      return null;
+    }
+  }
+
+  // A refusal to onRefused, on a connection of its own; never throws.
+  private static async handOverRefusal(data: {
+    options: DataSourceOptions;
+    error: MajorVersionSkipError;
+    onRefused: (refusal: MajorVersionRefusal) => Promise<void>;
+  }): Promise<void> {
+    try {
+      await this.onConnectionOfItsOwn(
+        data.options,
+        (dataSource: DataSource): Promise<void> => {
+          return data.onRefused({ error: data.error, dataSource: dataSource });
+        },
+      );
+    } catch (error) {
+      logger.warn(
+        `Could not keep this refusal where OneUptime Health reads it, so only this log says it: ${this.getErrorMessage(
+          error,
+        )}`,
+      );
+    }
+  }
+
+  /*
+   * `work` on a connection of its own, opened with `options` and closed
+   * again: one connection, to the primary, with no entities, migrations or
+   * subscribers of the app's.
+   */
+  private static async onConnectionOfItsOwn<T>(
+    options: DataSourceOptions,
+    work: (dataSource: DataSource) => Promise<T>,
+  ): Promise<T> {
+    const ownOptions: Record<string, unknown> = {
       ...options,
       entities: [],
       migrations: [],
@@ -284,31 +367,22 @@ export default class MigratedVersion {
       },
     };
 
-    // One read, from the primary: no read-replica pool.
-    delete readOptions["replication"];
+    // One connection, to the primary: no read-replica pool.
+    delete ownOptions["replication"];
 
     const dataSource: DataSource = new DataSource(
-      readOptions as unknown as DataSourceOptions,
+      ownOptions as unknown as DataSourceOptions,
     );
 
     try {
       await dataSource.initialize();
 
-      return await this.queryRecorded(dataSource);
-    } catch (error) {
-      if (!NOT_THERE_YET_CODES.includes(this.getErrorCode(error) || "")) {
-        logger.warn(
-          `Could not read the version this database is migrated to, so whether this upgrade skips a major version is not checked: ${this.getErrorMessage(
-            error,
-          )}`,
-        );
-      }
-      return null;
+      return await work(dataSource);
     } finally {
       if (dataSource.isInitialized) {
         await dataSource.destroy().catch((error: unknown) => {
           logger.warn(
-            `Could not close the connection that read the migrated version: ${this.getErrorMessage(
+            `Could not close the connection the major version check opened: ${this.getErrorMessage(
               error,
             )}`,
           );

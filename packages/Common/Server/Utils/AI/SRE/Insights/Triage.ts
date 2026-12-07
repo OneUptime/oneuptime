@@ -141,7 +141,12 @@ export default class InsightTriage {
         select: {
           enableAi: true,
           enableAiInsights: true,
-          ...(lane ? { [TELEMETRY_AI_LANES[lane].switchColumn]: true } : {}),
+          ...(lane
+            ? {
+                [TELEMETRY_AI_LANES[lane].insightsSwitchColumn]: true,
+                [TELEMETRY_AI_LANES[lane].fixSwitchColumn]: true,
+              }
+            : {}),
         },
         props: { isRoot: true },
       });
@@ -170,7 +175,7 @@ export default class InsightTriage {
       const workingLane: TelemetryAiLane | null =
         TelemetryAiRules.getLaneWorkingOn(insight.insightType, project);
       const isSwitchOn: boolean = workingLane
-        ? TelemetryAiRules.isLaneOn(project, workingLane)
+        ? TelemetryAiRules.isInsightsOn(project, workingLane)
         : project.enableAiInsights === true;
 
       if (!isSwitchOn) {

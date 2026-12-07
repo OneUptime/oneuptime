@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### 將 ENCRYPTION_SECRET 設回該值
 
-使用 Docker Compose 時，把它放進 `config.env` 並執行 `npm start`。使用 Kubernetes 時，把 `encryptionSecret`（或你提供給 chart 的 Secret）設為該值，然後執行 `helm upgrade`。
+使用 Docker Compose 時，把它放進 `config.env` 並執行 `npm start`。使用 Kubernetes 時，把 `encryptionSecret`（或你提供給 chart 的 Secret）設為該值，然後執行 `helm upgrade`。當 `ENCRYPTION_SECRET_FILE` 指定了一個檔案時，OneUptime 會改從該檔案讀取金鑰，而且只在啟動時讀取：把該值放進那個檔案，或放進該檔案所來自的密鑰儲存庫，然後重新啟動 OneUptime（`npm start`，或 `kubectl rollout restart deployment -n <namespace>`）。
 :::
 
 沒有那個值，就無法讀回已儲存的認證資訊。若仍要用現有的金鑰啟動 OneUptime，請設定 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`：使用 Docker Compose 時設定在 `config.env` 中，使用 Kubernetes 時設定在 chart 的 `extraEnv` 中：
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+如果金鑰存放在 `ENCRYPTION_SECRET_FILE` 指定的檔案中，請改從該檔案的密鑰儲存庫取得這個值。
+
 ### 讓 Pod 同時以兩把金鑰執行
 
 設定新金鑰（`encryptionSecret`，或 `externalSecrets.encryptionSecret` 指定的 Secret），指定舊金鑰，然後升級：
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 等待每個 Pod 都執行新的發行：仍只以舊金鑰執行的 Pod 寫入的值，輪替必須再次找出來。
+
+如果金鑰存放在檔案中，而該檔案優先於 `encryptionSecret`，請讓 `encryptionSecret` 保持不變：指定舊金鑰、升級，並等待每個 Pod 都執行新的發行。接著把新金鑰放進該檔案的密鑰儲存庫，並重新啟動這些 Pod，因為它們只在啟動時讀取該檔案：`kubectl rollout restart deployment -n <namespace>`。輪替 Job 也讀取同一個檔案。
 
 ### 執行輪替 Job
 

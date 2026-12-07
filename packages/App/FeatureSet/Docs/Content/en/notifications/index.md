@@ -93,7 +93,7 @@ When you are on an on-call policy and your setup is not finished, the bell at th
 
 A page can reach you for a kind and severity you have no rule for: a severity added after you joined, say. OneUptime still pages you, on what you have verified:
 
-1. Every free method you have: push devices, email addresses, Slack, Microsoft Teams and Mattermost.
+1. Every free method you have: push devices, email addresses, Slack, Microsoft Teams and Mattermost. Slack and Microsoft Teams are used only while the project's connection to them works.
 2. If you have none of those, one paid method, in this order: SMS, a phone call, WhatsApp, Telegram. It is the first one you have verified, on a channel the project has turned on.
 3. If you have none of those either, a webhook.
 

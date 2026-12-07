@@ -1,4 +1,8 @@
 import { PostgresMigrationWaitTimeoutMs } from "../../EnvironmentConfig";
+import MigrationWaitStatus, {
+  MigrationWait,
+  MigrationWaitPhase,
+} from "../../Utils/Database/MigrationWaitStatus";
 import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
 import Sleep from "../../../Types/Sleep";
 import SchemaMigrationList from "./SchemaMigrationList";
@@ -34,9 +38,11 @@ import {
  * while any is pending, reads again every five seconds. A migration counts
  * once the transaction that recorded it commits, which is when its schema
  * change becomes visible. Until then connect() has not returned, so the
- * process has not started: its HTTP server is not listening, the pod is not
- * ready, and the old pods keep serving. Migrations the database has and this
- * code does not know (after a rollback to an older release) do not matter.
+ * process has not started: the pod is not ready, and the old pods keep
+ * serving. Its /status/ready says which migrations it waits for, and since
+ * when (MigrationWaitStatus, BootStatus; #13078). Migrations the database has
+ * and this code does not know (after a rollback to an older release) do not
+ * matter.
  *
  * Nor does it check that this code can work on what those migrations did: an
  * older release starts on a newer schema as it finds it. One that dropped,
@@ -148,91 +154,112 @@ export default class SchemaMigrationWait {
     let loggedAt: number | null = null;
     let explained: boolean = false;
 
-    for (;;) {
-      try {
-        pending = await this.getPendingMigrationNames(dataSource);
-        lastError = null;
-      } catch (error) {
-        lastError = error;
-      }
+    // What /status/ready says while this waits (BootStatus, #13078).
+    const status: MigrationWait = {
+      phase: MigrationWaitPhase.SchemaMigrations,
+      pending: null,
+      since: new Date(startedAt),
+    };
 
-      const now: number = Date.now();
-      const waitedInMs: number = now - startedAt;
+    try {
+      for (;;) {
+        try {
+          pending = await this.getPendingMigrationNames(dataSource);
+          lastError = null;
+        } catch (error) {
+          lastError = error;
+        }
 
-      if (!lastError && pending && pending.length === 0) {
-        if (loggedAt !== null) {
-          logger.info(
-            `The schema migrations this code needs are applied, after ${Math.round(
-              waitedInMs / 1000,
-            )} s of waiting; continuing to start.`,
+        const now: number = Date.now();
+        const waitedInMs: number = now - startedAt;
+
+        if (!lastError && pending && pending.length === 0) {
+          if (loggedAt !== null) {
+            logger.info(
+              `The schema migrations this code needs are applied, after ${Math.round(
+                waitedInMs / 1000,
+              )} s of waiting; continuing to start.`,
+              OPERATOR_NOTICE,
+            );
+          }
+          return;
+        }
+
+        if (policy.timeoutInMs <= 0) {
+          logger.warn(
+            `${
+              lastError
+                ? `Could not read which schema migrations are applied: ${this.getErrorMessage(
+                    lastError,
+                  )}.`
+                : `${pending!.length} schema migration(s) this code needs are not applied: ${this.describeMigrations(
+                    pending!,
+                  )}.`
+            } DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied.`,
             OPERATOR_NOTICE,
           );
+          return;
         }
-        return;
-      }
 
-      if (policy.timeoutInMs <= 0) {
-        logger.warn(
-          `${
-            lastError
-              ? `Could not read which schema migrations are applied: ${this.getErrorMessage(
-                  lastError,
-                )}.`
-              : `${pending!.length} schema migration(s) this code needs are not applied: ${this.describeMigrations(
-                  pending!,
-                )}.`
-          } DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied.`,
-          OPERATOR_NOTICE,
-        );
-        return;
-      }
+        const remainingInMs: number = policy.timeoutInMs - waitedInMs;
 
-      const remainingInMs: number = policy.timeoutInMs - waitedInMs;
+        if (remainingInMs <= 0) {
+          throw new SchemaMigrationWaitTimeoutError({
+            pendingMigrationNames: pending,
+            waitedInMs: waitedInMs,
+            lastError: lastError,
+          });
+        }
 
-      if (remainingInMs <= 0) {
-        throw new SchemaMigrationWaitTimeoutError({
-          pendingMigrationNames: pending,
-          waitedInMs: waitedInMs,
-          lastError: lastError,
-        });
-      }
+        const due: boolean =
+          loggedAt === null || now - loggedAt >= policy.logIntervalInMs;
 
-      const due: boolean =
-        loggedAt === null || now - loggedAt >= policy.logIntervalInMs;
-
-      if (lastError) {
-        if (due) {
-          logger.warn(
-            `Could not read which schema migrations are applied: ${this.getErrorMessage(
-              lastError,
-            )}. Trying again in ${Math.round(policy.pollIntervalInMs / 1000)} s.`,
+        if (lastError) {
+          if (due) {
+            logger.warn(
+              `Could not read which schema migrations are applied: ${this.getErrorMessage(
+                lastError,
+              )}. Trying again in ${Math.round(policy.pollIntervalInMs / 1000)} s.`,
+              OPERATOR_NOTICE,
+            );
+            loggedAt = now;
+          }
+        } else if (!explained) {
+          /*
+           * Said whatever LOG_LEVEL says, at most once a minute (#12884): a pod
+           * that waits for the migrations has nothing else to say, and one
+           * that says nothing looks hung.
+           */
+          logger.info(
+            await this.getWaitExplanation(dataSource, pending!, policy),
+            OPERATOR_NOTICE,
+          );
+          explained = true;
+          loggedAt = now;
+        } else if (due) {
+          logger.info(
+            `Still waiting, after ${Math.round(waitedInMs / 1000)} s, for ${
+              pending!.length
+            } schema migration(s): ${this.describeMigrations(pending!)}.`,
             OPERATOR_NOTICE,
           );
           loggedAt = now;
         }
-      } else if (!explained) {
-        /*
-         * Said whatever LOG_LEVEL says, at most once a minute (#12884): a pod
-         * that waits for the migrations has nothing else to say, and one
-         * that says nothing looks hung.
-         */
-        logger.info(
-          await this.getWaitExplanation(dataSource, pending!, policy),
-          OPERATOR_NOTICE,
-        );
-        explained = true;
-        loggedAt = now;
-      } else if (due) {
-        logger.info(
-          `Still waiting, after ${Math.round(waitedInMs / 1000)} s, for ${
-            pending!.length
-          } schema migration(s): ${this.describeMigrations(pending!)}.`,
-          OPERATOR_NOTICE,
-        );
-        loggedAt = now;
-      }
 
-      await Sleep.sleep(Math.min(policy.pollIntervalInMs, remainingInMs));
+        /*
+         * Waiting: what for, as /status/ready says it. The list the last
+         * read that worked found, and why this one failed, if it did.
+         */
+        status.pending = pending;
+        status.readError = lastError
+          ? this.getErrorMessage(lastError)
+          : undefined;
+        MigrationWaitStatus.set(status);
+
+        await Sleep.sleep(Math.min(policy.pollIntervalInMs, remainingInMs));
+      }
+    } finally {
+      MigrationWaitStatus.clear(status);
     }
   }
 

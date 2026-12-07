@@ -11,6 +11,8 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import MailService from "Common/Server/Services/MailService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import ProjectSmtpConfigService from "Common/Server/Services/ProjectSmtpConfigService";
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateTimelineService from "Common/Server/Services/ScheduledMaintenanceStateTimelineService";
@@ -636,6 +638,10 @@ RunCron(
                       ProjectCallSMSConfigService.toTwilioConfig(
                         statuspage.callSmsConfig,
                       ),
+                    ...CallAndSmsProviderResolver.toCustomProviderOption(
+                      statuspage.callSmsConfig,
+                      TwilioMessageKind.SMS,
+                    ),
                     statusPageId: statuspage.id!,
                     scheduledMaintenanceId: event.id!,
                   }).catch((err: Error) => {

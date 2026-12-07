@@ -108,7 +108,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Book}
+          icon={IconProp.DocumentText}
         />
 
         <SideMenuItem

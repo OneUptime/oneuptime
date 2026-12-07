@@ -13,6 +13,11 @@ import {
   MAX_DIGEST_EXCEPTIONS,
   readExceptionAIDigest,
 } from "../../../../Types/Telemetry/ExceptionAIDigest";
+import {
+  TelemetryAiProgressCallback,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../../Types/Telemetry/TelemetryAiProgress";
 import { JSONObject } from "../../../../Types/JSON";
 import AiAnswerCache from "./AiAnswerCache";
 import AIService, {
@@ -83,12 +88,18 @@ export default class ExceptionDigester {
   public static async digest(data: {
     projectId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    onProgress?: TelemetryAiProgressCallback | undefined;
   }): Promise<ExceptionDigestResult> {
     const now: Date = OneUptimeDate.getCurrentDate();
     const since: Date = OneUptimeDate.addRemoveHours(
       now,
       -EXCEPTION_DIGEST_WINDOW_HOURS,
     );
+
+    data.onProgress?.({
+      id: TelemetryAiStepId.ReadRecentExceptions,
+      status: TelemetryAiStepStatus.Running,
+    });
 
     const exceptions: Array<DigestException> =
       await ExceptionDigester.readExceptions({
@@ -97,7 +108,29 @@ export default class ExceptionDigester {
         props: data.props,
       });
 
+    const regressedCount: number = exceptions.filter(
+      (exception: DigestException): boolean => {
+        return exception.kind === ExceptionDigestKind.Regressed;
+      },
+    ).length;
+    const newCount: number = exceptions.length - regressedCount;
+
+    data.onProgress?.({
+      id: TelemetryAiStepId.ReadRecentExceptions,
+      status: TelemetryAiStepStatus.Done,
+      detail: {
+        count: exceptions.length,
+        regressedCount,
+        newCount,
+      },
+    });
+
     if (exceptions.length === 0) {
+      data.onProgress?.({
+        id: TelemetryAiStepId.WriteDigest,
+        status: TelemetryAiStepStatus.Skipped,
+      });
+
       return {
         digest: null,
         exceptionCount: 0,
@@ -128,8 +161,21 @@ export default class ExceptionDigester {
       await ExceptionDigester.readCached({ cacheKey, exceptions });
 
     if (cached) {
+      data.onProgress?.({
+        id: TelemetryAiStepId.WriteDigest,
+        status: TelemetryAiStepStatus.Done,
+        detail: {
+          fromCache: true,
+        },
+      });
+
       return cached;
     }
+
+    data.onProgress?.({
+      id: TelemetryAiStepId.WriteDigest,
+      status: TelemetryAiStepStatus.Running,
+    });
 
     const request: AILogRequest = {
       projectId: data.projectId,
@@ -183,6 +229,11 @@ export default class ExceptionDigester {
         generatedAt: generatedAt.toISOString(),
       },
       expiresInSeconds: EXCEPTION_DIGEST_WINDOW_HOURS * 60 * 60,
+    });
+
+    data.onProgress?.({
+      id: TelemetryAiStepId.WriteDigest,
+      status: TelemetryAiStepStatus.Done,
     });
 
     return {

@@ -3217,6 +3217,62 @@ describe("what the server says of itself", () => {
     }
   });
 
+  /*
+   * #13114: with ONEUPTIME_SECRET_FILE in config.env, the app reads its key
+   * from that file (#12881), and the doctor presents config.env's
+   * ONEUPTIME_SECRET: npm start alone changes nothing then.
+   */
+  test("a key OneUptime refuses while config.env names ONEUPTIME_SECRET_FILE: the file, and the key to put in config.env", () => {
+    const [entry] = serverFindings(
+      { status: 400, body: "" },
+      null,
+      "/etc/oneuptime/oneuptime_secret",
+    );
+
+    expect(entry.id).toBe("server-key-refused");
+    expect(entry.message).toBe(
+      "OneUptime did not accept ONEUPTIME_SECRET from config.env, so the doctor cannot ask it how it is: OneUptime reads its key from /etc/oneuptime/oneuptime_secret, the file ONEUPTIME_SECRET_FILE in config.env names, which holds another.",
+    );
+    expect(entry.fix).toBe(
+      "Set ONEUPTIME_SECRET in config.env to the key in that file, as npm run doctor and the ingress present it. Then run npm start, and restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app.",
+    );
+    // A blank one is none, as the app reads it.
+    expect(serverFindings({ status: 400, body: "" }, null, " ")).toEqual(
+      serverFindings({ status: 400, body: "" }, null),
+    );
+  });
+
+  // The key read in the app's container from that file, when the ingress does not answer.
+  test("a key file the app's container cannot read, or holds a value OneUptime ships: named, with what to put in it", () => {
+    const [unread] = serverFindings(
+      {
+        skipped: true,
+        keyFile: "/run/secrets/oneuptime_secret",
+        keyFileError: "EACCES",
+      },
+      null,
+    );
+    const [shipped] = serverFindings(
+      { skipped: true, keyFile: "/run/secrets/oneuptime_secret" },
+      null,
+    );
+
+    expect(unread.id).toBe("server-key-file-unreadable");
+    expect(unread.message).toBe(
+      "Could not ask OneUptime how it is: ONEUPTIME_SECRET_FILE names /run/secrets/oneuptime_secret, which could not be read where OneUptime runs (EACCES).",
+    );
+    expect(shipped.id).toBe("server-key-placeholder");
+    expect(shipped.message).toContain(
+      "ONEUPTIME_SECRET, read from /run/secrets/oneuptime_secret (ONEUPTIME_SECRET_FILE), is empty or still a value OneUptime ships",
+    );
+
+    for (const entry of [unread, shipped]) {
+      expect(entry.fix).toBe(
+        "Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as (UID 1000), and the same in ONEUPTIME_SECRET in config.env, as npm run doctor presents it. Then run npm start, and restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app.",
+      );
+    }
+  });
+
   test("a version without the route: update", () => {
     expect(serverFindings({ status: 404, body: "" }, null)[0].fix).toContain(
       "npm run update",
@@ -7038,6 +7094,30 @@ describe("against a real HTTP server standing in for the ingress", () => {
     );
 
     expect(result.output).toContain("did not accept ONEUPTIME_SECRET");
+  });
+
+  // #13114: the app reads its key from the file config.env names, so that file is said, with what to set.
+  test("a key the server refuses while config.env names ONEUPTIME_SECRET_FILE: the file, not npm start alone", async () => {
+    const result = await runAgainstServer(
+      healthyConfig([
+        `HOST=127.0.0.1:${port}`,
+        "HTTP_PROTOCOL=http",
+        "PROVISION_SSL=false",
+        `ONEUPTIME_HTTP_PORT=127.0.0.1:${port}`,
+        `ONEUPTIME_SECRET=${"9".repeat(64)}`,
+        "ONEUPTIME_SECRET_FILE=/etc/oneuptime/oneuptime_secret",
+      ]),
+    );
+
+    expect(result.output).toContain(
+      "OneUptime reads its key from /etc/oneuptime/oneuptime_secret, the file ONEUPTIME_SECRET_FILE in config.env names",
+    );
+    expect(result.output).toContain(
+      "Set ONEUPTIME_SECRET in config.env to the key in that file",
+    );
+    expect(result.output).not.toContain(
+      "Run npm start, so OneUptime runs with the settings in config.env.",
+    );
   });
 
   test("defaultRequest: a GET unless told otherwise, a status and JSON, and an error code for a closed port", async () => {

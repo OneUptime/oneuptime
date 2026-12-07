@@ -53,6 +53,7 @@ Den här sidan beskriver vad varje utgåva innehåller, hur du kör Enterprise E
 | [Säkerhetskopior](/docs/installation/backups) av PostgreSQL och ClickHouse till din egen lagring, enligt ett schema, med återställning | Nej | Ja | Inte tillämpligt |
 | [Anpassade aviseringskanaler](/docs/self-hosted/custom-notification-channels): larma personer via din egen tjänst, till exempel ditt företags app | Nej | Ja | Inte tillämpligt |
 | [Sessionslängd](/docs/self-hosted/session-length): hur länge personer förblir inloggade, och hur länge utan att använda OneUptime | Nej | Ja | Inte tillämpligt |
+| [Hjälp och support](/docs/self-hosted/help-and-support): rikta support-e-post, chatt, hjälplänkar, feedback, mobilappsuppmaningar och inloggningsmeddelanden till ditt eget team | Nej | Ja | Inte tillämpligt |
 | Kapacitetsvy för ClickHouse, kapacitetslarm och automatisk rensning av disken | Ja | Ja | Inte tillämpligt |
 | OneUptime-hälsa: det som kräver uppmärksamhet, kapacitet med larm via e-post, aviseringar om avbrott och hälsologgen | Ja | Ja | Inte tillämpligt |
 | Migreringsstatus, supportpaket, diagnostikloggar, globala sonder, låsväntan i PostgreSQL, varför bakgrundsjobb misslyckades, vad som krävde uppmärksamhet och när, och vad som ändrades på servern, i administratörspanelen | Ja | Ja | Inte tillämpligt |
@@ -198,6 +199,7 @@ Vad som stoppas när en licens löper ut:
 - **Statussidor visar Powered by OneUptime igen.** En sida som döljer raden visar den tills en licens aktiveras. Inställningen behålls.
 - **Schemalagda säkerhetskopior upphör.** Ingen ny säkerhetskopia görs. Säkerhetskopior som redan har gjorts finns kvar på sitt mål, och du kan fortfarande återställa och ta bort dem.
 - **Anpassade kanaler upphör.** Inga larm eller aviseringar skickas till en anpassad kanal, och ingen erbjuds i jourregler. Kanalerna och reglerna som använder dem behålls, och du kan fortfarande ta bort en kanal.
+- **Hjälp och support återgår till OneUptimes standardvärden.** Varje länk och meddelande visar OneUptimes standard tills en licens aktiveras. Dina sparade inställningar behålls.
 
 Vad som **inte** stoppas:
 
@@ -224,6 +226,7 @@ Din konfiguration ligger kvar i databasen. Ett byte tillbaka till Enterprise-avb
 - **Statussidor visar Powered by OneUptime igen.** Inställningen ligger kvar i databasen och döljer raden igen när du byter tillbaka.
 - **Anpassade roller, IP-tillåtelselistor och åtkomstkontroller för statussidor fortsätter att gälla.** Deras inställningar visar en uppmaning att uppgradera, med det som fortfarande är inställt och en knapp för att ta bort det.
 - **Sessionslängder slutar gälla.** Varje inloggning varar som i Community Edition. Längderna finns kvar i databasen och gäller igen när du byter tillbaka.
+- **Hjälp och support återgår till OneUptimes standardvärden.** Dina sparade inställningar finns kvar i databasen och börjar gälla igen när du byter tillbaka.
 - **Enterprise-inställningssidor visar en uppmaning att uppgradera.** Via API:t kan du fortfarande läsa och ta bort enterprise-konfiguration och återställa en SCIM-bearer-token, men inte skapa eller ändra något annat. Granskningsloggning kan inte slås på.
 - **Enterprise-instrumentpanelerna under Health, Query Console och hälsolarmen för PostgreSQL och Valkey stoppas.** Kapacitetsövervakning och rensning för ClickHouse, migreringsstatus och supportpaketet fortsätter att fungera.
 

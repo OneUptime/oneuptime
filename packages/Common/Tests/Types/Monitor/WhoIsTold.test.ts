@@ -494,6 +494,204 @@ describe("a person with no rule for the severity is reached by what the fallback
   });
 });
 
+/*
+ * #13085: an SMS or WhatsApp number whose last pages were not delivered
+ * (#12946) reaches nobody, as On-Call Readiness counts it: a page still
+ * texts it, and nothing says that text arrives. Somebody a page sends
+ * only to such numbers can't be paged, and says why; anybody else is
+ * reached by the rest, and only the rest is said.
+ */
+describe("a number whose last pages were not delivered reaches nobody, as On-Call Readiness says (#13085)", () => {
+  const ruled: Parameters<typeof getWhoIsToldPersonReach>[0] = {
+    ruleMethods: [],
+    hasNoRule: false,
+    isOptedOut: false,
+    fallbackChannels: [],
+    verifiedChannels: [],
+    isFallbackEnabled: true,
+    channelsOff: [],
+  };
+
+  test("their rules text only such a number: can't be paged, with the channel kept to name", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: false,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    });
+  });
+
+  test("a WhatsApp number and a text number, neither delivered: can't be paged by either", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+          {
+            channel: OnCallPageChannel.WhatsApp,
+            isVerified: true,
+            isUndelivered: true,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS, OnCallPageChannel.WhatsApp],
+      isFallback: false,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    });
+  });
+
+  test("another method of their rules still delivered: reached, and by it alone", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+          { channel: OnCallPageChannel.Email, isVerified: true },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.Email],
+      isFallback: false,
+      isReachable: true,
+    });
+  });
+
+  test("a second number of theirs on the same channel still delivered: texted, and reached", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: false,
+          },
+        ],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: false,
+      isReachable: true,
+    });
+  });
+
+  test("such a number on a channel the project switched off: the switch is the break, as before", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: true,
+            isUndelivered: true,
+          },
+        ],
+        channelsOff: [OnCallPageChannel.SMS],
+      }).problem,
+    ).toBe(WhoIsToldPersonProblem.ChannelsOff);
+  });
+
+  test("an unverified method is no verified method, whatever became of its pages", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [
+          {
+            channel: OnCallPageChannel.SMS,
+            isVerified: false,
+            isUndelivered: true,
+          },
+        ],
+      }).problem,
+    ).toBe(WhoIsToldPersonProblem.NoVerifiedMethod);
+  });
+
+  test("no rule, and the fallback's one pick is such a number: can't be paged", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        hasNoRule: true,
+        fallbackChannels: [OnCallPageChannel.SMS],
+        undeliveredFallbackChannels: [OnCallPageChannel.SMS],
+        verifiedChannels: [OnCallPageChannel.SMS, OnCallPageChannel.Call],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: true,
+      isReachable: false,
+      problem: WhoIsToldPersonProblem.PagesNotDelivered,
+    });
+  });
+
+  test("no rule, and the fallback picks a method still delivered: reached by it, as before", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        hasNoRule: true,
+        fallbackChannels: [OnCallPageChannel.WhatsApp],
+        undeliveredFallbackChannels: [OnCallPageChannel.SMS],
+        verifiedChannels: [OnCallPageChannel.SMS, OnCallPageChannel.WhatsApp],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.WhatsApp],
+      isFallback: true,
+      isReachable: true,
+    });
+  });
+
+  test("a reader that says nothing of what became of pages reads as before", () => {
+    expect(
+      getWhoIsToldPersonReach({
+        ...ruled,
+        ruleMethods: [{ channel: OnCallPageChannel.SMS, isVerified: true }],
+      }),
+    ).toEqual({
+      channels: [OnCallPageChannel.SMS],
+      isFallback: false,
+      isReachable: true,
+    });
+  });
+
+  test("the break says why, as the card does", () => {
+    expect(
+      getWhoIsToldBreakMessage({
+        kind: WhoIsToldBreakKind.PersonUnreachable,
+        fix: WhoIsToldFix.OnCallReadiness,
+        userName: "Ana Lopez",
+        problem: WhoIsToldPersonProblem.PagesNotDelivered,
+      }),
+    ).toBe(
+      "Ana Lopez is paged only on numbers whose last pages were not delivered, so a page won't reach them.",
+    );
+  });
+});
+
 describe("the channels a project switched off", () => {
   test("every switch that is off, and none that is on", () => {
     expect(

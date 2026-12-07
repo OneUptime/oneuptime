@@ -11,7 +11,9 @@ import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
 import ClickhouseSchemaSync from "./FeatureSet/Workers/Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import logger from "Common/Server/Utils/Logger";
-import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
+import MigratedVersion, {
+  MajorVersionRefusal,
+} from "Common/Server/Utils/Database/MigratedVersion";
 import MigrationRunRecorder from "Common/Server/Utils/Database/MigrationRunRecorder";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import { MigrationRunPhase } from "Common/Types/Database/MigrationRun";
@@ -41,26 +43,32 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
   });
 
   /*
+   * One run in MigrationRun for every step below, kept up to date while it
+   * goes, with a heartbeat (#12883): while the new release's pods wait for
+   * this Job, the old release's pods answer OneUptime Health, and read
+   * there which migration it is on, or why it stopped. It begins before the
+   * check of the major version, whose refusal is a run that failed too.
+   */
+  MigrationRunRecorder.beginJob();
+
+  /*
    * One major version at a time (#12864): refuse an upgrade that skips one
    * from the version this database is migrated to, before anything is
    * migrated, unless ONEUPTIME_ALLOW_MAJOR_SKIP (migrate.allowMajorSkip) is
    * set. The old pods keep running meanwhile; the new ones wait for the
    * schema migrations this refuses. On Docker Compose, npm run upgrade runs
    * this in a one-off app container, and hands it ONEUPTIME_ALLOW_MAJOR_SKIP
-   * from its own environment (Scripts/Install/Upgrade.js, #13238).
+   * from its own environment (Scripts/Install/Upgrade.js, #13238). The
+   * refusal is written as the run's failure, through a connection of the
+   * check's own: OneUptime Health says it after the Job and its log are
+   * gone, and the major versions to take in turn (#13116).
    */
   await MigratedVersion.refuseMajorVersionSkip({
     options: PostgresAppInstance.getDatasourceOptions(),
+    onRefused: (refusal: MajorVersionRefusal): Promise<void> => {
+      return MigrationRunRecorder.refuseUpgrade(refusal);
+    },
   });
-
-  /*
-   * One run in MigrationRun for every step below, kept up to date while it
-   * goes, with a heartbeat (#12883): while the new release's pods wait for
-   * this Job, the old release's pods answer OneUptime Health, and read
-   * there which migration it is on, or why it stopped. A refusal above
-   * begins none: nothing was migrated, and the Job's log says why.
-   */
-  MigrationRunRecorder.beginJob();
 
   logger.debug(
     `${APP_NAME}: connecting to Postgres (applies schema migrations)`,

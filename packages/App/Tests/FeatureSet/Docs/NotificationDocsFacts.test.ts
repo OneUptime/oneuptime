@@ -55,6 +55,9 @@ import OnCallRuleKind, {
   ON_CALL_RULE_KIND_QUERY_PARAM,
   ON_CALL_RULES_PAGE_PATH,
 } from "Common/Types/NotificationRule/OnCallRuleKind";
+import NotificationSettingsTab, {
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import {
   MAX_NOTIFICATION_REPEATS,
@@ -156,6 +159,8 @@ const EVENT_ENTRY: RegExp =
 const ADD_HELPER_CALL: RegExp =
   /await this\.(add[A-Za-z]+)\(userId, projectId\);/g;
 const NAME_PROPERTY: RegExp = /name:\s*"([^"]+)"/g;
+const NOTIFICATION_SETTINGS_TAB_NAME_PROPERTY: RegExp =
+  /name:\s*NOTIFICATION_SETTINGS_TAB_NAMES\[\s*NotificationSettingsTab\.([A-Za-z]+)\s*,?\s*\]/g;
 // A column for quiet hours: `public quietHours`, or a title that says so.
 const QUIET_COLUMN: RegExp = /public\s+quiet|title:\s*"[^"]*quiet/i;
 // The title of the Workspace section's entry that connects a workspace.
@@ -2405,8 +2410,19 @@ describe("notification settings", () => {
 
   it("has the tabs the page draws, in its order", () => {
     const tabs: string = page.slice(page.indexOf("<Tabs"));
+    const enumTabNames: Array<string> = captures(
+      tabs,
+      NOTIFICATION_SETTINGS_TAB_NAME_PROPERTY,
+    ).map((member: string): string => {
+      const key: NotificationSettingsTab =
+        NotificationSettingsTab[member as keyof typeof NotificationSettingsTab];
 
-    expect(captures(tabs, NAME_PROPERTY)).toEqual(
+      return NOTIFICATION_SETTINGS_TAB_NAMES[key];
+    });
+    const renderedTabNames: Array<string> =
+      enumTabNames.length > 0 ? enumTabNames : captures(tabs, NAME_PROPERTY);
+
+    expect(renderedTabNames).toEqual(
       TABS.map((tab: { name: string }): string => {
         return tab.name;
       }),

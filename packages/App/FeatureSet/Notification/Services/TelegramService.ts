@@ -11,6 +11,10 @@ import {
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import TelegramMessage from "Common/Types/Telegram/TelegramMessage";
+import {
+  isValidTelegramBotToken,
+  isValidTelegramWebhookSecret,
+} from "Common/Types/Telegram/TelegramBotValidation";
 import TelegramStatus from "Common/Types/TelegramStatus";
 import { JSONObject } from "Common/Types/JSON";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
@@ -71,22 +75,83 @@ export function redactTelegramBotToken(
   text: string,
   botToken?: string | undefined,
 ): string {
+  return redactTelegramSecrets(text, [botToken]);
+}
+
+export function redactTelegramSecrets(
+  text: string,
+  secrets: Array<string | undefined>,
+): string {
   if (!text) {
     return text;
   }
 
   let redacted: string = redactLogString(text);
 
-  if (botToken) {
-    redacted = redacted.split(botToken).join(REDACTED);
+  for (const secret of secrets) {
+    if (!secret) {
+      continue;
+    }
 
-    const encodedToken: string = encodeURIComponent(botToken);
-    if (encodedToken && encodedToken !== botToken) {
-      redacted = redacted.split(encodedToken).join(REDACTED);
+    redacted = redacted.split(secret).join(REDACTED);
+
+    const encodedSecret: string = encodeURIComponent(secret);
+    if (encodedSecret && encodedSecret !== secret) {
+      redacted = redacted.split(encodedSecret).join(REDACTED);
     }
   }
 
   return redacted;
+}
+
+export interface TelegramBotIdentity {
+  id: number;
+  username: string;
+  firstName: string;
+}
+
+export interface TelegramWebhookInfo {
+  url: string;
+  hasCustomCertificate: boolean;
+  pendingUpdateCount: number;
+  lastErrorDate?: number | undefined;
+  lastErrorMessage?: string | undefined;
+}
+
+export function validateTelegramWebhookUrl(rawUrl: string): string {
+  const trimmed: string = rawUrl.trim();
+
+  if (!trimmed) {
+    throw new BadDataException("Webhook URL is required.");
+  }
+
+  let parsed: globalThis.URL;
+
+  try {
+    parsed = new globalThis.URL(trimmed);
+  } catch {
+    throw new BadDataException(
+      "Webhook URL must be a valid HTTPS address (for example, https://status.example.com/api/notification/telegram/webhook).",
+    );
+  }
+
+  if (parsed.protocol !== "https:") {
+    throw new BadDataException(
+      "Telegram webhooks require an HTTPS URL. Turn on Poll Telegram for Messages instead, or configure HTTPS for your OneUptime server.",
+    );
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new BadDataException(
+      "Webhook URL must not include embedded credentials.",
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new BadDataException("Webhook URL must include a hostname.");
+  }
+
+  return parsed.toString();
 }
 
 export interface TelegramSendOptions {
@@ -653,5 +718,245 @@ export default class TelegramService {
     if (sendError) {
       throw sendError;
     }
+  }
+
+  @CaptureSpan()
+  public static async verifyBotToken(
+    rawBotToken: string,
+  ): Promise<TelegramBotIdentity> {
+    const botToken: string = rawBotToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "That does not look like a Telegram bot token. Paste the token @BotFather gave you (digits, a colon, then letters and numbers).",
+      );
+    }
+
+    const result: JSONObject = await this.callBotApi({
+      botToken,
+      method: "getMe",
+      data: {},
+      secretsToRedact: [botToken],
+      unauthorizedMessage:
+        "Telegram did not accept this bot token. Check that you copied the full token from @BotFather.",
+    });
+
+    const username: string =
+      typeof result["username"] === "string" ? result["username"].trim() : "";
+
+    if (!username) {
+      throw new BadDataException(
+        "Telegram did not return a username for this bot. Check the bot in @BotFather and try again.",
+      );
+    }
+
+    const id: number = Number(result["id"]) || 0;
+    const firstName: string =
+      typeof result["first_name"] === "string"
+        ? result["first_name"].trim()
+        : username;
+
+    return {
+      id,
+      username,
+      firstName,
+    };
+  }
+
+  @CaptureSpan()
+  public static async registerWebhook(data: {
+    botToken: string;
+    webhookUrl: string;
+    secretToken: string;
+  }): Promise<void> {
+    const botToken: string = data.botToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "The saved Telegram bot token is not valid. Update your bot token before registering a webhook.",
+      );
+    }
+
+    const webhookUrl: string = validateTelegramWebhookUrl(data.webhookUrl);
+    const secretToken: string = data.secretToken.trim();
+
+    if (!isValidTelegramWebhookSecret(secretToken)) {
+      throw new BadDataException(
+        "Telegram webhook secret token must be 32-100 characters and contain only letters, numbers, underscores, or hyphens.",
+      );
+    }
+
+    await this.callBotApi({
+      botToken,
+      method: "setWebhook",
+      data: {
+        url: webhookUrl,
+        secret_token: secretToken,
+        allowed_updates: ["message"],
+      },
+      secretsToRedact: [botToken, secretToken],
+      unauthorizedMessage:
+        "Telegram did not accept the saved bot token. Update your bot token and try registering the webhook again.",
+    });
+  }
+
+  @CaptureSpan()
+  public static async deleteWebhook(rawBotToken: string): Promise<void> {
+    const botToken: string = rawBotToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "The saved Telegram bot token is not valid. Check your bot token and try again.",
+      );
+    }
+
+    await this.callBotApi({
+      botToken,
+      method: "deleteWebhook",
+      data: {
+        drop_pending_updates: false,
+      },
+      secretsToRedact: [botToken],
+      unauthorizedMessage:
+        "Telegram did not accept the saved bot token. Check your bot token and try again.",
+    });
+  }
+
+  @CaptureSpan()
+  public static async getWebhookInfo(
+    rawBotToken: string,
+  ): Promise<TelegramWebhookInfo> {
+    const botToken: string = rawBotToken.trim();
+
+    if (!isValidTelegramBotToken(botToken)) {
+      throw new BadDataException(
+        "The saved Telegram bot token is not valid. Check your bot token and try again.",
+      );
+    }
+
+    const result: JSONObject = await this.callBotApi({
+      botToken,
+      method: "getWebhookInfo",
+      data: {},
+      secretsToRedact: [botToken],
+      unauthorizedMessage:
+        "Telegram did not accept the saved bot token. Check your bot token and try again.",
+    });
+
+    const url: string =
+      typeof result["url"] === "string" ? result["url"].trim() : "";
+    const hasCustomCertificate: boolean = Boolean(
+      result["has_custom_certificate"],
+    );
+    const pendingUpdateCount: number =
+      typeof result["pending_update_count"] === "number" &&
+      Number.isFinite(result["pending_update_count"])
+        ? result["pending_update_count"]
+        : 0;
+    const lastErrorDate: number | undefined =
+      typeof result["last_error_date"] === "number" &&
+      Number.isFinite(result["last_error_date"])
+        ? result["last_error_date"]
+        : undefined;
+    const rawLastErrorMessage: string | undefined =
+      typeof result["last_error_message"] === "string" &&
+      result["last_error_message"].trim()
+        ? redactTelegramSecrets(result["last_error_message"].trim(), [botToken])
+        : undefined;
+
+    return {
+      url,
+      hasCustomCertificate,
+      pendingUpdateCount,
+      lastErrorDate,
+      lastErrorMessage: rawLastErrorMessage,
+    };
+  }
+
+  private static async callBotApi(data: {
+    botToken: string;
+    method: string;
+    data: JSONObject;
+    secretsToRedact: Array<string | undefined>;
+    unauthorizedMessage: string;
+  }): Promise<JSONObject> {
+    const url: URL = new URL(
+      Protocol.HTTPS,
+      "api.telegram.org",
+      new Route(`/bot${data.botToken}/${data.method}`),
+    );
+
+    let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
+    try {
+      response = await API.post<JSONObject>({
+        url,
+        data: data.data,
+        headers: {
+          "Content-Type": "application/json",
+        },
+        options: {
+          timeout: TELEGRAM_API_TIMEOUT_MS,
+        },
+      });
+    } catch (err: unknown) {
+      const rawMessage: string =
+        err instanceof Error && err.message ? err.message : String(err || "");
+      const safeMessage: string = redactTelegramSecrets(
+        rawMessage,
+        data.secretsToRedact,
+      );
+
+      logger.error(
+        `Telegram Bot API ${data.method} request failed: ${safeMessage}`,
+      );
+      throw new BadDataException(
+        "Could not reach Telegram. Check that this server can connect to api.telegram.org over HTTPS and try again.",
+      );
+    }
+
+    if (response instanceof HTTPErrorResponse) {
+      if (response.statusCode === 401 || response.statusCode === 404) {
+        throw new BadDataException(data.unauthorizedMessage);
+      }
+
+      const description: string | undefined =
+        (response.data?.["description"] as string | undefined) ||
+        (response.jsonData as { description?: string | undefined } | undefined)
+          ?.description;
+      const safeDescription: string = redactTelegramSecrets(
+        description || "Telegram rejected the request.",
+        data.secretsToRedact,
+      );
+
+      logger.error(
+        `Telegram Bot API ${data.method} returned HTTP ${response.statusCode}: ${safeDescription}`,
+      );
+      throw new BadDataException(
+        safeDescription.endsWith(".") ? safeDescription : `${safeDescription}.`,
+      );
+    }
+
+    const responseData: JSONObject = (response.jsonData ||
+      response.data ||
+      {}) as JSONObject;
+
+    if (responseData["ok"] === false) {
+      const safeDescription: string = redactTelegramSecrets(
+        (responseData["description"] as string) ||
+          "Telegram rejected the request.",
+        data.secretsToRedact,
+      );
+      throw new BadDataException(
+        safeDescription.endsWith(".") ? safeDescription : `${safeDescription}.`,
+      );
+    }
+
+    const result: unknown = responseData["result"];
+    if (result && typeof result === "object" && !Array.isArray(result)) {
+      return result as JSONObject;
+    }
+
+    return {};
   }
 }

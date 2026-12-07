@@ -17,6 +17,8 @@ import GitHubCommandType, {
   GitHubCommentKind,
 } from "../../../../Types/CodeRepository/GitHubCommand";
 import CodeFixTaskContext, {
+  CiFailureAutoRepairTaskContext,
+  getCiFailureAutoRepairTaskContext,
   getGitHubConversationNumber,
   getGitHubTaskContext,
   GitHubTaskContext,
@@ -482,6 +484,15 @@ export default class GitHubRunReply {
     github: GitHubTaskContext;
   }): Promise<Array<string>> {
     if (data.github.commandType === GitHubCommandType.Revise) {
+      const ciRepair: CiFailureAutoRepairTaskContext | null =
+        getCiFailureAutoRepairTaskContext(data.run.taskContext);
+
+      if (ciRepair) {
+        return [
+          `I pushed an automated CI repair commit (attempt ${ciRepair.attemptNumber} of ${ciRepair.maxAttempts}) to this pull request's branch to fix failing CI checks.`,
+        ];
+      }
+
       return [
         "I pushed my changes to this pull request's branch. Please re-review the new commits.",
       ];

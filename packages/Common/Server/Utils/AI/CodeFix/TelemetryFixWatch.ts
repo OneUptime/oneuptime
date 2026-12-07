@@ -1,9 +1,13 @@
 import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTaskPullRequest";
+import AIInsight from "../../../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
+import { TraceInsightEvidence } from "../../../../Types/AI/AIInsightEvidence";
+import AIInsightType from "../../../../Types/AI/AIInsightType";
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../../../Types/AI/CodeFixTaskType";
 import {
+  ExternalPullRequestWatchMetadata,
   TelemetryFixBaseline,
   TelemetryFixSignal,
 } from "../../../../Types/AI/FixProductionBaseline";
@@ -13,12 +17,16 @@ import { Green500, Red500 } from "../../../../Types/BrandColors";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
+import AIInsightService from "../../../Services/AIInsightService";
 import GitHubCommits, {
   GitHubPullRequestFilePatch,
   GitHubRepositoryName,
 } from "../../CodeRepository/GitHub/GitHubCommits";
 import logger from "../../Logger";
 import FixProductionFeed from "./FixProductionFeed";
+import FixProductionSideEffectGuard, {
+  GuardedFixProductionVerdict,
+} from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry, {
   ARRIVAL_KINDS_BY_SIGNAL,
   FixTelemetryWindow,
@@ -68,6 +76,7 @@ import {
 interface TelemetryTarget {
   serviceId?: ObjectID | undefined;
   signals: Array<TelemetryFixSignal>;
+  insightId?: ObjectID | undefined;
 }
 
 export default class TelemetryFixWatch {
@@ -82,8 +91,10 @@ export default class TelemetryFixWatch {
     if (!baseline) {
       // The run says where the improvement shows; it is read once, here.
       const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+      const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+        fix.productionBaseline?.externalWatch;
 
-      if (!aiRun) {
+      if (!aiRun && !externalWatch) {
         await FixProductionVerifier.settle(fix, run, {
           status: FixProductionStatus.Unverifiable,
           summary:
@@ -93,7 +104,11 @@ export default class TelemetryFixWatch {
       }
 
       const texts: Array<string> | null =
-        await TelemetryFixWatch.readAddedTexts(fix, run);
+        !aiRun &&
+        externalWatch?.targetTelemetryCandidates &&
+        externalWatch.targetTelemetryCandidates.length > 0
+          ? externalWatch.targetTelemetryCandidates
+          : await TelemetryFixWatch.readAddedTexts(fix, run);
 
       if (!texts) {
         // GitHub could not be read: asked again next time, while a deploy is waited for.
@@ -107,7 +122,23 @@ export default class TelemetryFixWatch {
         return;
       }
 
-      const target: TelemetryTarget = TelemetryFixWatch.targetOf(aiRun);
+      const target: TelemetryTarget = aiRun
+        ? await TelemetryFixWatch.resolveTarget(fix, aiRun)
+        : {
+            ...(externalWatch?.targetServiceId &&
+            ObjectID.isValidUUID(externalWatch.targetServiceId)
+              ? { serviceId: new ObjectID(externalWatch.targetServiceId) }
+              : {}),
+            signals:
+              externalWatch?.targetTelemetrySignals &&
+              externalWatch.targetTelemetrySignals.length > 0
+                ? externalWatch.targetTelemetrySignals
+                : [TelemetryFixSignal.Spans, TelemetryFixSignal.Logs],
+            ...(externalWatch?.targetInsightId &&
+            ObjectID.isValidUUID(externalWatch.targetInsightId)
+              ? { insightId: new ObjectID(externalWatch.targetInsightId) }
+              : {}),
+          };
       const read: TelemetryFixBaseline | null =
         await FixProductionVerifier.readOrSettle({
           fix,
@@ -215,7 +246,7 @@ export default class TelemetryFixWatch {
       [arrivals, sinceCounts] = measured;
     }
 
-    const verdict: FixProductionVerdict = decideTelemetryVerdict({
+    const targetVerdict: FixProductionVerdict = decideTelemetryVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       signals: baseline.signals,
@@ -227,6 +258,15 @@ export default class TelemetryFixWatch {
       sinceCounts,
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
     });
+
+    const verdict: GuardedFixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -240,7 +280,68 @@ export default class TelemetryFixWatch {
       verdict.status === FixProductionStatus.Regressed
     ) {
       await TelemetryFixWatch.postVerdict({ fix, verdict });
+
+      if (baseline.insightId) {
+        await FixProductionVerifier.markInsight({
+          fix,
+          insightId: new ObjectID(baseline.insightId),
+          status: verdict.status,
+        });
+      }
     }
+  }
+
+  /*
+   * Resolves the telemetry target, consulting the originating AIInsight when
+   * the task is a CodeRequest opened for a TraceMissingTracing insight.
+   */
+  public static async resolveTarget(
+    fix: AIAgentTaskPullRequest,
+    aiRun: AIRun,
+  ): Promise<TelemetryTarget> {
+    const taskType: CodeFixTaskType = CodeFixTaskTypeHelper.fromDatabaseValue(
+      aiRun.codeFixTaskType,
+    );
+
+    if (
+      taskType === CodeFixTaskType.CodeRequest &&
+      aiRun.triggeredByAiInsightId &&
+      fix.projectId
+    ) {
+      const insight: AIInsight | null = await AIInsightService.findOneBy({
+        query: {
+          _id: aiRun.triggeredByAiInsightId.toString(),
+          projectId: fix.projectId,
+        },
+        select: {
+          _id: true,
+          insightType: true,
+          telemetryServiceId: true,
+          evidence: true,
+        },
+        props: { isRoot: true },
+      });
+
+      if (
+        insight?.id &&
+        insight.insightType === AIInsightType.TraceMissingTracing
+      ) {
+        const trace: TraceInsightEvidence | undefined = insight.evidence?.trace;
+        const serviceId: ObjectID | undefined =
+          insight.telemetryServiceId ||
+          (trace?.serviceId && ObjectID.isValidUUID(trace.serviceId)
+            ? new ObjectID(trace.serviceId)
+            : undefined);
+
+        return {
+          serviceId,
+          signals: [TelemetryFixSignal.Spans],
+          insightId: insight.id,
+        };
+      }
+    }
+
+    return TelemetryFixWatch.targetOf(aiRun);
   }
 
   /*
@@ -423,6 +524,9 @@ export default class TelemetryFixWatch {
       }),
       spanCount: counts.spans,
       logCount: counts.logs,
+      ...(data.target.insightId
+        ? { insightId: data.target.insightId.toString() }
+        : {}),
       from: from.toISOString(),
       to: data.mergedAt.toISOString(),
     };
@@ -445,7 +549,7 @@ export default class TelemetryFixWatch {
    */
   private static async postVerdict(data: {
     fix: AIAgentTaskPullRequest;
-    verdict: FixProductionVerdict;
+    verdict: GuardedFixProductionVerdict;
   }): Promise<void> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(data.fix);
     const subjectId: ObjectID | undefined =
@@ -465,7 +569,9 @@ export default class TelemetryFixWatch {
       color: isVerified ? Green500 : Red500,
       markdown: isVerified
         ? mdText`✅ **The telemetry OneUptime AI added is arriving:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`
-        : mdText`⚠️ **OneUptime AI's telemetry fix stopped the service's telemetry:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`,
+        : data.verdict.sideEffectRegressed
+          ? mdText`⚠️ **OneUptime AI's telemetry fix caused collateral regressions in production:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`
+          : mdText`⚠️ **OneUptime AI's telemetry fix stopped the service's telemetry:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`,
     });
   }
 }

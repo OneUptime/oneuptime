@@ -38,7 +38,10 @@ const {
   readSettingRegistry,
   isRegisteredName,
 } = require("../../Scripts/Install/SettingValues");
-const { SETTINGS: EXPORTED_SETTINGS } = require("../../Scripts/Install/ExportHelmValues");
+const {
+  SETTINGS: EXPORTED_SETTINGS,
+  OTHER_SETTINGS: OTHER_EXPORTED_SETTINGS,
+} = require("../../Scripts/Install/ExportHelmValues");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const REGISTRY = readSettingRegistry();
@@ -261,19 +264,22 @@ describe("the chart values the list names", () => {
     expect(missing).toEqual([]);
   });
 
+  /*
+   * Its rows for what config.example.env assigns (SETTINGS), and for what a
+   * config.env can hold that it leaves out (OTHER_SETTINGS), such as
+   * ClickHouse's TLS settings.
+   */
   test("npm run export-helm-values moves each setting to a chart value the list names for it, or to extraEnv when it names none", () => {
     const disagreements = [];
 
-    for (const name of Object.keys(EXPORTED_SETTINGS)) {
-      const entry = EXPORTED_SETTINGS[name];
+    for (const name of Object.keys(EXPORTED_SETTINGS).concat(
+      Object.keys(OTHER_EXPORTED_SETTINGS),
+    )) {
+      const isOther = !(name in EXPORTED_SETTINGS);
+      const entry = isOther
+        ? OTHER_EXPORTED_SETTINGS[name]
+        : EXPORTED_SETTINGS[name];
       const setting = REGISTRY.byName.get(name);
-
-      if (!setting) {
-        disagreements.push(`${name}: not in the list`);
-        continue;
-      }
-
-      const listed = helmValuesOf(setting);
       const moved = [];
 
       for (const part of [entry, entry.bundled, entry.external]) {
@@ -285,6 +291,20 @@ describe("the chart values the list names", () => {
           }
         }
       }
+
+      /*
+       * Of the others, Docker Compose's own (COMPOSE_FILE) and one nothing
+       * reads any more are only named, with why: no list holds them.
+       */
+      if (!setting) {
+        if (!isOther || moved.length > 0 || entry.extraEnv) {
+          disagreements.push(`${name}: not in the list`);
+        }
+
+        continue;
+      }
+
+      const listed = helmValuesOf(setting);
 
       for (const value of moved) {
         if (listed.indexOf(value) === -1) {

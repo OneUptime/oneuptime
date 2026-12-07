@@ -349,6 +349,52 @@ const FeaturesSettings: SettingGroupDefinition = {
         ],
       },
     },
+    // How long OneUptime AI waits on an External MCP server (#13148).
+    {
+      name: "EXTERNAL_MCP_CONNECT_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "20000",
+      min: 1000,
+      max: 300000,
+      helm: "externalMcp.connectTimeoutInMs",
+      template: {
+        value: "20000",
+        isNewBlock: true,
+        comment: [
+          "Outbound timeouts (in milliseconds) when OneUptime AI connects to External",
+          "MCP servers configured in Project Settings -> AI -> External MCP Servers.",
+          "  - EXTERNAL_MCP_CONNECT_TIMEOUT_MS: handshake, SSE open, and OAuth token",
+          "    request (default 20000 = 20s, range 1000-300000).",
+          "  - EXTERNAL_MCP_LIST_TIMEOUT_MS: each tools/list page (default 30000 = 30s,",
+          "    range 1000-300000).",
+          "  - EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: default per-tool-call wait when a",
+          "    server does not set its own Tool Call Timeout in the UI (default",
+          "    300000 = 5m, range 1000-3600000).",
+        ],
+      },
+    },
+    {
+      name: "EXTERNAL_MCP_LIST_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "30000",
+      min: 1000,
+      max: 300000,
+      helm: "externalMcp.listTimeoutInMs",
+      template: {
+        value: "30000",
+      },
+    },
+    {
+      name: "EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS",
+      type: SettingType.Duration,
+      defaultValue: "300000",
+      min: 1000,
+      max: 3600000,
+      helm: "externalMcp.toolCallTimeoutInMs",
+      template: {
+        value: "300000",
+      },
+    },
     {
       name: "SOURCE_MAP_MAX_MAPS_PER_RELEASE",
       type: SettingType.Integer,

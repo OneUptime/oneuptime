@@ -25,7 +25,16 @@ fi
 
 # As GoReleaser ran syft before: the artifact as syft finds it (an archive is
 # unpacked, a binary read), in CycloneDX JSON.
-syft "$1" --output "cyclonedx-json=$2"
+#
+# CycloneDX 1.6, named, as the image SBOMs are: the version the Grype of the
+# Vulnerability gate, the release's scan and the nightly Vulnerability
+# Re-scan reads (0.110.0, from anchore/scan-action/download-grype@v7). syft
+# v1.57.2, the toolchain's since 18.1.0, writes 1.7 unless told, and that
+# Grype refuses 1.7 ("sbom format not recognized"), so from 18.1.0 the
+# re-scan could read none of the agent's SBOMs, and failed every night
+# before it updated a single issue (#13141). syft v1.57.2's 1.6 document of
+# the agent is its 1.7 one but for specVersion and $schema.
+syft "$1" --output "cyclonedx-json@1.6=$2"
 
 python3 - "$2" "$SBOM_TIMESTAMP" <<'PYTHON'
 import hashlib

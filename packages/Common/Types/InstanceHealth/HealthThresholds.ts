@@ -57,9 +57,10 @@ export const POSTGRES_CONNECTIONS_FIX_PERCENT: number = 90;
  * waited, not how many jobs wait. A thousand telemetry batches can be
  * minutes of work, and two hundred subscriber fan-outs that waited an hour
  * are an hour late. Each queue has its own limit, since on-call paging
- * (WorkerCritical) and the probes' results (MonitorIngest) cannot wait the
- * ten minutes bulk telemetry can. Each queue is a QueueName value; a queue
- * not named here has the default. QueueWait applies them.
+ * (WorkerCritical), the probes' results (MonitorIngest) and the rest of
+ * what the critical workers take (CRITICAL_WORKER_QUEUES, #13072) cannot
+ * wait the ten minutes bulk telemetry can. Each queue is a QueueName value;
+ * a queue not named here has the default. QueueWait applies them.
  */
 export interface QueueWaitLimit {
   nearLimitMs: number;
@@ -82,6 +83,21 @@ export const QUEUE_WAIT_LIMITS: Readonly<Record<string, QueueWaitLimit>> = {
   },
   // The probes' and incoming requests' results, which open incidents.
   MonitorIngest: {
+    nearLimitMs: 2 * MINUTE_MS,
+    healthyBelowMs: 30 * SECOND_MS,
+  },
+  // The telemetry monitors' scheduled evaluations, which open their incidents (#13072).
+  TelemetryMonitorEvaluation: {
+    nearLimitMs: 2 * MINUTE_MS,
+    healthyBelowMs: 30 * SECOND_MS,
+  },
+  /*
+   * A new incident's or alert's follow-up: its Slack and Microsoft Teams
+   * channels, its "Created" message, SLA and reminders, and its pages when
+   * the server that created it stopped first (#13072). Its wait is read
+   * from when its first steps handed it over (QueueJobReadyAt).
+   */
+  RecordCreatedFollowUp: {
     nearLimitMs: 2 * MINUTE_MS,
     healthyBelowMs: 30 * SECOND_MS,
   },

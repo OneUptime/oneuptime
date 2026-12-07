@@ -65,6 +65,34 @@ const VERIFY_LIBRARY_PATH = path.join(
 );
 const CONFIG_EXAMPLE_PATH = path.join(REPO_ROOT, "config.example.env");
 
+/*
+ * The environment the scripts start in: this process's, without the settings
+ * config.env holds, nor the older REDIS_* names the scripts still read for
+ * Valkey's. A shell that exports them (a test Valkey's VALKEY_HOST or
+ * REDIS_HOST, say) would otherwise outrank the config.env each test writes,
+ * and restore.sh would look for Valkey outside Docker Compose.
+ */
+const SETTING_NAMES = new Set(
+  fs
+    .readFileSync(CONFIG_EXAMPLE_PATH, "utf8")
+    .split("\n")
+    .map((line) => {
+      const match = /^\s*#?\s*([A-Z][A-Z0-9_]*)=/.exec(line);
+      return match ? match[1] : null;
+    })
+    .filter(Boolean),
+);
+
+function inheritedEnvironment() {
+  const environment = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!SETTING_NAMES.has(name) && !name.startsWith("REDIS_")) {
+      environment[name] = value;
+    }
+  }
+  return environment;
+}
+
 const CONTAINER_DATA_DIR = "/var/lib/postgresql/data";
 
 // The restore itself, as against pg_restore --list, which only reads the backup (#12896).
@@ -870,7 +898,7 @@ function runScript(scriptPath, options) {
           )
         : Object.assign(
             {},
-            process.env,
+            inheritedEnvironment(),
             { PATH: pathValue },
             settings.env || {},
           ),

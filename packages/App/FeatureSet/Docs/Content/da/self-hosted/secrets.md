@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Sæt ENCRYPTION_SECRET tilbage til den
 
-Med Docker Compose sætter du den i `config.env` og kører `npm start`. Med Kubernetes sætter du `encryptionSecret` (eller den Secret, du giver chartet) til den og kører `helm upgrade`.
+Med Docker Compose sætter du den i `config.env` og kører `npm start`. Med Kubernetes sætter du `encryptionSecret` (eller den Secret, du giver chartet) til den og kører `helm upgrade`. Når `ENCRYPTION_SECRET_FILE` nævner en fil, læser OneUptime nøglen fra den fil i stedet, og kun ved opstart: læg værdien i den fil, eller i det hemmelighedslager, den kommer fra, og genstart så OneUptime (`npm start`, eller `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Uden den værdi kan de gemte loginoplysninger ikke læses igen. For alligevel at starte OneUptime med den nøgle, den har, skal du sætte `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: i `config.env` med Docker Compose eller i chartets `extraEnv` med Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Ligger nøglen i en fil, som `ENCRYPTION_SECRET_FILE` nævner, så tag værdien fra filens hemmelighedslager i stedet.
+
 ### Kør pods med begge nøgler
 
 Sæt den nye nøgle (`encryptionSecret`, eller den Secret, `externalSecrets.encryptionSecret` nævner), nævn den gamle, og opgrader:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Vent, til hver pod kører den nye release: en pod, der stadig kører med kun den gamle nøgle, skriver værdier, som rotationen skal finde igen.
+
+Ligger nøglen i en fil, som vinder over `encryptionSecret`, så lad `encryptionSecret` være, som den er: nævn den gamle nøgle, opgrader, og vent, til hver pod kører den nye release. Læg derefter den nye nøgle i filens hemmelighedslager, og genstart dine pods, som kun læser filen ved opstart: `kubectl rollout restart deployment -n <namespace>`. Rotations-Jobbet læser den samme fil.
 
 ### Kør rotations-Jobbet
 

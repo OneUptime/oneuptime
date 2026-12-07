@@ -7,7 +7,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { createInstance, i18n } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import fs from "fs";
@@ -301,7 +307,17 @@ describe.each(LANGUAGES)(
       await drawIn(language, <FeedbackPage />);
 
       await waitFor(() => {
-        expect(screen.getByText(wordIn(language, "By Question"))).toBeVisible();
+        expect(
+          screen.getByText(wordIn(language, "What People Said")),
+        ).toBeVisible();
+      });
+
+      // Open By Question tab to verify its heading & columns are visible in the language.
+      fireEvent.click(screen.getByTestId("tab-By Question"));
+      await waitFor(() => {
+        expect(
+          screen.getAllByText(wordIn(language, "By Question")).length,
+        ).toBeGreaterThan(0);
       });
 
       for (const key of FEEDBACK_WORDS) {
@@ -368,17 +384,19 @@ describe.each(LANGUAGES)(
 
       await drawIn(language, <FeedbackPage />);
 
+      fireEvent.click(screen.getByTestId("tab-By Question"));
+
       expect(
         await screen.findByTestId("admin-feedback-summary-empty-title"),
       ).toHaveTextContent(wordIn(language, "No answers yet"));
       expect(
-        screen.getByText(
+        screen.getAllByText(
           wordIn(
             language,
             "Answers appear here as people finish guided setups, rate explanations and send Give feedback.",
           ),
-        ),
-      ).toBeVisible();
+        ).length,
+      ).toBeGreaterThan(0);
     });
   },
 );

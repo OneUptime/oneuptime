@@ -26,10 +26,10 @@
  *                running: a fix is already on its way
  *   ?verdict=    fault (default) | expected - the new exception's verdict:
  *                a fix, or better handling of an expected error
- *   ?lane=       on (default) | off - "Find and fix new and rising exceptions";
+ *   ?lane=       on (default) | off - "Find new and rising exceptions";
  *                off, the project's findings are AI Insights' new and rising
- *                exceptions only, as in a project made before the switch:
- *                nothing looks for missing stack traces then
+ *                exceptions only: nothing looks for missing stack traces then
+ *   ?fix=        off (default) | on - "Fix new and rising exceptions with pull requests"
  *   ?ai=         on (default) | off - Enable AI
  *   ?fail=       fix - the fix route refuses
  */
@@ -62,7 +62,8 @@ const readinessMode = params.get("readiness") || "ready";
 const logsMode = params.get("aiLogs") || "full";
 const offerMode = params.get("offer") || "found";
 const isExpectedError = params.get("verdict") === "expected";
-const isLaneOn = params.get("lane") !== "off";
+const isInsightsOn = params.get("lane") !== "off";
+const isFixOn = params.get("fix") === "on";
 const isAiOn = params.get("ai") !== "off";
 
 const MINUTE = 60 * 1000;
@@ -110,7 +111,8 @@ const RULE_IDS = {
  */
 const projectSwitches = {
   enableAi: isAiOn,
-  enableAutomaticExceptionRemediation: isLaneOn,
+  enableExceptionInsights: isInsightsOn,
+  enableAutomaticExceptionRemediation: isFixOn,
 };
 
 export function aiProject(projectId) {
@@ -315,7 +317,7 @@ export function aiInsights(now) {
   ];
 
   // Off: AI Insights still files new and rising exceptions, nothing else.
-  return isLaneOn
+  return isInsightsOn
     ? rows
     : rows.filter((row) => {
         return row.insightType !== AIInsightType.ExceptionMissingStackTrace;
@@ -372,7 +374,8 @@ export function aiReadiness() {
   return {
     lane: "Exception",
     isAiEnabled: projectSwitches.enableAi,
-    isLaneOn: projectSwitches.enableAutomaticExceptionRemediation,
+    isInsightsOn: projectSwitches.enableExceptionInsights,
+    isFixOn: projectSwitches.enableAutomaticExceptionRemediation,
     connectedRepositoryCount: readinessMode === "connect" ? 0 : 2,
     blocker:
       readinessMode === "credits"

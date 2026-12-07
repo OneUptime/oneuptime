@@ -74,6 +74,19 @@ const WRITERS: Record<string, Classification> = {
     kind: "carriesItsContext",
     why: "A request or a reply asked in Code, and a turn asked again: the incidents and alerts a person added to it are its context, read under their permissions (CodeTaskContextBuilder).",
   },
+  /*
+   * A Code task an MCP client starts (start_code_task, #13202): the
+   * incident and alert it names are its context, read under the caller's
+   * permissions, and named again as what the task carries.
+   */
+  "packages/App/FeatureSet/MCP/Tools/ClosedLoopTools.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "type: CodeTaskContextType.Incident, id: incidentId.toString(), }); carries.incidentIds.push(incidentId.toString());",
+      "type: CodeTaskContextType.Alert, id: alertId.toString(), }); carries.alertIds.push(alertId.toString());",
+      "...(hasCarried ? { carries } : {}),",
+    ],
+  },
   "packages/Common/Server/Utils/Incident/PostmortemActionItemCodeTasks.ts": {
     kind: "namesWhatItCarries",
     mustContain: [
@@ -86,6 +99,16 @@ const WRITERS: Record<string, Classification> = {
     // The fix's key (CodeTaskRuns.start writes it), and a public record's context.
     mustContain: [
       "declaredCodeChange: { suggestionId: suggestionId.toString(),",
+      "type: CodeTaskContextType.Incident,",
+      "type: CodeTaskContextType.Alert,",
+    ],
+  },
+  "packages/Common/Server/Utils/AI/Remediation/GitOpsLastingFixTrigger.ts": {
+    kind: "isAFixOfItsRecord",
+    // Links the task to its suggestion (triggeredByAutoRemediationSuggestionId) and omits private records from context.
+    mustContain: [
+      "suggestionId: suggestionId.toString(),",
+      "if (!privateRecord && suggestion.incidentId)",
       "type: CodeTaskContextType.Incident,",
       "type: CodeTaskContextType.Alert,",
     ],
@@ -107,6 +130,21 @@ const WRITERS: Record<string, Classification> = {
       "run.triggeredByIncidentId = data.turn.triggeredByIncidentId;",
       "run.triggeredByAlertId = data.turn.triggeredByAlertId;",
       "CarriedRecords.writeTo(run, CarriedRecords.ofRow(data.turn));",
+    ],
+  },
+  /*
+   * A OneUptime pull request's failing CI, repaired on its branch (#13179):
+   * the keys its run's fix names its record by, and every record the pull
+   * request is read by - its record's, its run's and, for a reply, its
+   * task's.
+   */
+  "packages/Common/Server/Utils/AI/CodeFix/CiFailureAutoRepair.ts": {
+    kind: "isAFixOfItsRecord",
+    mustContain: [
+      "run.triggeredByIncidentId = originatingRun.triggeredByIncidentId;",
+      "run.triggeredByAlertId = originatingRun.triggeredByAlertId;",
+      "const carried: CarriedRecordIds = await CiFailureAutoRepair.readWhatThePullRequestCarries({ pullRequest, originatingRun, }); CarriedRecords.writeTo(run, carried);",
+      "CarriedRecords.ofRow(record), CarriedRecords.ofRow(data.originatingRun), CarriedRecords.ofRow(task),",
     ],
   },
   "packages/Common/Server/Utils/AI/DataSecurity/DataSecurityCodeTask.ts": {
@@ -141,6 +179,10 @@ const WRITERS: Record<string, Classification> = {
     kind: "carriesNoRecord",
     why: "A profile insight's fix: its request and context are what OneUptime found in telemetry, never an incident or alert.",
   },
+  "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts": {
+    kind: "carriesNoRecord",
+    why: "A regressed deploy's Git revert (#13282): its request and context are the deploy and what OneUptime found in telemetry around it, never an incident or alert.",
+  },
   "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewQueue.ts":
     {
       kind: "carriesNoRecord",
@@ -151,6 +193,11 @@ const WRITERS: Record<string, Classification> = {
       kind: "carriesNoRecord",
       why: "A command in a GitHub comment: the conversation on GitHub, never a OneUptime incident or alert.",
     },
+  "packages/Common/Server/Utils/CodeRepository/CodeHost/CodeHostWebhookHandler.ts":
+    {
+      kind: "carriesNoRecord",
+      why: "A command in a GitLab, Forgejo or Gitea comment (#13280): the conversation on the code host, its link the only context, never a OneUptime incident or alert.",
+    },
   "packages/Common/Server/Services/TelemetryExceptionService.ts": {
     kind: "carriesNoRecord",
     why: "An exception's fix and its regression test: about a telemetry exception, never an incident or alert.",
@@ -158,6 +205,28 @@ const WRITERS: Record<string, Classification> = {
   "packages/Common/Server/Utils/AI/CodeFix/CodeFixPullRequestRecord.ts": {
     kind: "namesItsRun",
     mustContain: ["pullRequest.aiRunId = data.aiRunId;"],
+  },
+  "packages/Common/Server/Utils/AI/CodeFix/ExternalPullRequestWatch.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "CarriedRecords.of({",
+      "CarriedRecords.merge( CarriedRecords.ofRow(existing), carries, );",
+      "CarriedRecords.writeTo(row, carries);",
+    ],
+  },
+  "packages/Common/Server/Utils/AI/CodeFix/GitRevertPullRequest.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "GitRevertPullRequest.collectCarriedRecords({",
+      "...(!CarriedRecords.isNone(carries) ? { carries } : {}),",
+    ],
+  },
+  "packages/Common/Server/Utils/AI/CodeFix/FixRegressionFollowUp.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "GitRevertPullRequest.collectCarriedRecords({",
+      "...(!CarriedRecords.isNone(assembled.carries) ? { carries: assembled.carries } : {}),",
+    ],
   },
   "packages/Common/Server/Utils/AI/Toolbox/CodeWriteTools.ts": {
     kind: "carriesWhatItsChatRead",
@@ -170,7 +239,7 @@ const WRITERS: Record<string, Classification> = {
 
 // A write of a Code task's turn, or of a pull request record.
 const WRITES_CODE_WORK: RegExp =
-  /\.runType\s*=\s*AIRunType\.CodeFix\b|\bCodeTaskRuns\.(?:start|startForOneUptime|reply|retry)\(|new AIAgentTaskPullRequest\(\)|\bAIAgentTaskPullRequestService\.(?:create|createMany|insert)\(/;
+  /\.runType\s*=\s*AIRunType\.CodeFix\b|\bCodeTaskRuns\.(?:start|startForOneUptime|startForDeclaredCodeChange|startForRegressionFollowUp|reply|retry)\(|new AIAgentTaskPullRequest\(\)|\bAIAgentTaskPullRequestService\.(?:create|createMany|insert)\(/;
 
 // A row of either table written with SQL of a file's own.
 const INSERTS_CODE_WORK: RegExp =

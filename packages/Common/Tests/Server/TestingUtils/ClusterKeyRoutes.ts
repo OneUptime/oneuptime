@@ -253,7 +253,12 @@ export interface ClusterKeyRouteToolCaller {
   address: Array<string>;
   // The route's path on the app: where App/Index.ts mounts its router, then the route's.
   path: string;
-  // Where the script reads the key: the installation's own configuration.
+  /*
+   * Where the script reads the key: the installation's own configuration.
+   * Where OneUptime's pods and containers run, and in the chart's own pods
+   * beside them, the file ONEUPTIME_SECRET_FILE names when it is set, as the
+   * app reads it (#12881, #13114), else ONEUPTIME_SECRET.
+   */
   key: string;
   /*
    * The header's value, as the script writes it: the key URI-encoded with
@@ -357,7 +362,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/doctor"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/doctor",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       check: "isShippedSecretValue",
@@ -372,7 +377,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/support-bundle"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/support-bundle",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(key)",
       client: "fetch",
       check: "isShippedSecretValue",
@@ -392,7 +397,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/address-check"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/address-check",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       check: "isShippedSecretValue",
@@ -414,7 +419,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         "const doctorUrl = `${settings.appUrl}${DOCTOR_PATH}`;",
       ],
       path: "/api/admin/health/doctor",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       check: "isShippedSecretValue",
@@ -524,7 +529,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/doctor"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/doctor",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       check: "isShippedSecretValue",
@@ -543,7 +548,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: '"http://127.0.0.1:" + port + "/api/admin/health/support-bundle"',
       address: ['const port = process.env.PORT || "3002";'],
       path: "/api/admin/health/support-bundle",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       check: "isShippedSecretValue",
@@ -652,7 +657,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         "const hostChecksUrl = `${settings.appUrl}${HOST_CHECKS_PATH}`;",
       ],
       path: "/api/admin/health/host-checks",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "fetch",
       body: "body",
@@ -704,7 +709,7 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         'const checkInUrl = "http://" + appHost + ":" + appPort + BACKUP_CHECK_IN_PATH;',
       ],
       path: "/api/admin/health/backup-run",
-      key: 'process.env.ONEUPTIME_SECRET || ""',
+      key: 'keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || ""',
       presents: "encodeURIComponent(secret)",
       client: "node-http",
       body: "checkIn",
