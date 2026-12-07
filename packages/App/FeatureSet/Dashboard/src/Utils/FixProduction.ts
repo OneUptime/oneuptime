@@ -109,6 +109,14 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
       "No improvement after the fix",
     ),
   },
+  // Frontend RUM UX regressions: frustration, Web Vitals, funnels (#13208).
+  [FixProductionCheck.RumUx]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Improved in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "No improvement after the fix",
+    ),
+  },
   // FinOps-to-Code right-sizing verification (#13211).
   [FixProductionCheck.CostOptimization]: {
     ...WAITING,
@@ -117,6 +125,16 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
     ),
     [FixProductionStatus.Regressed]: translationKey(
       "Cost or reliability regressed",
+    ),
+  },
+  // Self-improving AI app golden-eval & prompt/tool/routing verification (#13210).
+  [FixProductionCheck.LlmQuality]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey(
+      "AI quality improved in production",
+    ),
+    [FixProductionStatus.Regressed]: translationKey(
+      "AI quality or latency regressed",
     ),
   },
 };

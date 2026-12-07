@@ -7,9 +7,9 @@ import {
   test,
 } from "@jest/globals";
 import ProbeCheckInLogLines from "../../FeatureSet/Telemetry/Utils/ProbeCheckInLogLines";
-import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
 import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import { JSONObject } from "Common/Types/JSON";
@@ -37,7 +37,7 @@ const SENT: JSONObject = {
   ],
 };
 
-let isGlobalProbe: SpyInstance<typeof ProbeRaisedLogLevel.isGlobalProbe>;
+let isGlobalProbe: SpyInstance<typeof GlobalProbeReader.isGlobalProbe>;
 let keepSentLines: SpyInstance<typeof FleetLogStream.keepSentLines>;
 
 // Let what was scheduled and not awaited run.
@@ -49,7 +49,7 @@ const settle: () => Promise<void> = async (): Promise<void> => {
 
 beforeEach(() => {
   isGlobalProbe = jest
-    .spyOn(ProbeRaisedLogLevel, "isGlobalProbe")
+    .spyOn(GlobalProbeReader, "isGlobalProbe")
     .mockResolvedValue(true);
   keepSentLines = jest
     .spyOn(FleetLogStream, "keepSentLines")

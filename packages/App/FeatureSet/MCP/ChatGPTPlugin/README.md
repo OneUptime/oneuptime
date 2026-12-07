@@ -1,13 +1,13 @@
 # ChatGPT plugin
 
-The package OneUptime uploads to the ChatGPT plugin directory, which ChatGPT and Codex share, to list its hosted MCP server, `https://oneuptime.com/mcp`. It follows OpenAI's [plugin package format](https://developers.openai.com/plugins/build/plugins): the portable Agent Plugins format, with OpenAI's settings under `extensions["com.openai"]`. It also carries the coding agent plugin's four skills, which ChatGPT and Codex load from `skills/`.
+The package OneUptime uploads to the ChatGPT plugin directory, which ChatGPT and Codex share, to list its hosted MCP server, `https://oneuptime.com/mcp`. It follows OpenAI's [plugin package format](https://developers.openai.com/plugins/build/plugins): the portable Agent Plugins format, with OpenAI's settings under `extensions["com.openai"]`. It also carries the coding agent plugin's eight skills, which ChatGPT and Codex load from `skills/`.
 
 | File          | What it holds                                                                                                            |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `plugin.json` | The listing (name, descriptions, links, icons), the review test cases and the release notes.                             |
 | `mcp.json`    | The server: streamable HTTP at `https://oneuptime.com/mcp`, signed in to with OAuth for read and write access.           |
 | `assets/`     | The listing icon (512px) and the composer icon (192px): OneUptime's app icon.                                            |
-| `skills/`     | Not in this folder: the build takes the four skills from `../CodingAgentPlugin/skills/`, so one set serves every client. |
+| `skills/`     | Not in this folder: the build takes the eight skills from `../CodingAgentPlugin/skills/`, so one set serves every client. |
 
 `mcp.json` declares the server's sign-in under `extensions["com.openai"].auth`, where OpenAI's portal reads it. Agent Plugins 1.0.0 itself defines no authentication fields, so a client that only knows that format reads the server entry as invalid; this package is built for OpenAI's.
 

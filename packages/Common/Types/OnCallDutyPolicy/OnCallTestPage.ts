@@ -866,6 +866,14 @@ export interface OnCallTestPagePreviewMethod {
    * method for a person with no rule.
    */
   isFallback?: boolean | undefined;
+  /*
+   * An SMS or WhatsApp number whose last pages were not delivered, as On-Call
+   * Readiness marks it (ReadinessMethod.isUndelivered, #12946): still paged,
+   * but counted as reaching nobody. Said only when the reader asked
+   * (getPreviewMethodsOfRule's undeliveredMethodIds): the view of who would
+   * be told does (#13085); a test's own preview does not.
+   */
+  isUndelivered?: boolean | undefined;
 }
 
 /*

@@ -1,6 +1,6 @@
-import ProbeRaisedLogLevel from "./ProbeRaisedLogLevel";
 import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -57,7 +57,7 @@ export default class ProbeCheckInProcess {
       return;
     }
 
-    ProbeRaisedLogLevel.isGlobalProbe(probeId)
+    GlobalProbeReader.isGlobalProbe(probeId)
       .then(async (isGlobalProbe: boolean): Promise<void> => {
         if (!isGlobalProbe) {
           return;

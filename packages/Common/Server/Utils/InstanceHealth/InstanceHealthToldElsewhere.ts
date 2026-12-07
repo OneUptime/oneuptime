@@ -8,13 +8,16 @@ import InstanceHealthLog, {
 /*
  * ONE EMAIL FOR ONE CONDITION (#12788).
  *
- * Valkey's memory and PostgreSQL's connections are told by email twice
- * over, to the same master admins: by the always-on capacity emails
- * (Workers' InstanceHealth:EvaluateInstanceCapacity) and, where a master
- * admin turned them on, by the Enterprise Edition's Valkey and PostgreSQL
- * health emails, each at a threshold of its own. Whichever tells first
- * speaks for both: the other notes the breach as told (TOLD_ELSEWHERE_KEY
- * on its NotificationActive row) and sends nothing until it clears.
+ * Valkey's memory, PostgreSQL's connections and PostgreSQL's disk are
+ * told by email twice over, to the same master admins: by the always-on
+ * capacity emails (Workers' InstanceHealth:EvaluateInstanceCapacity) and,
+ * where a master admin turned them on, by the Enterprise Edition's Valkey
+ * and PostgreSQL health emails, each at a threshold of its own - the disk
+ * against the volume the install names (#12766) on one side, and against
+ * the storage limit typed on the PostgreSQL page on the other (#13091).
+ * Whichever tells first speaks for both: the other notes the breach as
+ * told (TOLD_ELSEWHERE_KEY on its NotificationActive row) and sends
+ * nothing until it clears.
  *
  * A stream that was itself told elsewhere speaks for nothing, so two of
  * them never both wait on the other.
@@ -30,6 +33,10 @@ export const INSTANCE_HEALTH_TOLD_BY_EACH_OTHER: ReadonlyArray<
   [
     InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
     InstanceHealthLogEventType.PostgresConnectionSaturationNotification,
+  ],
+  [
+    InstanceHealthLogEventType.PostgresDiskCapacityNotification,
+    InstanceHealthLogEventType.PostgresStorageNotification,
   ],
 ];
 

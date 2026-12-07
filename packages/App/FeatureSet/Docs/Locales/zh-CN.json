@@ -425,6 +425,8 @@
     "Subscribers & Announcements": "订阅者与公告",
     "One Status Page per Audience": "每个受众一个状态页",
     "Twilio Integration": "Twilio 集成",
+    "SMS and Call Providers": "短信和语音通话提供商",
+    "Air-Gapped SMS and Calls": "离线隔离网络短信与语音通话",
     "Monitor Templates": "监视器模板",
     "Criteria & Statuses": "条件与状态",
     "Monitor Groups": "监视器组",

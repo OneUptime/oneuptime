@@ -1,0 +1,132 @@
+# SMS and Call Providers
+
+OneUptime supports 13 native SMS and voice call providers across public cloud CPaaS platforms, hyperscalers, and air-gapped on-premises infrastructure. You can configure a different provider for SMS and for voice calls at both the global server level and per project.
+
+:::cards
+- [Supported providers](#supported-providers): Compare channels, interactive DTMF, incoming call policies and air-gap readiness.
+- [Mix-and-match routing](#mix-and-match-routing): Pair any SMS provider with any voice provider globally or per project.
+- [Configure in the dashboard](#configure-in-the-dashboard): Set server defaults or per-project provider credentials.
+- [Environment and Helm overrides](#environment-and-helm-overrides): Manage provider routing as code with Docker Compose or Helm.
+- [Air-Gapped SMS and Calls](/docs/self-hosted/air-gapped-sms-and-calls): Run alerting with zero internet access using SMPP, SNPP, cellular modems or SIP.
+:::
+
+## Mix-and-Match Routing
+
+SMS delivery and voice call delivery are resolved independently on every alert, on-call page, phone verification, and status page notification. For example, a deployment can send SMS over an internal SMPP SMSC or Amazon SNS while placing interactive voice calls through Telnyx, AWS End User Messaging, or the offline SIP Voice Gateway.
+
+```mermaid title="Independent SMS and voice provider routing"
+flowchart TB
+    Alert["OneUptime Notification"]
+    SmsPath["SMS Channel"]
+    CallPath["Voice Call Channel"]
+    SmsProv["SMS Provider<br/>Twilio, AWS, SMPP, SNPP"]
+    CallProv["Voice Provider<br/>Twilio, Telnyx, SIP Gateway"]
+    Alert --> SmsPath
+    Alert --> CallPath
+    SmsPath --> SmsProv
+    CallPath --> CallProv
+```
+
+Resolution order for each channel:
+
+1. Project override configured under **Project Settings > Notifications > Notification Channels** matching the channel (**Calls and SMS**, **SMS Only**, or **Calls Only**).
+2. Global environment override (`GLOBAL_SMS_PROVIDER` or `GLOBAL_CALL_PROVIDER`).
+3. Global server configuration saved in **Admin Dashboard > Settings > Call and SMS**.
+
+## Supported Providers
+
+| Provider | SMS | Voice Calls | Interactive DTMF | Incoming Calls | Air-Gapped Ready |
+| --- | --- | --- | --- | --- | --- |
+| Twilio | Yes | Yes | Yes | Yes | No |
+| AWS End User Messaging | Yes | Yes | No | No | GovCloud / VPC |
+| Amazon SNS | Yes | No | No | No | GovCloud / VPC |
+| Telnyx | Yes | Yes | Yes | Yes | No |
+| Vonage | Yes | Yes | Yes | Yes | No |
+| Plivo | Yes | Yes | Yes | Yes | No |
+| Azure Communication Services | Yes | Yes | Yes | No | Azure Gov |
+| Sinch | Yes | Yes | Yes | No | Regional EU/US/AU/BR/CA |
+| HTTP Template (SMSEagle / Teltonika / Custom) | Yes | Yes | Custom | No | Yes |
+| Native SMPP v3.4 | Yes | No | No | No | Yes |
+| Native SNPP (RFC 1861) | Yes | No | No | No | Yes |
+| SIP Voice Gateway | No | Yes | Yes | No | Yes |
+| Custom SMS and Call Gateway | Yes | Yes | Via Action URLs | No | Yes |
+
+## Configure in the Dashboard
+
+:::steps
+### Open global settings
+In the Admin Dashboard, open **Settings > Call and SMS**.
+
+### Pick the SMS provider
+Select the **SMS Provider** card, choose your provider, enter its connection details and credentials, and click **Save**. Secret fields are encrypted at rest and never returned in API responses.
+
+### Pick the voice call provider
+Select the **Call Provider** card and choose either the same provider or a different voice provider, enter its credentials, and click **Save**.
+
+### Test delivery
+Use **Send Test SMS** and **Make Test Call** on the page to confirm end-to-end delivery before routing production on-call schedules.
+:::
+
+### Per-Project Overrides
+
+Projects can bring their own SMS or voice provider credentials without affecting other projects on the same server. Open **Project Settings > Notifications > Notification Channels**, add a provider configuration, and assign **Use For** to **SMS Only**, **Calls Only**, or **Calls and SMS**.
+
+## Environment and Helm Overrides
+
+For GitOps, Terraform, or Kubernetes deployments that store credentials in Secrets rather than PostgreSQL, set `GLOBAL_SMS_PROVIDER` and `GLOBAL_CALL_PROVIDER` independently. When set, the Admin Dashboard displays the active provider as managed by environment configuration.
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+GLOBAL_SMS_PROVIDER=aws-sns
+GLOBAL_SMS_PROVIDER_CONFIG_JSON='{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+
+GLOBAL_CALL_PROVIDER=telnyx
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"fromNumber":"+14155550100","connectionId":"123456789"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"apiKey":"KEY...","publicKey":"..."}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+smsProvider:
+  provider: "aws-sns"
+  configJson: '{"region":"us-east-1","authMode":"iam-role","smsType":"Transactional"}'
+
+callProvider:
+  provider: "telnyx"
+  configJson: '{"fromNumber":"+14155550100","connectionId":"123456789"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+Valid `GLOBAL_SMS_PROVIDER` values: `twilio`, `gateway`, `http-template`, `smpp`, `snpp`, `aws-end-user-messaging`, `aws-sns`, `telnyx`, `vonage`, `plivo`, `azure-acs`, and `sinch`.
+
+Valid `GLOBAL_CALL_PROVIDER` values: `twilio`, `gateway`, `http-template`, `aws-end-user-messaging`, `telnyx`, `vonage`, `plivo`, `azure-acs`, `sinch`, and `sip-voice-gateway`.
+
+> [!NOTE]
+> In the Helm chart, inline `smsProvider.secretsJson` and `callProvider.secretsJson` values are stored in the `<release>-integrations` Secret and injected via `secretKeyRef` rather than plain pod environment variables. For production clusters, pass an externally managed Secret with `existingSecret.name`.
+
+## Delivery Callbacks
+
+Cloud and local providers report asynchronous delivery status and interactive keypad presses back to OneUptime using signed webhook endpoints:
+
+| Provider | SMS Callback Path | Voice Callback Path |
+| --- | --- | --- |
+| Twilio | `/notification/sms/status-callback/<id>/<token>` | `/notification/call/status-callback/<id>/<token>` |
+| AWS End User Messaging / SNS | `/notification/sms/aws-status-callback/<token>` | Configured via Event Destination |
+| Telnyx | `/notification/sms/telnyx-status-callback/<id>/<token>` | `/notification/call/telnyx-status-callback/<id>/<token>` |
+| Vonage | `/notification/sms/vonage-status-callback/<id>/<token>` | `/notification/call/vonage-status-callback/<id>/<token>` |
+| Plivo | `/notification/sms/plivo-status-callback/<id>/<token>` | `/notification/call/plivo-status-callback/<id>/<token>` |
+| Azure Communication Services | `/notification/sms/azure-acs-events/<id>/<token>` | `/notification/call/azure-acs-events/<id>/<token>` |
+| Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
+| SIP Voice Gateway | Not applicable | `/notification/call/sip-status-callback/<id>/<token>` |
+
+## Next steps
+
+:::cards
+- [Air-Gapped SMS and Calls](/docs/self-hosted/air-gapped-sms-and-calls): Deploy zero-internet SMS, pagers, and local SIP voice calls.
+- [Twilio Integration](/docs/self-hosted/twilio-integration): Configure Twilio accounts, voices, and phone numbers.
+- [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway): Connect a custom JSON webhook gateway.
+- [Notification Delivery Metrics](/docs/self-hosted/notification-delivery-metrics): Monitor delivery latency and success rates per provider.
+:::

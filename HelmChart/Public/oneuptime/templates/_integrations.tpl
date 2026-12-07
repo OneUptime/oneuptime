@@ -47,6 +47,19 @@ and the valueFrom below in its env entry.
 {{- $twilio := $values.twilio | default dict -}}
 {{- $credentials = append $credentials (list "GLOBAL_TWILIO_AUTH_TOKEN" $twilio.authToken true (include "oneuptime.integrations.named" $twilio.existingSecret)) -}}
 
+{{- $smsProvider := $values.smsProvider | default dict -}}
+{{- $credentials = append $credentials (list "GLOBAL_SMS_PROVIDER_SECRETS_JSON" $smsProvider.secretsJson true (include "oneuptime.integrations.named" $smsProvider.existingSecret)) -}}
+
+{{- $callProvider := $values.callProvider | default dict -}}
+{{- $credentials = append $credentials (list "GLOBAL_CALL_PROVIDER_SECRETS_JSON" $callProvider.secretsJson true (include "oneuptime.integrations.named" $callProvider.existingSecret)) -}}
+
+{{- $sipGw := $values.sipVoiceGateway | default dict -}}
+{{- if $sipGw.enabled -}}
+{{- $own = include "oneuptime.integrations.named" $sipGw.existingSecret -}}
+{{- $credentials = append $credentials (list "SIP_VOICE_GATEWAY_SECRET" $sipGw.gatewaySecret true $own) -}}
+{{- $credentials = append $credentials (list "SIP_VOICE_GATEWAY_SIP_PASSWORD" ($sipGw.sip | default dict).password false $own) -}}
+{{- end -}}
+
 {{- $email := $values.email | default dict -}}
 {{- $smtp := $email.smtp | default dict -}}
 {{- $own = include "oneuptime.integrations.named" $email.existingSecret -}}

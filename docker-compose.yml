@@ -72,6 +72,15 @@ services:
       file: ./docker-compose.base.yml
       service: clamav
 
+  # Offline SIP Voice Gateway, off unless COMPOSE_PROFILES=sip-voice-gateway.
+  sip-voice-gateway:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/sip-voice-gateway:${APP_TAG}
+    profiles:
+      - sip-voice-gateway
+    extends:
+      file: ./docker-compose.base.yml
+      service: sip-voice-gateway
+
   ingress:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/nginx:${APP_TAG}
     extends:
@@ -86,6 +95,7 @@ volumes:
   postgres:
   clickhouse:
   clamav:
+  sip-voice-gateway-voices:
   # Valkey's append-only file, when VALKEY_APPEND_ONLY=yes (config.example.env).
   valkey:
 

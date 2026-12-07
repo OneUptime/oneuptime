@@ -4,6 +4,8 @@ import CodeRepositoryService from "../../../Server/Services/CodeRepositoryServic
 import CodeFixAgentAuth, {
   CodeFixAgentSource,
 } from "../../../Server/Utils/AI/CodeFix/CodeFixAgentAuth";
+import CodeRepositoryLessonStore from "../../../Server/Utils/AI/CodeFix/CodeRepositoryLessonStore";
+import LlmConversationPrivacy from "../../../Server/Utils/LlmObservability/LlmConversationPrivacy";
 import { credentialCheckProving } from "../TestingUtils/CodeFixAgentCredential";
 import Response from "../../../Server/Utils/Response";
 import {
@@ -19,9 +21,13 @@ import CodeFixTaskContext, {
   CostOptimizationFixTaskContext,
   CostOptimizationTargetKind,
   InfrastructureFixTaskContext,
+  LlmQualityFailureMode,
+  LlmQualityFixCategory,
+  LlmQualityFixTaskContext,
   getInfrastructureFixFolder,
   getInfrastructureFixTaskContext,
 } from "../../../Types/AI/CodeFixTaskContext";
+import { CodeRepositoryLessonCategory } from "../../../Types/AI/CodeRepositoryLesson";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
@@ -439,6 +445,206 @@ describe("a cost optimization fix's task details", () => {
     jest.spyOn(AIRunService, "findOneById").mockResolvedValue(costRun({}));
 
     await callCostRoute();
+
+    expect(jsonResponse()).toBeUndefined();
+    expect(thrownError()).toBeInstanceOf(BadDataException);
+  });
+});
+
+describe("AIAgentDataAPI /get-subject-task-details for FixLlmQuality (#13210)", () => {
+  const projectId: ObjectID = ObjectID.generate();
+  const taskId: ObjectID = ObjectID.generate();
+  const repositoryId: ObjectID = ObjectID.generate();
+  const serviceId: ObjectID = ObjectID.generate();
+  const workerId: ObjectID = ObjectID.generate();
+
+  const LLM_FIX: LlmQualityFixTaskContext = {
+    title: "Fix LLM bad-answer spike (CutOff) for chat on gpt-4o",
+    request:
+      "Synthesize deterministic golden eval tests and raise max_tokens for chat on gpt-4o.",
+    primaryFailureMode: LlmQualityFailureMode.BadAnswerSpike,
+    serviceId: serviceId.toString(),
+    serviceName: "support-copilot",
+    model: "gpt-4o",
+    operationName: "chat",
+    clusters: [
+      {
+        clusterId: "llm-cluster:bad-answer:abc123456789",
+        failureMode: LlmQualityFailureMode.BadAnswerSpike,
+        insightType: "LlmBadAnswerSpike",
+        model: "gpt-4o",
+        operationName: "chat",
+        callCount: 100,
+        badAnswerCount: 25,
+        badAnswerRatePercent: 25,
+        baselineBadAnswerRatePercent: 3,
+        topIssue: "CutOff",
+        finishReasons: [{ reason: "length", count: 25 }],
+        recommendedFixCategories: [
+          LlmQualityFixCategory.MaxTokensAdjustment,
+          LlmQualityFixCategory.PromptRefinement,
+        ],
+      },
+    ],
+    recommendedFixCategories: [
+      LlmQualityFixCategory.MaxTokensAdjustment,
+      LlmQualityFixCategory.PromptRefinement,
+    ],
+    targetPaths: ["services/copilot/src/prompts/chatPrompt.ts"],
+    privacyRedacted: true,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(CodeFixAgentAuth, "checkCredential").mockResolvedValue(
+      credentialCheckProving({
+        id: workerId,
+        projectId,
+        source: CodeFixAgentSource.AIAgent,
+      }),
+    );
+    jest
+      .spyOn(CodeFixAgentAuth, "deniesAccessToProject")
+      .mockReturnValue(false);
+    jest
+      .spyOn(LlmConversationPrivacy, "getRestrictedServiceIds")
+      .mockResolvedValue([]);
+    jest
+      .spyOn(CodeRepositoryLessonStore, "getTopLessonsForFiles")
+      .mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function llmRun(
+    taskContext: CodeFixTaskContext | undefined,
+    pinnedRepoId: ObjectID | undefined = repositoryId,
+  ): AIRun {
+    return {
+      id: taskId,
+      projectId,
+      runType: AIRunType.CodeFix,
+      status: AIRunStatus.Running,
+      aiAgentId: workerId,
+      codeFixTaskType: CodeFixTaskType.FixLlmQuality,
+      codeRepositoryId: pinnedRepoId,
+      taskContext,
+    } as unknown as AIRun;
+  }
+
+  async function callLlmRoute(): Promise<void> {
+    const req: ExpressRequest = {
+      params: {},
+      query: {},
+      body: {
+        aiAgentId: ObjectID.generate().toString(),
+        aiAgentKey: "agent-key",
+        taskId: taskId.toString(),
+      },
+      headers: {},
+    } as unknown as ExpressRequest;
+
+    await mockRouter
+      .match("POST", DETAILS_ROUTE)
+      .handlerFunction(
+        req,
+        {} as ExpressResponse,
+        jest.fn() as unknown as NextFunction,
+      );
+  }
+
+  test("serves llmQualityFix context, pinned project-scoped repo, and forwarded memoryBrief", async () => {
+    jest
+      .spyOn(AIRunService, "findOneById")
+      .mockResolvedValue(llmRun({ llmQualityFix: LLM_FIX }));
+    jest.spyOn(CodeRepositoryService, "findOneBy").mockResolvedValue({
+      id: repositoryId,
+      name: "support-copilot",
+      organizationName: "acme",
+      repositoryName: "support-copilot",
+      mainBranchName: "main",
+    } as unknown as CodeRepository);
+    jest
+      .spyOn(CodeRepositoryLessonStore, "getTopLessonsForFiles")
+      .mockResolvedValue([
+        {
+          lesson: {
+            id: "lesson-1",
+            fingerprint: "fp-1",
+            projectId: projectId.toString(),
+            codeRepositoryId: repositoryId.toString(),
+            source: "MergedPullRequest" as never,
+            category: CodeRepositoryLessonCategory.Testing,
+            summary: "Always mock LLM provider calls in eval tests",
+            guidance: "Use deterministic fixture JSON under tests/evals",
+            filePatterns: ["services/copilot/**"],
+            confidence: 0.9,
+            reinforcementCount: 2,
+            humanConfirmed: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            updatedAt: "2026-10-01T00:00:00.000Z",
+            lastReinforcedAt: "2026-10-01T00:00:00.000Z",
+            expiresAt: "2027-01-01T00:00:00.000Z",
+          },
+          score: 0.9,
+          decayedConfidence: 0.9,
+          matchedPatterns: ["services/copilot/**"],
+        },
+      ]);
+
+    await callLlmRoute();
+
+    expect(thrownError()).toBeUndefined();
+    const answer: JSONObject = jsonResponse()!;
+    expect(answer).toEqual(
+      expect.objectContaining({
+        subjectType: "service",
+        subjectTitle: LLM_FIX.title,
+        serviceName: "support-copilot",
+        llmQualityFix: expect.objectContaining({
+          primaryFailureMode: LlmQualityFailureMode.BadAnswerSpike,
+          privacyRedacted: true,
+        }),
+        memoryBrief: expect.stringContaining(
+          "Always mock LLM provider calls in eval tests",
+        ),
+      }),
+    );
+    expect(answer["repositories"]).toEqual([
+      expect.objectContaining({
+        id: repositoryId.toString(),
+        servicePathInRepository: "services/copilot/src/prompts",
+      }),
+    ]);
+  });
+
+  test("fails closed with BadDataException when service is restricted by LlmConversationPrivacy", async () => {
+    jest
+      .spyOn(AIRunService, "findOneById")
+      .mockResolvedValue(llmRun({ llmQualityFix: LLM_FIX }));
+    jest
+      .spyOn(LlmConversationPrivacy, "getRestrictedServiceIds")
+      .mockResolvedValue([serviceId.toString()]);
+
+    await callLlmRoute();
+
+    expect(jsonResponse()).toBeUndefined();
+    expect(thrownError()).toBeInstanceOf(BadDataException);
+  });
+
+  test("fails closed with BadDataException when llmQualityFix context is missing or unredacted", async () => {
+    jest.spyOn(AIRunService, "findOneById").mockResolvedValue(
+      llmRun({
+        llmQualityFix: {
+          ...LLM_FIX,
+          privacyRedacted: false as unknown as true,
+        },
+      }),
+    );
+
+    await callLlmRoute();
 
     expect(jsonResponse()).toBeUndefined();
     expect(thrownError()).toBeInstanceOf(BadDataException);

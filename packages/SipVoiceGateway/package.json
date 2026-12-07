@@ -1,0 +1,23 @@
+{
+  "name": "@oneuptime/sip-voice-gateway",
+  "version": "18.4.0",
+  "description": "Standalone offline SIP + RTP + local TTS Voice Gateway for OneUptime air-gapped on-call alerting",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OneUptime/oneuptime"
+  },
+  "main": "build/dist/src/Index.js",
+  "scripts": {
+    "compile": "tsc -p tsconfig.json",
+    "start": "node build/dist/src/Index.js",
+    "test": "npm run compile && node --test build/dist/Tests/*.test.js",
+    "audit": "npm audit --audit-level=low"
+  },
+  "author": "OneUptime <hello@oneuptime.com> (https://oneuptime.com/)",
+  "license": "Apache-2.0",
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "typescript": "^5.9.3"
+  }
+}

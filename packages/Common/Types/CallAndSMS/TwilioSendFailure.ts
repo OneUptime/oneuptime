@@ -115,6 +115,20 @@ const TWILIO_DELIVERY_SENDER_CODES: ReadonlyArray<string> = [
 ];
 
 /*
+ * Twilio's codes for an SMS the carriers where it was going refused, which
+ * says nothing of SMS to other countries (#13031): filtered as spam
+ * (30007), from a toll-free number not verified (30032), from a number not
+ * registered for A2P 10DLC (30034) - US carriers refuse those, and the
+ * same number still reaches phones elsewhere. Each is kept with the
+ * calling code of the number it was for (ServerDeliveryHealth).
+ */
+const TWILIO_DELIVERY_DESTINATION_CODES: ReadonlyArray<string> = [
+  "30007",
+  "30032",
+  "30034",
+];
+
+/*
  * A phone number in a provider's words: a "+" and at least six digits, or
  * eight digits in a row. Twilio writes the numbers it refused into its
  * messages ("The 'To' number +15555550123 is not a valid phone number."),
@@ -249,6 +263,17 @@ export default class TwilioSendFailure {
     }
 
     return ServerDeliveryFailureKind.Unclear;
+  }
+
+  /*
+   * Whether an SMS Twilio took and then could not deliver with this code
+   * was refused by the carriers where it was going (#13031), so an SMS
+   * delivered to another country says nothing of it.
+   */
+  public static isBoundToDestination(code: unknown): boolean {
+    const read: string | null = readTwilioCode(code);
+
+    return Boolean(read && TWILIO_DELIVERY_DESTINATION_CODES.includes(read));
   }
 
   /*

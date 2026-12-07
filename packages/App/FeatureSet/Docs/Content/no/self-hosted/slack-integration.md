@@ -263,7 +263,7 @@ Innstillingene til Slack-appen er serverens, så når de slutter å virke, slutt
 | Slack har avvist klient-ID-en eller hemmeligheten til Slack-appen | Slack svarte på en tilkobling med `invalid_client_id` eller `bad_client_secret`, så ingen prosjekter kan koble til Slack, og ingen kan logge inn med den. Kopier **Client ID** og **Client Secret** på nytt (den nye, hvis du genererte en ny), sett `SLACK_APP_CLIENT_ID` og `SLACK_APP_CLIENT_SECRET`, og ta i bruk konfigurasjonen. Funnet forsvinner ved den neste tilkoblingen som fullføres. |
 | Slack-appen er bare delvis satt opp | Noen av de tre innstillingene er satt og noen ikke. Sett alle tre, som i [Miljøvariabler](#miljøvariabler). |
 
-Til Slack sender serveren en forespørsel, for eksempel et knappetrykk, sier Serveroppsett at appen ikke er sjekket ennå, og å endre innstillingene starter sjekken på nytt. En forespørsel med manglende, feilformet eller utdatert signatur avvises som før og telles aldri.
+Til Slack sender serveren en forespørsel, for eksempel et knappetrykk, sier Serveroppsett at appen ikke er sjekket ennå, og å endre innstillingene starter sjekken på nytt. En forespørsel med manglende, feilformet eller utdatert signatur avvises som før og telles aldri. En forespørsel med en signatur som ikke stemmer, telles bare når den gjelder et Slack-arbeidsområde eller en organisasjon som et prosjekt på denne serveren er koblet til: hvem som helst kan sende serveren en slik forespørsel.
 
 ### Andre problemer
 

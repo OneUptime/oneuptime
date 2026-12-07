@@ -401,12 +401,19 @@ export default class ProviderHttpClient {
       }
     }
 
-    const bodyText: string =
-      typeof response.data === "string"
-        ? response.data
-        : response.data !== undefined && response.data !== null
-          ? JSON.stringify(response.data)
-          : "";
+    let bodyText: string = "";
+
+    if (
+      response.isText &&
+      response.data &&
+      typeof (response.data as JSONObject)["data"] === "string"
+    ) {
+      bodyText = (response.data as JSONObject)["data"] as string;
+    } else if (typeof response.data === "string") {
+      bodyText = response.data;
+    } else if (response.data !== undefined && response.data !== null) {
+      bodyText = JSON.stringify(response.data);
+    }
 
     return {
       status: response.statusCode,

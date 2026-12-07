@@ -11,6 +11,13 @@ import { JSONObject } from "../JSON";
  * each such result (ProbeMonitorResponse.pingFallback): the port it
  * connected to, why it could not ping, and in the probe's own words what
  * its ICMP self-check found. The monitor's latest result shows it.
+ *
+ * A global probe is no project's: the server's operator runs it, and it
+ * checks the monitors of every project that picks it. Its self-check is
+ * for the server's admins, in OneUptime Health, as its page's is (#13049).
+ * OneUptime keeps its result without it, marked as a global probe's
+ * (toKept), and the monitor's result tells the project's members what they
+ * can do instead of a fix only the operator can make.
  */
 
 export const PING_FALLBACK_PORT: number = 80;
@@ -32,8 +39,17 @@ export default interface PingFallback {
   // The TCP port the check connected to instead of pinging.
   port: number;
   cause: PingFallbackCause;
-  // What the probe's ICMP self-check found, as the probe says it.
+  /*
+   * What the probe's ICMP self-check found, as the probe says it. Empty in
+   * a global probe's result, and in one whose probe OneUptime could not
+   * tell.
+   */
   reason: string;
+  /*
+   * Set by OneUptime, never by a probe, as it keeps the result of a global
+   * probe (#13049).
+   */
+  isGlobalProbe?: boolean | undefined;
 }
 
 export class PingFallbackUtil {
@@ -74,6 +90,33 @@ export class PingFallbackUtil {
         typeof reason === "string"
           ? reason.trim().slice(0, MAX_PING_FALLBACK_REASON_LENGTH)
           : "",
+      ...(json["isGlobalProbe"] === true ? { isGlobalProbe: true } : {}),
+    };
+  }
+
+  /*
+   * A result's pingFallback as OneUptime keeps it, read as above (#13049):
+   * with what the probe's self-check found only for a project's own probe.
+   * A global probe's leaves it out and says it is a global probe's. When
+   * OneUptime could not tell whose probe it is (isGlobalProbe null), it
+   * leaves it out too and says nothing of whose it is. A probe that marks
+   * its own result as a global probe's is not taken at its word.
+   */
+  public static toKept(
+    value: unknown,
+    data: { isGlobalProbe: boolean | null },
+  ): PingFallback | undefined {
+    const fallback: PingFallback | undefined = PingFallbackUtil.read(value);
+
+    if (!fallback) {
+      return undefined;
+    }
+
+    return {
+      port: fallback.port,
+      cause: fallback.cause,
+      reason: data.isGlobalProbe === false ? fallback.reason : "",
+      ...(data.isGlobalProbe === true ? { isGlobalProbe: true } : {}),
     };
   }
 }
