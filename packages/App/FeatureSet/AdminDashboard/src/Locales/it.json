@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "Ispeziona {{count}} job non riusciti in {{queue}}",
   "Inspect {{count}} failed jobs in {{queue}}_one": "Ispeziona {{count}} job non riuscito in {{queue}}",
   "Schedule: {{pattern}} · Run #{{count}}": "Pianificazione: {{pattern}} · Esecuzione #{{count}}",
-  "Schedule: {{pattern}}": "Pianificazione: {{pattern}}"
+  "Schedule: {{pattern}}": "Pianificazione: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Job in attesa di un'esecuzione futura, come nuovi tentativi con backoff o attività differite una tantum. Le pianificazioni cron ricorrenti sono conteggiate separatamente sotto Pianificato.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Pianificazioni cron e job ricorrenti in attesa della prossima esecuzione. Un conteggio stabile diverso da zero qui è normale.",
+  "No jobs running": "Nessun job in esecuzione",
+  "No retries or deferred jobs": "Nessun nuovo tentativo o job differito",
+  "Retries & deferred in {{count}} queues": "Nuovi tentativi e differiti in {{count}} code",
+  "Retries & deferred in {{count}} queues_one": "Nuovi tentativi e differiti in {{count}} coda",
+  "No recurring schedules": "Nessuna pianificazione ricorrente",
+  "Cron schedules in {{count}} queues": "Pianificazioni cron in {{count}} code",
+  "Cron schedules in {{count}} queues_one": "Pianificazioni cron in {{count}} coda",
+  "No failing queues": "Nessuna coda con errori",
+  "Delayed ({{count}})": "Ritardati ({{count}})",
+  "{{count}} delayed jobs": "{{count}} job ritardati",
+  "{{count}} delayed jobs_one": "{{count}} job ritardato"
 }

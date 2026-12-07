@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "檢視 {{queue}} 中的 {{count}} 個失敗工作",
   "Inspect {{count}} failed jobs in {{queue}}_one": "檢視 {{queue}} 中的 {{count}} 個失敗工作",
   "Schedule: {{pattern}} · Run #{{count}}": "排程：{{pattern}} · 第 {{count}} 次執行",
-  "Schedule: {{pattern}}": "排程：{{pattern}}"
+  "Schedule: {{pattern}}": "排程：{{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "等待未來執行時間的工作，例如重試退避或一次性延遲工作。週期性 cron 排程會另行計入「依排程」。",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "等待下次執行的週期性 cron 與重複工作排程。此處維持穩定的非零數量屬於正常現象。",
+  "No jobs running": "沒有執行中的工作",
+  "No retries or deferred jobs": "沒有重試或延遲工作",
+  "Retries & deferred in {{count}} queues": "{{count}} 個佇列中有重試與延遲工作",
+  "Retries & deferred in {{count}} queues_one": "{{count}} 個佇列中有重試與延遲工作",
+  "No recurring schedules": "沒有週期性排程",
+  "Cron schedules in {{count}} queues": "{{count}} 個佇列中的 cron 排程",
+  "Cron schedules in {{count}} queues_one": "{{count}} 個佇列中的 cron 排程",
+  "No failing queues": "沒有失敗的佇列",
+  "Delayed ({{count}})": "已延遲（{{count}}）",
+  "{{count}} delayed jobs": "{{count}} 個已延遲工作",
+  "{{count}} delayed jobs_one": "{{count}} 個已延遲工作"
 }

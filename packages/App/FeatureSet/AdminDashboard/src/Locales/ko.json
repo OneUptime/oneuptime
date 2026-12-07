@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "{{queue}}의 실패한 작업 {{count}}개 검사",
   "Inspect {{count}} failed jobs in {{queue}}_one": "{{queue}}의 실패한 작업 {{count}}개 검사",
   "Schedule: {{pattern}} · Run #{{count}}": "일정: {{pattern}} · 실행 #{{count}}",
-  "Schedule: {{pattern}}": "일정: {{pattern}}"
+  "Schedule: {{pattern}}": "일정: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "재시도 백오프나 일회성 지연 작업처럼 향후 실행 시점을 기다리는 작업입니다. 반복 cron 일정은 예약됨 항목에 별도로 집계됩니다.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "다음 실행을 기다리는 반복 cron 및 주기적 작업 일정입니다. 0이 아닌 일정한 수가 유지되는 것은 정상입니다.",
+  "No jobs running": "실행 중인 작업 없음",
+  "No retries or deferred jobs": "재시도 또는 지연된 작업 없음",
+  "Retries & deferred in {{count}} queues": "대기열 {{count}}개에서 재시도 및 지연됨",
+  "Retries & deferred in {{count}} queues_one": "대기열 {{count}}개에서 재시도 및 지연됨",
+  "No recurring schedules": "반복 일정 없음",
+  "Cron schedules in {{count}} queues": "대기열 {{count}}개의 cron 일정",
+  "Cron schedules in {{count}} queues_one": "대기열 {{count}}개의 cron 일정",
+  "No failing queues": "실패한 대기열 없음",
+  "Delayed ({{count}})": "지연됨 ({{count}})",
+  "{{count}} delayed jobs": "지연된 작업 {{count}}개",
+  "{{count}} delayed jobs_one": "지연된 작업 {{count}}개"
 }

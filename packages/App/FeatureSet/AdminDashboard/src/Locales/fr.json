@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "Inspecter {{count}} tâches en échec dans {{queue}}",
   "Inspect {{count}} failed jobs in {{queue}}_one": "Inspecter {{count}} tâche en échec dans {{queue}}",
   "Schedule: {{pattern}} · Run #{{count}}": "Planification : {{pattern}} · Exécution #{{count}}",
-  "Schedule: {{pattern}}": "Planification : {{pattern}}"
+  "Schedule: {{pattern}}": "Planification : {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Tâches en attente d'une exécution ultérieure, telles que les nouvelles tentatives différées ou les tâches ponctuelles reportées. Les planifications cron récurrentes sont comptées séparément sous Planifiée.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Planifications cron et tâches récurrentes en attente de leur prochaine exécution. Un nombre constant non nul est normal ici.",
+  "No jobs running": "Aucune tâche en cours",
+  "No retries or deferred jobs": "Aucune nouvelle tentative ni tâche différée",
+  "Retries & deferred in {{count}} queues": "Reprises et différées dans {{count}} files",
+  "Retries & deferred in {{count}} queues_one": "Reprises et différées dans {{count}} file",
+  "No recurring schedules": "Aucune planification récurrente",
+  "Cron schedules in {{count}} queues": "Planifications cron dans {{count}} files",
+  "Cron schedules in {{count}} queues_one": "Planifications cron dans {{count}} file",
+  "No failing queues": "Aucune file en échec",
+  "Delayed ({{count}})": "Différées ({{count}})",
+  "{{count}} delayed jobs": "{{count}} tâches différées",
+  "{{count}} delayed jobs_one": "{{count}} tâche différée"
 }

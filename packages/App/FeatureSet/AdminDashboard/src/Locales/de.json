@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "{{count}} fehlgeschlagene Jobs in {{queue}} prüfen",
   "Inspect {{count}} failed jobs in {{queue}}_one": "{{count}} fehlgeschlagenen Job in {{queue}} prüfen",
   "Schedule: {{pattern}} · Run #{{count}}": "Zeitplan: {{pattern}} · Lauf #{{count}}",
-  "Schedule: {{pattern}}": "Zeitplan: {{pattern}}"
+  "Schedule: {{pattern}}": "Zeitplan: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Jobs, die auf einen zukünftigen Ausführungszeitpunkt warten, etwa Wiederholungsversuche mit Backoff oder einmalig zurückgestellte Aufgaben. Wiederkehrende Cron-Zeitpläne werden separat unter Geplant gezählt.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Wiederkehrende Cron- und Job-Zeitpläne, die auf ihre nächste Ausführung warten. Ein stabiler Wert über null ist hier normal.",
+  "No jobs running": "Keine laufenden Jobs",
+  "No retries or deferred jobs": "Keine Wiederholungen oder zurückgestellten Jobs",
+  "Retries & deferred in {{count}} queues": "Wiederholungen & zurückgestellte in {{count}} Warteschlangen",
+  "Retries & deferred in {{count}} queues_one": "Wiederholungen & zurückgestellte in {{count}} Warteschlange",
+  "No recurring schedules": "Keine wiederkehrenden Zeitpläne",
+  "Cron schedules in {{count}} queues": "Cron-Zeitpläne in {{count}} Warteschlangen",
+  "Cron schedules in {{count}} queues_one": "Cron-Zeitpläne in {{count}} Warteschlange",
+  "No failing queues": "Keine fehlerhaften Warteschlangen",
+  "Delayed ({{count}})": "Verzögert ({{count}})",
+  "{{count}} delayed jobs": "{{count}} verzögerte Jobs",
+  "{{count}} delayed jobs_one": "{{count}} verzögerter Job"
 }

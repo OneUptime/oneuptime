@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "Inspicer {{count}} fejlede jobs i {{queue}}",
   "Inspect {{count}} failed jobs in {{queue}}_one": "Inspicer {{count}} fejlet job i {{queue}}",
   "Schedule: {{pattern}} · Run #{{count}}": "Tidsplan: {{pattern}} · Kørsel #{{count}}",
-  "Schedule: {{pattern}}": "Tidsplan: {{pattern}}"
+  "Schedule: {{pattern}}": "Tidsplan: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Job, der venter på et fremtidigt kørselstidspunkt, såsom forsinkede genforsøg eller udskudte engangsopgaver. Gentagne cron-tidsplaner tælles separat under Planlagt.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Gentagne cron- og jobtidsplaner, der venter på deres næste kørsel. Et stabilt antal over nul er normalt her.",
+  "No jobs running": "Ingen kørende job",
+  "No retries or deferred jobs": "Ingen genforsøg eller udskudte job",
+  "Retries & deferred in {{count}} queues": "Genforsøg og udskudte i {{count}} køer",
+  "Retries & deferred in {{count}} queues_one": "Genforsøg og udskudte i {{count}} kø",
+  "No recurring schedules": "Ingen gentagne tidsplaner",
+  "Cron schedules in {{count}} queues": "Cron-tidsplaner i {{count}} køer",
+  "Cron schedules in {{count}} queues_one": "Cron-tidsplaner i {{count}} kø",
+  "No failing queues": "Ingen fejlende køer",
+  "Delayed ({{count}})": "Forsinket ({{count}})",
+  "{{count}} delayed jobs": "{{count}} forsinkede job",
+  "{{count}} delayed jobs_one": "{{count}} forsinket job"
 }

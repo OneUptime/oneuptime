@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "Inspecionar {{count}} trabalhos com falha em {{queue}}",
   "Inspect {{count}} failed jobs in {{queue}}_one": "Inspecionar {{count}} trabalho com falha em {{queue}}",
   "Schedule: {{pattern}} · Run #{{count}}": "Agendamento: {{pattern}} · Execução #{{count}}",
-  "Schedule: {{pattern}}": "Agendamento: {{pattern}}"
+  "Schedule: {{pattern}}": "Agendamento: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Jobs aguardando um horário futuro de execução, como novas tentativas com espera ou tarefas adiadas pontuais. Agendamentos cron recorrentes são contados separadamente em Agendado.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Agendamentos cron e jobs recorrentes aguardando a próxima execução. Uma contagem estável diferente de zero é normal aqui.",
+  "No jobs running": "Nenhum job em execução",
+  "No retries or deferred jobs": "Sem novas tentativas ou jobs adiados",
+  "Retries & deferred in {{count}} queues": "Novas tentativas e adiados em {{count}} filas",
+  "Retries & deferred in {{count}} queues_one": "Novas tentativas e adiados em {{count}} fila",
+  "No recurring schedules": "Sem agendamentos recorrentes",
+  "Cron schedules in {{count}} queues": "Agendamentos cron em {{count}} filas",
+  "Cron schedules in {{count}} queues_one": "Agendamentos cron em {{count}} fila",
+  "No failing queues": "Nenhuma fila com falha",
+  "Delayed ({{count}})": "Atrasados ({{count}})",
+  "{{count}} delayed jobs": "{{count}} jobs atrasados",
+  "{{count}} delayed jobs_one": "{{count}} job atrasado"
 }

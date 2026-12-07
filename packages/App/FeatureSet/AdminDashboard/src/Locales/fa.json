@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "بررسی {{count}} کار ناموفق در {{queue}}",
   "Inspect {{count}} failed jobs in {{queue}}_one": "بررسی {{count}} کار ناموفق در {{queue}}",
   "Schedule: {{pattern}} · Run #{{count}}": "زمان‌بندی: {{pattern}} • اجرای شماره {{count}}",
-  "Schedule: {{pattern}}": "زمان‌بندی: {{pattern}}"
+  "Schedule: {{pattern}}": "زمان‌بندی: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "کارهایی که در انتظار زمان اجرای آینده هستند، مانند تلاش‌های مجدد با تأخیر یا کارهای به تعویق افتاده یک‌باره. زمان‌بندی‌های تکرارشونده کرون به‌طور جداگانه زیر «زمان‌بندی‌شده» شمارش می‌شوند.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "زمان‌بندی‌های کرون و کارهای تکرارشونده که در انتظار اجرای بعدی خود هستند. وجود یک عدد ثابت غیرصفر در اینجا عادی است.",
+  "No jobs running": "هیچ کاری در حال اجرا نیست",
+  "No retries or deferred jobs": "هیچ تلاش مجدد یا کار به تعویق افتاده‌ای وجود ندارد",
+  "Retries & deferred in {{count}} queues": "تلاش‌های مجدد و به تعویق افتاده در {{count}} صف",
+  "Retries & deferred in {{count}} queues_one": "تلاش‌های مجدد و به تعویق افتاده در {{count}} صف",
+  "No recurring schedules": "هیچ زمان‌بندی تکرارشونده‌ای وجود ندارد",
+  "Cron schedules in {{count}} queues": "زمان‌بندی‌های کرون در {{count}} صف",
+  "Cron schedules in {{count}} queues_one": "زمان‌بندی‌های کرون در {{count}} صف",
+  "No failing queues": "هیچ صف دارای خطایی وجود ندارد",
+  "Delayed ({{count}})": "به تعویق افتاده ({{count}})",
+  "{{count}} delayed jobs": "{{count}} کار به تعویق افتاده",
+  "{{count}} delayed jobs_one": "{{count}} کار به تعویق افتاده"
 }

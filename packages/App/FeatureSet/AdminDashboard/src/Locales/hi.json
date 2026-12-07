@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "{{queue}} में {{count}} विफल जॉब्स की जाँच करें",
   "Inspect {{count}} failed jobs in {{queue}}_one": "{{queue}} में {{count}} विफल जॉब की जाँच करें",
   "Schedule: {{pattern}} · Run #{{count}}": "शेड्यूल: {{pattern}} · रन #{{count}}",
-  "Schedule: {{pattern}}": "शेड्यूल: {{pattern}}"
+  "Schedule: {{pattern}}": "शेड्यूल: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "भविष्य के रन समय की प्रतीक्षा कर रहे जॉब, जैसे पुनः प्रयास बैकऑफ़ या एक बार के लिए स्थगित कार्य। दोहराए जाने वाले क्रॉन शेड्यूल को अलग से शेड्यूल किया गया के अंतर्गत गिना जाता है।",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "दोहराए जाने वाले क्रॉन और जॉब शेड्यूल जो अपने अगले रन की प्रतीक्षा कर रहे हैं। यहाँ एक स्थिर गैर-शून्य संख्या सामान्य है।",
+  "No jobs running": "कोई जॉब नहीं चल रहा",
+  "No retries or deferred jobs": "कोई पुनः प्रयास या स्थगित जॉब नहीं",
+  "Retries & deferred in {{count}} queues": "{{count}} कतारों में पुनः प्रयास और स्थगित",
+  "Retries & deferred in {{count}} queues_one": "{{count}} कतार में पुनः प्रयास और स्थगित",
+  "No recurring schedules": "कोई आवर्ती शेड्यूल नहीं",
+  "Cron schedules in {{count}} queues": "{{count}} कतारों में क्रॉन शेड्यूल",
+  "Cron schedules in {{count}} queues_one": "{{count}} कतार में क्रॉन शेड्यूल",
+  "No failing queues": "कोई विफल कतार नहीं",
+  "Delayed ({{count}})": "विलंबित ({{count}})",
+  "{{count}} delayed jobs": "{{count}} विलंबित जॉब",
+  "{{count}} delayed jobs_one": "{{count}} विलंबित जॉब"
 }

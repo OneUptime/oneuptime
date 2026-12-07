@@ -5194,5 +5194,18 @@
   "Inspect {{count}} failed jobs in {{queue}}": "{{queue}} の失敗ジョブ {{count}} 件を確認",
   "Inspect {{count}} failed jobs in {{queue}}_one": "{{queue}} の失敗ジョブ {{count}} 件を確認",
   "Schedule: {{pattern}} · Run #{{count}}": "スケジュール: {{pattern}} · 実行 #{{count}}",
-  "Schedule: {{pattern}}": "スケジュール: {{pattern}}"
+  "Schedule: {{pattern}}": "スケジュール: {{pattern}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "リトライのバックオフや一回限りの遅延タスクなど、将来の実行時刻を待っているジョブです。定期 cron スケジュールは「スケジュール実行」に別途集計されます。",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "次回実行を待っている定期 cron および繰り返しジョブのスケジュールです。0 以外の安定した件数は正常です。",
+  "No jobs running": "実行中のジョブなし",
+  "No retries or deferred jobs": "リトライや遅延ジョブなし",
+  "Retries & deferred in {{count}} queues": "{{count}} 件のキューでリトライ・遅延あり",
+  "Retries & deferred in {{count}} queues_one": "{{count}} 件のキューでリトライ・遅延あり",
+  "No recurring schedules": "定期スケジュールなし",
+  "Cron schedules in {{count}} queues": "{{count}} 件のキューに cron スケジュール",
+  "Cron schedules in {{count}} queues_one": "{{count}} 件のキューに cron スケジュール",
+  "No failing queues": "失敗中のキューなし",
+  "Delayed ({{count}})": "遅延中（{{count}}）",
+  "{{count}} delayed jobs": "遅延中のジョブ {{count}} 件",
+  "{{count}} delayed jobs_one": "遅延中のジョブ {{count}} 件"
 }
