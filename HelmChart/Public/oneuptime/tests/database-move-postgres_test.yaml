@@ -245,6 +245,23 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: "LC_ALL=C sort /work/source\\.txt > /work/source\\.sorted\\n\\s*LC_ALL=C sort /work/target\\.txt > /work/target\\.sorted\\n\\s*if \\[ \"\\$\\(cat /work/source\\.sorted\\)\" != \"\\$\\(cat /work/target\\.sorted\\)\" \\]"
+      # pg_dump leaves the database's own settings and its roles' settings in
+      # it out of the copy (ALTER DATABASE / ALTER ROLE ... IN DATABASE ...
+      # SET), such as a statement_timeout behind the pooler: the cutover sets
+      # them on the new cluster before it marks the copy done (#13023), all but
+      # the read-only flag the Job set itself.
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "FROM pg_db_role_setting s\\n"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "AND NOT \\(s\\.setrole = 0 AND split_part\\(c, '=', 1\\) = 'default_transaction_read_only'\\);"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "format\\('ALTER ROLE %I IN DATABASE %I SET %I TO %s', role, current_database\\(\\), name, v\\)"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "copy_settings \"\\$primary\"\\n\\s*k annotate \"\\$cluster\" --overwrite \\\\\\n\\s*oneuptime\\.com/move-state=done"
 
   - it: gives the Job only what the copy needs, in its own namespace
     set:
