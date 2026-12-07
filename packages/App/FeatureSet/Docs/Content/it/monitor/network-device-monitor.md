@@ -1064,7 +1064,7 @@ Un dispositivo aggiunto tramite il suo nome DNS viene abbinato tramite l'indiriz
 
 #### Esempio: aprire un incidente su linkDown
 
-- **Tipo di filtro**: SNMP Trap Received (Trap OID)
+- **Tipo di filtro**: Trap SNMP ricevuta (OID della trap)
 - **Condizione del filtro**: Uguale a
 - **Valore**: `1.3.6.1.6.3.1.1.5.3`
 

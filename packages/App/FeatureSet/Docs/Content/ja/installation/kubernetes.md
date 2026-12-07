@@ -68,15 +68,15 @@ bash diagnose.sh
 
 リリースとその namespace は自動で見つけます。見つけられないときは `--namespace` と `--release` で指定してください。OneUptime が応答しない間は、`https://oneuptime.com/install/diagnose` から最新リリースのスクリプトをダウンロードしてください。以前のリリースもチェックできます。直すべきものがあれば `1` で、チェックを実行できなかった場合は `2` で終了します。
 
-### Check it without bash
+### bash なしでチェックする
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Windows を含め、bash のないコンピューターでは、 [OneUptime CLI](/docs/cli/index) が `kubectl` だけでリリースをチェックします:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+`diagnose.sh` と同じようにリリースとその namespace を見つけ、`--namespace`、`--release`、`--context`、`--logs`、`--json` も同じように受け付けます。最初にうまくいかなくなるものを、`diagnose.sh` が見つけたものに付けるのと同じ ID と、同じ終了コードでチェックします: すべての Pod と起動しない理由、ノード、アップグレードのマイグレーションの Job、ボリューム、オートスケーリング、チャートが values の中に見つけたもの、OneUptime が自身について問題だとしているもの、そしてお使いのコンピューターから見た、利用者が開くアドレスです。`diagnose.sh` はさらに、データベースを各 Pod の中から、リソースの使用量、Ingress もチェックし、サポートバンドルを書き出します。
 
 ## データをバックアップする
 

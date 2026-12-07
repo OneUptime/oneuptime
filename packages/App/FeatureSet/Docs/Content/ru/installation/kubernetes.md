@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Он сам находит релиз и его пространство имён; если не может, укажите их через `--namespace` и `--release`. Пока OneUptime не отвечает, скачайте скрипт последнего выпуска с `https://oneuptime.com/install/diagnose`: он проверяет и более ранние выпуски. Он завершается с кодом `1`, когда что-то нужно исправить, и с кодом `2`, когда не смог выполнить проверку.
 
-### Check it without bash
+### Проверьте без bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+На компьютере без bash, в том числе с Windows, [CLI OneUptime](/docs/cli/index) проверяет релиз с помощью одного лишь `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Он находит релиз и его пространство имён так же, как `diagnose.sh`, и принимает те же `--namespace`, `--release`, `--context`, `--logs` и `--json`. Он проверяет то, что ломается первым, с теми же идентификаторами находок, что и у `diagnose.sh`, и с теми же кодами выхода: каждый под и почему он не запускается, узлы, Job migrate при обновлении, тома, автомасштабирование, что чарт нашёл в ваших значениях, что OneUptime считает неисправным в себе и адрес, который открывают пользователи, — с вашего компьютера. `diagnose.sh` также проверяет базы данных изнутри их подов, использование ресурсов и ingress и создаёт пакет поддержки.
 
 ## Сделайте резервную копию данных
 
