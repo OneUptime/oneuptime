@@ -479,6 +479,8 @@ export function hasProjectAutoFollowUpOptIn(
       return Boolean(project.enableAutomaticDataSecurityAi === true);
     case FixProductionCheck.CostOptimization:
       return false;
+    case FixProductionCheck.LlmQuality:
+      return Boolean(project.enableInsightFixTasks === true);
     default:
       return false;
   }
@@ -764,6 +766,11 @@ export function buildPostDeployTelemetrySummary(data: {
     const cost: typeof baseline.costOptimization = baseline.costOptimization;
     lines.push(
       `Cost optimization baseline: kind=${cost.kind}, target=${untrustedLine(cost.targetName, 160)}${cost.baselineMonthlyCostUsd !== undefined ? `, monthlyCostUsd=${cost.baselineMonthlyCostUsd}` : ""}, oomKills=${cost.baselineOomKillCount}${cost.baselineCpuThrottlingPercent !== undefined ? `, cpuThrottling=${cost.baselineCpuThrottlingPercent}%` : ""}${cost.baselineP99LatencyMs !== undefined ? `, p99LatencyMs=${cost.baselineP99LatencyMs}` : ""}`,
+    );
+  } else if (baseline?.llmQuality) {
+    const llm: typeof baseline.llmQuality = baseline.llmQuality;
+    lines.push(
+      `LLM quality baseline: kind=${llm.kind}${llm.model ? `, model=${untrustedLine(llm.model, 120)}` : ""}${llm.operationName ? `, operation=${untrustedLine(llm.operationName, 120)}` : ""}${llm.agentName ? `, agent=${untrustedLine(llm.agentName, 120)}` : ""}${llm.badAnswerRatePercent !== undefined ? `, badAnswerRate=${llm.badAnswerRatePercent}%` : ""}${llm.toolLoopRatePercent !== undefined ? `, toolLoopRate=${llm.toolLoopRatePercent}%` : ""}${llm.avgTurnsPerConversation !== undefined ? `, avgTurns=${llm.avgTurnsPerConversation}` : ""}${llm.avgCostPerCallUsd !== undefined ? `, avgCostPerCallUsd=${llm.avgCostPerCallUsd}` : ""}${llm.p99LatencyMs !== undefined ? `, p99LatencyMs=${llm.p99LatencyMs}` : ""}`,
     );
   }
 

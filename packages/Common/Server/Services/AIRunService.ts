@@ -17,6 +17,7 @@ import CodeFixTaskContext, {
   getCostOptimizationFixTaskContext,
   getGitHubTaskContext,
   getInfrastructureFixTaskContext,
+  getLlmQualityFixTaskContext,
   getTelemetryLeakFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
   InvestigationCodeFixTaskContext,
@@ -600,6 +601,16 @@ export class Service extends DatabaseService<Model> {
         } else if (!run.codeRepositoryId) {
           missingContextMessage =
             "The repository this cost optimization fix was asked in is no longer connected to the project.";
+        }
+      } else if (run.codeFixTaskType === CodeFixTaskType.FixLlmQuality) {
+        /*
+         * Self-improving AI app golden-eval & prompt/tool/routing fix (#13210):
+         * carries privacy-redacted clustered failure signatures (never raw
+         * prompts/completions/PII).
+         */
+        if (!getLlmQualityFixTaskContext(run.taskContext?.llmQualityFix)) {
+          missingContextMessage =
+            "Queued LLM quality fix has no privacy-redacted failure summary in its task context.";
         }
       } else if (
         run.codeFixTaskType === CodeFixTaskType.ImproveLogging ||

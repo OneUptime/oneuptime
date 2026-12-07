@@ -249,11 +249,11 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
   test("tells each kind of fix apart, the exception fixes being what the others leave", async () => {
     mockCounts({
       open: 0,
-      merged: 44,
+      merged: 48,
       closed: 0,
-      verifiedInProduction: 20,
-      regressedInProduction: 9,
-      unverifiableInProduction: 13,
+      verifiedInProduction: 22,
+      regressedInProduction: 10,
+      unverifiableInProduction: 14,
       byCheck: {
         [FixProductionCheck.Performance]: {
           [FixProductionStatus.Verified]: 3,
@@ -294,6 +294,12 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         },
         // FinOps-to-Code right-sizing check (#13211).
         [FixProductionCheck.CostOptimization]: {
+          [FixProductionStatus.Verified]: 2,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        // Self-improving AI app LLM quality check (#13210).
+        [FixProductionCheck.LlmQuality]: {
           [FixProductionStatus.Verified]: 2,
           [FixProductionStatus.Regressed]: 1,
           [FixProductionStatus.Unverifiable]: 1,
@@ -358,9 +364,14 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         regressed: 1,
         unverifiable: 1,
       },
+      [FixProductionCheck.LlmQuality]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
     });
-    expect(stats.verifiedInProduction).toBe(20);
-    expect(stats.regressedInProduction).toBe(9);
+    expect(stats.verifiedInProduction).toBe(22);
+    expect(stats.regressedInProduction).toBe(10);
   });
 
   test("throws without a tenant", async () => {

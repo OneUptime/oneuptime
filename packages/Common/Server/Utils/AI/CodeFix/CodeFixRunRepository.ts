@@ -167,6 +167,26 @@ export default class CodeFixRunRepository {
       };
     }
 
+    if (data.taskType === CodeFixTaskType.FixLlmQuality) {
+      const targetPaths: Array<string> =
+        data.taskContext?.llmQualityFix?.targetPaths || [];
+
+      return {
+        stackTrace:
+          targetPaths.length > 0
+            ? targetPaths
+                .map((filePath: string): string => {
+                  return `    at llm (${filePath}:1:1)`;
+                })
+                .join("\n")
+            : null,
+        serviceName:
+          data.taskContext?.llmQualityFix?.serviceName ||
+          data.taskContext?.serviceName ||
+          null,
+      };
+    }
+
     if (
       CodeFixTaskTypeHelper.getContextKind(data.taskType) ===
       CodeFixContextKind.TaskContext

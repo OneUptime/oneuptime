@@ -96,6 +96,7 @@ import {
   watchedMilliseconds,
 } from "./FixProductionVerdict";
 import CostOptimizationFixWatch from "./CostOptimizationFixWatch";
+import LlmQualityFixWatch from "./LlmQualityFixWatch";
 import LogFixWatch from "./LogFixWatch";
 import MetricFixWatch from "./MetricFixWatch";
 import PerformanceFixWatch from "./PerformanceFixWatch";
@@ -408,6 +409,8 @@ export default class FixProductionVerifier {
         return MetricFixWatch.verify(fix, run);
       case FixProductionCheck.CostOptimization:
         return CostOptimizationFixWatch.verify(fix, run);
+      case FixProductionCheck.LlmQuality:
+        return LlmQualityFixWatch.verify(fix, run);
       default:
         // A check a newer server wrote: left for that server.
         logger.debug(

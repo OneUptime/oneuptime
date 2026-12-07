@@ -26,8 +26,10 @@ import CodeFixTaskContext, {
   getCodeTaskRequest,
   getGitHubTaskContext,
   getInvestigationCodeFixTaskSnapshot,
+  getLlmQualityFixTaskContext,
   GitHubTaskContext,
   InvestigationCodeFixTaskSnapshot,
+  LlmQualityFixTaskContext,
 } from "../../../../Types/AI/CodeFixTaskContext";
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
@@ -578,6 +580,18 @@ export default class CodeTaskAgentBrief {
       }
     }
 
+    const llmQualityFix: LlmQualityFixTaskContext | null =
+      getLlmQualityFixTaskContext(taskContext?.llmQualityFix);
+
+    if (llmQualityFix) {
+      lines.push(
+        `Privacy-redacted LLM failure summary (${llmQualityFix.primaryFailureMode}):\n${CodeTaskAgentBrief.cut(
+          llmQualityFix.request,
+          MAX_ORIGIN_DETAIL_LENGTH,
+        )}`,
+      );
+    }
+
     return CodeTaskAgentBrief.redact(
       CodeTaskAgentBrief.cut(lines.join("\n\n"), MAX_ORIGIN_DETAIL_LENGTH * 2),
     );
@@ -785,6 +799,8 @@ export default class CodeTaskAgentBrief {
         return "fix a slow trace";
       case CodeFixTaskType.FixFromIncident:
         return "fix the cause an investigation found";
+      case CodeFixTaskType.FixLlmQuality:
+        return "synthesize golden eval tests and fix an LLM quality, tool-loop, or cost regression";
       case CodeFixTaskType.GitHubIssueFix:
         return "fix a GitHub issue";
       case CodeFixTaskType.GitHubPullRequestRevision:
