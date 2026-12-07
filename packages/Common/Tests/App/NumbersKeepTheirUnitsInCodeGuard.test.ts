@@ -151,6 +151,13 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an LLM provider's failure, logged and stored on the provider",
   "packages/Common/Server/Utils/AI/Mcp/McpHttpTransport.ts":
     "an external MCP server's failure, stored on the server and read by the AI agent",
+  /*
+   * The same failure reached through a project's Runner (#13206): an answer
+   * larger than OneUptime reads, worded as McpHttpTransport words it, and
+   * McpRunnerProxyClient tells it apart by its words.
+   */
+  "packages/Common/Types/AI/ExternalMcpServer/McpRunnerProxy.ts":
+    "an external MCP server's failure through a Runner, stored on the server and read by the AI agent",
   "packages/Common/Server/Types/AnalyticsDatabase/AggregateBy.ts": SQL,
   "packages/Common/Server/Types/Database/QueryHelper.ts": SQL,
   "packages/Common/Server/Utils/Monitor/CountWindowBaseline.ts": SQL,
