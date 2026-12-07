@@ -50,6 +50,7 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { resolveReplayMomentRouteForSession } from "../../../Utils/RumSessionLookup";
 import SpanUtil from "../../../Utils/SpanUtil";
+import CompactStackTrace from "../../Exceptions/CompactStackTrace";
 import { isEntrySpan } from "Common/Utils/Telemetry/EntrySpan";
 import { TraceSpanType } from "Common/Types/Telemetry/TraceSpanType";
 import {
@@ -677,14 +678,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                   )}
                 </div>
                 {exception.stackTrace && (
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-xs font-medium text-red-700">
-                      {translator.translateText("Stack trace")}
-                    </summary>
-                    <pre className="mt-1 max-h-60 overflow-auto whitespace-pre rounded bg-white p-2 font-mono text-[11px] text-gray-800">
-                      {exception.stackTrace.replace(/\\n/g, "\n")}
-                    </pre>
-                  </details>
+                  <CompactStackTrace stackTrace={exception.stackTrace} />
                 )}
               </li>
             );
