@@ -16,6 +16,10 @@ import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTas
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import FixVerificationStatus from "../../../../Types/AI/FixVerificationStatus";
 import {
+  FixReproductionEvidence,
+  parseFixReproductionEvidence,
+} from "../../../../Types/AI/FixReproductionStatus";
+import {
   CodeHost,
   CodeHostUrl,
 } from "../../../../Types/CodeRepository/CodeHost";
@@ -72,6 +76,7 @@ export interface FixPullRequestRequest {
   body: string;
   runnerVerificationStatus?: FixVerificationStatus | undefined;
   runnerVerificationSummary?: string | undefined;
+  reproductionEvidence?: FixReproductionEvidence | undefined;
 }
 
 // A pull request OneUptime opened, or found open, for a fix.
@@ -125,6 +130,8 @@ export default class CodeFixPullRequestOpener {
     const body: unknown = data["body"];
     const status: unknown = data["runnerVerificationStatus"];
     const summary: unknown = data["runnerVerificationSummary"];
+    const reproductionEvidence: FixReproductionEvidence | undefined =
+      parseFixReproductionEvidence(data["reproductionEvidence"]) ?? undefined;
 
     return {
       codeRepositoryId: new ObjectID(codeRepositoryId),
@@ -141,6 +148,7 @@ export default class CodeFixPullRequestOpener {
         : undefined,
       runnerVerificationSummary:
         typeof summary === "string" ? summary : undefined,
+      ...(reproductionEvidence ? { reproductionEvidence } : {}),
     };
   }
 

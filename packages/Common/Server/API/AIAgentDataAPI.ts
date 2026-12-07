@@ -2453,6 +2453,9 @@ export default class AIAgentDataAPI {
                 baseRefName: request.baseRefName,
                 runnerVerificationStatus: request.runnerVerificationStatus,
                 runnerVerificationSummary: request.runnerVerificationSummary,
+                ...(request.reproductionEvidence
+                  ? { reproductionEvidence: request.reproductionEvidence }
+                  : {}),
               },
             });
 

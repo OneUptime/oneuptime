@@ -1253,11 +1253,19 @@ export default class FixProductionVerifier {
     fix: FollowedFix,
     baseline: FixProductionBaseline,
   ): Promise<void> {
+    const mergedBaseline: FixProductionBaseline =
+      fix.productionBaseline?.reproduction && !baseline.reproduction
+        ? {
+            reproduction: fix.productionBaseline.reproduction,
+            ...baseline,
+          }
+        : baseline;
+
     await FixProductionVerifier.writeFix(fix, {
-      productionBaseline: baseline,
+      productionBaseline: mergedBaseline,
     });
 
-    fix.productionBaseline = baseline;
+    fix.productionBaseline = mergedBaseline;
   }
 
   /*
