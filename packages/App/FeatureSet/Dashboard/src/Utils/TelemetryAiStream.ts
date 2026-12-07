@@ -169,8 +169,7 @@ async function readNdjsonStream(
 
 function canUseStreamingFetch(): boolean {
   return (
-    typeof globalThis.fetch === "function" &&
-    typeof TextDecoder !== "undefined"
+    typeof globalThis.fetch === "function" && typeof TextDecoder !== "undefined"
   );
 }
 
@@ -239,10 +238,7 @@ export async function postTelemetryAiStream(
     response.headers.get("content-type") || ""
   ).toLowerCase();
 
-  if (
-    contentType.includes(TELEMETRY_AI_STREAM_CONTENT_TYPE) &&
-    response.body
-  ) {
+  if (contentType.includes(TELEMETRY_AI_STREAM_CONTENT_TYPE) && response.body) {
     return await readNdjsonStream(response.body, options.onStep);
   }
 

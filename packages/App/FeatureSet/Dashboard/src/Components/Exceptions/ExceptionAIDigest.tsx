@@ -250,11 +250,7 @@ const ExceptionAIDigest: FunctionComponent = (): ReactElement => {
     />
   ) : (
     <Button
-      title={
-        state
-          ? "Summarize again"
-          : "Summarize with OneUptime AI"
-      }
+      title={state ? "Summarize again" : "Summarize with OneUptime AI"}
       icon={IconProp.Sparkles}
       buttonStyle={state ? ButtonStyleType.NORMAL : ButtonStyleType.PRIMARY}
       buttonSize={ButtonSize.Small}

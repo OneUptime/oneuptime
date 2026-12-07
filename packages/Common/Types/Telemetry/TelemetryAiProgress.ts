@@ -94,7 +94,10 @@ export const EXCEPTION_DIGEST_STEP_ORDER: ReadonlyArray<TelemetryAiStepId> = [
 ];
 
 export const EXCEPTION_DUPLICATE_STEP_ORDER: ReadonlyArray<TelemetryAiStepId> =
-  [TelemetryAiStepId.ReadSimilarExceptions, TelemetryAiStepId.CompareExceptions];
+  [
+    TelemetryAiStepId.ReadSimilarExceptions,
+    TelemetryAiStepId.CompareExceptions,
+  ];
 
 const VALID_STEP_IDS: ReadonlySet<string> = new Set<string>(
   Object.values(TelemetryAiStepId),
@@ -246,7 +249,9 @@ export function readTelemetryAiProgressSteps(
   return value
     .map(readTelemetryAiProgressStep)
     .filter(
-      (step: TelemetryAiProgressStep | null): step is TelemetryAiProgressStep => {
+      (
+        step: TelemetryAiProgressStep | null,
+      ): step is TelemetryAiProgressStep => {
         return step !== null;
       },
     );

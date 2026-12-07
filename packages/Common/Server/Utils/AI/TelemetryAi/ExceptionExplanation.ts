@@ -271,33 +271,34 @@ export default class ExceptionExplainer {
       status: TelemetryAiStepStatus.Running,
     });
 
-    const occurrencePromise: Promise<[ExceptionInstance | null, string | null]> =
-      Promise.all([
-        ExceptionExplainer.readLatestOccurrence(exception, props),
-        ExceptionExplainer.readResourceName(exception, props),
-      ]).then(
-        ([latestOccurrence, name]: [
-          ExceptionInstance | null,
-          string | null,
-        ]): [ExceptionInstance | null, string | null] => {
-          const release: string | undefined =
-            latestOccurrence?.release?.toString() ||
-            exception.lastSeenInRelease?.toString() ||
-            undefined;
+    const occurrencePromise: Promise<
+      [ExceptionInstance | null, string | null]
+    > = Promise.all([
+      ExceptionExplainer.readLatestOccurrence(exception, props),
+      ExceptionExplainer.readResourceName(exception, props),
+    ]).then(
+      ([latestOccurrence, name]: [ExceptionInstance | null, string | null]): [
+        ExceptionInstance | null,
+        string | null,
+      ] => {
+        const release: string | undefined =
+          latestOccurrence?.release?.toString() ||
+          exception.lastSeenInRelease?.toString() ||
+          undefined;
 
-          onProgress?.({
-            id: TelemetryAiStepId.ReadLatestOccurrence,
-            status: TelemetryAiStepStatus.Done,
-            detail: {
-              ...(name ? { serviceName: name } : {}),
-              ...(release ? { release } : {}),
-              hasTrace: Boolean(latestOccurrence?.traceId?.toString()),
-            },
-          });
+        onProgress?.({
+          id: TelemetryAiStepId.ReadLatestOccurrence,
+          status: TelemetryAiStepStatus.Done,
+          detail: {
+            ...(name ? { serviceName: name } : {}),
+            ...(release ? { release } : {}),
+            hasTrace: Boolean(latestOccurrence?.traceId?.toString()),
+          },
+        });
 
-          return [latestOccurrence, name];
-        },
-      );
+        return [latestOccurrence, name];
+      },
+    );
 
     const changesPromise: Promise<Array<ExplanationChange>> =
       ExceptionExplainer.readChanges(exception, props).then(
@@ -345,24 +346,32 @@ export default class ExceptionExplainer {
         traceId,
         exceptionSpanId: latest?.spanId?.toString() || "",
         props,
-      }).then((foundTrace) => {
-        const errorSpanCount: number = foundTrace.spans.filter(
-          (span: ExplanationSpan): boolean => {
-            return span.statusCode === 2;
-          },
-        ).length;
+      }).then(
+        (foundTrace: {
+          spans: Array<ExplanationSpan>;
+          exceptionSpanAttributes: Dictionary<string>;
+        }): {
+          spans: Array<ExplanationSpan>;
+          exceptionSpanAttributes: Dictionary<string>;
+        } => {
+          const errorSpanCount: number = foundTrace.spans.filter(
+            (span: ExplanationSpan): boolean => {
+              return span.statusCode === 2;
+            },
+          ).length;
 
-        onProgress?.({
-          id: TelemetryAiStepId.ReadTrace,
-          status: TelemetryAiStepStatus.Done,
-          detail: {
-            count: foundTrace.spans.length,
-            ...(errorSpanCount > 0 ? { errorSpanCount } : {}),
-          },
-        });
+          onProgress?.({
+            id: TelemetryAiStepId.ReadTrace,
+            status: TelemetryAiStepStatus.Done,
+            detail: {
+              count: foundTrace.spans.length,
+              ...(errorSpanCount > 0 ? { errorSpanCount } : {}),
+            },
+          });
 
-        return foundTrace;
-      });
+          return foundTrace;
+        },
+      );
 
       const logsPromise: Promise<Array<ExplanationLog>> =
         ExceptionExplainer.readLogs({ projectId, traceId, props }).then(

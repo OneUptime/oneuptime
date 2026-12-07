@@ -36,7 +36,9 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
-import useClipboardCopy from "Common/UI/Utils/UseClipboardCopy";
+import useClipboardCopy, {
+  ClipboardCopy,
+} from "Common/UI/Utils/UseClipboardCopy";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
@@ -180,7 +182,7 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const isAiOffered: boolean = useAiOffered();
-  const clipboardCopy = useClipboardCopy();
+  const clipboardCopy: ClipboardCopy = useClipboardCopy();
 
   const [explanation, setExplanation] =
     useState<ExceptionAIExplanationValue | null>(
@@ -380,10 +382,7 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
         description="OneUptime AI reads the stack trace, the trace and logs of the latest occurrence, and recent deploys, and explains what went wrong and how to fix it."
         rightElement={headerRight}
       >
-        <div
-          className="space-y-3"
-          data-testid="exception-ai-explanation-empty"
-        >
+        <div className="space-y-3" data-testid="exception-ai-explanation-empty">
           {isExplaining ? (
             <TelemetryAiActivityPanel
               steps={progressSteps}
