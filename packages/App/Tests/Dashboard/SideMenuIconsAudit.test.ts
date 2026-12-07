@@ -69,6 +69,8 @@ function buildGlyphSignatureMap(): Map<string, string> {
   return map;
 }
 
+const SIDE_MENU_FILE_PATTERN: RegExp = /SideMenu\.tsx?$/;
+
 function listSideMenuFiles(dir: string): Array<string> {
   const found: Array<string> = [];
 
@@ -89,7 +91,7 @@ function listSideMenuFiles(dir: string): Array<string> {
 
     if (entry.isDirectory()) {
       found.push(...listSideMenuFiles(fullPath));
-    } else if (/SideMenu\.tsx?$/.test(entry.name)) {
+    } else if (SIDE_MENU_FILE_PATTERN.test(entry.name)) {
       found.push(fullPath);
     }
   }

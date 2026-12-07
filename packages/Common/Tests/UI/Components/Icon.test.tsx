@@ -691,9 +691,7 @@ describe("Icon glyph audit fixes (issue #13010)", () => {
       IconProp.ChatBubbleLeftRight,
     );
 
-    expect(activityPaths).toEqual([
-      "M2.25 12H6l3-8.25 6 16.5L18 12h3.75",
-    ]);
+    expect(activityPaths).toEqual(["M2.25 12H6l3-8.25 6 16.5L18 12h3.75"]);
     expect(activityPaths).not.toEqual(chatBubblePaths);
     expect(activityPaths).not.toEqual(getAllPaths(IconProp.Chat));
   });
@@ -726,12 +724,9 @@ describe("Icon glyph audit fixes (issue #13010)", () => {
     IconProp.Tag,
     IconProp.Camera,
     IconProp.QrCode,
-  ])(
-    "draws all required Heroicons sub-paths for %s",
-    (icon: IconProp) => {
-      expect(getAllPaths(icon).length).toBeGreaterThanOrEqual(2);
-    },
-  );
+  ])("draws all required Heroicons sub-paths for %s", (icon: IconProp) => {
+    expect(getAllPaths(icon).length).toBeGreaterThanOrEqual(2);
+  });
 
   it("draws Tag with its pinhole dot matching Label", () => {
     expect(getAllPaths(IconProp.Tag).join(" ")).toContain(

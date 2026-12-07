@@ -201,9 +201,11 @@ describe("Admin Dashboard Health side menu icons (issue #13010)", () => {
 
   test("CommunityHealthOverview tool cards match the Health side menu icons", () => {
     const byPage: Map<PageMap, IconProp> = new Map<PageMap, IconProp>(
-      EVERY_EDITION_HEALTH_TOOLS.map((tool) => {
-        return [tool.page, tool.icon];
-      }),
+      EVERY_EDITION_HEALTH_TOOLS.map(
+        (tool: { page: PageMap; icon: IconProp }): [PageMap, IconProp] => {
+          return [tool.page, tool.icon];
+        },
+      ),
     );
 
     expect(byPage.get(PageMap.HEALTH_CAPACITY)).toBe(IconProp.Gauge);
