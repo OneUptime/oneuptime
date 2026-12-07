@@ -211,6 +211,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     // What Give feedback was about (#8893): Spanish says "Idea" too.
     "Idea",
     "Plan",
+    /*
+     * OneUptime Health and Settings (#12743): the Spanish Dashboard writes
+     * them as English too (i18n/Progress/es.json).
+     */
+    "Ping",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   it: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -486,7 +494,14 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     // Background Queues (#12743): the French Dashboard says "Workers" too.
     "Workers",
   ],
-  es: ["{{count}} monitors_one", "Shards", "Worker", "Heap", "⌘ / Ctrl + ↵"],
+  es: [
+    "{{count}} monitors_one",
+    "Shards",
+    "Worker",
+    "Heap",
+    "⌘ / Ctrl + ↵",
+    "Workers",
+  ],
   it: [
     "{{size}} in {{duration}}",
     "Backup",
