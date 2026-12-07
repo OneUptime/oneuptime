@@ -264,7 +264,7 @@ Når serverens e-mail holder op med at virke, alle globale sonder holder op med 
 - **Admin-notifikations-e-mail** hører om alt undtagen e-mail selv.
 - Når ingen af disse tager imod en besked, f.eks. på en ny server, hvis push endnu ikke når nogen enhed, får hver masteradministrators egen e-mailadresse den, medmindre den handler om e-mail.
 
-En besked går aldrig gennem den kanal, der er stoppet, så en besked om e-mail sendes aldrig som e-mail og aldrig gennem en kanal, serveren ikke kan sende gennem lige nu. En ændring meldes højst én gang i timen for hver, og noget, der bliver ved med at være i stykker, én gang om dagen med, hvor længe det har varet. Projektmedlemmer får aldrig besked.
+En besked går aldrig gennem den kanal, der er stoppet, så en besked om e-mail sendes aldrig som e-mail og aldrig gennem en kanal, serveren ikke kan sende gennem lige nu. At noget virker igen, meldes ved OneUptimes næste kontrol, inden for 5 minutter. Enhver anden ændring venter, til der er gået en time siden den seneste besked om det samme, og noget, der bliver ved med at være i stykker, meldes én gang om dagen med, hvor længe det har varet. Projektmedlemmer får aldrig besked.
 
 En besked om App-replikaerne nævner dem, siger, hvor længe de har afvist sondernes arbejde, og hvor mange sonder. At de deler arbejdet ud igen, meldes først, når ingen har afvist i en halv time, så en replika, der bliver ved med at stoppe og starte, kun meldes én gang. OneUptime-tilstand i Admin-dashboardet viser dem under **Arbejdsfordeling til sonder**, med hvornår det begyndte, i din tidszone og i dit tidsformat.
 

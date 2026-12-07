@@ -26,7 +26,7 @@ Cuenta el disco más lleno: en un clúster, es el disco más lleno de cualquier 
 | 5 puntos por debajo del umbral (75 %) | Vuelve a estar sano. La próxima vez que el disco se llene, se te vuelve a avisar. |
 | Por debajo del 85 % después de un aviso de caída | Un aviso de caída dice que el disco vuelve a tener espacio. |
 
-Cada correo se envía una sola vez. Un aviso de caída se envía como mucho una vez por hora.
+Cada correo se envía una sola vez. El aviso de caída que dice que el disco vuelve a tener espacio se envía en menos de 5 minutos, y cualquier otro como mucho una vez por hora.
 
 Esto está activado en todos los servidores, nuevos o actualizados. Un servidor actualizado desde una versión que lo tenía desactivado lo activa: consulta [Actualización](/docs/installation/upgrading#otros-cambios-en-la-18).
 

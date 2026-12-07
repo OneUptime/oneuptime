@@ -264,7 +264,7 @@ When the server's email stops working, every global probe stops reporting, a glo
 - The **Admin Notification Email** hears about everything but email itself.
 - When none of these takes a message, such as on a new server whose push reaches no device yet, each master admin's own email address gets it, unless it is about email.
 
-A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. A change is told at most once an hour for each, and a thing that stays broken once a day, with for how long. Project members are never told.
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. That a thing works again is told at OneUptime's next look, within 5 minutes. Any other change waits until an hour after the last message about the same thing, and a thing that stays broken is told once a day, with for how long. Project members are never told.
 
 A message about the App replicas names them, says for how long they have refused the probes their work, and how many probes they refused. They are said to hand the work out again only once none has refused for half an hour, so a replica that keeps stopping and starting is told of once. OneUptime Health in the Admin Dashboard lists them under **Probe scheduling**, with when they began, in your time zone and on your clock.
 

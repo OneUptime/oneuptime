@@ -6078,7 +6078,7 @@
   "Your account has no email address.": "您的账户没有电子邮件地址。",
   "The number to text is not a phone number.": "接收短信的号码不是电话号码。",
   "The Admin Notification Email is not an email address.": "“管理员通知电子邮件”不是电子邮件地址。",
-  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and once it works again: never through the channel that stopped, at most once an hour.": "当下面列出的任何功能在此服务器上停止工作时，会通知主管理员；问题持续期间每天通知一次，恢复工作后再通知一次：从不通过已停止的渠道通知，且每小时最多一次。",
+  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.": "当下面列出的任何功能在此服务器上停止工作时，会通知主管理员；问题持续期间每天通知一次，恢复工作后立即再通知一次：从不通过已停止的渠道通知。在关于它的最后一条消息之后一小时内再次停止的，会在这一小时过去后再通知。",
   "Alert Destinations": "警报目标",
   "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.": "每条故障通知也会发送到这里的每个目标：Webhook、Slack、Microsoft Teams、PagerDuty、Opsgenie 或某个 OneUptime 项目的值班。",
   "Add Destination": "添加目标",

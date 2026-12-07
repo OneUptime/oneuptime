@@ -6078,7 +6078,7 @@
   "Your account has no email address.": "Ditt konto har ingen e-postadress.",
   "The number to text is not a phone number.": "Numret att skicka SMS till är inte ett telefonnummer.",
   "The Admin Notification Email is not an email address.": "Admin-notifierings-e-post är ingen e-postadress.",
-  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and once it works again: never through the channel that stopped, at most once an hour.": "Huvudadministratörer får veta när något som listas nedan slutar fungera på den här servern, en gång om dagen så länge det pågår, och när det fungerar igen: aldrig via kanalen som slutade fungera, högst en gång i timmen.",
+  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.": "Huvudadministratörer får veta när något som listas nedan slutar fungera på den här servern, en gång om dagen så länge det pågår, och så snart det fungerar igen: aldrig via kanalen som slutade fungera. Slutar något fungera igen inom en timme efter det senaste meddelandet om det, får de veta det när den timmen har gått.",
   "Alert Destinations": "Larmmål",
   "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.": "Varje avisering om avbrott går också till varje mål här: en webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie eller ett OneUptime-projekts jour.",
   "Add Destination": "Lägg till mål",

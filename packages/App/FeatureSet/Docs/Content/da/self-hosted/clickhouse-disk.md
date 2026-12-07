@@ -26,7 +26,7 @@ Den fyldteste disk tæller: på en klynge er det den fyldteste disk på noget sh
 | 5 point under tærsklen (75 %) | Sund igen. Næste gang disken bliver fyldt, får du besked igen. |
 | Under 85 % efter en besked om nedbrud | En besked om nedbrud siger, at disken har plads igen. |
 
-Hver e-mail sendes én gang. En besked om nedbrud sendes højst én gang i timen.
+Hver e-mail sendes én gang. Beskeden om nedbrud, der siger, at disken har plads igen, sendes inden for 5 minutter, og enhver anden højst én gang i timen.
 
 Dette er slået til for alle servere, nye eller opgraderede. En server, der er opgraderet fra en udgivelse, hvor det var slået fra, slår det til: se [Opgradering](/docs/installation/upgrading#andre-ændringer-i-18).
 

@@ -6078,7 +6078,7 @@
   "Your account has no email address.": "あなたのアカウントにはメールアドレスがありません。",
   "The number to text is not a phone number.": "SMS を送る番号が電話番号ではありません。",
   "The Admin Notification Email is not an email address.": "管理者通知メールがメールアドレスではありません。",
-  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and once it works again: never through the channel that stopped, at most once an hour.": "以下に挙げたものがこのサーバーで動作しなくなると、マスター管理者に知らされます。続いている間は 1 日に 1 回、再び動作したときにも知らされます: 止まったチャネルを通じて送られることはなく、多くても 1 時間に 1 回です。",
+  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.": "以下に挙げたものがこのサーバーで動作しなくなると、マスター管理者に知らされます。続いている間は 1 日に 1 回、再び動作したときにはすぐに知らされます: 止まったチャネルを通じて送られることはありません。それについての最後のメッセージから 1 時間以内に再び止まったものは、その 1 時間が過ぎてから知らされます。",
   "Alert Destinations": "Alert Destinations",
   "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.": "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.",
   "Add Destination": "Add Destination",

@@ -26,7 +26,7 @@ De volste schijf telt: op een cluster is dat de volste schijf van welke shard of
 | 5 punten onder de drempel (75%) | Weer gezond. De volgende keer dat de schijf volloopt, krijgt u het opnieuw te horen. |
 | Onder 85% na een storingsmelding | Een storingsmelding zegt dat de schijf weer ruimte heeft. |
 
-Elke e-mail gaat één keer uit. Een storingsmelding gaat hoogstens één keer per uur uit.
+Elke e-mail gaat één keer uit. De storingsmelding dat de schijf weer ruimte heeft, gaat binnen 5 minuten uit, en elke andere hoogstens één keer per uur.
 
 Dit staat aan op elke server, nieuw of geüpgraded. Een server die is geüpgraded van een release waarin het uit stond, zet het aan: zie [Upgraden](/docs/installation/upgrading#andere-wijzigingen-in-18).
 

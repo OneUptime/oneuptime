@@ -264,7 +264,7 @@ Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer le
 - **E-post for administratorvarslinger** får beskjed om alt unntatt e-posten selv.
 - Når ingen av disse tar imot en melding, for eksempel på en ny server der push ennå ikke når noen enhet, får hver hovedadministrators egen e-postadresse den, med mindre den handler om e-post.
 
-En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri på e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. En endring meldes høyst én gang i timen for hver, og noe som forblir ødelagt, én gang om dagen, med hvor lenge. Prosjektmedlemmer får aldri beskjed.
+En melding går aldri gjennom kanalen som stoppet, så en melding om e-post sendes aldri på e-post, og aldri gjennom en kanal serveren ikke kan sende gjennom akkurat nå. At noe virker igjen, meldes ved OneUptimes neste kontroll, innen 5 minutter. Enhver annen endring venter til det har gått en time siden den siste meldingen om det samme, og noe som forblir ødelagt, meldes én gang om dagen, med hvor lenge. Prosjektmedlemmer får aldri beskjed.
 
 En melding om App-replikaene nevner dem, sier hvor lenge de har avvist sondenes arbeid, og hvor mange sonder. At de deler ut arbeidet igjen, meldes først når ingen har avvist på en halvtime, så en replika som stadig stopper og starter, meldes bare én gang. OneUptime-tilstand i Admin-dashbordet viser dem under **Arbeidsfordeling til sonder**, med når det begynte, i tidssonen din og i tidsformatet ditt.
 

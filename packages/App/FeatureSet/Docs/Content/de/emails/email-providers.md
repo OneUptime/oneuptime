@@ -264,7 +264,7 @@ Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr me
 - Die **Admin-Benachrichtigungs-E-Mail** erfährt von allem außer der E-Mail selbst.
 - Wenn keiner dieser Wege eine Nachricht übernimmt, etwa auf einem neuen Server, dessen Push noch kein Gerät erreicht, erhält sie die eigene E-Mail-Adresse jedes Master-Admins, sofern sie nicht die E-Mail betrifft.
 
-Eine Nachricht geht nie über den Kanal, der ausgefallen ist, eine Nachricht über die E-Mail also nie per E-Mail, und nie über einen Kanal, über den der Server gerade nicht senden kann. Eine Änderung wird für jeden höchstens einmal pro Stunde gemeldet, und etwas, das defekt bleibt, einmal täglich, mit seiner Dauer. Projektmitglieder werden nie benachrichtigt.
+Eine Nachricht geht nie über den Kanal, der ausgefallen ist, eine Nachricht über die E-Mail also nie per E-Mail, und nie über einen Kanal, über den der Server gerade nicht senden kann. Dass etwas wieder funktioniert, wird bei der nächsten Prüfung von OneUptime gemeldet, innerhalb von 5 Minuten. Jede andere Änderung wartet, bis eine Stunde seit der letzten Nachricht über dasselbe vergangen ist, und etwas, das defekt bleibt, wird einmal täglich gemeldet, mit seiner Dauer. Projektmitglieder werden nie benachrichtigt.
 
 Eine Nachricht über die App-Replikate nennt sie, sagt, wie lange sie den Sonden ihre Arbeit schon verweigern, und wie vielen Sonden. Dass sie die Arbeit wieder verteilen, wird erst gemeldet, wenn eine halbe Stunde lang keines mehr abgelehnt hat, sodass ein Replikat, das immer wieder aussetzt, nur einmal gemeldet wird. OneUptime-Zustand im Admin-Dashboard führt sie unter **Arbeitsverteilung an Sonden** auf, mit dem Zeitpunkt, an dem es begann, in Ihrer Zeitzone und in Ihrem Zeitformat.
 

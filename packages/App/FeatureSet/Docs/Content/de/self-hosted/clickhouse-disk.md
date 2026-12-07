@@ -26,7 +26,7 @@ Es zählt der vollste Datenträger: In einem Cluster ist das der vollste Datentr
 | 5 Punkte unter der Schwelle (75 %) | Wieder fehlerfrei. Wenn sich der Datenträger das nächste Mal füllt, werden Sie erneut benachrichtigt. |
 | Unter 85 % nach einer Ausfallbenachrichtigung | Eine Ausfallbenachrichtigung meldet, dass der Datenträger wieder Platz hat. |
 
-Jede E-Mail wird einmal gesendet. Eine Ausfallbenachrichtigung wird höchstens einmal pro Stunde gesendet.
+Jede E-Mail wird einmal gesendet. Die Ausfallbenachrichtigung, dass der Datenträger wieder Platz hat, wird innerhalb von 5 Minuten gesendet, jede andere höchstens einmal pro Stunde.
 
 Das ist auf jedem Server eingeschaltet, ob neu oder aktualisiert. Ein Server, der von einem Release aktualisiert wird, in dem es ausgeschaltet war, schaltet es ein: siehe [Aktualisierung](/docs/installation/upgrading#weitere-änderungen-in-18).
 

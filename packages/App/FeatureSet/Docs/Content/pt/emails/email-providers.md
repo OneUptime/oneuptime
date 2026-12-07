@@ -264,7 +264,7 @@ Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, um
 - O **E-mail de notificação do admin** fica sabendo de tudo, menos do próprio e-mail.
 - Quando nenhum desses aceita uma mensagem, como em um servidor novo cujo push ainda não alcança nenhum dispositivo, o endereço de e-mail de cada administrador mestre a recebe, a menos que ela seja sobre o e-mail.
 
-Uma mensagem nunca passa pelo canal que parou, então uma mensagem sobre o e-mail nunca vai por e-mail, e nunca por um canal pelo qual o servidor não consegue enviar agora. Uma mudança é avisada no máximo uma vez por hora para cada um, e algo que continua quebrado, uma vez por dia, com há quanto tempo. Os membros dos projetos nunca são avisados.
+Uma mensagem nunca passa pelo canal que parou, então uma mensagem sobre o e-mail nunca vai por e-mail, e nunca por um canal pelo qual o servidor não consegue enviar agora. Que algo voltou a funcionar é avisado na próxima verificação do OneUptime, em até 5 minutos. Qualquer outra mudança espera até passar uma hora desde a última mensagem sobre a mesma coisa, e algo que continua quebrado é avisado uma vez por dia, com há quanto tempo. Os membros dos projetos nunca são avisados.
 
 Um aviso sobre as réplicas do App diz quais são, há quanto tempo recusam o trabalho às sondas e a quantas sondas. Só se avisa que voltaram a distribuir o trabalho depois que nenhuma recusou por meia hora, então uma réplica que para e volta sem parar é avisada uma vez só. A Integridade do OneUptime no Painel do administrador as lista em **Distribuição de trabalho às sondas**, com quando começou, no seu fuso horário e no seu formato de hora.
 
