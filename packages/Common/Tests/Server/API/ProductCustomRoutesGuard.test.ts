@@ -1655,7 +1655,19 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       "An MCP client's tools: each tool of a product that is off is left out (Toolbox), and every write they make, as the person, is refused where every write is (ProductWriteRefusal).",
       {
         "packages/App/FeatureSet/MCP/Handlers/RouteHandler.ts": 2,
-        "packages/App/FeatureSet/MCP/Handlers/McpEventsRouteHandler.ts": 4,
+      },
+    ),
+    /*
+     * Two routes, not the four #13362 counted: a file's routes are the
+     * writes it registers (VERBS), and the GETs of its event stream and of
+     * its list of webhooks read. Nor are they an MCP client's tools, which
+     * the decision above is about: no tool is offered or refused through
+     * them.
+     */
+    ...decided(
+      "An MCP client's subscription to its project's agent events (#13343) - a fix regressed or verified, a pull request's checks failed, a deploy regressed, a code fault found - registered or deleted with its key: where the events of several products go, kept in the cache, of no one product, and never a record of one.",
+      {
+        "packages/App/FeatureSet/MCP/Handlers/McpEventsRouteHandler.ts": 2,
       },
     ),
     ...decided(
