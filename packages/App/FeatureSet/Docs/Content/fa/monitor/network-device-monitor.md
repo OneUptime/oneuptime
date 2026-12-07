@@ -986,7 +986,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 بیرون از Docker، پورتی پایین‌تر از 1024 به دسترسی‌های بالاتر نیاز دارد: پراب را با آن‌ها اجرا کنید، یا `PROBE_SNMP_TRAP_RECEIVER_PORT` را روی پورتی بالاتر از 1024 بگذارید و تله‌های دستگاه‌هایتان را به آنجا بفرستید. شکست در اتصال به پورت ثبت می‌شود و هرگز روی سرکشی اثر نمی‌گذارد.
 
-`probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
+پراب `probe-1`، یعنی پرابی که یک OneUptime خودمیزبان با Docker Compose اجرا می‌کند، از شبکهٔ خود سرور استفاده می‌کند و دسترسی لازم برای پورت 162 را ندارد. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` را در `config.env` تنظیم کنید، `npm start` را اجرا کنید و تله‌های دستگاه‌هایتان را به پورت 1162 بفرستید. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` گیرندهٔ تلهٔ آن را خاموش می‌کند.
 
 سپس مقصد تلهٔ دستگاه‌هایتان را به پراب نشانه بروید؛ برای نمونه در Cisco IOS:
 
