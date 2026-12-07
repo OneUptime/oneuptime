@@ -230,9 +230,10 @@ const inTurn = (answers) => {
 
 /*
  * Runs `npm run finish-setup` against a fake server. given: settings
- * (config.env's, on top of LETS_ENCRYPT), env, ready, answers (the
- * doctor's, in turn), awaiting (first-account's, in turn), login,
- * testEmail, certificates (in turn), appLog, schedule, noConfig.
+ * (config.env's, on top of LETS_ENCRYPT), files (more files in the folder,
+ * by name), env, ready, answers (the doctor's, in turn), awaiting
+ * (first-account's, in turn), login, testEmail, certificates (in turn),
+ * appLog, schedule, noConfig.
  */
 const finish = async (given) => {
   const folder = folderWith(
@@ -267,12 +268,18 @@ const finish = async (given) => {
   const certificates = [];
   const sleeps = [];
   const commands = [];
+  // The environment each of commands ran with, in turn.
+  const commandEnvs = [];
   const schedules = [];
   const lines = [];
   let clock = START;
 
   if (world.noConfig) {
     fs.rmSync(path.join(folder, "config.env"));
+  }
+
+  for (const [name, text] of Object.entries(world.files || {})) {
+    fs.writeFileSync(path.join(folder, name), text);
   }
 
   try {
@@ -338,6 +345,7 @@ const finish = async (given) => {
       },
       runCommand: (command, args, options) => {
         commands.push({ command, args, cwd: options.cwd });
+        commandEnvs.push(options.env);
         return { status: 0, stdout: world.appLog, stderr: "" };
       },
       backupSchedule: (options) => {
@@ -354,6 +362,7 @@ const finish = async (given) => {
       certificates,
       sleeps,
       commands,
+      commandEnvs,
       schedules,
       folder,
     };
@@ -698,6 +707,34 @@ describe("what comes on its own is waited for (#12847)", () => {
       ].join("\n"),
     );
     expect(result.code).toBe(1);
+  });
+
+  /*
+   * The app's lines are asked of the project npm start runs, as
+   * WithConfig.sh hands Compose its files: with COMPOSE_FILE set, the
+   * folder's docker-compose.override.yml is added last. It was left out
+   * before: no folder was looked in for it.
+   */
+  test("the app's lines are asked with the files npm start hands Compose: the override is added to COMPOSE_FILE", async () => {
+    const result = await finish({
+      settings: {
+        COMPOSE_FILE: "docker-compose.yml:docker-compose.scale.yml",
+      },
+      files: { "docker-compose.override.yml": "services: {}\n" },
+      env: { ONEUPTIME_SETUP_WAIT_SECONDS: "0" },
+      certificates: [NOT_ISSUED],
+    });
+
+    expect(result.commands).toEqual([
+      {
+        command: "docker",
+        args: ["compose", "logs", "--no-color", "--tail", "2000", "app"],
+        cwd: result.folder,
+      },
+    ]);
+    expect(result.commandEnvs[0].COMPOSE_FILE).toBe(
+      "docker-compose.yml:docker-compose.scale.yml:docker-compose.override.yml",
+    );
   });
 
   test("a probe that does not report in the wait is said in the server's words, with where to look", async () => {
