@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Верните это значение в ENCRYPTION_SECRET
 
-В Docker Compose укажите его в `config.env` и выполните `npm start`. В Kubernetes задайте его в `encryptionSecret` (или в Secret, который вы передаёте чарту) и выполните `helm upgrade`.
+В Docker Compose укажите его в `config.env` и выполните `npm start`. В Kubernetes задайте его в `encryptionSecret` (или в Secret, который вы передаёте чарту) и выполните `helm upgrade`. Если `ENCRYPTION_SECRET_FILE` указывает на файл, OneUptime берёт ключ из этого файла и читает его только при запуске: запишите значение в этот файл или в хранилище секретов, из которого он берётся, а затем перезапустите OneUptime (`npm start` или `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Без этого значения сохранённые учётные данные прочитать не удастся. Чтобы всё равно запустить OneUptime с тем ключом, который у него есть, задайте `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: в `config.env` в Docker Compose или в `extraEnv` чарта в Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Если ключ лежит в файле, на который указывает `ENCRYPTION_SECRET_FILE`, возьмите значение из хранилища секретов этого файла.
+
 ### Запустите поды с обоими ключами
 
 Задайте новый ключ (`encryptionSecret` или Secret, который указан в `externalSecrets.encryptionSecret`), укажите старый и выполните обновление:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Дождитесь, пока все поды заработают на новом релизе: под, который всё ещё работает только со старым ключом, записывает значения, которые ротации придётся найти снова.
+
+Если ключ лежит в файле, который имеет приоритет над `encryptionSecret`, оставьте `encryptionSecret` как есть: укажите старый ключ, выполните обновление и дождитесь, пока все поды заработают на новом релизе. Затем запишите новый ключ в хранилище секретов файла и перезапустите поды, ведь они читают файл только при запуске: `kubectl rollout restart deployment -n <namespace>`. Job ротации читает тот же файл.
 
 ### Запустите Job ротации
 

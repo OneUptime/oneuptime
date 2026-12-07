@@ -545,8 +545,8 @@ export const FindingRow: FunctionComponent<{
           <></>
         )}
         {/*
-         * Pages of its own, named as written: the projects of the custom
-         * domains a TLS finding groups (#12969).
+         * Pages of its own, named as written: each setting's row in
+         * Settings > Configuration a finding names (#12880).
          */}
         {finding.links && finding.links.length > 0 ? (
           <p

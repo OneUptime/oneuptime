@@ -18,10 +18,21 @@ import {
   normalizeExceptionText,
   sanitizeStackTrace,
 } from "../../Telemetry/ExceptionSanitizer";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
+import { ResolvedStackFrame } from "../../../../Types/Telemetry/SourceMap";
 import {
   extractCandidatePathsFromStackTrace,
   findPathsWithLineNumber,
 } from "../StackTraceRepoResolver";
+import { CodeHostCommitReader } from "../CodeHost/CodeHostCommits";
+import SuspectCommitAttribution, {
+  AttributionTarget,
+  CodeHostAttributionResult,
+  MatchedTargetFrame,
+  RankedSuspectCommit,
+} from "../SuspectCommitAttribution";
 import {
   ChangedCode,
   ChangedCodeFile,
@@ -47,6 +58,7 @@ import {
   PRODUCTION_REVIEW_WINDOWS,
   ProductionReviewDeployJSON,
   ProductionReviewExceptionJSON,
+  ProductionReviewFrozenSloJSON,
   ProductionReviewHotFunctionJSON,
   ProductionReviewIncidentJSON,
   ProductionReviewIncidentsJSON,
@@ -54,8 +66,17 @@ import {
   ProductionReviewOperationMatch,
   ProductionReviewSection,
   ProductionReviewServiceJSON,
+  ProductionReviewSloBudgetJSON,
+  ProductionReviewSloFreezeCheckEnforcement,
+  ProductionReviewSuspectCommitJSON,
   ProductionReviewWhere,
 } from "../../../../Types/CodeRepository/ProductionReview";
+import SloBudgetPolicyCheck, {
+  EvaluatedSloSummary,
+  PullRequestClassificationResult,
+  SloErrorBudgetCheckResult,
+  classifyPullRequest,
+} from "../../Policy/SloBudgetPolicyCheck";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
@@ -95,7 +116,45 @@ import PositiveNumber from "../../../../Types/PositiveNumber";
 
 // How far back an exception counts, and incidents and deploys.
 const EXCEPTION_GROUPS_PER_FILE: number = 25;
+const SOURCE_MAPPED_EXCEPTION_GROUPS_LIMIT: number = 50;
+const SOURCE_MAP_REVIEW_TIMEOUT_MS: number = 5000;
 const MAX_FILE_NAMES_SEARCHED: number = 20;
+
+const SOURCE_MAPPED_FILE_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  "js",
+  "mjs",
+  "cjs",
+  "jsx",
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "vue",
+  "svelte",
+]);
+
+function hasSourceMappedLanguageFiles(changed: ChangedCode): boolean {
+  for (const file of changed.files) {
+    const paths: Array<string> = file.previousPath
+      ? [file.path, file.previousPath]
+      : [file.path];
+
+    for (const filePath of paths) {
+      const lastDot: number = filePath.lastIndexOf(".");
+      const lastSlash: number = filePath.lastIndexOf("/");
+
+      if (lastDot > lastSlash && lastDot < filePath.length - 1) {
+        const ext: string = filePath.slice(lastDot + 1).toLowerCase();
+
+        if (SOURCE_MAPPED_FILE_EXTENSIONS.has(ext)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
 const MAX_INCIDENTS_READ: number = 50;
 const MAX_STACK_TRACE_LINES: number = 200;
 const MAX_STACK_TRACE_LINE_LENGTH: number = 2000;
@@ -105,6 +164,15 @@ const MAX_INCIDENT_TEXT_READ: number = 20000;
 const MIN_MATCHED_NAME_LENGTH: number = 4;
 // How long the occurrence counts may take before the totals are shown instead.
 const OCCURRENCE_COUNT_TIMEOUT_MS: number = 20 * 1000;
+const MAX_SUSPECT_COMMITS_IN_REVIEW: number = 3;
+const SUSPECT_COMMIT_ATTRIBUTION_BUDGET_MS: number = 4 * 1000;
+
+export interface ProductionReviewPullRequestMetadataInput {
+  title?: string | undefined;
+  branchName?: string | undefined;
+  labels?: Array<string> | undefined;
+  body?: string | undefined;
+}
 
 export interface ProductionReviewFindingsInput {
   projectId: ObjectID;
@@ -115,6 +183,17 @@ export interface ProductionReviewFindingsInput {
   touched: Array<CodeAgentScopedService>;
   profile: RepositoryProductionProfile;
   now: Date;
+  // Pull request metadata used to classify reliability/fix/revert PRs against SLO freezes (P4.6).
+  pullRequest?: ProductionReviewPullRequestMetadataInput | undefined;
+  // Optional check-run enforcement mode when a repo or PR opts into SLO deploy-freeze blocking.
+  sloFreezeCheckEnforcement?:
+    | ProductionReviewSloFreezeCheckEnforcement
+    | undefined;
+  // Optional commit history reader for suspect-commit attribution.
+  commitReader?: CodeHostCommitReader | null | undefined;
+  // Optional base commit SHA / branch ref to pin commit history lookups against.
+  baseCommitSha?: string | undefined;
+  baseRefName?: string | undefined;
 }
 
 export interface ProductionReviewFindingsResult {
@@ -124,6 +203,8 @@ export interface ProductionReviewFindingsResult {
   hotFunctions: Array<ProductionReviewHotFunctionJSON>;
   incidents: ProductionReviewIncidentsJSON;
   suspectDeploys: Array<ProductionReviewDeployJSON>;
+  sloErrorBudget?: ProductionReviewSloBudgetJSON | undefined;
+  suspectCommits?: Array<ProductionReviewSuspectCommitJSON> | undefined;
   unreadSections: Array<ProductionReviewSection>;
 }
 
@@ -242,20 +323,117 @@ function readFramePaths(frameLine: string): Array<string> {
 }
 
 /*
+ * Matches source-map-resolved stack frames against a pull request's changed
+ * files, base lines, and functions — preferring the closest match
+ * (ChangedLine < ChangedFunction < ChangedFile). Pure and deterministic.
+ */
+export function matchResolvedExceptionFrames(data: {
+  frames: Array<ResolvedStackFrame>;
+  changed: ChangedCode;
+}): ExceptionFrameMatch | null {
+  let best: ExceptionFrameMatch | null = null;
+
+  for (const frame of data.frames.slice(0, MAX_STACK_TRACE_LINES)) {
+    const isResolved: boolean = Boolean(
+      frame.resolved && frame.originalFileName,
+    );
+    const rawPath: string = isResolved
+      ? ExceptionStackFrameEnricher.stripSourcePathQueryAndHash(
+          frame.originalFileName!,
+        )
+      : frame.fileName;
+
+    if (!rawPath) {
+      continue;
+    }
+
+    const match: ChangedFileMatch | null = matchChangedFile(
+      rawPath,
+      data.changed.files,
+    );
+
+    if (!match) {
+      continue;
+    }
+
+    const lineNumber: number | undefined = isResolved
+      ? frame.originalLineNumber && frame.originalLineNumber > 0
+        ? frame.originalLineNumber
+        : undefined
+      : frame.lineNumber > 0
+        ? frame.lineNumber
+        : undefined;
+
+    const candidateFunction: string =
+      (isResolved ? frame.originalFunctionName : undefined) ||
+      frame.functionName ||
+      "";
+    const lastSegment: string = candidateFunction
+      ? lastNameSegment(candidateFunction)
+      : "";
+
+    const functionName: string | undefined = candidateFunction
+      ? match.file.functionNames.find((name: string): boolean => {
+          return (
+            name === lastSegment || containsIdentifier(candidateFunction, name)
+          );
+        })
+      : undefined;
+
+    const where: ProductionReviewWhere =
+      lineNumber !== undefined &&
+      isLineInRanges(lineNumber, match.file.baseLines)
+        ? ProductionReviewWhere.ChangedLine
+        : functionName
+          ? ProductionReviewWhere.ChangedFunction
+          : ProductionReviewWhere.ChangedFile;
+
+    if (!best || WHERE_RANK[where] < WHERE_RANK[best.where]) {
+      best = {
+        file: match.file,
+        path: match.file.path,
+        line: lineNumber,
+        functionName,
+        where,
+      };
+    }
+
+    if (best.where === ProductionReviewWhere.ChangedLine) {
+      return best;
+    }
+  }
+
+  return best;
+}
+
+/*
  * Where a stack trace runs through the change, at its closest: a frame at a
  * base line the change touches, else one in a function it changes, else one
  * anywhere in a changed file - the topmost of its kind. Null when no frame
  * runs through a changed file. Read line by line, in time in line with the
- * trace (a few hundred lines of it at most).
+ * trace (a few hundred lines of it at most). When source-map-resolved frames
+ * are provided, they are matched first and the closer match wins.
  */
 export function matchExceptionFrames(data: {
   stackTrace: string;
   changed: ChangedCode;
+  resolvedFrames?: Array<ResolvedStackFrame> | undefined;
 }): ExceptionFrameMatch | null {
+  let best: ExceptionFrameMatch | null =
+    data.resolvedFrames && data.resolvedFrames.length > 0
+      ? matchResolvedExceptionFrames({
+          frames: data.resolvedFrames,
+          changed: data.changed,
+        })
+      : null;
+
+  if (best?.where === ProductionReviewWhere.ChangedLine) {
+    return best;
+  }
+
   const lines: Array<string> = data.stackTrace
     .split("\n")
     .slice(0, MAX_STACK_TRACE_LINES);
-  let best: ExceptionFrameMatch | null = null;
 
   for (let index: number = 0; index < lines.length; index++) {
     const line: string = lines[index]!.slice(0, MAX_STACK_TRACE_LINE_LENGTH);
@@ -476,6 +654,17 @@ export default class ProductionReviewFindings {
             now: input.now,
           });
 
+    const sloErrorBudget: ProductionReviewSloBudgetJSON | undefined =
+      runIn.length === 0
+        ? undefined
+        : await ProductionReviewFindings.readSloErrorBudget({
+            projectId: input.projectId,
+            serviceIds: runIn,
+            servicesById,
+            pullRequest: input.pullRequest,
+            sloFreezeCheckEnforcement: input.sloFreezeCheckEnforcement,
+          });
+
     const unreadSections: Array<ProductionReviewSection> = [
       ...input.profile.unread,
     ];
@@ -488,13 +677,29 @@ export default class ProductionReviewFindings {
       unreadSections.push(ProductionReviewSection.Incidents);
     }
 
+    const finalExceptions: Array<ProductionReviewExceptionJSON> =
+      exceptions || [];
+
+    const suspectCommits: Array<ProductionReviewSuspectCommitJSON> =
+      input.commitReader &&
+      (finalExceptions.length > 0 || hotFunctions.length > 0)
+        ? await ProductionReviewFindings.attributeSuspectCommits({
+            reader: input.commitReader,
+            exceptions: finalExceptions,
+            hotFunctions,
+            baseCommitSha: input.baseCommitSha,
+            baseRefName: input.baseRefName,
+            now: input.now,
+          })
+        : [];
+
     return {
       services: ProductionReviewFindings.describeServices({
         serviceIds: runIn,
         servicesById,
         traffic: input.profile.traffic,
       }),
-      exceptions: exceptions || [],
+      exceptions: finalExceptions,
       operations,
       hotFunctions,
       incidents: incidents || { total: 0, open: 0, items: [] },
@@ -503,8 +708,154 @@ export default class ProductionReviewFindings {
         serviceIds: runIn,
         servicesById,
       }),
+      ...(sloErrorBudget ? { sloErrorBudget } : {}),
+      ...(suspectCommits.length > 0 ? { suspectCommits } : {}),
       unreadSections,
     };
+  }
+
+  /*
+   * Deterministically attributes production exceptions and hot functions in
+   * the changed code to the most recent commits touching those files/lines.
+   * Never throws: a failed commit-history read leaves the review intact.
+   */
+  public static async attributeSuspectCommits(data: {
+    reader: CodeHostCommitReader;
+    exceptions: Array<ProductionReviewExceptionJSON>;
+    hotFunctions: Array<ProductionReviewHotFunctionJSON>;
+    baseCommitSha?: string | undefined;
+    baseRefName?: string | undefined;
+    now: Date;
+  }): Promise<Array<ProductionReviewSuspectCommitJSON>> {
+    const targets: Array<AttributionTarget> = [];
+
+    for (let index: number = 0; index < data.exceptions.length; index++) {
+      const exception: ProductionReviewExceptionJSON = data.exceptions[index]!;
+
+      if (!exception.path) {
+        continue;
+      }
+
+      targets.push({
+        filePath: exception.path,
+        ...(exception.line !== undefined ? { lineNumber: exception.line } : {}),
+        ...(exception.functionName
+          ? { functionName: exception.functionName }
+          : {}),
+        frameIndex: index,
+      });
+    }
+
+    for (const hot of data.hotFunctions) {
+      if (!hot.path) {
+        continue;
+      }
+
+      targets.push({
+        filePath: hot.path,
+        ...(hot.functionName ? { functionName: hot.functionName } : {}),
+      });
+    }
+
+    if (targets.length === 0) {
+      return [];
+    }
+
+    let result: CodeHostAttributionResult;
+
+    try {
+      result = await SuspectCommitAttribution.attributeFromCodeHost({
+        targets,
+        reader: data.reader,
+        commitSha: data.baseCommitSha,
+        fallbackRef: data.baseRefName,
+        referenceTime: data.now,
+        maxResults: MAX_SUSPECT_COMMITS_IN_REVIEW,
+        budgetMs: SUSPECT_COMMIT_ATTRIBUTION_BUDGET_MS,
+      });
+    } catch (error) {
+      logger.warn(
+        `Production review: could not attribute suspect commits: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+
+    if (result.suspectCommits.length === 0) {
+      return [];
+    }
+
+    // Annotate each matched exception with the top ranked commit touching its file/line.
+    for (const exception of data.exceptions) {
+      const normalizedPath: string = exception.path.toLowerCase();
+      const matching: RankedSuspectCommit | undefined =
+        result.suspectCommits.find((commit: RankedSuspectCommit): boolean => {
+          return commit.matchedFrames.some(
+            (frame: MatchedTargetFrame): boolean => {
+              return (
+                frame.filePath.toLowerCase() === normalizedPath &&
+                (exception.line === undefined ||
+                  frame.lineNumber === undefined ||
+                  frame.lineNumber === exception.line)
+              );
+            },
+          );
+        }) ||
+        result.suspectCommits.find((commit: RankedSuspectCommit): boolean => {
+          return commit.matchedFrames.some(
+            (frame: MatchedTargetFrame): boolean => {
+              return frame.filePath.toLowerCase() === normalizedPath;
+            },
+          );
+        });
+
+      if (matching) {
+        const matchedFrame: MatchedTargetFrame | undefined =
+          matching.matchedFrames.find((frame: MatchedTargetFrame): boolean => {
+            return frame.filePath.toLowerCase() === normalizedPath;
+          });
+
+        exception.suspectCommit = {
+          sha: matching.sha,
+          shortSha: matching.shortSha,
+          author: matching.author,
+          subject: matching.subject,
+          ...(matching.pullRequestNumbers[0] !== undefined
+            ? { pullRequestNumber: matching.pullRequestNumbers[0] }
+            : {}),
+          precision: matchedFrame?.precision || matching.bestPrecision,
+        };
+      }
+    }
+
+    return result.suspectCommits.map(
+      (commit: RankedSuspectCommit): ProductionReviewSuspectCommitJSON => {
+        const matchedFiles: Array<string> = [];
+
+        for (const frame of commit.matchedFrames) {
+          const label: string =
+            frame.lineNumber !== undefined
+              ? `${frame.filePath}:${frame.lineNumber}`
+              : frame.filePath;
+
+          if (!matchedFiles.includes(label)) {
+            matchedFiles.push(label);
+          }
+        }
+
+        return {
+          sha: commit.sha,
+          shortSha: commit.shortSha,
+          subject: commit.subject,
+          author: commit.author,
+          ...(commit.authorLogin ? { authorLogin: commit.authorLogin } : {}),
+          ...(commit.committedAt ? { committedAt: commit.committedAt } : {}),
+          pullRequestNumbers: commit.pullRequestNumbers,
+          bestPrecision: commit.bestPrecision,
+          matchedFiles,
+          reasons: commit.reasons,
+        };
+      },
+    );
   }
 
   public static describeServices(data: {
@@ -848,6 +1199,21 @@ export default class ProductionReviewFindings {
     let groups: Array<TelemetryException>;
 
     try {
+      const exceptionSelect: Record<string, boolean> = {
+        _id: true,
+        primaryEntityId: true,
+        exceptionType: true,
+        stackTrace: true,
+        fingerprint: true,
+        occuranceCount: true,
+        firstSeenAt: true,
+        lastSeenAt: true,
+        firstSeenInRelease: true,
+        lastSeenInRelease: true,
+        unhandled: true,
+        isArchived: true,
+      };
+
       const reads: Array<Array<TelemetryException>> = await Promise.all(
         fileNames
           .slice(0, MAX_FILE_NAMES_SEARCHED)
@@ -859,18 +1225,7 @@ export default class ProductionReviewFindings {
                 lastSeenAt: QueryHelper.greaterThanEqualTo(since),
                 stackTrace: QueryHelper.search(fileName),
               } as never,
-              select: {
-                _id: true,
-                primaryEntityId: true,
-                exceptionType: true,
-                stackTrace: true,
-                fingerprint: true,
-                occuranceCount: true,
-                firstSeenAt: true,
-                lastSeenAt: true,
-                unhandled: true,
-                isArchived: true,
-              },
+              select: exceptionSelect as never,
               sort: { occuranceCount: SortOrder.Descending },
               limit: EXCEPTION_GROUPS_PER_FILE,
               skip: 0,
@@ -893,10 +1248,133 @@ export default class ProductionReviewFindings {
         }
       }
 
+      /*
+       * Minified JS/TS stack traces carry bundle paths (e.g.
+       * `dist/main.a8f1b2.js`), so a substring search for `charge.ts` never
+       * finds them. When the PR changes JS/TS/web files and any of this
+       * repository's services have uploaded source maps, pull a bounded slice
+       * of those services' top recent exceptions so their frames can be
+       * resolved through the source maps and matched against the PR diff.
+       */
+      if (hasSourceMappedLanguageFiles(data.changed) && serviceIds.length > 0) {
+        const sourceMappedServices: Array<ObjectID> =
+          await ExceptionStackFrameEnricher.getServicesWithSourceMaps({
+            projectId: data.projectId,
+            serviceIds,
+          });
+
+        if (sourceMappedServices.length > 0) {
+          const sourceMappedGroups: Array<TelemetryException> =
+            await TelemetryExceptionService.findBy({
+              query: {
+                projectId: data.projectId,
+                primaryEntityId: QueryHelper.any(sourceMappedServices),
+                lastSeenAt: QueryHelper.greaterThanEqualTo(since),
+              } as never,
+              select: exceptionSelect as never,
+              sort: { occuranceCount: SortOrder.Descending },
+              limit: SOURCE_MAPPED_EXCEPTION_GROUPS_LIMIT,
+              skip: 0,
+              props: { isRoot: true, tenantId: data.projectId },
+            }).catch((error: unknown): Array<TelemetryException> => {
+              logger.debug(
+                `Production review: could not read source-mapped service exceptions: ${error}`,
+              );
+              return [];
+            });
+
+          for (const group of sourceMappedGroups) {
+            if (group._id && group.isArchived !== true) {
+              byId.set(group._id.toString(), group);
+            }
+          }
+        }
+      }
+
       groups = Array.from(byId.values());
     } catch (error) {
       logger.warn(`Production review: could not read exceptions: ${error}`);
       return null;
+    }
+
+    const sanitizedTraces: Array<string> = groups.map(
+      (group: TelemetryException): string => {
+        return sanitizeStackTrace(group.stackTrace || "");
+      },
+    );
+
+    const initialMatches: Array<ExceptionFrameMatch | null> = groups.map(
+      (
+        _group: TelemetryException,
+        index: number,
+      ): ExceptionFrameMatch | null => {
+        return matchExceptionFrames({
+          stackTrace: sanitizedTraces[index]!,
+          changed: data.changed,
+        });
+      },
+    );
+
+    const pendingEnrichmentIndexes: Array<number> = [];
+
+    for (let i: number = 0; i < groups.length; i++) {
+      const group: TelemetryException = groups[i]!;
+
+      if (initialMatches[i]?.where === ProductionReviewWhere.ChangedLine) {
+        continue;
+      }
+
+      if (
+        group.primaryEntityId &&
+        data.servicesById.has(group.primaryEntityId.toString().toLowerCase()) &&
+        (group.lastSeenInRelease || group.firstSeenInRelease) &&
+        sanitizedTraces[i]!.trim().length > 0
+      ) {
+        pendingEnrichmentIndexes.push(i);
+      }
+    }
+
+    if (pendingEnrichmentIndexes.length > 0) {
+      const enrichments: Array<EnrichedExceptionStackTrace> =
+        await ExceptionStackFrameEnricher.enrichBatch(
+          pendingEnrichmentIndexes.map((idx: number) => {
+            const group: TelemetryException = groups[idx]!;
+            return {
+              projectId: data.projectId,
+              serviceId: group.primaryEntityId!,
+              serviceVersion: group.lastSeenInRelease || null,
+              fallbackServiceVersion: group.firstSeenInRelease || null,
+              stackTrace: sanitizedTraces[idx]!,
+              includeSnippets: false,
+            };
+          }),
+          { totalTimeoutMs: SOURCE_MAP_REVIEW_TIMEOUT_MS },
+        );
+
+      for (let i: number = 0; i < pendingEnrichmentIndexes.length; i++) {
+        const groupIndex: number = pendingEnrichmentIndexes[i]!;
+        const enriched: EnrichedExceptionStackTrace | undefined =
+          enrichments[i];
+
+        if (!enriched || enriched.resolvedCount === 0) {
+          continue;
+        }
+
+        const resolvedMatch: ExceptionFrameMatch | null = matchExceptionFrames({
+          stackTrace: sanitizedTraces[groupIndex]!,
+          resolvedFrames: enriched.frames,
+          changed: data.changed,
+        });
+
+        if (
+          resolvedMatch &&
+          (!initialMatches[groupIndex] ||
+            WHERE_RANK[resolvedMatch.where] <
+              WHERE_RANK[initialMatches[groupIndex]!.where])
+        ) {
+          initialMatches[groupIndex] = resolvedMatch;
+        }
+      }
     }
 
     const matched: Array<{
@@ -904,11 +1382,9 @@ export default class ProductionReviewFindings {
       match: ExceptionFrameMatch;
     }> = [];
 
-    for (const group of groups) {
-      const match: ExceptionFrameMatch | null = matchExceptionFrames({
-        stackTrace: sanitizeStackTrace(group.stackTrace || ""),
-        changed: data.changed,
-      });
+    for (let i: number = 0; i < groups.length; i++) {
+      const group: TelemetryException = groups[i]!;
+      const match: ExceptionFrameMatch | null = initialMatches[i] || null;
 
       if (
         match &&
@@ -1251,6 +1727,191 @@ export default class ProductionReviewFindings {
         return item.isOpen;
       }).length,
       items: notable.slice(0, PRODUCTION_REVIEW_LIMITS.maxIncidents),
+    };
+  }
+
+  /*
+   * Active SLO error-budget freeze and burn-rate state for the services this
+   * change runs in (P4.6). Returns undefined (graceful no-op) when no SLOs are
+   * configured, when Postgres is disconnected, or when every linked SLO is
+   * healthy and allows deployments. Never throws so a transient SLO lookup
+   * error never blocks or fails a production review.
+   */
+  public static async readSloErrorBudget(data: {
+    projectId: ObjectID;
+    serviceIds: Array<string>;
+    servicesById: Map<string, CodeAgentScopedService>;
+    pullRequest?: ProductionReviewPullRequestMetadataInput | undefined;
+    sloFreezeCheckEnforcement?:
+      | ProductionReviewSloFreezeCheckEnforcement
+      | undefined;
+  }): Promise<ProductionReviewSloBudgetJSON | undefined> {
+    if (data.serviceIds.length === 0) {
+      return undefined;
+    }
+
+    try {
+      const check: SloErrorBudgetCheckResult =
+        await SloBudgetPolicyCheck.checkForServices(
+          data.projectId,
+          data.serviceIds,
+        );
+
+      if (
+        !check.hasConfiguredSlos ||
+        (!check.isFrozen && !check.isBurnRateElevated)
+      ) {
+        return undefined;
+      }
+
+      return ProductionReviewFindings.buildSloErrorBudgetJSON({
+        check,
+        servicesById: data.servicesById,
+        pullRequest: data.pullRequest,
+        sloFreezeCheckEnforcement: data.sloFreezeCheckEnforcement,
+      });
+    } catch (error) {
+      logger.warn(
+        `Production review: could not read SLO error-budget state for project ${data.projectId.toString()}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  public static buildSloErrorBudgetJSON(data: {
+    check: Pick<
+      SloErrorBudgetCheckResult,
+      | "evaluatedSloCount"
+      | "deploymentsAllowed"
+      | "isFrozen"
+      | "isBurnRateElevated"
+      | "isBurnRateCritical"
+      | "activePolicyTierName"
+      | "highestBurnRate"
+      | "frozenSlos"
+      | "burningSlos"
+    >;
+    servicesById: Map<string, CodeAgentScopedService>;
+    pullRequest?: ProductionReviewPullRequestMetadataInput | undefined;
+    sloFreezeCheckEnforcement?:
+      | ProductionReviewSloFreezeCheckEnforcement
+      | undefined;
+  }): ProductionReviewSloBudgetJSON {
+    const mapSummary: (
+      entry: EvaluatedSloSummary,
+    ) => ProductionReviewFrozenSloJSON = (
+      entry: EvaluatedSloSummary,
+    ): ProductionReviewFrozenSloJSON => {
+      const matchedServiceId: string | undefined = entry.serviceIds.find(
+        (id: string): boolean => {
+          return data.servicesById.has(id.toLowerCase());
+        },
+      );
+      const serviceName: string | undefined = matchedServiceId
+        ? data.servicesById.get(matchedServiceId.toLowerCase())?.name
+        : undefined;
+
+      return {
+        sloId: entry.sloId,
+        sloName: boundedLine(
+          entry.sloName,
+          PRODUCTION_REVIEW_LIMITS.maxNameLength,
+        ),
+        ...(matchedServiceId ? { serviceId: matchedServiceId } : {}),
+        ...(serviceName
+          ? {
+              serviceName: boundedLine(
+                serviceName,
+                PRODUCTION_REVIEW_LIMITS.maxNameLength,
+              ),
+            }
+          : {}),
+        deploymentsAllowed: entry.deploymentsAllowed,
+        ...(entry.policyTierName
+          ? {
+              policyTierName: boundedLine(
+                entry.policyTierName,
+                PRODUCTION_REVIEW_LIMITS.maxNameLength,
+              ),
+            }
+          : {}),
+        ...(entry.errorBudgetRemainingPercentage !== null
+          ? {
+              errorBudgetRemainingPercentage:
+                Math.round(entry.errorBudgetRemainingPercentage * 100) / 100,
+            }
+          : {}),
+        ...(entry.currentBurnRate !== null
+          ? {
+              currentBurnRate: Math.round(entry.currentBurnRate * 100) / 100,
+            }
+          : {}),
+        ...(entry.frozenAt ? { frozenAt: entry.frozenAt } : {}),
+      };
+    };
+
+    const classification: PullRequestClassificationResult = classifyPullRequest(
+      {
+        title: data.pullRequest?.title,
+        branchName: data.pullRequest?.branchName,
+        labels: data.pullRequest?.labels,
+        body: data.pullRequest?.body,
+      },
+    );
+
+    const flaggedAsFeatureDuringFreeze: boolean =
+      data.check.isFrozen && !classification.isReliabilityOrFix;
+    const checkEnforcement: ProductionReviewSloFreezeCheckEnforcement =
+      data.sloFreezeCheckEnforcement || "none";
+    const escalatesCheck: boolean =
+      flaggedAsFeatureDuringFreeze && checkEnforcement !== "none";
+
+    const frozenSlos: Array<ProductionReviewFrozenSloJSON> =
+      data.check.frozenSlos
+        .slice(0, PRODUCTION_REVIEW_LIMITS.maxServices)
+        .map(mapSummary);
+    const burningSlos: Array<ProductionReviewFrozenSloJSON> =
+      data.check.burningSlos
+        .filter((entry: EvaluatedSloSummary): boolean => {
+          return !entry.isFrozen;
+        })
+        .slice(0, PRODUCTION_REVIEW_LIMITS.maxServices)
+        .map(mapSummary);
+
+    return {
+      evaluatedSloCount: data.check.evaluatedSloCount,
+      deploymentsAllowed: data.check.deploymentsAllowed,
+      isFrozen: data.check.isFrozen,
+      isBurnRateElevated: data.check.isBurnRateElevated,
+      isBurnRateCritical: data.check.isBurnRateCritical,
+      ...(data.check.activePolicyTierName
+        ? {
+            activePolicyTierName: boundedLine(
+              data.check.activePolicyTierName,
+              PRODUCTION_REVIEW_LIMITS.maxNameLength,
+            ),
+          }
+        : {}),
+      ...(data.check.highestBurnRate !== null
+        ? {
+            highestBurnRate: Math.round(data.check.highestBurnRate * 100) / 100,
+          }
+        : {}),
+      frozenSlos,
+      ...(burningSlos.length > 0 ? { burningSlos } : {}),
+      isExemptPullRequest: classification.isReliabilityOrFix,
+      exemptionClassification: classification.classification,
+      ...(classification.reason
+        ? {
+            exemptionReason: boundedLine(
+              classification.reason,
+              PRODUCTION_REVIEW_LIMITS.maxNameLength,
+            ),
+          }
+        : {}),
+      flaggedAsFeatureDuringFreeze,
+      checkEnforcement,
+      escalatesCheck,
     };
   }
 

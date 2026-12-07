@@ -25,6 +25,11 @@ import NotificationDeliveryReason, {
 } from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
+import CallAndSmsConfigJSON from "Common/Types/CallAndSMS/CallAndSmsConfigJSON";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioPhoneNumbers, {
   TEST_SEND_FROM_PHONE_NUMBER_FIELD,
 } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
@@ -82,6 +87,9 @@ export const sendSmsOfRequestBody: (
       (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
     // Read back with its numbers as lists (TwilioConfigJSON).
     customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    customProviderConfig: CallAndSmsConfigJSON.fromJSON(
+      body["customProviderConfig"],
+    ),
     incidentId: (body["incidentId"] as ObjectID) || undefined,
     alertId: (body["alertId"] as ObjectID) || undefined,
     scheduledMaintenanceId:
@@ -500,6 +508,45 @@ router.post(
           res,
           new BadDataException("toPhone is required"),
         );
+      }
+
+      const providerType: CallAndSmsProviderType =
+        CallAndSmsProviderTypes.toProviderType(config.providerType);
+
+      if (providerType !== CallAndSmsProviderType.Twilio) {
+        const resolvedProvider: ResolvedCallAndSmsProviderConfig | undefined =
+          ProjectCallSMSConfigService.toResolvedProviderConfig(
+            config,
+            TwilioMessageKind.SMS,
+          );
+
+        if (!resolvedProvider) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              `This ${CallAndSmsProviderTypes.getCapabilities(providerType).label} configuration cannot send SMS.`,
+            ),
+          );
+        }
+
+        await SmsService.sendSms(
+          toPhone,
+          "This is a test SMS from OneUptime.",
+          {
+            projectId: config.projectId,
+            customTwilioConfig: undefined,
+            customProviderConfig: resolvedProvider,
+            failIfNotSent: true,
+          },
+        );
+
+        return Response.sendJsonObjectResponse(req, res, {
+          [TEST_SEND_FROM_PHONE_NUMBER_FIELD]:
+            typeof resolvedProvider.providerConfig?.["fromNumber"] === "string"
+              ? resolvedProvider.providerConfig["fromNumber"]
+              : null,
+        });
       }
 
       // if any of the twilio config is missing, we will not send make the call

@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET をその値に戻す
 
-Docker Compose では、その値を `config.env` に書いて `npm start` を実行します。Kubernetes では、`encryptionSecret` (またはチャートに渡す Secret) をその値にして `helm upgrade` を実行します。
+Docker Compose では、その値を `config.env` に書いて `npm start` を実行します。Kubernetes では、`encryptionSecret` (またはチャートに渡す Secret) をその値にして `helm upgrade` を実行します。`ENCRYPTION_SECRET_FILE` がファイルを指定している場合、OneUptime は代わりにそのファイルからキーを読み込み、それも起動時にだけ読み込みます。その値をそのファイル、またはファイルの取得元のシークレットストアに入れてから、OneUptime を再起動します (`npm start`、または `kubectl rollout restart deployment -n <namespace>`)。
 :::
 
 その値がなければ、保存された認証情報を読み戻すことはできません。それでも今あるキーで OneUptime を起動するには、`ALLOW_ENCRYPTION_SECRET_MISMATCH=true` を設定します。Docker Compose では `config.env` に、Kubernetes ではチャートの `extraEnv` に設定します:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+キーが `ENCRYPTION_SECRET_FILE` の指定するファイルにある場合は、代わりにそのファイルのシークレットストアから値を取得します。
+
 ### 両方のキーで Pod を実行する
 
 新しいキー (`encryptionSecret`、または `externalSecrets.encryptionSecret` が指定する Secret) を設定し、古いキーを指定して、アップグレードします:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 すべての Pod が新しいリリースを実行するまで待ちます。古いキーだけで動いている Pod が書き込んだ値は、ローテーションがもう一度探さなければなりません。
+
+キーがファイルにあり、そのファイルが `encryptionSecret` より優先される場合は、`encryptionSecret` はそのままにします。古いキーを指定してアップグレードし、すべての Pod が新しいリリースを実行するまで待ちます。次に、新しいキーをファイルのシークレットストアに入れ、Pod を再起動します (`kubectl rollout restart deployment -n <namespace>`)。Pod はファイルを起動時にだけ読み込むためです。ローテーションの Job も同じファイルを読み込みます。
 
 ### ローテーションの Job を実行する
 

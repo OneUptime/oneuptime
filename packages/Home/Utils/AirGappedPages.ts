@@ -2570,9 +2570,9 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
         {
           key: "agent-images",
           name: "Agent images",
-          usually: "Docker Hub, `ghcr.io` and `quay.io`",
+          usually: "Docker Hub, `ghcr.io`, `quay.io` and `public.ecr.aws`",
           inside:
-            "The Proxmox, Ceph, OpenStack and storage array agents run stock images named in their `docker-compose.yml`. Their files come from your install: mirror each image, and change its name there.",
+            "The Proxmox, Ceph, OpenStack and storage array agents run stock images named in their `docker-compose.yml`, and the storage array agent builds Dell's PowerStore exporter on the busybox named in `powerstore-exporter.Dockerfile`. Their files come from your install: mirror each image, and change its name there.",
           status: "use-your-own",
         },
         {

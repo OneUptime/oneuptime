@@ -166,7 +166,7 @@ Ceph、DigitalOcean Spaces、Hetzner Object Storage など、S3 API を備えた
 
 各バックアップの後、**バックアップの保持期間 (日)** より前に開始されたバックアップが送信先と一覧から削除されます。ただし、成功した最新のバックアップは、どれほど古くても残ります。そのため、バックアップをオフにしても、ライセンスが失効しても、復元できるバックアップがなくなることはありません。
 
-With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+スケジュールされたバックアップがオンの場合、実行するデータベースマイグレーションがあるアップグレードは、先に PostgreSQL をバックアップし、それを **アップグレードの前** として一覧に表示します。 [アップグレードの前に取るバックアップ](/docs/installation/upgrading#アップグレードの前に取るバックアップ) を参照してください。このバックアップのうち最新のものも、どれほど古くても、次のアップグレードのバックアップが成功するまで残ります。
 
 ステータスカードのメニューにある **スケジュールされたバックアップをオフにする** はスケジュールを停止します。**今すぐバックアップ** は引き続き使え、バックアップは削除されません。**オンにする** でスケジュールを再開します。
 

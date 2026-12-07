@@ -194,9 +194,12 @@ describe("the pages a finding links", () => {
     expect(problemOf("/admin/nowhere")).toBe(
       "opens no page of the Admin Dashboard",
     );
-    // Where six findings pointed: Settings > Authentication.
+    /*
+     * Where six findings pointed: Settings > Authentication's old address,
+     * now only a redirect to it, kept for bookmarks (#13011).
+     */
     expect(problemOf("/admin/settings/host")).toBe(
-      "opens Settings > Authentication",
+      "opens no page of the Admin Dashboard",
     );
     expect(problemOf("/admin/settings/authentication")).toBe(
       "opens Settings > Authentication",

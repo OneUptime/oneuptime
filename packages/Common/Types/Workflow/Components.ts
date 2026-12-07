@@ -3,6 +3,7 @@ import ProviderLogo from "../ProviderLogo/ProviderLogo";
 import ComponentMetadata, { ComponentCategory } from "./Component";
 import APIComponents from "./Components/API";
 import AIComponents from "./Components/AI";
+import ApprovalComponents from "./Components/Approval";
 import ConditionComponents from "./Components/Condition";
 import DiscordComponents from "./Components/Discord";
 import EmailComponents from "./Components/Email";
@@ -31,6 +32,7 @@ import OpenStackComponents, {
 import OnCallComponents, {
   ON_CALL_COMPONENT_CATEGORY,
 } from "./Components/OnCall";
+import ProductionVerifyComponents from "./Components/ProductionVerify";
 import ScheduleComponents from "./Components/Schedule";
 import SlackComponents from "./Components/Slack";
 import SleepComponents from "./Components/Sleep";
@@ -74,6 +76,8 @@ const components: Array<ComponentMetadata> = [
   ...ManualComponents,
   ...MicrosoftTeamsComponents,
   ...SleepComponents,
+  ...ApprovalComponents,
+  ...ProductionVerifyComponents,
   ...MarkdownFilesComponents,
   ...RecordAttachmentsComponents,
 ];

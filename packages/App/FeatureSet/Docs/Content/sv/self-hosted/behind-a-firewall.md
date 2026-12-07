@@ -91,6 +91,8 @@ Knappar, menyer och kommandon i deras meddelanden anropar din server, från adre
 ## Nästa steg
 
 :::cards
+- [Telegram-integration](/docs/self-hosted/telegram-integration): Anslut en Telegram-bot med polling utan konfiguration eller med en webhook.
+- [WhatsApp-integration](/docs/self-hosted/whatsapp-integration): Anslut Meta WhatsApp Business med valfria leveranswebhooks.
 - [Twilio-integration](/docs/self-hosted/twilio-integration): SMS och samtal via ditt eget Twilio-konto.
 - [Push-aviseringar](/docs/self-hosted/push-notifications): Push-reläet, och vad din server och telefonerna når.
 - [Appar – Översikt](/docs/mobile-desktop-apps/index): Anslut appen OneUptime On-Call till din server.

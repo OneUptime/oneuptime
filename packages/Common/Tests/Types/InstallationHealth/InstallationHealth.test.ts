@@ -4864,6 +4864,65 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       expect(findings[2]!.sentence).toContain("5 days");
     });
 
+    test("TLS certificates: tenant custom domains (isPrimaryHost: false) never generate master admin findings (#13012)", () => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            tlsCertificateIssues: [
+              {
+                domain: "status.company.com",
+                isPrimaryHost: false,
+                status: "expired",
+                daysUntilExpiry: -5,
+                recentOrderFailures: 10,
+              },
+              {
+                domain: "dashboard.company.com",
+                isPrimaryHost: false,
+                status: "expiring_soon",
+                daysUntilExpiry: 3,
+                recentOrderFailures: 4,
+              },
+              {
+                domain: "oneuptime.example.com",
+                isPrimaryHost: true,
+                status: "expired",
+                daysUntilExpiry: -1,
+                recentOrderFailures: 0,
+              },
+            ],
+          }),
+        );
+
+      expect(ids(findings)).toEqual([
+        `${InstallationHealthFindingId.TlsCertificateExpiry}-oneuptime.example.com`,
+      ]);
+      expect(findings[0]!.level).toBe(InstallationHealthLevel.Fix);
+      expect(findings[0]!.sentence).toContain("oneuptime.example.com");
+      /*
+       * /admin/settings/host draws Settings > Authentication, which says
+       * nothing of it: it links no page, and its guide says how (#12791).
+       */
+      expect(findings[0]!.adminPath).toBe(null);
+
+      // When only custom domains have expired certs, master admin health stays clean.
+      expect(
+        InstallationHealthUtil.evaluate(
+          healthyFacts({
+            tlsCertificateIssues: [
+              {
+                domain: "status.company.com",
+                isPrimaryHost: false,
+                status: "expired",
+                daysUntilExpiry: -10,
+                recentOrderFailures: 5,
+              },
+            ],
+          }),
+        ),
+      ).toEqual([]);
+    });
+
     test("Enterprise license: expired (Fix), grace (Fix), expiring soon (Warn), silent on Community and Cloud", () => {
       const expired: InstallationHealthFinding = only(
         healthyFacts({

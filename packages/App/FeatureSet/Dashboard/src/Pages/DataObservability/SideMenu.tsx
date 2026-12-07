@@ -80,11 +80,21 @@ const DataObservabilitySideMenu: FunctionComponent = (): ReactElement => {
               item.page === PageMap.DATA_OBSERVABILITY_OVERVIEW &&
               attentionCount > 0;
 
+            const activeRoutes: Array<Route> | undefined =
+              item.activePages && item.activePages.length > 0
+                ? item.activePages.map((page: PageMap): Route => {
+                    return RouteUtil.populateRouteParams(
+                      RouteMap[page] as Route,
+                    );
+                  })
+                : undefined;
+
             return {
               link: {
                 title: item.title,
                 to: RouteUtil.populateRouteParams(RouteMap[item.page] as Route),
               },
+              ...(activeRoutes ? { activeRoutes } : {}),
               icon: item.icon,
               ...(isOverview
                 ? {

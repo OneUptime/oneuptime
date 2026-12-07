@@ -13,6 +13,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import CopyTextButton from "Common/UI/Components/CopyTextButton/CopyTextButton";
 import Icon from "Common/UI/Components/Icon/Icon";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
@@ -245,6 +246,20 @@ const Telegram: () => JSX.Element = (): ReactElement => {
           model.userId = User.getUserId();
           return Promise.resolve(model);
         }}
+        /*
+         * Adding a Telegram account leaves it waiting for /start verification,
+         * so open the Verify dialog straight away (matching Email, SMS and
+         * WhatsApp) instead of dropping the user back onto an unverified row.
+         */
+        onCreateSuccess={(item: UserTelegram): Promise<UserTelegram> => {
+          if (!item.isVerified) {
+            setCurrentItem(item);
+            setShowVerificationModal(true);
+            void fetchVerificationInfo(item);
+          }
+
+          return Promise.resolve(item);
+        }}
         createVerb={"Add"}
         actionButtons={[
           {
@@ -458,17 +473,25 @@ const Telegram: () => JSX.Element = (): ReactElement => {
                         }}
                       />
                     </li>
-                    <li>
-                      <TranslatedSentence
-                        template="Send {{command}}"
-                        slots={{
-                          command: (
-                            <span className="font-mono">
-                              {verificationInfo.startCommand}
-                            </span>
-                          ),
-                        }}
-                      />
+                    <li className="mt-1">
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <TranslatedSentence
+                          template="Send {{command}}"
+                          slots={{
+                            command: (
+                              <span className="font-mono" dir="ltr">
+                                {verificationInfo.startCommand}
+                              </span>
+                            ),
+                          }}
+                        />
+                        <CopyTextButton
+                          textToBeCopied={verificationInfo.startCommand}
+                          size="xs"
+                          variant="soft"
+                          dataTestId="telegram-copy-start-command"
+                        />
+                      </span>
                     </li>
                   </ol>
                 </div>

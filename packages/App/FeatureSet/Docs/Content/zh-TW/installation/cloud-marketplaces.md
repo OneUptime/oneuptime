@@ -96,7 +96,7 @@ serviceAccount:
 
 ## 開啟 OneUptime
 
-OneUptime 啟動時會先移轉資料庫，在新安裝上這需要幾分鐘。接著把您的網域名稱指向它的負載平衡器：
+OneUptime 啟動時會先遷移資料庫，在新安裝上這需要幾分鐘。接著把您的網域名稱指向它的負載平衡器：
 
 ```bash
 kubectl get service --namespace <namespace>
@@ -146,7 +146,7 @@ echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-
 | Microsoft Marketplace | AKS 會為您安裝新的次要版本和修補版本。新的主要版本會等到您接受後才安裝。您可以在 **Extensions + applications** 中該安裝的頁面上關閉自動升級。 |
 | Google Cloud Marketplace | Google Cloud Marketplace 會讓部署維持在它安裝時的版本，從不更新它。將部署移到新版本之前，請先聯絡[支援團隊](https://oneuptime.com/support)。 |
 
-新版本啟動時，OneUptime 會移轉資料庫。升級到新的主要版本之前，請先閱讀[升級說明](/docs/installation/upgrading)。
+新版本啟動時，OneUptime 會遷移資料庫。升級到新的主要版本之前，請先閱讀[升級說明](/docs/installation/upgrading)。
 
 請透過雲端市集升級。從雲端市集安裝的執行個體不會與 GitHub 上的 OneUptime 版本進行比較：您的雲端市集提供的版本，就是應升級到的版本。
 

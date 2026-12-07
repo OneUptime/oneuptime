@@ -1597,12 +1597,14 @@ function EventNotes<TNote extends BaseModel>(
         >
           {showToolbar && (
             <div className="flex flex-col gap-2 border-b border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:px-5">
-              <label className="relative flex min-w-0 flex-1 items-center">
+              <label className="group relative flex min-w-0 flex-1 items-center">
                 <span className="sr-only">{tx("Search notes")}</span>
-                <Icon
-                  icon={IconProp.Search}
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+                >
+                  <Icon icon={IconProp.Search} className="h-4 w-4" />
+                </span>
                 <input
                   type="search"
                   data-testid="notes-search"
@@ -1611,7 +1613,7 @@ function EventNotes<TNote extends BaseModel>(
                   onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                     setSearchInput(event.target.value);
                   }}
-                  className="block w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 pl-8 pr-3 text-sm text-gray-900 placeholder-gray-400 transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                  className="block w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 ps-8 pe-3 text-sm text-gray-900 placeholder-gray-400 transition focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
                 />
               </label>
               <div className="flex items-center justify-between gap-3 sm:justify-end">

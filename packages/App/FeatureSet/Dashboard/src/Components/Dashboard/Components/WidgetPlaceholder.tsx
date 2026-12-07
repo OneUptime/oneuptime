@@ -40,7 +40,7 @@ const WidgetPlaceholder: FunctionComponent<ComponentProps> = (
     >
       <div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-50">
         <div className="h-5 w-5 text-gray-400">
-          <Icon icon={props.icon} />
+          <Icon icon={props.icon} className="h-5 w-5" />
         </div>
       </div>
       <p

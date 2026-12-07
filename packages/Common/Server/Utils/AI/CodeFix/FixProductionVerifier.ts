@@ -1,9 +1,20 @@
 import ChangeEvent from "../../../../Models/AnalyticsModels/ChangeEvent";
 import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTaskPullRequest";
+import AIInsight from "../../../../Models/DatabaseModels/AIInsight";
 import DataSecurityIssuePullRequest from "../../../../Models/DatabaseModels/DataSecurityIssuePullRequest";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
+import Service from "../../../../Models/DatabaseModels/Service";
 import TelemetryException from "../../../../Models/DatabaseModels/TelemetryException";
-import FixProductionBaseline from "../../../../Types/AI/FixProductionBaseline";
+import {
+  ExceptionStackTraceInsightEvidence,
+  TraceInsightEvidence,
+} from "../../../../Types/AI/AIInsightEvidence";
+import AIInsightStatus from "../../../../Types/AI/AIInsightStatus";
+import AIInsightType from "../../../../Types/AI/AIInsightType";
+import FixProductionBaseline, {
+  MissingStackTraceFixBaseline,
+  OperationFailureFixBaseline,
+} from "../../../../Types/AI/FixProductionBaseline";
 import FixProductionCheck, {
   FixProductionCheckHelper,
 } from "../../../../Types/AI/FixProductionCheck";
@@ -29,10 +40,12 @@ import {
 } from "../../../../Utils/Telemetry/ChangeEventFields";
 import { getOccurrenceFingerprintQuery } from "../../../../Types/Telemetry/ExceptionGroupFingerprints";
 import AIAgentTaskPullRequestService from "../../../Services/AIAgentTaskPullRequestService";
+import AIInsightService from "../../../Services/AIInsightService";
 import DataSecurityIssuePullRequestService from "../../../Services/DataSecurityIssuePullRequestService";
 import AIRunService from "../../../Services/AIRunService";
 import ChangeEventService from "../../../Services/ChangeEventService";
 import ExceptionInstanceService from "../../../Services/ExceptionInstanceService";
+import ServiceService from "../../../Services/ServiceService";
 import TelemetryExceptionService from "../../../Services/TelemetryExceptionService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import GitHubUtil, {
@@ -50,24 +63,44 @@ import {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
 } from "../../CodeRepository/CodeHost/CodeHostHttp";
+import McpEventBroadcaster from "../../Mcp/McpEventBroadcaster";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixLive";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
+import FixRegressionFollowUp from "./FixRegressionFollowUp";
+import CodeRepositoryLessonStore from "./CodeRepositoryLessonStore";
 import {
   CHECK_EVERY_MINUTES,
   FIX_PRODUCTION_THRESHOLDS,
   FixProductionVerdict,
+  HOUR_IN_MS,
+  MISSING_STACK_TRACE_FIX_THRESHOLDS,
+  MissingStackTraceMeasure,
+  OPERATION_FAILURE_FIX_THRESHOLDS,
+  OperationFailureMeasure,
   decideDeployWait,
+  decideMissingStackTraceBaseline,
+  decideMissingStackTraceVerdict,
+  decideOperationFailureBaseline,
+  decideOperationFailureVerdict,
   decideWatchVerdict,
   deployContainsFix,
   describeDeploy,
   fitVerdict,
+  isMeasureDue,
+  quoteName,
+  watchedMilliseconds,
 } from "./FixProductionVerdict";
+import CostOptimizationFixWatch from "./CostOptimizationFixWatch";
+import LogFixWatch from "./LogFixWatch";
+import MetricFixWatch from "./MetricFixWatch";
 import PerformanceFixWatch from "./PerformanceFixWatch";
+import ProfileFixWatch from "./ProfileFixWatch";
 import RecurrenceFixWatch from "./RecurrenceFixWatch";
 import StoreConfigurationFixWatch from "./StoreConfigurationFixWatch";
 import TelemetryFixWatch from "./TelemetryFixWatch";
@@ -368,6 +401,14 @@ export default class FixProductionVerifier {
         return TelemetryLeakFixWatch.verify(fix, run);
       case FixProductionCheck.StoreConfiguration:
         return StoreConfigurationFixWatch.verify(fix, run);
+      case FixProductionCheck.Profile:
+        return ProfileFixWatch.verify(fix, run);
+      case FixProductionCheck.LogPattern:
+        return LogFixWatch.verify(fix, run);
+      case FixProductionCheck.MetricHealth:
+        return MetricFixWatch.verify(fix, run);
+      case FixProductionCheck.CostOptimization:
+        return CostOptimizationFixWatch.verify(fix, run);
       default:
         // A check a newer server wrote: left for that server.
         logger.debug(
@@ -387,6 +428,12 @@ export default class FixProductionVerifier {
         return TelemetryLeakFixWatch.verify(fix, run);
       case FixProductionCheck.StoreConfiguration:
         return StoreConfigurationFixWatch.verify(fix, run);
+      case FixProductionCheck.Profile:
+        return ProfileFixWatch.verify(fix, run);
+      case FixProductionCheck.LogPattern:
+        return LogFixWatch.verify(fix, run);
+      case FixProductionCheck.MetricHealth:
+        return MetricFixWatch.verify(fix, run);
       default:
         logger.debug(
           `Fix verification: linked fix pull request ${fix.id?.toString()} has no check this server follows (${String(fix.productionCheck)}).`,
@@ -395,13 +442,79 @@ export default class FixProductionVerifier {
     }
   }
 
-  // An exception fix's check: find its deploy, then watch its exception.
+  // An exception fix's check: find its deploy, then watch its exception (or failing operation / missing stack trace insight).
   public static async verifyExceptionFix(
     fix: AIAgentTaskPullRequest,
     run: VerifierRun,
   ): Promise<void> {
+    if (fix.productionBaseline?.operationFailure) {
+      return FixProductionVerifier.verifyOperationFailureFix(fix, run);
+    }
+
+    if (fix.productionBaseline?.missingStackTrace) {
+      return FixProductionVerifier.verifyMissingStackTraceFix(fix, run);
+    }
+
+    const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+
+    if (
+      !aiRun?.triggeredByTelemetryExceptionId &&
+      aiRun?.triggeredByAiInsightId
+    ) {
+      const insight: AIInsight | null = await AIInsightService.findOneBy({
+        query: {
+          _id: aiRun.triggeredByAiInsightId.toString(),
+          projectId: fix.projectId!,
+        },
+        select: {
+          _id: true,
+          insightType: true,
+          telemetryServiceId: true,
+          telemetryExceptionId: true,
+          serviceName: true,
+          evidence: true,
+        },
+        props: { isRoot: true },
+      });
+
+      if (insight?.insightType === AIInsightType.TraceFailingOperation) {
+        return FixProductionVerifier.verifyOperationFailureFix(
+          fix,
+          run,
+          insight,
+        );
+      }
+
+      if (insight?.insightType === AIInsightType.ExceptionMissingStackTrace) {
+        return FixProductionVerifier.verifyMissingStackTraceFix(
+          fix,
+          run,
+          insight,
+        );
+      }
+
+      if (insight?.telemetryExceptionId) {
+        aiRun.triggeredByTelemetryExceptionId = insight.telemetryExceptionId;
+      }
+    }
+
     const exception: TelemetryException | null =
-      await FixProductionVerifier.readException(fix);
+      aiRun?.triggeredByTelemetryExceptionId
+        ? await TelemetryExceptionService.findOneBy({
+            query: {
+              _id: aiRun.triggeredByTelemetryExceptionId.toString(),
+              projectId: fix.projectId!,
+            },
+            select: {
+              _id: true,
+              projectId: true,
+              fingerprint: true,
+              primaryEntityId: true,
+              isResolved: true,
+            },
+            props: { isRoot: true },
+          })
+        : null;
 
     if (!exception || !exception.fingerprint) {
       await FixProductionVerifier.settle(fix, run, {
@@ -459,7 +572,7 @@ export default class FixProductionVerifier {
         }),
       ]);
 
-    const verdict: FixProductionVerdict = decideWatchVerdict({
+    const targetVerdict: FixProductionVerdict = decideWatchVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       occurrencesSinceDeploy,
@@ -467,6 +580,16 @@ export default class FixProductionVerifier {
       // The same words every check, so an unchanged watch writes nothing.
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId: exception.primaryEntityId,
+        shipped,
+        now: run.now,
+        excludeExceptionFingerprints: fingerprints,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -477,8 +600,417 @@ export default class FixProductionVerifier {
 
     if (verdict.status === FixProductionStatus.Verified) {
       await FixProductionVerifier.markException(exception, true, run.now);
+      if (aiRun?.triggeredByAiInsightId) {
+        await FixProductionVerifier.markInsight({
+          fix,
+          insightId: aiRun.triggeredByAiInsightId,
+          status: verdict.status,
+        });
+      }
     } else if (verdict.status === FixProductionStatus.Regressed) {
       await FixProductionVerifier.markException(exception, false, run.now);
+      if (aiRun?.triggeredByAiInsightId) {
+        await FixProductionVerifier.markInsight({
+          fix,
+          insightId: aiRun.triggeredByAiInsightId,
+          status: verdict.status,
+        });
+      }
+    }
+  }
+
+  // Watches a TraceFailingOperation fix by comparing operation span failure rates before merge vs after deploy.
+  private static async verifyOperationFailureFix(
+    fix: AIAgentTaskPullRequest,
+    run: VerifierRun,
+    insight?: AIInsight,
+  ): Promise<void> {
+    const mergedAt: Date = FixProductionVerifier.mergedAtOf(fix, run);
+    let baseline: OperationFailureFixBaseline | undefined =
+      fix.productionBaseline?.operationFailure;
+
+    if (!baseline) {
+      const trace: TraceInsightEvidence | undefined = insight?.evidence?.trace;
+      const serviceId: ObjectID | undefined =
+        insight?.telemetryServiceId ||
+        (trace?.serviceId && ObjectID.isValidUUID(trace.serviceId)
+          ? new ObjectID(trace.serviceId)
+          : undefined);
+      const spanName: string | undefined = trace?.operationName || undefined;
+
+      if (!insight?.id || !serviceId || !spanName) {
+        await FixProductionVerifier.settle(fix, run, {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "The failing operation insight names no service or operation to watch in production.",
+        });
+        return;
+      }
+
+      const from: Date = OneUptimeDate.addRemoveDurationInDays(
+        mergedAt,
+        -OPERATION_FAILURE_FIX_THRESHOLDS.baselineDays,
+      );
+      const measure: OperationFailureMeasure | null =
+        await FixProductionVerifier.readOrSettle({
+          fix,
+          run,
+          isOver: Boolean(decideDeployWait({ mergedAt, now: run.now })),
+          summary:
+            "The operation's spans in the week before the merge could not be read in the 14 days after the fix merged, so whether failures fell cannot be told.",
+          read: (): Promise<OperationFailureMeasure> => {
+            return FixProductionTelemetry.measureOperationFailure({
+              projectId: fix.projectId!,
+              serviceId,
+              spanName,
+              from,
+              to: mergedAt,
+            });
+          },
+        });
+
+      if (!measure) {
+        return;
+      }
+
+      baseline = {
+        serviceId: serviceId.toString(),
+        spanName,
+        insightId: insight.id.toString(),
+        spanCount: measure.spanCount,
+        failedSpanCount: measure.failedSpanCount,
+        from: from.toISOString(),
+        to: mergedAt.toISOString(),
+      };
+
+      await FixProductionVerifier.saveBaseline(fix, {
+        operationFailure: baseline,
+      });
+
+      const thin: FixProductionVerdict | null = decideOperationFailureBaseline({
+        baseline: measure,
+        operationName: spanName,
+      });
+
+      if (thin) {
+        await FixProductionVerifier.settle(fix, run, thin);
+        return;
+      }
+    }
+
+    const serviceId: ObjectID = new ObjectID(baseline.serviceId);
+    const shipped: ShippedFix | null = await FixProductionVerifier.awaitDeploy({
+      fix,
+      run,
+      serviceId,
+      mergedAt,
+    });
+
+    if (!shipped) {
+      return;
+    }
+
+    const watched: number = watchedMilliseconds({
+      deployedAt: shipped.deployedAt,
+      now: run.now,
+      rolloutGraceMinutes: OPERATION_FAILURE_FIX_THRESHOLDS.rolloutGraceMinutes,
+    });
+    const hasRunADay: boolean =
+      watched >= OPERATION_FAILURE_FIX_THRESHOLDS.minWatchHours * HOUR_IN_MS;
+
+    if (
+      hasRunADay &&
+      !shipped.isNew &&
+      !isMeasureDue({
+        watchedMs: watched,
+        minWatchHours: OPERATION_FAILURE_FIX_THRESHOLDS.minWatchHours,
+        maxWatchDays: OPERATION_FAILURE_FIX_THRESHOLDS.maxWatchDays,
+      })
+    ) {
+      return;
+    }
+
+    let sinceDeploy: OperationFailureMeasure | null = null;
+
+    if (hasRunADay) {
+      const measured: OperationFailureFixBaseline = baseline;
+
+      sinceDeploy = await FixProductionVerifier.readOrSettle({
+        fix,
+        run,
+        isOver:
+          watched >=
+          OPERATION_FAILURE_FIX_THRESHOLDS.maxWatchDays * 24 * HOUR_IN_MS,
+        summary:
+          "The operation's spans since the deploy could not be read before the watch ended, so whether failures fell cannot be told.",
+        read: async (): Promise<OperationFailureMeasure> => {
+          const version: string | undefined =
+            await FixProductionVerifier.versionToRead({
+              projectId: fix.projectId!,
+              serviceId,
+              shipped,
+              now: run.now,
+            });
+
+          return FixProductionTelemetry.measureOperationFailure({
+            projectId: fix.projectId!,
+            serviceId,
+            spanName: measured.spanName,
+            from: FixProductionVerifier.sinceDeployWindowStart({
+              shipped,
+              version,
+            }),
+            to: run.now,
+            version,
+          });
+        },
+      });
+
+      if (!sinceDeploy) {
+        return;
+      }
+    }
+
+    const targetVerdict: FixProductionVerdict = decideOperationFailureVerdict({
+      deployedAt: shipped.deployedAt,
+      now: run.now,
+      baseline: {
+        spanCount: baseline.spanCount,
+        failedSpanCount: baseline.failedSpanCount,
+      },
+      sinceDeploy,
+      deployLabel: FixProductionVerifier.deployLabelOf(shipped),
+      operationName: baseline.spanName,
+    });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
+
+    await FixProductionVerifier.settle(
+      fix,
+      run,
+      verdict,
+      shipped.isNew ? shipped : undefined,
+    );
+
+    if (
+      baseline.insightId &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      await FixProductionVerifier.markInsight({
+        fix,
+        insightId: new ObjectID(baseline.insightId),
+        status: verdict.status,
+      });
+    }
+  }
+
+  // Watches an ExceptionMissingStackTrace fix by checking whether the service's exceptions carry stack traces after deploy.
+  private static async verifyMissingStackTraceFix(
+    fix: AIAgentTaskPullRequest,
+    run: VerifierRun,
+    insight?: AIInsight,
+  ): Promise<void> {
+    const mergedAt: Date = FixProductionVerifier.mergedAtOf(fix, run);
+    let baseline: MissingStackTraceFixBaseline | undefined =
+      fix.productionBaseline?.missingStackTrace;
+
+    if (!baseline) {
+      const evidence: ExceptionStackTraceInsightEvidence | undefined =
+        insight?.evidence?.exceptionStackTrace;
+      const serviceId: ObjectID | undefined =
+        insight?.telemetryServiceId ||
+        (evidence?.serviceId && ObjectID.isValidUUID(evidence.serviceId)
+          ? new ObjectID(evidence.serviceId)
+          : undefined);
+
+      if (!insight?.id || !serviceId) {
+        await FixProductionVerifier.settle(fix, run, {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "The missing stack trace insight names no service to watch in production.",
+        });
+        return;
+      }
+
+      const from: Date = OneUptimeDate.addRemoveDurationInDays(
+        mergedAt,
+        -MISSING_STACK_TRACE_FIX_THRESHOLDS.baselineDays,
+      );
+      const measure: MissingStackTraceMeasure | null =
+        await FixProductionVerifier.readOrSettle({
+          fix,
+          run,
+          isOver: Boolean(decideDeployWait({ mergedAt, now: run.now })),
+          summary:
+            "The service's exceptions in the week before the merge could not be read in the 14 days after the fix merged, so stack trace coverage cannot be told.",
+          read: (): Promise<MissingStackTraceMeasure> => {
+            return FixProductionTelemetry.measureServiceStackTraces({
+              projectId: fix.projectId!,
+              serviceId,
+              from,
+              to: mergedAt,
+            });
+          },
+        });
+
+      if (!measure) {
+        return;
+      }
+
+      baseline = {
+        serviceId: serviceId.toString(),
+        insightId: insight.id.toString(),
+        totalCount: measure.totalCount,
+        withStackTraceCount: measure.withStackTraceCount,
+        from: from.toISOString(),
+        to: mergedAt.toISOString(),
+      };
+
+      await FixProductionVerifier.saveBaseline(fix, {
+        missingStackTrace: baseline,
+      });
+
+      const thin: FixProductionVerdict | null = decideMissingStackTraceBaseline(
+        {
+          baseline: measure,
+          serviceLabel: insight.serviceName
+            ? quoteName(insight.serviceName)
+            : "the service",
+        },
+      );
+
+      if (thin) {
+        await FixProductionVerifier.settle(fix, run, thin);
+        return;
+      }
+    }
+
+    const serviceId: ObjectID = new ObjectID(baseline.serviceId);
+    const shipped: ShippedFix | null = await FixProductionVerifier.awaitDeploy({
+      fix,
+      run,
+      serviceId,
+      mergedAt,
+    });
+
+    if (!shipped) {
+      return;
+    }
+
+    const watched: number = watchedMilliseconds({
+      deployedAt: shipped.deployedAt,
+      now: run.now,
+      rolloutGraceMinutes:
+        MISSING_STACK_TRACE_FIX_THRESHOLDS.rolloutGraceMinutes,
+    });
+    const hasRunADay: boolean =
+      watched >= MISSING_STACK_TRACE_FIX_THRESHOLDS.minWatchHours * HOUR_IN_MS;
+
+    if (
+      hasRunADay &&
+      !shipped.isNew &&
+      !isMeasureDue({
+        watchedMs: watched,
+        minWatchHours: MISSING_STACK_TRACE_FIX_THRESHOLDS.minWatchHours,
+        maxWatchDays: MISSING_STACK_TRACE_FIX_THRESHOLDS.maxWatchDays,
+      })
+    ) {
+      return;
+    }
+
+    let sinceDeploy: MissingStackTraceMeasure | null = null;
+
+    if (hasRunADay) {
+      sinceDeploy = await FixProductionVerifier.readOrSettle({
+        fix,
+        run,
+        isOver:
+          watched >=
+          MISSING_STACK_TRACE_FIX_THRESHOLDS.maxWatchDays * 24 * HOUR_IN_MS,
+        summary:
+          "The service's exceptions since the deploy could not be read before the watch ended, so whether stack traces now arrive cannot be told.",
+        read: async (): Promise<MissingStackTraceMeasure> => {
+          const version: string | undefined =
+            await FixProductionVerifier.versionToRead({
+              projectId: fix.projectId!,
+              serviceId,
+              shipped,
+              now: run.now,
+            });
+
+          return FixProductionTelemetry.measureServiceStackTraces({
+            projectId: fix.projectId!,
+            serviceId,
+            from: FixProductionVerifier.sinceDeployWindowStart({
+              shipped,
+              version,
+            }),
+            to: run.now,
+            version,
+          });
+        },
+      });
+
+      if (!sinceDeploy) {
+        return;
+      }
+    }
+
+    const service: Service | null = await ServiceService.findOneBy({
+      query: {
+        _id: baseline.serviceId,
+        projectId: fix.projectId!,
+      },
+      select: { _id: true, name: true },
+      props: { isRoot: true },
+    });
+
+    const targetVerdict: FixProductionVerdict = decideMissingStackTraceVerdict({
+      deployedAt: shipped.deployedAt,
+      now: run.now,
+      baseline: {
+        totalCount: baseline.totalCount,
+        withStackTraceCount: baseline.withStackTraceCount,
+      },
+      sinceDeploy,
+      deployLabel: FixProductionVerifier.deployLabelOf(shipped),
+      serviceLabel: service?.name ? quoteName(service.name) : "the service",
+    });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
+
+    await FixProductionVerifier.settle(
+      fix,
+      run,
+      verdict,
+      shipped.isNew ? shipped : undefined,
+    );
+
+    if (
+      baseline.insightId &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      await FixProductionVerifier.markInsight({
+        fix,
+        insightId: new ObjectID(baseline.insightId),
+        status: verdict.status,
+      });
     }
   }
 
@@ -609,7 +1141,8 @@ export default class FixProductionVerifier {
 
   /*
    * The run that opened the fix, held to the fix's project: its recipe, what
-   * started it, and its context.
+   * started it, and its context. A reply turn without triggeredByAiInsightId
+   * inherits the insight from its Code task's first turn in the same project.
    */
   public static async readRun(
     fix: AIAgentTaskPullRequest,
@@ -624,10 +1157,12 @@ export default class FixProductionVerifier {
         _id: true,
         projectId: true,
         codeFixTaskType: true,
+        codeTaskId: true,
         taskContext: true,
         triggeredByIncidentId: true,
         triggeredByAlertId: true,
         triggeredByAiInsightId: true,
+        triggeredByTelemetryExceptionId: true,
       },
       props: { isRoot: true },
     });
@@ -641,7 +1176,82 @@ export default class FixProductionVerifier {
       return null;
     }
 
+    const runId: string = aiRun.id?.toString() || String(aiRun._id || "");
+
+    if (
+      !aiRun.triggeredByAiInsightId &&
+      aiRun.codeTaskId &&
+      fix.projectId &&
+      aiRun.codeTaskId.toString() !== runId
+    ) {
+      const firstTurn: AIRun | null = await AIRunService.findOneBy({
+        query: {
+          _id: aiRun.codeTaskId.toString(),
+          projectId: fix.projectId,
+        },
+        select: {
+          _id: true,
+          triggeredByAiInsightId: true,
+        },
+        props: { isRoot: true },
+      });
+
+      if (firstTurn?.triggeredByAiInsightId) {
+        aiRun.triggeredByAiInsightId = firstTurn.triggeredByAiInsightId;
+      }
+    }
+
     return aiRun;
+  }
+
+  /*
+   * A verified fix resolves the insight that asked for it; a regressed one
+   * puts it back in front of people. An insight someone dismissed stays
+   * dismissed, and one already where the verdict would put it is left as
+   * it is. A failure is logged: the verdict stands either way.
+   */
+  public static async markInsight(data: {
+    fix: AIAgentTaskPullRequest;
+    insightId: ObjectID;
+    status: FixProductionStatus;
+  }): Promise<void> {
+    try {
+      const insight: AIInsight | null = await AIInsightService.findOneBy({
+        query: {
+          _id: data.insightId.toString(),
+          projectId: data.fix.projectId!,
+        },
+        select: { _id: true, status: true },
+        props: { isRoot: true },
+      });
+
+      if (!insight?.id || insight.status === AIInsightStatus.Dismissed) {
+        return;
+      }
+
+      const next: AIInsightStatus | null =
+        data.status === FixProductionStatus.Verified
+          ? insight.status === AIInsightStatus.Resolved
+            ? null
+            : AIInsightStatus.Resolved
+          : insight.status === AIInsightStatus.ActionRequired
+            ? null
+            : AIInsightStatus.ActionRequired;
+
+      if (!next) {
+        return;
+      }
+
+      await AIInsightService.updateOneById({
+        id: insight.id,
+        data: { status: next },
+        props: { isRoot: true },
+      });
+    } catch (error) {
+      logger.error(
+        `Fix verification: could not update insight ${data.insightId.toString()} after fix pull request ${data.fix.id?.toString()} was decided: ${error}`,
+      );
+    }
   }
 
   // What the check measured before the merge, kept for every later check.
@@ -649,11 +1259,19 @@ export default class FixProductionVerifier {
     fix: FollowedFix,
     baseline: FixProductionBaseline,
   ): Promise<void> {
+    const mergedBaseline: FixProductionBaseline =
+      fix.productionBaseline?.reproduction && !baseline.reproduction
+        ? {
+            reproduction: fix.productionBaseline.reproduction,
+            ...baseline,
+          }
+        : baseline;
+
     await FixProductionVerifier.writeFix(fix, {
-      productionBaseline: baseline,
+      productionBaseline: mergedBaseline,
     });
 
-    fix.productionBaseline = baseline;
+    fix.productionBaseline = mergedBaseline;
   }
 
   /*
@@ -981,39 +1599,6 @@ export default class FixProductionVerifier {
     return count.toNumber();
   }
 
-  private static async readException(
-    fix: AIAgentTaskPullRequest,
-  ): Promise<TelemetryException | null> {
-    if (!fix.aiRunId) {
-      return null;
-    }
-
-    const run: AIRun | null = await AIRunService.findOneById({
-      id: fix.aiRunId,
-      select: { _id: true, triggeredByTelemetryExceptionId: true },
-      props: { isRoot: true },
-    });
-
-    if (!run?.triggeredByTelemetryExceptionId) {
-      return null;
-    }
-
-    return await TelemetryExceptionService.findOneBy({
-      query: {
-        _id: run.triggeredByTelemetryExceptionId.toString(),
-        projectId: fix.projectId!,
-      },
-      select: {
-        _id: true,
-        projectId: true,
-        fingerprint: true,
-        primaryEntityId: true,
-        isResolved: true,
-      },
-      props: { isRoot: true },
-    });
-  }
-
   public static repositoryOf(
     fix: FixCommitSource,
   ): GitHubRepositoryName | null {
@@ -1289,6 +1874,106 @@ export default class FixProductionVerifier {
           }
         : {}),
     });
+
+    fix.productionStatus = verdict.status;
+    fix.productionSummary = verdict.summary;
+
+    if (deploy) {
+      fix.deployedAt = deploy.deployedAt;
+      if (deploy.deployedVersion) {
+        fix.deployedVersion = deploy.deployedVersion;
+      }
+      if (deploy.deployedCommitSha) {
+        fix.deployedCommitSha = deploy.deployedCommitSha;
+      }
+    }
+
+    /*
+     * Close the outer verification-to-action loop on terminal Verified or
+     * Regressed transitions for OneUptime AI fix pull requests (Issue #13180):
+     * post a concise verdict comment back on the merged PR and, when opted in,
+     * queue a bounded Round-2 code fix on Regressed. Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      try {
+        await FixRegressionFollowUp.onVerdictSettled({
+          fix,
+          verdict,
+          deploy,
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: follow-up handling failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+    }
+
+    /*
+     * Capture a ProductionRegression lesson into repository PR learning memory
+     * (Issue #13190) when a merged AI fix PR transitions to Regressed so
+     * future runs avoid repeating the same mistake. Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      verdict.status === FixProductionStatus.Regressed
+    ) {
+      try {
+        await CodeRepositoryLessonStore.captureFromProductionRegression({
+          fix,
+          productionSummary: verdict.summary || fix.productionSummary || "",
+          deployedVersion: deploy?.deployedVersion || fix.deployedVersion,
+          deployedCommitSha: deploy?.deployedCommitSha || fix.deployedCommitSha,
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: production regression lesson capture failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+    }
+
+    /*
+     * Stream live fix.verified / fix.regressed events to subscribed MCP SSE
+     * clients and outbound agent webhooks (Issue #13204). Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      fix.projectId &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      void McpEventBroadcaster.publishFixVerdict({
+        projectId: fix.projectId,
+        status: verdict.status,
+        pullRequestRecordId: fix.id,
+        pullRequestNumber: fix.pullRequestNumber,
+        pullRequestUrl: fix.pullRequestUrl,
+        aiRunId: fix.aiRunId,
+        codeRepositoryId: fix.codeRepositoryId,
+        summary: verdict.summary || fix.productionSummary || "",
+        details: {
+          ...(deploy?.deployedVersion || fix.deployedVersion
+            ? {
+                deployedVersion: deploy?.deployedVersion || fix.deployedVersion,
+              }
+            : {}),
+          ...(deploy?.deployedCommitSha || fix.deployedCommitSha
+            ? {
+                deployedCommitSha:
+                  deploy?.deployedCommitSha || fix.deployedCommitSha,
+              }
+            : {}),
+        },
+      });
+    }
   }
 
   /*
@@ -1330,6 +2015,12 @@ export default class FixProductionVerifier {
     };
 
     delete select["aiRunId"];
+    delete select["title"];
+    delete select["headRefName"];
+    delete select["baseRefName"];
+    delete select["carriedIncidentIds"];
+    delete select["carriedAlertIds"];
+    delete select["securityCaseId"];
 
     return select as never;
   }
@@ -1339,7 +2030,14 @@ export default class FixProductionVerifier {
       _id: true,
       projectId: true,
       aiRunId: true,
+      codeRepositoryId: true,
       createdAt: true,
+      title: true,
+      headRefName: true,
+      baseRefName: true,
+      carriedIncidentIds: true,
+      carriedAlertIds: true,
+      securityCaseId: true,
       mergeCommitSha: true,
       mergedAt: true,
       productionStatus: true,
@@ -1366,6 +2064,9 @@ export default class FixProductionVerifier {
         gitLabProjectId: true,
         gitHubAppInstallationId: true,
         codeRepositoryConnectionId: true,
+        isProductionReviewEnabled: true,
+        productionReviewPullRequestContent: true,
+        maxOpenFixPullRequests: true,
       },
     } as never;
   }

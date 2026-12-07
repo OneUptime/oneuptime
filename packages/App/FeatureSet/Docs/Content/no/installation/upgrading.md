@@ -101,26 +101,26 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` viser releasen og chartet dens, for eksempel `oneuptime-18.4.0` for versjon `18.4.0`. Under Argo CD sletter du Job-en og synkroniserer. Med `migrate.enabled: false` kjører podene migreringene når de starter: Start dem på nytt i stedet.
 :::
 
-### Upgrade with one command
+### Oppgrader med én kommando
 
-On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+På Docker Compose kjører `npm run upgrade` hele oppgraderingen, ett trinn om gangen, og stopper ved det første trinnet som feiler, og sier hva det lot være som det var:
 
-1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
-2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
-3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
-4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
-5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
-6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+1. **Den sjekker før den endrer noe**: versjonen som kjører og den den går til, en hovedversjon som hoppes over, plass på disken til de nye imagene, endringene som ikke er bakoverkompatible mellom de to versjonene (i en terminal spør den om den skal fortsette), og `npm run doctor`. Hver ting `npm run doctor` sier må rettes, stopper oppgraderingen, med navn. For å oppgradere med det den fant, kjører du `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. Den sier også hvor mange databasemigreringer den nye versjonen tar i bruk.
+2. **Den tar sikkerhetskopi av PostgreSQL**: med sikkerhetskopiene i Enterprise Edition satt opp tar appen som kjører, sikkerhetskopien, som i [Sikkerhetskopien som tas før en oppgradering](#sikkerhetskopien-som-tas-før-en-oppgradering); ellers kjører `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` hopper over sikkerhetskopien.
+3. **Den flytter denne mappen til den nye versjonen**, slik `npm run update` gjør, og henter de nye imagene, eller laster dem fra utgivelsespakken `ONEUPTIME_UPDATE_BUNDLE` angir.
+4. **Den tar i bruk migreringene til den nye versjonen** i en egen container, mens versjonen som kjører, fortsatt svarer, også på statussidene.
+5. **Den starter den nye versjonen.** Appen starter på nytt først, uten noen migrering igjen å kjøre. Til den svarer, leverer ingressen statussidene fra hurtigbufferen sin. Deretter sjekker `npm start` det som startet.
+6. **Den kjører `npm run doctor` på nytt**, sier hva som kom og hva som forsvant siden oppgraderingen, og hvordan du går tilbake (`npm run rollback`) når noe som må rettes, kom med den nye versjonen.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+`npm run update`, og `docker compose pull` etterfulgt av `npm start`, fungerer fortsatt. Med dem tar appen i bruk migreringene når den starter, og statussidene svarer ikke før den har gjort det.
 
-### The upgrade report
+### Oppgraderingsrapporten
 
-Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+Hver oppgradering etterlater en rapport i **Admin-dashbord → OneUptime-tilstand → Tilstandslogg**, uansett hvordan den kjørte, 15 minutter etter at den nye versjonen startet. Den oppgir versjonen den kom fra og den den gikk til, og hvor lang tid den tok: fra sikkerhetskopien som ble tatt før den, eller starten på migreringene, til den nye versjonen startet. Den lister opp databasemigreringene den nye versjonen tok i bruk, og funnene i OneUptime-tilstand som kom eller forsvant siden oppgraderingen. Hovedadministratorer får den også på e-post. Å gå tilbake til en eldre versjon etterlater også en rapport.
 
 ### Finn notatene for versjonen din
 
@@ -306,17 +306,17 @@ helm rollback my-oneuptime
 
 Med CloudNativePG lar `helm.sh/resource-policy: keep` chartets `Cluster`, med volumene, bli stående gjennom `helm rollback` og `helm uninstall`. CloudNativePG gjenoppretter et volum-øyeblikksbilde som en ny klynge som starter fra det (`bootstrap.recovery`), slik chartets [PostgreSQL-notater](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) beskriver.
 
-#### The backup taken before an upgrade
+#### Sikkerhetskopien som tas før en oppgradering
 
-With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+Med [sikkerhetskopiene](/docs/installation/backups) i Enterprise Edition satt opp og planlagte sikkerhetskopier slått på tar en oppgradering som har databasemigreringer å kjøre, først en sikkerhetskopi av PostgreSQL, og kjører ingen av dem før den sikkerhetskopien har lyktes. Utgivelsen som kjører, tar den, så OneUptime fortsetter å svare i mellomtiden. **Innstillinger → Sikkerhetskopier** viser den som **Før en oppgradering**. Det er sikkerhetskopien du gjenoppretter når den eldre utgivelsen ikke kan kjøre på den nyere databasen: Gjenopprett den som en hvilken som helst annen, og det som er skrevet siden den, går tapt. Den beholdes uansett hvor gammel den er, til sikkerhetskopien ved neste oppgradering lykkes.
 
-An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+En oppgradering uten migreringer å kjøre tar ingen. Når sikkerhetskopien feiler, blir avbrutt eller ikke er ferdig innen `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), kjører ingen migrering, og oppgraderingen stopper med feilen fra sikkerhetskopien. For å oppgradere én gang uten den, med dataene dine sikkerhetskopiert på en annen måte, setter du `SKIP_PRE_UPGRADE_BACKUP=true` for den oppgraderingen.
 
 :::tabs
 @tab Docker Compose
-`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+`npm run update` får sikkerhetskopien tatt før den endrer noe, mens appen som kjører, fortsatt svarer, og sier hvordan det går hvert 30. sekund. Den nye utgivelsen finner den sikkerhetskopien når den starter, og migrerer med en gang. Uten den, som med `docker compose pull` og `npm start`, kjører ingen utgivelse som kan ta sikkerhetskopien når den nye starter: Den venter tre minutter på en, migrerer deretter uten, og sier det i loggen sin.
 @tab Kubernetes
-The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+Migrerings-Jobben venter på sikkerhetskopien, som podene til releasen som kjører, tar. Med `migrate.hook: true` er Jobben en pre-upgrade-hook, så `helm upgrade` venter også på sikkerhetskopien: Gi den en `--timeout` som gir rom for det. Jobbens `activeDeadlineSeconds`, når du setter en, forlenges med `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` oppgraderer én gang uten sikkerhetskopien.
 :::
 
 #### Gå tilbake over en hovedversjon
@@ -471,7 +471,7 @@ Disse endringene endrer hvordan OneUptime oppfører seg etter oppgraderingen. Le
 
 ## Oppgradering fra OneUptime 13 → 14
 
-OneUptime 14 deler applikasjonen i to utgaver, og imaget du henter, avgjør hvilken du kjører. **Community Edition** (Apache-2.0, taggene `release` og `<version>`) omfatter SAML SSO, OpenID Connect, global SSO og "Require SSO to sign in". Den inneholder ikke repositoriets mappe `ee/`, så SCIM-klargjøring, teamenes samsvarsinnstillinger, revisjonslogger, Admin-dashbordets **Helse**-dashbord og Admin-dashbordets **Spørringskonsoll** finnes ikke i det imaget i det hele tatt. **Enterprise Edition** (taggene `enterprise-release` og `enterprise-<version>`) inneholder dem, og den kontrollerer en Enterprise-lisens mens den kjører, noe OneUptime 13 aldri gjorde. Enkel pålogging avhenger ikke av den lisensen.
+OneUptime 14 deler applikasjonen i to utgaver, og imaget du henter, avgjør hvilken du kjører. **Community Edition** (Apache-2.0, taggene `release` og `<version>`) omfatter SAML SSO, OpenID Connect, global SSO og "Require SSO to sign in". Den inneholder ikke repositoriets mappe `ee/`, så SCIM-klargjøring, teamenes samsvarsinnstillinger, revisjonslogger, Admin-dashbordets **Tilstand**-dashbord og Admin-dashbordets **Spørringskonsoll** finnes ikke i det imaget i det hele tatt. **Enterprise Edition** (taggene `enterprise-release` og `enterprise-<version>`) inneholder dem, og den kontrollerer en Enterprise-lisens mens den kjører, noe OneUptime 13 aldri gjorde. Enkel pålogging avhenger ikke av den lisensen.
 
 [Images for Community Edition og Enterprise Edition](#images-for-community-edition-og-enterprise-edition) ovenfor er referansen for denne endringen: hva hver utgave inneholder, hva du skal sette for hver type utrulling, og hva lisensen gjør. Denne delen er selve oppgraderingen. Oppgrader fra 13 – hvis du fortsatt er på 12, gjør du 12 → 13 først.
 
@@ -479,7 +479,7 @@ Ingenting slettes, i noen av utgavene. Enkel pålogging virker likt i begge: SSO
 
 ### Hva du må gjøre
 
-1. **Bestem hvilken utgave denne installasjonen kjører.** Hvis du bruker SCIM-klargjøring, teamenes samsvarsinnstillinger eller revisjonslogger, eller vil ha Admin-dashbordets **Helse**-dashbord, er det Enterprise Edition. Ellers er det ingenting å bestemme: Community Edition er det du allerede har, og den omfatter SAML SSO og OpenID Connect.
+1. **Bestem hvilken utgave denne installasjonen kjører.** Hvis du bruker SCIM-klargjøring, teamenes samsvarsinnstillinger eller revisjonslogger, eller vil ha Admin-dashbordets **Tilstand**-dashbord, er det Enterprise Edition. Ellers er det ingenting å bestemme: Community Edition er det du allerede har, og den omfatter SAML SSO og OpenID Connect.
 2. **Med Helm: angi utgaven i verdifilen din:** `image.type: enterprise-edition` (standarden er `community-edition`). Ikke rør `image.tag` – chartet legger selv til prefikset `enterprise-`, så `image.tag: release` henter `oneuptime/app:enterprise-release`. Denne verdien er ikke ny. Hvis du allerede kjører `enterprise-edition`, er det ingenting å endre: taggen du allerede henter, inneholder nå `ee/`.
 3. **Med Docker Compose: sett `APP_TAG=enterprise-release`** (eller `enterprise-<version>` for å låse en versjon) i `config.env`. `APP_TAG=release` er Community-imaget. Dette er det eneste som stopper en installasjon på 13: på 13 var en Enterprise-installasjon med Compose `APP_TAG=release` pluss `IS_ENTERPRISE_EDITION=true`, og den kombinasjonen **nekter nå å starte** i stedet for å komme opp som Community Edition med SCIM-klargjøring og revisjonslogging stoppet i det stille. `npm run update` skriver om `APP_TAG` for deg så lenge `IS_ENTERPRISE_EDITION=true` (`release` blir `enterprise-release`, en fastlåst `13.0.8` blir `enterprise-13.0.8`) og skriver ut hva den endret. Hvis du i stedet henter imagene for hånd, setter du `APP_TAG` selv først.
 4. **På Enterprise Edition: aktiver en lisens.** En installasjon uten lisens får en prøveperiode på 14 dager, regnet fra første oppstart av Enterprise Edition – ved en oppgradering er det dagen du oppgraderer, ikke dagen du først installerte OneUptime. En hovedadministrator aktiverer den i Admin-dashbordet under Innstillinger > Lisens; installasjoner uten nettverkstilgang aktiverer i stedet med et signert token. Se [Lisensiering](/docs/self-hosted/enterprise#lisensiering).
@@ -543,7 +543,7 @@ Disse endringene endrer hvordan OneUptime oppfører seg etter oppgraderingen, og
 
 :::details Les de andre endringene i 14
 - **OTLP-inntak bekrefter en batch først når køen har godtatt den.** 13 svarte først `200` og la i kø etterpå, så en batch som køen avviste, gikk tapt i det stille. 14 svarer i stedet `503` med `Telemetry queue unavailable. Please retry.`, og gRPC-endepunktet returnerer `UNAVAILABLE`; begge kan prøves på nytt, og eksportører prøver på nytt. Dette gjelder logger, målinger, sporinger og profiler. Du trenger ikke gjøre noe, men eksportørenes nye forsøk og køens mottrykk er nå synlige der data før forsvant – greit å vite hvis du dimensjonerer inntakskapasiteten.
-- **Admin-dashbordets Health-dashbord og Query Console krever Enterprise Edition**, sammen med helsevarslene for PostgreSQL og Valkey. På 13 fulgte de med bare `IS_ENTERPRISE_EDITION=true`, så dette er et synlig tap for en Community-installasjon som brukte dem. Kapasitetsovervåking av ClickHouse og opprydding i den, migreringsstatus, globale sonder og støttepakken finnes i begge utgavene.
+- **Admin-dashbordets Tilstand-dashbord og Query Console krever Enterprise Edition**, sammen med tilstandsvarslene for PostgreSQL og Valkey. På 13 fulgte de med bare `IS_ENTERPRISE_EDITION=true`, så dette er et synlig tap for en Community-installasjon som brukte dem. Kapasitetsovervåking av ClickHouse og opprydding i den, migreringsstatus, globale sonder og støttepakken finnes i begge utgavene.
 - **HTTPS-monitorer som når en IP-adresse gjennom proxyen til en sonde, virker igjen.** Sonden sendte IP-adressen som TLS-servernavn, som ikke er et gyldig servernavn, og som Node avviser uten videre, så en monitor for `https://<private IP>` fra en global sonde med `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` feilet i handshaken. Sonden utelater nå servernavnet for et IP-mål og kontrollerer sertifikatet mot selve IP-adressen. Mål angitt med vertsnavn endres ikke.
 - **`oneuptime`-CLI-en oppgir sin faktiske versjon** med `--version` i stedet for en plassholder.
 - **Et nytt varsel eller en ny episode starter i tilstanden som opprettelsen angir.** API-et, Terraform (`current_alert_state_id`, `current_incident_state_id`) og arbeidsflyter kan angi tilstanden et varsel, en varselepisode eller en hendelsesepisode starter i, slik dashbordets felt **Innledende tilstand** gjør. Før ble den tilstanden erstattet av prosjektets opprettelsestilstand; en Terraform-konfigurasjon som satte den, fikk en annen verdi enn planlagt. En opprettelse som ikke angir noen tilstand, starter fortsatt i opprettelsestilstanden, og en tilstand fra et annet prosjekt avvises. Se [Tilstanden en ny post starter i](/docs/api-reference/api-reference#tilstanden-en-ny-post-starter-i).
@@ -934,7 +934,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 ### Kontroller oppgraderingen
 
-- **Admin-dashbord → OneUptime-tilstand → Valkey** bør vise "Connected", med et minnetall. Dette er den samme kontrollen av tilgjengelighet som e-postene med helsevarsler bruker.
+- **Admin-dashbord → OneUptime-tilstand → Valkey** bør vise "Connected", med et minnetall. Dette er den samme kontrollen av tilgjengelighet som e-postene med tilstandsvarsler bruker.
 - **Compose:** `docker compose ps` lister en tjeneste `valkey` og ingen `redis`-container.
 - **Helm:** `kubectl get pods,svc -n <namespace>` viser `<release>-valkey-0` som Running og servicen `<release>-valkey-master`. Kjør `helm get notes my-oneuptime` for å se avviklingsmeldingene oppgraderingen skrev ut, på nytt.
 - For en grundigere titt rapporterer `HelmChart/Public/diagnose.sh` hurtigbufferens minne, evictions og tilkobling, og den forstår både de gamle og de nye objektnavnene.
@@ -949,8 +949,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Dette er ikke forglemmelser, og ingen av dem krever handling:
 
-- **API-et beholder formen sin.** `components.redis` og `summary.redis` i instansens helse-payload, ruten `/api/admin/health/redis` og motorverdien `redis` i administrasjonens Query Console er protokollnøkler, ikke vist tekst. Alt du har skriptet mot dem, fortsetter å virke.
-- **Ordforrådet til Redis-protokollen:** `redis-cli`, feltet `redis_version` i `INFO` og den lagrede nøkkelen for minnegrunnlinjen som helsevarslingene sammenligner med. Å gi den nøkkelen nytt navn ville forkastet historikken til hver instans.
+- **API-et beholder formen sin.** `components.redis` og `summary.redis` i instansens tilstands-payload, ruten `/api/admin/health/redis` og motorverdien `redis` i administrasjonens Query Console er protokollnøkler, ikke vist tekst. Alt du har skriptet mot dem, fortsetter å virke.
+- **Ordforrådet til Redis-protokollen:** `redis-cli`, feltet `redis_version` i `INFO` og den lagrede nøkkelen for minnegrunnlinjen som tilstandsvarslingene sammenligner med. Å gi den nøkkelen nytt navn ville forkastet historikken til hver instans.
 - **Standardvertsnavnet er fortsatt `redis`**, for håndskrevne manifester og oppsett med en enkel `docker run`. Det brukes bare når verken `VALKEY_HOST` eller `REDIS_HOST` er satt, noe som aldri skjer i vår egen Compose eller Helm.
 - Interne klassenavn og kolonnenavn i Postgres, som ingen leser ser, og som det ville kostet en migrering å gi nye navn.
 

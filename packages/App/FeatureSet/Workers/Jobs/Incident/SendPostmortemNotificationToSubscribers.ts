@@ -12,6 +12,8 @@ import DatabaseConfig from "Common/Server/DatabaseConfig";
 import IncidentService from "Common/Server/Services/IncidentService";
 import MailService from "Common/Server/Services/MailService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import ProjectSMTPConfigService from "Common/Server/Services/ProjectSmtpConfigService";
 import SmsService from "Common/Server/Services/SmsService";
 import StatusPageService, {
@@ -1000,6 +1002,10 @@ RunCron(
                             ProjectCallSMSConfigService.toTwilioConfig(
                               statuspage.callSmsConfig,
                             ),
+                          ...CallAndSmsProviderResolver.toCustomProviderOption(
+                            statuspage.callSmsConfig,
+                            TwilioMessageKind.SMS,
+                          ),
                           statusPageId: statuspage.id!,
                           // An SMS the project cannot send (SMS off, no balance) is failed.
                           failIfNotSent: true,

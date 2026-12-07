@@ -22,7 +22,6 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
-  InstallationHealthUploadedCertificates,
 } from "./InstallationHealth";
 import { readServerInstallKind } from "./InstallKindWords";
 import NetworkCheckUtil, {
@@ -51,9 +50,11 @@ import {
  *     (TRUSTED_PROXY_HOPS), how many addresses X-Forwarded-For held when
  *     the address check's request arrived, and whether several people sign
  *     in from one private address.
- *   - Custom domains: every project's, counted by state, with why their
- *     free certificates fail (#12969) and the findings that link each
- *     project.
+ *   - Custom domains: every project's, counted by state, with how many
+ *     of their certificates fail to renew or expire and why the free ones
+ *     fail (#12969). Counts only: a domain is its project's, whose Setup
+ *     health says what is wrong with it (#13012), so none is a finding
+ *     here.
  *   - Outbound: each host the server's settings use, reached the way
  *     OneUptime's own requests reach it, directly or through the outbound
  *     proxy (the Network check, #12778).
@@ -104,8 +105,22 @@ export interface NetworkPageFailureReason {
   domains: number;
 }
 
-export interface NetworkPageCustomDomains
-  extends NetworkPageCustomDomainCounts {
+/*
+ * A free certificate the renewals found something wrong with (#12969):
+ * expired or about to, or failing to renew. The page counts it; it never
+ * names it.
+ */
+export interface NetworkPageCertificateFact {
+  domain: string;
+  // HOST's own certificate, which Your address shows: never counted here.
+  isPrimaryHost?: boolean | undefined;
+  status: string;
+  recentOrderFailures: number;
+  lastOrderCause?: string | null | undefined;
+}
+
+// Every project's custom domains' certificates, counted.
+export interface NetworkPageCustomDomainCertificates {
   // Free certificates whose renewal keeps failing.
   failing: number;
   // Free certificates expired, or about to.
@@ -115,6 +130,10 @@ export interface NetworkPageCustomDomains
   // Most domains first.
   reasons: Array<NetworkPageFailureReason>;
 }
+
+export interface NetworkPageCustomDomains
+  extends NetworkPageCustomDomainCounts,
+    NetworkPageCustomDomainCertificates {}
 
 // What the server reads for the page; each null when it could not be read.
 export interface NetworkPageFacts {
@@ -126,8 +145,14 @@ export interface NetworkPageFacts {
   servedCertificate: ServedCertificateFact | null;
   visitors: NetworkPageVisitors | null;
   customDomainCounts: NetworkPageCustomDomainCounts | null;
+  /*
+   * Every custom domain's certificates, counted from all the certificates
+   * OneUptime keeps (countCustomDomainCertificates), never from HOST's
+   * alone.
+   */
+  customDomainCertificates: NetworkPageCustomDomainCertificates | null;
+  // HOST's own certificate, as OneUptime Health reads it (#13012): Your address's.
   tlsCertificateIssues: Array<InstallationHealthTlsCertificateIssue> | null;
-  uploadedCertificatesExpiring: Array<InstallationHealthUploadedCertificates> | null;
   // The last Network check, while it is fresh.
   network: NetworkCheckResult | null;
 }
@@ -136,7 +161,6 @@ export interface NetworkPageFacts {
 export interface NetworkPageFindings {
   address: Array<InstallationHealthFinding>;
   visitors: Array<InstallationHealthFinding>;
-  customDomains: Array<InstallationHealthFinding>;
   outbound: Array<InstallationHealthFinding>;
 }
 
@@ -498,42 +522,25 @@ export default class NetworkPageUtil {
 
   /*
    * Each part's findings, as OneUptime Health builds them from the same
-   * facts: HOST's certificate in Your address, the custom domains'
-   * certificates in theirs.
+   * facts: HOST's certificate in Your address. The custom domains are
+   * counted, never a finding: each is its project's (#13012).
    */
   public static getFindings(facts: NetworkPageFacts): NetworkPageFindings {
-    const issues: Array<InstallationHealthTlsCertificateIssue> =
-      facts.tlsCertificateIssues || [];
     const healthFacts: InstallationHealthFacts = {
       ...NEUTRAL_FACTS,
       installKind: facts.installKind || undefined,
       networkCheck: facts.network,
       servedCertificate: facts.servedCertificate,
-      tlsCertificateIssues: issues,
-      uploadedCertificatesExpiring: facts.uploadedCertificatesExpiring,
+      tlsCertificateIssues: facts.tlsCertificateIssues || [],
       sharedVisitorAddresses: facts.visitors
         ? facts.visitors.sharedAddresses
         : null,
-    };
-    const tlsFindingsOf: (
-      ofHost: boolean,
-    ) => Array<InstallationHealthFinding> = (
-      ofHost: boolean,
-    ): Array<InstallationHealthFinding> => {
-      return InstallationHealthUtil.tlsCertificateFindings({
-        ...healthFacts,
-        tlsCertificateIssues: issues.filter(
-          (issue: InstallationHealthTlsCertificateIssue): boolean => {
-            return (issue.isPrimaryHost === true) === ofHost;
-          },
-        ),
-      });
     };
 
     return {
       address: [
         ...AddressCheckFindings.getFindings(facts.address, facts.installKind),
-        ...tlsFindingsOf(true),
+        ...InstallationHealthUtil.tlsCertificateFindings(healthFacts),
         ...InstallationHealthUtil.servedCertificateFindings(healthFacts),
       ],
       visitors: InstallationHealthUtil.runtimeConfigFindings(
@@ -543,67 +550,89 @@ export default class NetworkPageUtil {
           finding.id === InstallationHealthFindingId.SharedVisitorAddresses
         );
       }),
-      customDomains: [
-        ...tlsFindingsOf(false),
-        ...InstallationHealthUtil.uploadedCertificateFindings(healthFacts),
-      ],
       outbound: InstallationHealthUtil.networkFindings(healthFacts),
     };
   }
 
   /*
-   * The custom domains, counted: by state from the counts, failing and
-   * expiring from the certificates the renewals read (#12969), uploaded
-   * and expiring from theirs (#12972). Null when the counts could not be
-   * read.
+   * The custom domains, counted: by state, and their certificates. Null
+   * when either could not be read, so the card says so rather than show
+   * none failing.
    */
   public static getCustomDomains(
     facts: NetworkPageFacts,
   ): NetworkPageCustomDomains | null {
-    if (!facts.customDomainCounts) {
+    if (!facts.customDomainCounts || !facts.customDomainCertificates) {
       return null;
     }
 
-    const issues: Array<InstallationHealthTlsCertificateIssue> = (
-      facts.tlsCertificateIssues || []
-    ).filter((issue: InstallationHealthTlsCertificateIssue): boolean => {
-      return issue.isPrimaryHost !== true;
-    });
+    return {
+      ...facts.customDomainCounts,
+      ...facts.customDomainCertificates,
+    };
+  }
+
+  /*
+   * Every custom domain's certificates, counted (#12982): the free ones the
+   * renewals found something wrong with (#12969), each once, and why their
+   * last orders failed, most domains first; and the uploaded ones that
+   * expire soon, or have (#12972), as the server counted them. HOST's own
+   * certificate is Your address's, and is never counted here.
+   */
+  public static countCustomDomainCertificates(data: {
+    certificates: Array<NetworkPageCertificateFact>;
+    uploadedExpiring: number;
+  }): NetworkPageCustomDomainCertificates {
+    // A certificate listed twice, expired and failing to renew, is one domain.
+    const byDomain: Map<string, NetworkPageCertificateFact> = new Map<
+      string,
+      NetworkPageCertificateFact
+    >();
+
+    for (const certificate of data.certificates) {
+      const domain: string = (certificate.domain || "").trim().toLowerCase();
+
+      if (
+        domain &&
+        certificate.isPrimaryHost !== true &&
+        !byDomain.has(domain)
+      ) {
+        byDomain.set(domain, certificate);
+      }
+    }
+
+    const certificates: Array<NetworkPageCertificateFact> = Array.from(
+      byDomain.values(),
+    );
     const domainsByCause: Map<CertificateOrderFailureCause, number> = new Map<
       CertificateOrderFailureCause,
       number
     >();
 
-    for (const issue of issues) {
+    for (const certificate of certificates) {
       const cause: CertificateOrderFailureCause | null =
-        CertificateOrderFailureCauseUtil.read(issue.lastOrderCause);
+        CertificateOrderFailureCauseUtil.read(certificate.lastOrderCause);
 
-      if (cause && issue.recentOrderFailures > 0) {
+      if (cause && certificate.recentOrderFailures > 0) {
         domainsByCause.set(cause, (domainsByCause.get(cause) || 0) + 1);
       }
     }
 
     return {
-      ...facts.customDomainCounts,
-      failing: issues.filter(
-        (issue: InstallationHealthTlsCertificateIssue): boolean => {
-          return issue.recentOrderFailures > 0;
+      failing: certificates.filter(
+        (certificate: NetworkPageCertificateFact): boolean => {
+          return certificate.recentOrderFailures > 0;
         },
       ).length,
-      expiring: issues.filter(
-        (issue: InstallationHealthTlsCertificateIssue): boolean => {
-          return issue.status === "expired" || issue.status === "expiring_soon";
+      expiring: certificates.filter(
+        (certificate: NetworkPageCertificateFact): boolean => {
+          return (
+            certificate.status === "expired" ||
+            certificate.status === "expiring_soon"
+          );
         },
       ).length,
-      uploadedExpiring: (facts.uploadedCertificatesExpiring || []).reduce(
-        (
-          sum: number,
-          project: InstallationHealthUploadedCertificates,
-        ): number => {
-          return sum + project.domains.length;
-        },
-        0,
-      ),
+      uploadedExpiring: readCount(data.uploadedExpiring),
       reasons: Array.from(domainsByCause.entries())
         .map(
           ([cause, domains]: [
@@ -663,7 +692,6 @@ export default class NetworkPageUtil {
       findings: {
         address: findingsOf("address"),
         visitors: findingsOf("visitors"),
-        customDomains: findingsOf("customDomains"),
         outbound: findingsOf("outbound"),
       },
     };

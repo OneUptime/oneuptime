@@ -5,8 +5,14 @@ import {
   ONEUPTIME_BASE_URL,
   POLL_INTERVAL_MS,
   PORT,
+  RUNNER_SANDBOX_CONFIG,
   RUNNER_VERSION,
 } from "./Config";
+import {
+  RunnerSandboxManager,
+  SandboxRuntimeMode,
+  SandboxVerificationResult,
+} from "./Sandbox/RunnerSandboxDriver";
 import startHeartbeat, { HeartbeatHandle, signOff } from "./Jobs/Heartbeat";
 import startRunbookPolling from "./Jobs/PollRunbookWork";
 import startCodeFixPolling from "./Jobs/PollCodeFixWork";
@@ -33,6 +39,7 @@ import {
   FixPerformanceTaskHandler,
   FixInfrastructureCodeTaskHandler,
   FixSensitiveDataInTelemetryTaskHandler,
+  FixCostOptimizationTaskHandler,
   GitHubIssueFixTaskHandler,
   GitHubPullRequestRevisionTaskHandler,
   GitHubPullRequestReviewTaskHandler,
@@ -227,6 +234,43 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       await GitCredentials.initialize().catch((error: unknown) => {
         logger.error(error, { serviceName: APP_NAME } as LogAttributes);
       });
+
+      /*
+       * Verify the configured container/microVM sandbox driver at startup
+       * before claiming code-fix work. Global Runners only enable
+       * `BuildVerification` and `run_command` when verification succeeds
+       * (fail-closed otherwise).
+       */
+      if (RUNNER_SANDBOX_CONFIG.mode !== SandboxRuntimeMode.Host) {
+        const verification: SandboxVerificationResult =
+          await RunnerSandboxManager.verifyActiveDriver();
+
+        if (verification.verified && verification.isIsolated) {
+          logger.info(
+            `Code-agent sandbox verified | mode=${verification.mode} | engine=${
+              verification.engineBinary || "unknown"
+            }${
+              verification.engineVersion
+                ? ` (${verification.engineVersion})`
+                : ""
+            }${
+              verification.ociRuntime
+                ? ` | runtime=${verification.ociRuntime}`
+                : ""
+            } | image=${RUNNER_SANDBOX_CONFIG.image} | network=${
+              RUNNER_SANDBOX_CONFIG.defaultNetworkPolicy
+            }`,
+            { serviceName: APP_NAME } as LogAttributes,
+          );
+        } else {
+          logger.warn(
+            `Code-agent sandbox verification failed for mode "${RUNNER_SANDBOX_CONFIG.mode}": ${
+              verification.reason || "unknown error"
+            }. Global Runner command execution remains disabled (fail-closed).`,
+            { serviceName: APP_NAME } as LogAttributes,
+          );
+        }
+      }
     }
 
     /*
@@ -321,6 +365,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       registry.register(new FixPerformanceTaskHandler());
       registry.register(new FixInfrastructureCodeTaskHandler());
       registry.register(new FixSensitiveDataInTelemetryTaskHandler());
+      registry.register(new FixCostOptimizationTaskHandler());
       registry.register(new GitHubIssueFixTaskHandler());
       registry.register(new GitHubPullRequestRevisionTaskHandler());
       registry.register(new GitHubPullRequestReviewTaskHandler());

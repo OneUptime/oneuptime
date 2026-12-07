@@ -1,4 +1,10 @@
 import PageMap from "../../Utils/PageMap";
+import Dictionary from "Common/Types/Dictionary";
+import {
+  NotificationMethodsTab,
+  getNotificationMethodsTabForChannel,
+  getNotificationMethodsTabQuery,
+} from "Common/Types/NotificationMethod/NotificationMethodsTab";
 import {
   ChannelGatedMethodList,
   getChannelGatedMethodList,
@@ -169,6 +175,7 @@ export const RESULT_STATUS_WORDS: Readonly<
 export interface OnCallTestPageFixLink {
   pageMap: PageMap;
   text: string;
+  query?: Dictionary<string> | undefined;
 }
 
 export const FIX_LINKS: Readonly<
@@ -201,8 +208,8 @@ export const FIX_LINKS: Readonly<
 };
 
 /*
- * The workspace a fix of a chat message opens: the one the message was
- * sent through, Slack when it is not known.
+ * The workspace or notification-methods tab a fix opens: the channel the
+ * message was sent through, falling back to the bare page when none applies.
  */
 export function getFixLink(data: {
   fix: OnCallTestPageFix;
@@ -220,6 +227,21 @@ export function getFixLink(data: {
       return {
         ...FIX_LINKS[data.fix],
         pageMap: PageMap.SETTINGS_MATTERMOST_INTEGRATION,
+      };
+    }
+  }
+
+  if (data.fix === OnCallTestPageFix.NotificationMethods && data.channel) {
+    const tab: NotificationMethodsTab | null =
+      getNotificationMethodsTabForChannel(data.channel);
+    const query: Dictionary<string> = tab
+      ? getNotificationMethodsTabQuery(tab)
+      : {};
+
+    if (Object.keys(query).length > 0) {
+      return {
+        ...FIX_LINKS[data.fix],
+        query: query,
       };
     }
   }

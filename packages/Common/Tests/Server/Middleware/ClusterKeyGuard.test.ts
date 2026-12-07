@@ -175,6 +175,8 @@ const TOKEN_SIGNING_KEY_USERS: Array<string> = [
   "packages/Common/Server/Utils/TokenSigningKey.ts",
   // Derives, under a label of its own, the key Mattermost button contexts are signed with.
   "packages/Common/Server/Utils/Workspace/Mattermost/MattermostActionContext.ts",
+  // Derives, under a label of its own, the key a unified approval card button's action is signed with (#13304).
+  "packages/Common/Server/Utils/Workspace/UnifiedApprovalCardBuilder.ts",
   // Derives, under a label of its own, the key a public note approval button's value is signed with.
   "packages/Common/Server/Utils/Workspace/WorkspacePublicNoteApproval.ts",
   // Derives, under a label of its own, the key a playbook step approval button's value is signed with (#10341).
@@ -1791,10 +1793,11 @@ function problemsOfTool(
     }
   }
 
-  if (keyExpression.getText(sourceFile) !== entry.key) {
-    problems.push(
-      `it reads the key as ${keyExpression.getText(sourceFile)}, not ${entry.key}`,
-    );
+  // On one line: Prettier wraps a key expression too long for its line.
+  const keyText: string = oneLine(keyExpression.getText(sourceFile));
+
+  if (keyText !== entry.key) {
+    problems.push(`it reads the key as ${keyText}, not ${entry.key}`);
   }
 
   if (keyReads.length !== 1 || !isWithin(keyReads[0]!, keyExpression)) {

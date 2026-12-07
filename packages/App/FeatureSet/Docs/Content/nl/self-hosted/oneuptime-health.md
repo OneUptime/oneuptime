@@ -10,9 +10,9 @@ OneUptime controleert zichzelf elke 5 minuten: zijn databases, zijn achtergrondt
 - [ClickHouse-status](#clickhouse-status): Geweigerde inserts, mutaties, parts, de schijf en het schema.
 - [Telemetrie en klokken](#telemetrie-en-klokken): Geweigerde telemetrie, en klokken die van elkaar afwijken.
 - [Sondes](#sondes): Batching, pings, de synthetische browser en replica's.
-- [Address and certificates](#adres-en-certificaten): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [Adres en certificaten](#adres-en-certificaten): Adressen van bezoekers, live-updates, de proxy vóór OneUptime, TLS en uw eigen certificeringsinstantie.
 - [Instellingen, licentie en berichten](#instellingen-licentie-en-berichten): Omgevingsvariabelen, opstartmigraties, tweefactorauthenticatie voor hoofdbeheerders, de Enterprise-licentie, berichtenkanalen en aangepaste kanalen, en Slack en Microsoft Teams.
-- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
+- [Gezien vanaf de host en vanuit het cluster](#gezien-vanaf-de-host-en-vanuit-het-cluster): Wat de geplande doctor op de server of in het cluster vond, en wanneer zijn rapporten uitblijven.
 - [Controles die niet konden worden uitgevoerd](#controles-die-niet-konden-worden-uitgevoerd): Wanneer OneUptime niet kon lezen wat het controleert.
 - [Bevindingen met een eigen handleiding](#bevindingen-met-een-eigen-handleiding): Migraties en upgrades, achtergrondtaken en geplande taken, processen en versies, de geweigerde inserts en de bewaartermijn van ClickHouse, de geheimen, de heartbeat, het netwerk, de callbacks van Twilio en updates.
 :::
@@ -128,7 +128,7 @@ Er is alleen een pod `my-oneuptime-valkey-queue-0` met `valkey.queue.enabled`. `
 
 PostgreSQL zit dicht bij `max_connections`. Zodra elke verbinding bezet is, weigert het nieuwe verbindingen, en mislukken verzoeken en achtergrondtaken.
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+OneUptime-gezondheid zet elke verbinding af tegen wat de rol van OneUptime kan openen, en beoordeelt dat met één en dezelfde regel in zijn bevindingen, op **Gezondheid > Capaciteit** en in de e-mails daarvan, en in de storingsmeldingen. Vanaf 80% is het het bekijken waard: Capaciteit zegt dat het dicht bij zijn limiet zit en mailt de hoofdbeheerders. Vanaf 90% is het iets om op te lossen: de e-mail van Capaciteit wordt als kritiek gemarkeerd, en er gaat een storingsmelding uit. De melding zegt dat het voorbij is zodra het aantal weer onder 80% zit.
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ De Valkey van de chart start met `noeviction`: houd dat zo als u `valkey.commonC
 
 ### Valkey-geheugen
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey zit dicht bij zijn `maxmemory`, of heeft er geen. Zodra het vol is, weigert het schrijfacties: achtergrondtaken kunnen niet in de wachtrij worden gezet, en telemetrie wordt geweigerd.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime-gezondheid beoordeelt het met één en dezelfde regel in zijn bevindingen, op **Gezondheid > Capaciteit** en in de e-mails daarvan, en in de storingsmeldingen. Vanaf 70% van `maxmemory` is het het bekijken waard: Capaciteit zegt dat het dicht bij zijn limiet zit en mailt de hoofdbeheerders. Vanaf 85% is het iets om op te lossen: OneUptime weigert daar telemetrie (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, dat vanaf zijn eigen grens iets om op te lossen is wanneer u het lager instelt), de e-mail van Capaciteit wordt als kritiek gemarkeerd, en er gaat een storingsmelding uit. De melding zegt dat het voorbij is zodra Valkey weer onder 70% zit. Een Valkey zonder `maxmemory` is ook het bekijken waard: het groeit totdat zijn server geen geheugen meer heeft, en wordt dan beëindigd.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ Verhoog `valkey.master.resources.limits.memory` (de `maxmemory` van Valkey is ee
 
 Valkey heeft sleutels verwijderd om ruimte te maken, en daarmee achtergrondtaken, tellers van rate limits of locks. Dat gebeurt wanneer het verwijderingsbeleid niet `noeviction` is en het geheugen vol is. Los beide op, zoals in [Valkey-verwijderingsbeleid](#valkey-verwijderingsbeleid) en [Valkey-geheugen](#valkey-geheugen).
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey telt de sleutels die het verwijderde vanaf het moment dat het startte. OneUptime-gezondheid zegt hoeveel het er in de laatste 30 minuten verwijderde, met het aantal sinds de start: het bewaart om de paar minuten een stand van de tellers van Valkey in Valkey, en vergelijkt die. Een half uur na de laatste verwijdering verdwijnt de bevinding, en ook de storingsmelding, zonder dat Valkey opnieuw hoeft te starten. Zonder eerdere stand telt een aantal bij een Valkey die minder dan een uur geleden startte als recent; bij een Valkey die langer draait, wordt het niet gemeld, omdat OneUptime niet kan zeggen wanneer het gebeurde.
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey weigerde verbindingen omdat het `maxclients` bereikte. Elke verbinding van een app, een worker en een sonde telt mee.
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+Net als bij verwijderde sleutels zegt OneUptime-gezondheid hoeveel het er in de laatste 30 minuten weigerde, en verdwijnt de bevinding een half uur na de laatste. Vanaf 100 in die tijd is het iets om op te lossen.
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 Een vol volume: verhoog `valkey.master.persistence.size` en voer daarna `helm upgrade` uit.
 :::
 
-### Valkey restarted
+### Valkey is opnieuw gestart
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+De Valkey die de wachtrijen van OneUptime bevat, is in de afgelopen dag opnieuw gestart: de container of pod ervan werd herstart, gestopt vanwege zijn geheugen of naar een andere node verplaatst, of de server ervan werd opnieuw opgestart. Standaard bewaart Valkey niets op schijf, dus het komt leeg terug, en elke taak die erin wachtte, gaat verloren: meldingen die nog niet zijn verstuurd, zoals de e-mails, sms'jes en oproepen voor een zojuist geopend incident, workflowuitvoeringen, nieuwe pogingen die op hun beurt wachten, en monitorresultaten en telemetrie die nog niet zijn verwerkt. Geplande taken gaan niet verloren: elke OneUptime-server voegt ze opnieuw toe zodra Valkey terug is.
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+De bevinding zegt tot een dag erna wanneer Valkey opnieuw startte. Houdt Valkey een append-only-bestand bij, dan zegt ze dat de taken in de wachtrij bewaard zijn gebleven. Verliest Valkey wat het vasthield terwijl OneUptime draait, dan legt OneUptime ook vast welke wachtrijen taken bevatten en hoeveel, en noemen de bevinding Verloren telemetrie en de kaart Uitval en verloren telemetrie ze.
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+Het bewaren van de taken heeft een prijs: Valkey schrijft elke wijziging naar schijf, in een append-only-bestand dat elke seconde wordt gesynchroniseerd, wat schijfruimte kost en op een trage schijf wat vertraging toevoegt. Op Kubernetes wordt de geheugenlimiet ervan ook lager ingesteld, om ruimte te laten voor het herschrijven van het bestand.
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+Om de taken in de wachtrij over een herstart heen te bewaren, stelt u `VALKEY_APPEND_ONLY=yes` in `config.env` in en voert u daarna `npm start` uit. Valkey herstart één keer om het aan te zetten, en die herstart bewaart niet wat het vasthield.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+Om de taken in de wachtrij over een herstart heen te bewaren, draait u de wachtrijen op een eigen Valkey die op schijf wordt bewaard (`valkey.queue.enabled: true`), of stelt u `valkey.master.persistence.enabled: true` in, op een snelle schijf, en voert u daarna `helm upgrade` uit. Kubernetes laat een upgrade geen volume toevoegen aan de StatefulSet van Valkey, dus verwijder daarvoor eerst de StatefulSet en laat de pod ervan draaien: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse-status
@@ -941,7 +941,7 @@ Start haar daarna opnieuw met `kubectl rollout restart deploy/my-oneuptime-probe
 
 ## Adres en certificaten
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+**Netwerk en domeinen**, onder **OneUptime-gezondheid** in het Admin Dashboard, toont op één pagina wat deze sectie controleert, met de oplossing voor elk onderdeel dat faalt: uw adres geopend zoals bezoekers het openen (de naam, de hostnaam en HTTPS waarmee het OneUptime bereikt, WebSockets, verzoeken van 50 MB, OTLP via gRPC, HSTS en het certificaat dat mensen krijgen), hoe OneUptime de adressen van bezoekers uit elkaar houdt, hoeveel aangepaste domeinen de projecten hebben, hoeveel van hun certificaten niet worden vernieuwd of verlopen, en waarom, en elke dienst buiten de server die de instellingen gebruiken, rechtstreeks bereikt of via uw uitgaande proxy. Het vraagt alleen de hosts die uw instellingen noemen. Het telt de aangepaste domeinen zonder er één te noemen: elk hoort bij zijn project, waarvan de **Inrichtingsstatus** zegt wat er mis is. Het openen van de pagina toont wat de controles het laatst vonden, en voert ze uit wanneer er in de afgelopen dag geen is uitgevoerd; **Opnieuw uitvoeren** voert ze nu uit. **Kopiëren voor support** kopieert alles, en het Ondersteuningspakket bevat hetzelfde in `networkAndDomains`.
 
 ### Gedeeld bezoekersadres
 
@@ -978,7 +978,7 @@ Een load balancer die de verbinding zelf beëindigt, zoals een AWS Classic Load 
 
 ### Live-updates
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+Pagina's werken zichzelf bij via een verbinding met `/realtime/socket`. Een proxy vóór OneUptime die de headers `Upgrade` en `Connection` niet doorgeeft, stopt WebSockets; een die verbindingen sluit die open blijven, verbreekt ze; een die de long-polling-verzoeken van een pagina over App-servers verspreidt, breekt de terugvaloptie. Had geen van de verbindingen van een hele dag een WebSocket, dan zegt OneUptime dat een proxy ervoor WebSockets blokkeert, met de oplossing voor de proxy die [de adrescontrole](#de-proxy-vóór-oneuptime) het laatst noemde; één WebSocket-verbinding wist de bevinding.
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Uw proxy moet de headers `Upgrade` en `Connection` doorgeven voor `/realtime/soc
 De gateway van OneUptime geeft WebSockets door. Achter uw eigen ingress controller verhoogt u de lees- en verzendtime-outs ervan tot boven een minuut, en laat u hem WebSockets doorgeven: zie [Live-updates bereiken de browser niet](/docs/installation/kubernetes#live-updates-bereiken-de-browser-niet).
 :::
 
-### The proxy in front of OneUptime
+### De proxy vóór OneUptime
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` en `diagnose.sh` laten OneUptime het adres openen dat mensen openen, via wat er ook voor staat, zoals browsers en exporters dat doen. Elk onderdeel dat er niet doorheen komt, is een bevinding, met de regel die u moet wijzigen in de proxy die antwoordde:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#via-uw-eigen-proxy) shows.
+- **De hostnaam.** OneUptime houdt zijn eigen adres, statuspagina's en aangepaste domeinen uit elkaar aan de hand van de header `Host`, dus de proxy moet de header doorgeven die de browser stuurde. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** Een proxy die TLS beëindigt, moet `X-Forwarded-Proto: https` sturen, anders schrijft OneUptime `http://`-links en houdt het aanmeldcookies niet op HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSockets.** Live-updates openen een WebSocket op `/realtime/`. Zonder WebSocket vallen pagina's terug op long-polling, wat trager is en vereist dat de verzoeken van elke pagina dezelfde App-server bereiken. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` en `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, onder **Network**.
+- **Verzoeken van 50 MB.** OneUptime accepteert verzoeken tot 50 MB: bijlagen, schermafbeeldingen van sondes, batches telemetrie. Nginx weigert meer dan 1 MB, tenzij anders ingesteld: `client_max_body_size 50M;`. ingress-nginx: de annotatie `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP via gRPC.** Er hoeft niets te veranderen, tenzij exporters OTLP via gRPC naar dit adres sturen. Dan moet de proxy HTTP/2 spreken en `/opentelemetry.proto.collector.` doorgeven aan poort 4317, zoals [Via uw eigen proxy](/docs/installation/docker-compose#via-uw-eigen-proxy) laat zien.
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime herkent de proxy aan zijn antwoorden: de headers `Server` en `Via`, en de foutpagina's. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare en de load balancers van AWS en Google Cloud krijgen elk een eigen regel; elke andere proxy krijgt de regels van de gangbare. De controle stuurt ongeveer 55 MB door de proxy, waarvan OneUptime niets bewaart. Een `HOST` die alleen op de server zelf bestaat, zoals `localhost`, wordt niet gecontroleerd.
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#configureer-de-proxy) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+Wijzig in uw proxy de regel die een bevinding noemt, laad de proxy opnieuw en voer daarna `npm run doctor` opnieuw uit. [Configureer de proxy](/docs/installation/docker-compose#configureer-de-proxy) bevat configuraties voor Caddy en Nginx die alles doorlaten. Zonder eigen proxy antwoordt de ingress van OneUptime, en die laat alles door.
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#uw-installatie-controleren) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` voert de controle uit vanuit een app-pod, via wat er ook voor de release staat: [Uw installatie controleren](/docs/installation/kubernetes#uw-installatie-controleren) zegt hoe u het krijgt. De gateway van de chart laat alles door, en een ingress controller van de class `nginx` (`ingress.enabled`) ook, met de annotaties die de chart op zijn Ingress zet. Voeg voor een andere class wat de controller ervan nodig heeft toe aan `ingress.annotations` in uw Helm-waarden, en voer daarna `helm upgrade` en `diagnose.sh` opnieuw uit. Een load balancer of CDN vóór het cluster stelt u in de eigen console daarvan in.
 :::
 
 ### TLS-certificaat
@@ -1069,32 +1069,6 @@ De laatste opdracht somt de certificaten in de bundel op: voor elk de vervaldatu
 :::
 
 [Uw eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen) beschrijft elke stap.
-
-### Certificaten van aangepaste domeinen
-
-OneUptime bestelt bij Let's Encrypt een certificaat voor elk aangepast domein dat projecten toevoegen, en vernieuwt het zelf. Blijven de bestellingen voor een domein mislukken, dan noemt de bevinding het, ingedeeld naar de kant waar de oorzaak ligt:
-
-- Een oorzaak die alleen het project van het domein kan oplossen, zoals het DNS- of CAA-record ervan: op deze server verandert niets. De **Status** van het domein, op de pagina **Aangepaste domeinen** van zijn project, zegt waarom, en OneUptime blijft het proberen.
-- Een oorzaak aan de kant van deze server, zoals poort 80 die Let's Encrypt niet kan bereiken, of Let's Encrypt dat vanaf hier onbereikbaar is: elke bestelling logt de reden van Let's Encrypt naast het domein. Los het op, en OneUptime vernieuwt ze zelf.
-
-Een certificaat dat een project heeft geüpload, wordt alleen door het project vernieuwd: het uploadt het vernieuwde certificaat op zijn pagina **Aangepaste domeinen**.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lees ook `npm run logs --services=worker` wanneer de containers `worker` draaien. Open poort 80 van deze server naar het internet, en laat de server Let's Encrypt bereiken.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lees met `worker.enabled` ook `kubectl logs deploy/my-oneuptime-worker`. Laat Let's Encrypt poort 80 bereiken via uw load balancer of ingress, en de pods Let's Encrypt.
-:::
 
 ## Instellingen, licentie en berichten
 
@@ -1314,16 +1288,16 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
-## Seen from the host and the cluster
+## Gezien vanaf de host en vanuit het cluster
 
-OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+OneUptime controleert zichzelf van binnenuit, dus het kan niet zien dat een eigen container steeds opnieuw start, dat de schijf van de server volloopt of dat een pod nooit start. De geplande doctor controleert die van buitenaf, en meldt wat hij vindt aan OneUptime-gezondheid: onder **Gezien vanaf de host** bij Docker Compose, en **Gezien vanuit het cluster** bij Kubernetes, elk met het tijdstip van zijn laatste rapport. Een bevinding om op te lossen wordt één keer aan de hoofdbeheerders gemeld, zoals de eigen bevindingen van OneUptime. Een rapport bevat de woorden en de oplossing van elke bevinding, en nooit een logregel of een instelling.
 
-- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
-- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+- Bij Docker Compose plant `npm start` elke 15 minuten `npm run doctor -- --report` in, met een systemd-timer, of met een cron-regel waar het systemd niet kan gebruiken. `DOCTOR_SCHEDULE` in `config.env` zegt hoe vaak: `5m`, `10m`, `15m`, `30m` of `1h`, of `off`.
+- Bij Kubernetes voert de doctor-CronJob van de Helm-chart elke 15 minuten `diagnose.sh` uit in de namespace van OneUptime. Zijn rol leest daar de pods, events, Jobs, Deployments, volume claims en autoscalers van OneUptime, en geen secret, geen log en geen shell. `doctor.schedule.everyMinutes` in uw Helm-waarden zegt hoe vaak, en `doctor.schedule.enabled: false` zet hem uit.
 
-### Seen from the host or the cluster
+### Gezien vanaf de host of vanuit het cluster
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+Elke bevinding geeft wat de doctor vond, en de oplossing. Voer de doctor uit om elk ervan volledig te zien:
 
 :::tabs
 @tab Docker Compose
@@ -1331,23 +1305,23 @@ Each finding gives what the doctor found, and its fix. Run the doctor to see eac
 npm run doctor
 ```
 
-Fix what it says. The next report leaves out what is fixed, and the finding goes.
+Los op wat hij zegt. Het volgende rapport laat weg wat is opgelost, en de bevinding verdwijnt.
 @tab Kubernetes
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+Los op wat hij zegt. Het volgende rapport van de CronJob laat weg wat is opgelost, en de bevinding verdwijnt.
 :::
 
-### No report from the scheduled doctor
+### Geen rapport van de geplande doctor
 
-OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+OneUptime-gezondheid meldt het wanneer er gedurende twee keer het schema geen rapport kwam: wat alleen de host of het cluster ziet, wordt pas weer gecontroleerd wanneer er een komt.
 
 :::tabs
 @tab Docker Compose
-See whether the schedule runs, and why a run did not report:
+Kijk of het schema draait, en waarom een run niet rapporteerde:
 
 ```bash
 systemctl status oneuptime-doctor.timer
@@ -1355,16 +1329,16 @@ journalctl -u oneuptime-doctor.service -n 50
 npm run doctor -- --report
 ```
 
-Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+Zonder systemd toont `crontab -l` de regel ervan, of `/etc/cron.d/oneuptime-doctor` als root. `npm start` zet het schema terug. Om het te stoppen, stelt u `DOCTOR_SCHEDULE=off` in `config.env` in en voert u `npm start` uit.
 @tab Kubernetes
-See the CronJob's last runs, and read one's log:
+Bekijk de laatste runs van de CronJob, en lees het log van een ervan:
 
 ```bash
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
-To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+Om hem te stoppen, stelt u `doctor.schedule.enabled` in op `false` in uw Helm-waarden en voert u `helm upgrade` uit. OneUptime-gezondheid wacht 7 dagen na het laatste rapport niet langer op zijn rapporten.
 :::
 
 ## Controles die niet konden worden uitgevoerd
@@ -1412,5 +1386,5 @@ Deze bevindingen linken naar de handleiding die ze behandelt, voor Docker Compos
 | Twilio-callbacks die deze server niet bereiken | [Callbacks publiceren vanuit een privé-installatie](/docs/self-hosted/twilio-integration#callbacks-publiceren-vanuit-een-privé-installatie) |
 | Helm-chart, op Kubernetes | [Waarvoor de chart waarschuwt](/docs/installation/kubernetes#waarvoor-de-chart-waarschuwt) |
 | Schrijfacties van telemetrie | [Instellingen waarvan de standaardwaarde is gewijzigd](/docs/installation/upgrading#instellingen-waarvan-de-standaardwaarde-is-gewijzigd) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#de-snelstart-bijwerken) |
+| Versie, een upgrade die bezig is, en een database die een nieuwere versie heeft gemigreerd | [Upgraden](/docs/installation/upgrading), bij de zelfstandige snelstart [De snelstart bijwerken](/docs/installation/docker-compose#de-snelstart-bijwerken) |
 | Versies van datastores: ouder dan waarop OneUptime draait, aan het einde van hun levensduur, of nieuwer dan waarop OneUptime is getest | [Versies van de datastores](/docs/installation/upgrading#versies-van-de-datastores) |

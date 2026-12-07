@@ -38,6 +38,12 @@ export const ADMIN_COMMAND_PALETTE_RECENTS_KEY: string =
 
 const SEARCH_RESULT_LIMIT: number = 6;
 
+/*
+ * The Community Edition's settings pages: none. One array, so the commands'
+ * memo below is not built again at each render, as a new [] would make it.
+ */
+const NO_SETTINGS_PAGES: ReadonlyArray<EnterpriseSettingsPage> = [];
+
 const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -73,7 +79,7 @@ const AdminCommandPalette: FunctionComponent = (): ReactElement => {
   }, []);
 
   const enterpriseSettingsPages: ReadonlyArray<EnterpriseSettingsPage> =
-    getAdminDashboardPlugins().SettingsPages || [];
+    getAdminDashboardPlugins().SettingsPages || NO_SETTINGS_PAGES;
 
   const commands: Array<PaletteCommand> = useMemo((): Array<PaletteCommand> => {
     const pageCommands: Array<PaletteCommand> = buildAdminPageCommands({

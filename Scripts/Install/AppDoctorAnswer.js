@@ -74,9 +74,27 @@ const markedAnswerOf = (output, mark) => {
 };
 
 /*
+ * The file the script read the key from (ONEUPTIME_SECRET_FILE, #13114),
+ * and why it could not, when it said so: kept on the answer, so the doctor
+ * names the file.
+ */
+const withKeyFileOf = (answer, said) => {
+  if (typeof answer.keyFile === "string" && answer.keyFile.trim()) {
+    said.keyFile = answer.keyFile.trim();
+
+    if (typeof answer.keyFileError === "string" && answer.keyFileError) {
+      said.keyFileError = answer.keyFileError;
+    }
+  }
+
+  return said;
+};
+
+/*
  * Pure: what the app answered, from what appDoctorScript printed (a
  * command's result, as spawnSync returns it): { status, body, json },
- * { error } or { skipped: true }. Null when it printed no answer: the
+ * { error } or { skipped: true }, each with the key's file (keyFile) when
+ * the script read the key from one. Null when it printed no answer: the
  * container or pod could not run it.
  */
 const appAnswerOf = (result) => {
@@ -103,11 +121,11 @@ const appAnswerOf = (result) => {
   }
 
   if (answer.skipped === true) {
-    return { skipped: true };
+    return withKeyFileOf(answer, { skipped: true });
   }
 
   if (typeof answer.error === "string") {
-    return { error: answer.error };
+    return withKeyFileOf(answer, { error: answer.error });
   }
 
   if (typeof answer.status !== "number") {
@@ -123,7 +141,11 @@ const appAnswerOf = (result) => {
     json = null;
   }
 
-  return { status: answer.status, body: body, json: json };
+  return withKeyFileOf(answer, {
+    status: answer.status,
+    body: body,
+    json: json,
+  });
 };
 
 module.exports = {

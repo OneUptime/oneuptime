@@ -23,6 +23,9 @@ import ProjectCallSMSConfig from "../../Models/DatabaseModels/ProjectCallSMSConf
 export const PROJECT_TWILIO_CONFIG_SELECT: Select<ProjectCallSMSConfig> = {
   _id: true,
   usedFor: true,
+  providerType: true,
+  providerConfig: true,
+  providerSecrets: true,
   twilioAccountSID: true,
   twilioAuthToken: true,
   twilioPrimaryPhoneNumber: true,
@@ -94,4 +97,18 @@ export const GLOBAL_CALL_AND_SMS_GATEWAY_SELECT: Select<GlobalConfig> = {
   callAndSmsProvider: true,
   callAndSmsGatewayUrl: true,
   callAndSmsGatewaySecret: true,
+};
+
+/*
+ * Independent SMS and Call provider settings on GlobalConfig, allowing an
+ * installation to mix and match one provider for SMS with a different provider
+ * for voice calls alongside the legacy Twilio and Gateway columns.
+ */
+export const GLOBAL_SMS_AND_CALL_PROVIDER_SELECT: Select<GlobalConfig> = {
+  smsProvider: true,
+  callProvider: true,
+  smsProviderConfig: true,
+  smsProviderSecrets: true,
+  callProviderConfig: true,
+  callProviderSecrets: true,
 };

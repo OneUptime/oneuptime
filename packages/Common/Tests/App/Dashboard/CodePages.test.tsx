@@ -2422,7 +2422,7 @@ describe("a repository's page: ask AI", () => {
     );
   });
 
-  test("its box and its tasks are one column: they start and end together", async () => {
+  test("its box and its tasks fill the full width together, flush with the page", async () => {
     getRepositoryMock.mockResolvedValue(repositoryAnswer() as never);
     listTasksMock.mockResolvedValue(tasksAnswer([summary()]) as never);
 
@@ -2430,7 +2430,9 @@ describe("a repository's page: ask AI", () => {
 
     const tasks: HTMLElement = await screen.findByTestId("code-tasks");
     const column: HTMLElement = tasks.parentElement!;
-    expect(column).toHaveClass("mx-auto", "w-full", "max-w-5xl");
+    expect(column).toHaveClass("w-full");
+    expect(column).not.toHaveClass("mx-auto");
+    expect(column).not.toHaveClass("max-w-5xl");
     expect(column).toContainElement(screen.getByTestId("code-ask"));
     expect(column).toContainElement(
       screen.getByTestId("code-repository-header"),

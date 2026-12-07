@@ -273,7 +273,7 @@ OneUptime 会检查每个未验证域名的 CNAME 记录，一旦记录生效就
 
 如果您在 **更多字段** 下上传了自己的证书，OneUptime 会改为提供该证书，在保存后 15 分钟内生效。请在它到期之前，通过编辑域名上传替换证书。
 
-如果某个域名即将因只有您的项目才能修复的原因而无法再通过 HTTPS 打开，项目所有者会收到一封电子邮件，其中写明该域名、原因、它停止工作的日期及其 **自定义域名** 页面，项目的配置健康也会在顶部说明这一点。这些原因包括：免费证书已连续一天续期失败且剩余有效期不足三周；证书仍在提供服务，但 CNAME 记录已不再指向 OneUptime；或者您上传的证书将在 30 天内过期（7 天内会再次提醒）。每种情况只通知一次，每天最多一封电子邮件。服务器一侧的原因（例如所有域名的 80 端口都已关闭）会改为通知服务器的管理员。设置 `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`（Helm chart 中为 `letsEncrypt.customDomainCertificateEmails: false`）的自托管服务器不会发送此类电子邮件。
+如果某个域名即将因只有您的项目才能修复的原因而无法再通过 HTTPS 打开，项目所有者会收到一封电子邮件，其中写明该域名、原因、它停止工作的日期及其 **自定义域名** 页面，项目的配置健康也会在顶部说明这一点。这些原因包括：免费证书已连续一天续期失败且剩余有效期不足三周；证书仍在提供服务，但 CNAME 记录已不再指向 OneUptime；或者您上传的证书将在 30 天内过期（7 天内会再次提醒）。每种情况只通知一次，每天最多一封电子邮件。设置 `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`（Helm chart 中为 `letsEncrypt.customDomainCertificateEmails: false`）的自托管服务器不会发送此类电子邮件。
 
 自托管安装在拥有 Let's Encrypt 账户密钥时签发免费证书。设置 `PROVISION_SSL=true`（Helm chart 中为 `ssl.provision`）时，OneUptime 会生成并保存一个密钥。在您自己的代理后面时，`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（Helm chart 中为 `letsEncrypt.enabled: true`）的作用相同：此时自定义域名必须能通过 80 和 443 端口直接访问服务器本身。`LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中为 `letsEncrypt.accountKey`）则改为设置您自己的密钥。这些都没有设置时，它不签发免费证书。在这种安装中，域名的 CNAME 记录一经验证即可访问，状态列也会如此显示：请通过您自己的代理或负载均衡器为其提供 HTTPS，或在 **更多字段** 下上传证书。
 

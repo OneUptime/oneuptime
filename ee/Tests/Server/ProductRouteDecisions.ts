@@ -121,6 +121,7 @@ export const ENTERPRISE_FILES_DECIDED_WHOLE: Record<
     {
       "ee/Server/AdminHealth/QueryConsole.ts": 1,
       "ee/Server/Backup/API/BackupAPI.ts": 7,
+      "ee/Server/HelpAndSupport/API/HelpAndSupportAPI.ts": 1,
       "ee/Server/License/API/LicenseClientAPI.ts": 2,
       "ee/Server/LicenseServer/EnterpriseLicenseAPI.ts": 2,
       "ee/Server/LicenseServer/EnterpriseLicenseOfflineTokenAPI.ts": 1,

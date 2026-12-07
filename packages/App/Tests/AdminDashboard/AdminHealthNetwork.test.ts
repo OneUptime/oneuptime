@@ -17,6 +17,7 @@ import path from "path";
 import AdminHealthRouter, {
   DEFAULT_INSTALLATION_HEALTH_READERS,
   NETWORK_PAGE_READERS,
+  readCustomDomainCertificateCounts,
 } from "../../API/AdminHealth";
 import { getNetworkCheckOptions } from "../../API/AdminHealthNetwork";
 import TwilioHttpClient from "../../FeatureSet/Notification/Utils/TwilioHttpClient";
@@ -36,6 +37,11 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import { CustomDomainPageKind } from "Common/Server/Utils/CustomDomain/CustomDomainPages";
+import UploadedCertificateExpiry from "Common/Server/Utils/CustomDomain/UploadedCertificateExpiry";
+import GreenlockUtil, {
+  TlsCertificateDiagnosticItem,
+} from "Common/Server/Utils/Greenlock/Greenlock";
 import logger from "Common/Server/Utils/Logger";
 import AddressCheck from "Common/Server/Utils/Network/AddressCheck";
 import AddressCheckStore from "Common/Server/Utils/Network/AddressCheckStore";
@@ -47,6 +53,7 @@ import NetworkCheckTargets, {
   NetworkCheckSettings,
 } from "Common/Server/Utils/Network/NetworkCheckTargets";
 import { clearOutboundProxyEnvironmentForEachTest } from "Common/Tests/Server/TestingUtils/OutboundProxyFixture";
+import { CertificateOrderFailureCause } from "Common/Types/CustomDomain/CertificateOrderFailureCause";
 import Exception from "Common/Types/Exception/Exception";
 import AddressCheckUtil, {
   ADDRESS_CHECK_KEEP_FOR_MS,
@@ -365,10 +372,15 @@ beforeEach(async () => {
     uploaded: 1,
   });
   jest
-    .spyOn(NETWORK_PAGE_READERS, "tlsCertificateIssues")
-    .mockResolvedValue([]);
+    .spyOn(NETWORK_PAGE_READERS, "customDomainCertificates")
+    .mockResolvedValue({
+      failing: 0,
+      expiring: 0,
+      uploadedExpiring: 0,
+      reasons: [],
+    });
   jest
-    .spyOn(NETWORK_PAGE_READERS, "uploadedCertificatesExpiring")
+    .spyOn(NETWORK_PAGE_READERS, "tlsCertificateIssues")
     .mockResolvedValue([]);
 });
 
@@ -488,6 +500,7 @@ describe("what a master admin reads and runs", () => {
       completed: 0,
       failed: 0,
       delayed: 0,
+      scheduled: 0,
       repeatable: 0,
       total: 0,
     });
@@ -744,6 +757,90 @@ describe("Admin > Health > Network & domains (#12982)", () => {
     expect(
       rowOf(NetworkPageUtil.getVisitorRows(page), "shared-addresses").state,
     ).toBe(NetworkPageRowState.NotChecked);
+  });
+
+  test("the custom domains' certificates are counted from every certificate OneUptime got, never HOST's, with the uploaded ones that expire within the same days (#13012)", async () => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    const certificate: (
+      data: Partial<TlsCertificateDiagnosticItem> & { domain: string },
+    ) => TlsCertificateDiagnosticItem = (
+      data: Partial<TlsCertificateDiagnosticItem> & { domain: string },
+    ): TlsCertificateDiagnosticItem => {
+      return {
+        isPrimaryHost: false,
+        expiresAt: new Date("2026-12-17T10:00:00.000Z"),
+        daysUntilExpiry: 10,
+        status: "expiring_soon",
+        recentOrderFailures: 0,
+        ...data,
+      };
+    };
+    const host: TlsCertificateDiagnosticItem = certificate({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      status: "expired",
+      daysUntilExpiry: 0,
+      recentOrderFailures: 4,
+      lastOrderCause: CertificateOrderFailureCause.Connection,
+    });
+    const failing: TlsCertificateDiagnosticItem = certificate({
+      domain: "status.one.example",
+      recentOrderFailures: 3,
+      lastOrderCause: CertificateOrderFailureCause.CnameRemoved,
+    });
+
+    jest
+      .spyOn(GreenlockUtil, "getTlsCertificateExpirySummary")
+      .mockResolvedValue({
+        checkedAt: new Date("2026-12-07T10:00:00.000Z"),
+        warningThresholdDays: 14,
+        repeatedFailureThreshold: 3,
+        totalCertificates: 4,
+        healthyCount: 1,
+        expiringSoonCount: 2,
+        expiredCount: 1,
+        repeatedFailureCount: 2,
+        primaryHostDomain: "oneuptime.example.com",
+        primaryHostCertificate: host,
+        primaryHostNotIssued: null,
+        expired: [host],
+        expiringSoon: [failing, certificate({ domain: "status.two.example" })],
+        // Expiring and failing to renew: one domain, counted once.
+        repeatedFailures: [host, failing],
+      });
+    const findExpiringBy: SpyInstance<
+      typeof UploadedCertificateExpiry.findExpiringBy
+    > = jest
+      .spyOn(UploadedCertificateExpiry, "findExpiringBy")
+      .mockResolvedValue([
+        {
+          kind: CustomDomainPageKind.StatusPage,
+          domainId: ObjectID.generate().toString(),
+          domain: "status.acme.example",
+          projectId: ObjectID.generate().toString(),
+          pageId: ObjectID.generate().toString(),
+          expiresAt: new Date("2026-12-12T10:00:00.000Z"),
+        },
+      ]);
+
+    expect(await readCustomDomainCertificateCounts()).toEqual({
+      failing: 1,
+      expiring: 2,
+      uploadedExpiring: 1,
+      reasons: [
+        { cause: CertificateOrderFailureCause.CnameRemoved, domains: 1 },
+      ],
+    });
+    // Within the days the free certificates are judged by.
+    expect(findExpiringBy).toHaveBeenCalledWith(
+      new Date("2026-12-21T10:00:00.000Z"),
+    );
+
+    // No database: not read, never none.
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue(null);
+    expect(await readCustomDomainCertificateCounts()).toBeNull();
   });
 });
 

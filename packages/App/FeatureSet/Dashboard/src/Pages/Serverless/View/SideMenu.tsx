@@ -81,7 +81,7 @@ const ServerlessFunctionViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.Logs}
         />
         {/*
          * The security events about this function, beside the logs they
@@ -113,7 +113,7 @@ const ServerlessFunctionViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{

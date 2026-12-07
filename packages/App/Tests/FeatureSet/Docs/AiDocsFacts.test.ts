@@ -1900,10 +1900,10 @@ describe("Code", () => {
     expect(section).toContain(
       "every repository needs one of the project's own Runners: the one it picks, or the project's default Runner.",
     );
-    // A global Runner never runs a repository's commands.
+    // An un-sandboxed global Runner never runs a repository's commands; only a verified container/microVM sandbox enables them.
     expect(
       flat(readRepoFile("Runner/Config.ts")).includes(
-        "export function runsProjectAuthoredCommands(): boolean { return !GlobalRunnerMode.isActive(); }",
+        "export function runsProjectAuthoredCommands(): boolean { return !GlobalRunnerMode.isActive() || isVerifiedCodeFixSandboxActive(); }",
       ),
     ).toBe(true);
     expect(

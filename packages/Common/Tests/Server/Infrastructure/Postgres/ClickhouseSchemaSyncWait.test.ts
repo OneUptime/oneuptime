@@ -2,6 +2,10 @@ import ClickhouseSchemaSyncWait, {
   ClickhouseSchemaSyncState,
 } from "../../../../Server/Infrastructure/Postgres/ClickhouseSchemaSyncWait";
 import { SchemaMigrationWaitPolicy } from "../../../../Server/Infrastructure/Postgres/SchemaMigrationWait";
+import MigrationWaitStatus, {
+  MigrationWait,
+  MigrationWaitPhase,
+} from "../../../../Server/Utils/Database/MigrationWaitStatus";
 import logger from "../../../../Server/Utils/Logger";
 import Sleep from "../../../../Types/Sleep";
 import {
@@ -106,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  MigrationWaitStatus.reset();
   jest.restoreAllMocks();
 });
 
@@ -175,6 +180,52 @@ describe("a pod of the release, at its start", () => {
       "after 15 s of waiting; continuing to start",
     );
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #13078: the wait runs inside the PostgreSQL connect, and PostgreSQL
+   * answers meanwhile. /status/ready (BootStatus) says what it waits for
+   * from this record, not that it connects to PostgreSQL.
+   */
+  test("records that it waits for the Job's sync of its release, and since when, while it waits; nothing once it is over", async () => {
+    const waits: Array<MigrationWait | null> = [];
+
+    jest.spyOn(Sleep, "sleep").mockImplementation(async (ms: number) => {
+      const wait: MigrationWait | null = MigrationWaitStatus.get();
+
+      waits.push(wait ? { ...wait } : null);
+      sleeps.push(ms);
+      now += ms;
+    });
+
+    await ClickhouseSchemaSyncWait.waitForSync(
+      fakeDatabase([
+        { running: 1, synced: 0 },
+        { running: 1, synced: 0 },
+        { running: 1, synced: 1 },
+      ]).dataSource,
+      POLICY,
+      "18.4.0",
+    );
+
+    const waiting: MigrationWait = {
+      phase: MigrationWaitPhase.ClickhouseSchema,
+      appVersion: "18.4.0",
+      since: new Date("2026-12-04T12:00:00.000Z"),
+    };
+
+    expect(waits).toEqual([waiting, waiting]);
+    expect(MigrationWaitStatus.get()).toBeNull();
+
+    // One that gives up is forgotten too.
+    await ClickhouseSchemaSyncWait.waitForSync(
+      fakeDatabase([{ running: 1, synced: 0 }]).dataSource,
+      { ...POLICY, timeoutInMs: 12 * 1000 },
+      "18.4.0",
+    );
+
+    expect(waits).toHaveLength(5);
+    expect(MigrationWaitStatus.get()).toBeNull();
   });
 
   test("starts at once, saying nothing, when it is synced, or nothing says a Job of its release syncs it", async () => {

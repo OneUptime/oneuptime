@@ -101,26 +101,26 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` toont de release en de chart ervan, zoals `oneuptime-18.4.0` voor versie `18.4.0`. Verwijder onder Argo CD de Job en synchroniseer. Met `migrate.enabled: false` voeren de pods de migraties uit wanneer ze starten: start in plaats daarvan de pods opnieuw.
 :::
 
-### Upgrade with one command
+### Upgraden met één opdracht
 
-On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+Bij Docker Compose voert `npm run upgrade` de hele upgrade uit, stap voor stap, en stopt het bij de eerste stap die mislukt, met wat het liet zoals het was:
 
-1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
-2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
-3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
-4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
-5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
-6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+1. **Het controleert voordat het iets wijzigt**: de versie die draait en de versie waarnaar het gaat, een overgeslagen hoofdversie, ruimte op de schijf voor de nieuwe images, de incompatibele wijzigingen tussen de twee versies (in een terminal vraagt het of het moet doorgaan), en `npm run doctor`. Alles wat `npm run doctor` zegt te verhelpen, stopt de upgrade, met naam. Om te upgraden met wat het vond, voert u `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade` uit. Het zegt ook hoeveel databasemigraties de nieuwe versie toepast.
+2. **Het maakt een back-up van PostgreSQL**: met de back-ups van de Enterprise Edition ingesteld maakt de app die draait de back-up, zoals in [De back-up vóór een upgrade](#de-back-up-vóór-een-upgrade); anders draait `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` laat de back-up weg.
+3. **Het zet deze map over naar de nieuwe versie**, zoals `npm run update` dat doet, en haalt de nieuwe images op, of laadt ze uit de releasebundel die `ONEUPTIME_UPDATE_BUNDLE` noemt.
+4. **Het past de migraties van de nieuwe versie toe** in een eigen container, terwijl de versie die draait nog serveert, ook statuspagina's.
+5. **Het start de nieuwe versie.** De app start eerst opnieuw, zonder dat er nog een migratie hoeft te draaien. Totdat die antwoordt, serveert de ingress statuspagina's uit zijn cache. Daarna controleert `npm start` wat er is gestart.
+6. **Het voert `npm run doctor` opnieuw uit**, zegt wat er sinds de upgrade bij kwam en verdween, en hoe u teruggaat (`npm run rollback`) wanneer er met de nieuwe versie iets te verhelpen bij kwam.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+`npm run update`, en `docker compose pull` gevolgd door `npm start`, werken nog steeds. Daarmee past de app de migraties toe terwijl hij start, en antwoorden statuspagina's pas wanneer dat klaar is.
 
-### The upgrade report
+### Het upgraderapport
 
-Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+Elke upgrade laat een rapport achter in **Admin-dashboard → OneUptime-gezondheid → Gezondheidslogboek**, hoe die ook werd uitgevoerd, 15 minuten nadat de nieuwe versie startte. Het geeft de versie waar die vandaan kwam en de versie waar die naartoe ging, en hoe lang het duurde: vanaf de back-up die ervoor werd gemaakt, of het begin van de migraties, tot de start van de nieuwe versie. Het somt de databasemigraties op die de nieuwe versie toepaste, en de bevindingen van OneUptime-gezondheid die sinds de upgrade bij kwamen of verdwenen. Hoofdbeheerders krijgen het ook per e-mail. Teruggaan naar een oudere versie laat ook een rapport achter.
 
 ### De notities voor uw versie vinden
 
@@ -306,17 +306,17 @@ helm rollback my-oneuptime
 
 Met CloudNativePG laat `helm.sh/resource-policy: keep` het `Cluster` van de chart, met de volumes ervan, staan bij `helm rollback` en `helm uninstall`. CloudNativePG zet een volumesnapshot terug als een nieuw cluster dat ervan start (`bootstrap.recovery`), zoals de [PostgreSQL-notities](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) van de chart beschrijven.
 
-#### The backup taken before an upgrade
+#### De back-up vóór een upgrade
 
-With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+Met de [back-ups](/docs/installation/backups) van de Enterprise Edition ingesteld en geplande back-ups aan maakt een upgrade die databasemigraties moet uitvoeren eerst een back-up van PostgreSQL, en voert die er geen enkele uit totdat die back-up is geslaagd. De release die draait maakt de back-up, zodat OneUptime intussen blijft serveren. **Instellingen → Back-ups** vermeldt hem als **Vóór een upgrade**. Het is de back-up om terug te zetten wanneer de oudere release niet op de nieuwere database kan draaien: zet hem terug zoals elke andere, en wat sindsdien is geschreven, gaat verloren. Hij wordt bewaard hoe oud hij ook is, totdat de back-up van de volgende upgrade slaagt.
 
-An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+Een upgrade zonder migraties maakt geen back-up. Mislukt de back-up, wordt hij geannuleerd, of is hij niet klaar binnen `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), dan draait er geen migratie, en stopt de upgrade met de fout van de back-up. Om één keer zonder die back-up te upgraden, terwijl uw gegevens op een andere manier zijn veiliggesteld, stelt u voor die upgrade `SKIP_PRE_UPGRADE_BACKUP=true` in.
 
 :::tabs
 @tab Docker Compose
-`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+`npm run update` laat de back-up maken voordat het iets wijzigt, terwijl de app die draait nog serveert, en zegt elke 30 seconden hoe het gaat. De nieuwe release vindt die back-up bij het starten, en migreert meteen. Zonder die opdracht, zoals met `docker compose pull` en `npm start`, draait er geen release die de back-up maakt wanneer de nieuwe start: die wacht er drie minuten op, migreert dan zonder back-up, en zegt dat in zijn log.
 @tab Kubernetes
-The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+De migratie-Job wacht op de back-up, die de pods van de release die draait maken. Met `migrate.hook: true` is de Job een pre-upgrade-hook, dus ook `helm upgrade` wacht op de back-up: geef het een `--timeout` die daar ruimte voor laat. De `activeDeadlineSeconds` van de Job, als u er een instelt, wordt verlengd met `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgradet één keer zonder de back-up.
 :::
 
 #### Teruggaan over een hoofdversie heen

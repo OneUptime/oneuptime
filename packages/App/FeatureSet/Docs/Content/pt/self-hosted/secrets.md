@@ -28,7 +28,7 @@ O banco de dados guarda um texto conhecido, criptografado com o `ENCRYPTION_SECR
 - **Ele é descriptografado**: nada a dizer.
 - **Ele não é**: o OneUptime não inicia, para que nada seja gravado com a chave errada. O log dele diz por quê, em uma linha, em qualquer `LOG_LEVEL` exceto `OFF`, e o `npm run doctor` e o `diagnose.sh` também.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+Uma instalação que rodou uma versão anterior a essa verificação ainda não tem um texto conhecido. Em vez disso, a primeira inicialização dela lê uma amostra das credenciais que ela armazena, e só grava o texto conhecido quando cada uma delas é descriptografada com o `ENCRYPTION_SECRET`. Quando não são, a página **Integridade do OneUptime** do Admin Dashboard e o log dizem que o `ENCRYPTION_SECRET` não é a chave, e o OneUptime inicia mesmo assim.
 
 O `npm run restore` verifica um backup da mesma forma antes de mudar qualquer coisa, e a restauração da Enterprise Edition pede que você marque uma caixa antes de restaurar um backup feito com outro `ENCRYPTION_SECRET`.
 
@@ -36,7 +36,7 @@ O `npm run restore` verifica um backup da mesma forma antes de mudar qualquer co
 
 O OneUptime diz:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET não é a chave com que este banco de dados foi criptografado: as credenciais armazenadas são lidas como vazias, os logins com senha falham e as chaves de ingestão, de API e de sonda não correspondem.
 
 Isso acontece quando o `ENCRYPTION_SECRET` mudou depois que os dados foram gravados: uma mudança para um servidor novo com um `config.env` novo, um backup restaurado em outra instalação, uma reinstalação do Helm que criou um novo Secret `<release>-secrets`, ou um erro de digitação.
 
@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Volte o ENCRYPTION_SECRET para esse valor
 
-Com o Docker Compose, coloque-o no `config.env` e execute `npm start`. Com o Kubernetes, defina `encryptionSecret` (ou o Secret que você dá ao chart) com ele e execute `helm upgrade`.
+Com o Docker Compose, coloque-o no `config.env` e execute `npm start`. Com o Kubernetes, defina `encryptionSecret` (ou o Secret que você dá ao chart) com ele e execute `helm upgrade`. Quando `ENCRYPTION_SECRET_FILE` nomeia um arquivo, o OneUptime lê a chave desse arquivo em vez disso, e só ao iniciar: coloque o valor nesse arquivo, ou no cofre de segredos de onde ele vem, e depois reinicie o OneUptime (`npm start`, ou `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Sem esse valor, as credenciais armazenadas não podem ser lidas de volta. Para iniciar o OneUptime mesmo assim, com a chave que ele tem, defina `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: no `config.env` com o Docker Compose, ou no `extraEnv` do chart com o Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Com a chave em um arquivo que `ENCRYPTION_SECRET_FILE` nomeia, pegue o valor do cofre de segredos desse arquivo em vez disso.
+
 ### Execute os pods com as duas chaves
 
 Defina a chave nova (`encryptionSecret`, ou o Secret que `externalSecrets.encryptionSecret` nomeia), nomeie a antiga e faça o upgrade:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Espere cada pod executar o novo release: um pod que ainda roda só com a chave antiga grava valores que a rotação precisa encontrar de novo.
+
+Com a chave em um arquivo, que prevalece sobre `encryptionSecret`, deixe `encryptionSecret` como está: nomeie a chave antiga, faça o upgrade e espere cada pod executar o novo release. Depois coloque a chave nova no cofre de segredos do arquivo e reinicie os pods, que só leem o arquivo ao iniciar: `kubectl rollout restart deployment -n <namespace>`. O Job de rotação lê o mesmo arquivo.
 
 ### Execute o Job de rotação
 

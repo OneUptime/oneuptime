@@ -10,7 +10,7 @@ O OneUptime verifica a si mesmo a cada 5 minutos: os bancos de dados, os trabalh
 - [Integridade do ClickHouse](#integridade-do-clickhouse): Inserções recusadas, mutações, partes, o disco e o esquema.
 - [Telemetria e relógios](#telemetria-e-relógios): Telemetria recusada e relógios que não concordam.
 - [Sondas](#sondas): Agrupamento, pings, o navegador sintético e as réplicas.
-- [Address and certificates](#endereço-e-certificados): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [Endereço e certificados](#endereço-e-certificados): Endereços dos visitantes, atualizações ao vivo, o proxy na frente do OneUptime, TLS e a sua própria autoridade certificadora.
 - [Configurações, licença e mensagens](#configurações-licença-e-mensagens): Variáveis de ambiente, migrações de inicialização, a autenticação de dois fatores dos administradores mestres, a licença Enterprise, os canais de mensagens e os personalizados, e o Slack e o Microsoft Teams.
 - [Visto do host e do cluster](#visto-do-host-e-do-cluster): O que o doctor agendado encontrou no servidor ou no cluster, e quando os relatórios dele param.
 - [Verificações que não puderam ser executadas](#verificações-que-não-puderam-ser-executadas): Quando o OneUptime não conseguiu ler o que verifica.
@@ -128,7 +128,7 @@ Só existe um pod `my-oneuptime-valkey-queue-0` com `valkey.queue.enabled`. `OOM
 
 O PostgreSQL está perto de `max_connections`. Quando todas as conexões estão ocupadas, ele recusa novas, e as requisições e os trabalhos em segundo plano falham.
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+A Integridade do OneUptime compara cada conexão com o que o usuário do banco de dados do OneUptime pode abrir, e a julga por uma única regra nas descobertas dela, em **Integridade > Capacidade** e nos e-mails dela, e nas notificações de interrupção. A partir de 80%, vale uma olhada: a Capacidade diz que ele está perto do limite e envia e-mail aos administradores mestres. A partir de 90%, é algo a corrigir: o e-mail da Capacidade é marcado como crítico, e sai uma notificação de interrupção. A notificação diz que acabou assim que a contagem volta a ficar abaixo de 80%.
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ O Valkey do chart inicia com `noeviction`: mantenha-o se você definir `valkey.c
 
 ### Memória do Valkey
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+O Valkey está perto do `maxmemory` dele, ou não tem nenhum. Quando fica cheio, ele recusa gravações: os trabalhos em segundo plano não podem ser enfileirados, e a telemetria é recusada.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+A Integridade do OneUptime o julga por uma única regra nas descobertas dela, em **Integridade > Capacidade** e nos e-mails dela, e nas notificações de interrupção. A partir de 70% do `maxmemory`, vale uma olhada: a Capacidade diz que ele está perto do limite e envia e-mail aos administradores mestres. A partir de 85%, é algo a corrigir: o OneUptime recusa telemetria a partir daí (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`; quando você a define mais baixa, é a partir dela que passa a ser algo a corrigir), o e-mail da Capacidade é marcado como crítico, e sai uma notificação de interrupção. A notificação diz que acabou assim que o Valkey volta a ficar abaixo de 70%. Um Valkey sem `maxmemory` também vale uma olhada: ele cresce até o servidor dele ficar sem memória, e então é encerrado à força.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ Aumente `valkey.master.resources.limits.memory` (o `maxmemory` do Valkey é uma 
 
 O Valkey descartou chaves para abrir espaço, e com elas trabalhos em segundo plano, contadores de limite de taxa ou bloqueios. Isso acontece quando a política de remoção não é `noeviction` e a memória está cheia. Corrija as duas coisas, como em [Política de remoção do Valkey](#política-de-remoção-do-valkey) e [Memória do Valkey](#memória-do-valkey).
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+O Valkey conta as chaves que removeu desde o momento em que iniciou. A Integridade do OneUptime diz quantas ele removeu nos últimos 30 minutos, com a contagem desde que iniciou: ela guarda no Valkey uma leitura dos contadores do Valkey a cada poucos minutos, e as compara. Meia hora depois da última remoção, a descoberta desaparece, e a notificação de interrupção também, sem reiniciar o Valkey. Sem uma leitura anterior, uma contagem num Valkey que iniciou há menos de uma hora conta como recente; uma num Valkey que está rodando há mais tempo não é informada, já que o OneUptime não consegue saber quando aconteceu.
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 O Valkey recusou conexões porque chegou a `maxclients`. Cada conexão de app, worker e sonda conta.
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+Como com as chaves removidas, a Integridade do OneUptime diz quantas conexões ele recusou nos últimos 30 minutos, e a descoberta desaparece meia hora depois da última. A partir de 100 nesse tempo, é algo a corrigir.
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 Volume cheio: aumente `valkey.master.persistence.size`, depois execute `helm upgrade`.
 :::
 
-### Valkey restarted
+### Valkey reiniciado
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+O Valkey que guarda as filas do OneUptime reiniciou no último dia: o contêiner ou o pod dele foi reiniciado, encerrado por causa da memória ou movido para outro nó, ou o servidor dele reiniciou. Por padrão, o Valkey não guarda nada no disco, então ele volta vazio, e cada tarefa que esperava nele se perde: notificações ainda não enviadas, como os e-mails, SMS e chamadas de um incidente recém-aberto, execuções de workflow, novas tentativas esperando a vez, e resultados de monitores e telemetria ainda não processados. As tarefas agendadas não se perdem: cada servidor do OneUptime as adiciona de novo quando o Valkey volta.
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+A descoberta diz quando o Valkey reiniciou, durante um dia depois disso. Quando o Valkey mantém um arquivo append-only, ela diz que as tarefas na fila foram mantidas. Quando o Valkey perde o que guardava enquanto o OneUptime roda, o OneUptime também registra quais filas tinham tarefas e quantas, e a descoberta de telemetria perdida e o cartão Indisponibilidade e telemetria perdida as nomeiam.
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+Manter as tarefas tem um custo: o Valkey grava cada mudança no disco, num arquivo append-only sincronizado a cada segundo, o que ocupa espaço em disco e acrescenta um pouco de latência num disco lento. No Kubernetes, o limite de memória dele também é definido mais baixo, para deixar espaço para reescrever o arquivo.
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+Para manter as tarefas na fila depois de um reinício, defina `VALKEY_APPEND_ONLY=yes` no `config.env` e depois execute `npm start`. O Valkey reinicia uma vez para ativá-lo, e esse reinício não mantém o que ele guardava.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+Para manter as tarefas na fila depois de um reinício, rode as filas num Valkey próprio mantido em disco (`valkey.queue.enabled: true`), ou defina `valkey.master.persistence.enabled: true`, num disco rápido, e depois execute `helm upgrade`. O Kubernetes não deixa uma atualização adicionar um volume ao StatefulSet do Valkey, então antes disso exclua o StatefulSet e deixe o pod dele rodando: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## Integridade do ClickHouse
@@ -941,7 +941,7 @@ Depois inicie-a de novo com `kubectl rollout restart deploy/my-oneuptime-probe-o
 
 ## Endereço e certificados
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+**Rede e domínios**, em **Integridade do OneUptime** no Admin Dashboard, mostra numa só página o que esta seção verifica, com a correção de cada coisa que falha: o seu endereço aberto do jeito que os visitantes o abrem (o nome dele, o nome de host e o HTTPS com que ele chega ao OneUptime, WebSockets, requisições de 50 MB, OTLP sobre gRPC, HSTS e o certificado que as pessoas recebem), como o OneUptime distingue os endereços dos visitantes, quantos domínios personalizados os projetos têm, quantos dos certificados deles não renovam ou expiram, e por quê, e cada serviço fora do servidor que as configurações dele usam, alcançado diretamente ou pelo seu proxy de saída. Ela só consulta os hosts que as suas configurações indicam. Ela conta os domínios personalizados sem nomear nenhum: cada um é do seu projeto, cuja **Saúde da configuração** diz o que há de errado. Abrir a página mostra o que as verificações encontraram por último, e as executa quando nenhuma rodou no último dia; **Executar novamente** as executa agora. **Copiar para o suporte** copia tudo, e o Pacote de suporte traz o mesmo em `networkAndDomains`.
 
 ### Endereço de visitante compartilhado
 
@@ -978,7 +978,7 @@ Um balanceador de carga que encerra a conexão ele mesmo, como um AWS Classic Lo
 
 ### Atualizações ao vivo
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+As páginas se atualizam sozinhas por uma conexão com `/realtime/socket`. Um proxy na frente do OneUptime que não repassa os cabeçalhos `Upgrade` e `Connection` interrompe os WebSockets; um que fecha conexões que ficam abertas os corta; um que espalha as requisições de long-polling de uma página por servidores App diferentes quebra a alternativa. Quando nenhuma das conexões de um dia inteiro teve um WebSocket, o OneUptime diz que um proxy na frente dele bloqueia os WebSockets, com a correção para o proxy que [a verificação do endereço](#o-proxy-na-frente-do-oneuptime) indicou por último; uma conexão WebSocket resolve isso.
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ O seu proxy precisa repassar os cabeçalhos `Upgrade` e `Connection` para `/real
 O gateway do OneUptime repassa os WebSockets. Atrás de um ingress controller próprio, aumente os tempos limite de leitura e de envio dele para mais de um minuto, e deixe-o repassar WebSockets: veja [As atualizações ao vivo não chegam ao navegador](/docs/installation/kubernetes#as-atualizações-ao-vivo-não-chegam-ao-navegador).
 :::
 
-### The proxy in front of OneUptime
+### O proxy na frente do OneUptime
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+O `npm run doctor` e o `diagnose.sh` fazem o OneUptime abrir o endereço que as pessoas abrem, através do que estiver na frente dele, do jeito que os navegadores e os exportadores fazem. Cada coisa que não passa é uma descoberta, com a linha a mudar no proxy que respondeu:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#pelo-seu-próprio-proxy) shows.
+- **O nome de host.** O OneUptime distingue o próprio endereço, as páginas de status e os domínios personalizados pelo cabeçalho `Host`, então o proxy precisa repassar o que o navegador enviou. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** Um proxy que termina o TLS precisa enviar `X-Forwarded-Proto: https`, senão o OneUptime gera links `http://` e não mantém os cookies de login no HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSockets.** As atualizações ao vivo abrem um WebSocket em `/realtime/`. Sem ele, as páginas recorrem ao long-polling, que é mais lento e precisa que as requisições de cada página cheguem ao mesmo servidor App. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` e `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, em **Network**.
+- **Requisições de 50 MB.** O OneUptime aceita requisições de até 50 MB: anexos, capturas de tela das sondas, lotes de telemetria. O Nginx recusa mais de 1 MB, a menos que seja configurado de outra forma: `client_max_body_size 50M;`. ingress-nginx: a anotação `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP sobre gRPC.** Nada a mudar, a menos que exportadores enviem OTLP sobre gRPC para este endereço. Nesse caso, o proxy precisa falar HTTP/2 e repassar `/opentelemetry.proto.collector.` para a porta 4317, como mostra [Pelo seu próprio proxy](/docs/installation/docker-compose#pelo-seu-próprio-proxy).
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+O OneUptime reconhece o proxy pelas respostas dele: os cabeçalhos `Server` e `Via`, e as páginas de erro dele. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare e os balanceadores de carga da AWS e do Google Cloud recebem cada um a sua própria linha; qualquer outro recebe as linhas dos mais comuns. A verificação envia cerca de 55 MB pelo proxy, dos quais o OneUptime não guarda nada. Um `HOST` do próprio servidor, como `localhost`, não é verificado.
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#configure-o-proxy) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+Mude no seu proxy a linha que uma descoberta indica, recarregue o proxy e depois execute `npm run doctor` de novo. [Configure o proxy](/docs/installation/docker-compose#configure-o-proxy) tem configurações para o Caddy e o Nginx que deixam tudo passar. Sem um proxy seu, o ingress do OneUptime responde, e deixa tudo passar.
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#verificar-a-sua-instalação) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+O `diagnose.sh` executa a verificação a partir de um pod app, através do que estiver na frente da release: [Verificar a sua instalação](/docs/installation/kubernetes#verificar-a-sua-instalação) diz como obtê-lo. O gateway do chart deixa tudo passar, assim como um ingress controller da classe `nginx` (`ingress.enabled`), com as anotações que o chart define no Ingress dele. Para outra classe, acrescente o que o controller dela precisa em `ingress.annotations` nos seus values do Helm, depois execute `helm upgrade` e o `diagnose.sh` de novo. Um balanceador de carga ou uma CDN na frente do cluster é configurado no próprio console.
 :::
 
 ### Certificado TLS
@@ -1069,32 +1069,6 @@ O último comando lista os certificados do pacote: a validade de cada um, depois
 :::
 
 [Confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora) tem cada passo.
-
-### Certificados de domínios personalizados
-
-O OneUptime pede ao Let's Encrypt um certificado para cada domínio personalizado que os projetos acrescentam, e o renova sozinho. Quando os pedidos de um domínio continuam falhando, a descoberta o indica, conforme o lado em que está a causa:
-
-- Uma causa que só o projeto do domínio pode corrigir, como o registro DNS ou CAA dele: nada muda neste servidor. O **Status** do domínio, na página **Domínios personalizados** do projeto dele, diz por quê, e o OneUptime continua tentando.
-- Uma causa do lado deste servidor, como a porta 80, que o Let's Encrypt não consegue alcançar, ou o Let's Encrypt fora de alcance daqui: cada pedido registra o motivo do Let's Encrypt ao lado do domínio. Corrija-a, e o OneUptime os renova sozinho.
-
-Um certificado que um projeto enviou só é renovado pelo próprio projeto: ele envia o renovado na página **Domínios personalizados** dele.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Leia também `npm run logs --services=worker` quando os contêineres `worker` estiverem rodando. Abra a porta 80 deste servidor para a internet, e deixe-o alcançar o Let's Encrypt.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Leia também `kubectl logs deploy/my-oneuptime-worker` com `worker.enabled`. Deixe o Let's Encrypt alcançar a porta 80 pelo seu balanceador de carga ou ingress, e os pods alcançarem o Let's Encrypt.
-:::
 
 ## Configurações, licença e mensagens
 
@@ -1412,5 +1386,5 @@ Estas descobertas têm um link para o guia que as trata, para o Docker Compose e
 | Callbacks do Twilio que não chegam a este servidor | [Publicar callbacks a partir de uma implantação privada](/docs/self-hosted/twilio-integration#publicar-callbacks-a-partir-de-uma-implantação-privada) |
 | Chart do Helm, no Kubernetes | [O que o chart avisa](/docs/installation/kubernetes#o-que-o-chart-avisa) |
 | Gravações de telemetria | [Configurações cujo padrão mudou](/docs/installation/upgrading#configurações-cujo-padrão-mudou) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#atualizar-o-início-rápido) |
+| Versão, uma atualização em andamento e um banco de dados que uma versão mais nova migrou | [Atualização](/docs/installation/upgrading), no início rápido independente [Atualizar o início rápido](/docs/installation/docker-compose#atualizar-o-início-rápido) |
 | Versões dos armazenamentos de dados: mais antigas do que o OneUptime suporta, no fim da vida útil, ou mais novas do que aquelas com que o OneUptime é testado | [Versões dos armazenamentos de dados](/docs/installation/upgrading#versões-dos-armazenamentos-de-dados) |

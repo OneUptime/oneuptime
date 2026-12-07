@@ -36,7 +36,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_CAPACITY] as Route,
             ),
           }}
-          icon={IconProp.ChartPie}
+          icon={IconProp.Gauge}
         />
         <SideMenuItem
           link={{
@@ -45,7 +45,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_QUEUES] as Route,
             ),
           }}
-          icon={IconProp.QueueList}
+          icon={IconProp.InboxStack}
         />
         {/*
          * The log lines of this instance and its datastores, on every
@@ -165,7 +165,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_CLICKHOUSE] as Route,
             ),
           }}
-          icon={IconProp.Database}
+          icon={IconProp.ChartBarSquare}
         />
         <SideMenuItem
           link={{
@@ -174,7 +174,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_REDIS] as Route,
             ),
           }}
-          icon={IconProp.Database}
+          icon={IconProp.Bolt}
         />
         <SideMenuItem
           link={{
@@ -214,7 +214,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_MIGRATIONS] as Route,
             ),
           }}
-          icon={IconProp.Database}
+          icon={IconProp.WrenchScrewdriver}
         />
         <SideMenuItem
           link={{
@@ -223,7 +223,7 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.HEALTH_SUPPORT_BUNDLE] as Route,
             ),
           }}
-          icon={IconProp.File}
+          icon={IconProp.Archive}
         />
       </SideMenuSection>
     </SideMenu>

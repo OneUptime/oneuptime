@@ -191,7 +191,12 @@ export const translatableTerm: (
   options?: TermOptions,
 ): TranslatableTerm => {
   return {
-    translatableTerm: text,
+    translatableTerm:
+      typeof text === "string"
+        ? text
+        : text === undefined || text === null
+          ? ""
+          : String(text),
     inSentence: Boolean(options?.inSentence),
   };
 };
@@ -246,7 +251,10 @@ export const DEFAULT_LANGUAGE: string = "en";
 export const getBaseLanguage: (language: string | undefined) => string = (
   language: string | undefined,
 ): string => {
-  return (language || DEFAULT_LANGUAGE).split(/[-_]/)[0]!.toLowerCase();
+  const code: string =
+    typeof language === "string" && language ? language : DEFAULT_LANGUAGE;
+
+  return code.split(/[-_]/)[0]!.toLowerCase();
 };
 
 /*
@@ -425,6 +433,10 @@ export const toSentenceTerm: (text: string, language?: string) => string = (
   text: string,
   language?: string,
 ): string => {
+  if (typeof text !== "string" || text.length === 0) {
+    return "";
+  }
+
   const words: Array<string> = text.trim().split(/\s+/).filter(Boolean);
 
   if (keepsTermsAsWritten(language)) {
@@ -495,6 +507,10 @@ export const toLabelTerm: (text: string, language?: string) => string = (
   text: string,
   language?: string,
 ): string => {
+  if (typeof text !== "string" || text.length === 0) {
+    return "";
+  }
+
   const first: string | undefined = LOWER_CASE_START.exec(text)?.[0];
 
   if (!first || keepsItsCase(text.split(/[\s-]/)[0] || "")) {
@@ -561,6 +577,10 @@ const isSlotMarker: (value: string) => boolean = (value: string): boolean => {
 export const getTemplatePlaceholders: (template: string) => Array<string> = (
   template: string,
 ): Array<string> => {
+  if (typeof template !== "string" || template.length === 0) {
+    return [];
+  }
+
   const names: Array<string> = [];
 
   for (const match of template.matchAll(PLACEHOLDER)) {
@@ -590,6 +610,10 @@ export const getTemplatePlaceholders: (template: string) => Array<string> = (
 export const isOneFormOnlyForOne: (template: PluralTemplate) => boolean = (
   template: PluralTemplate,
 ): boolean => {
+  if (!template) {
+    return false;
+  }
+
   return (
     getTemplatePlaceholders(template.other).includes("count") &&
     !getTemplatePlaceholders(template.one).includes("count")
@@ -600,6 +624,10 @@ export const isOneFormOnlyForOne: (template: PluralTemplate) => boolean = (
 const LETTER: RegExp = /\p{L}/u;
 
 const hasWords: (template: string) => boolean = (template: string): boolean => {
+  if (typeof template !== "string") {
+    return false;
+  }
+
   return LETTER.test(template.replace(PLACEHOLDER, ""));
 };
 
@@ -694,6 +722,10 @@ const startsASentence: (template: string, at: number) => boolean = (
   template: string,
   at: number,
 ): boolean => {
+  if (typeof template !== "string") {
+    return false;
+  }
+
   const before: string = template
     .slice(0, at)
     .replace(OPENING_MARKS_AT_END, "");
@@ -861,6 +893,10 @@ const CHINESE_OR_JAPANESE_LETTER: RegExp =
 const startsInChineseOrJapanese: (text: string) => boolean = (
   text: string,
 ): boolean => {
+  if (typeof text !== "string" || text.length === 0) {
+    return false;
+  }
+
   const first: number | undefined = text.codePointAt(0);
 
   return (
@@ -873,6 +909,10 @@ const startsInChineseOrJapanese: (text: string) => boolean = (
 const endsInChineseOrJapanese: (text: string) => boolean = (
   text: string,
 ): boolean => {
+  if (typeof text !== "string" || text.length === 0) {
+    return false;
+  }
+
   // Its last character, whole where it is a surrogate pair ("𠀀").
   const last: string = Array.from(text.slice(-2)).pop() || "";
 
@@ -881,6 +921,10 @@ const endsInChineseOrJapanese: (text: string) => boolean = (
 
 // How many spaces `text` starts with, and how many it ends with.
 const countLeadingSpaces: (text: string) => number = (text: string): number => {
+  if (typeof text !== "string") {
+    return 0;
+  }
+
   let count: number = 0;
 
   while (text[count] === " ") {
@@ -893,6 +937,10 @@ const countLeadingSpaces: (text: string) => number = (text: string): number => {
 const countTrailingSpaces: (text: string) => number = (
   text: string,
 ): number => {
+  if (typeof text !== "string") {
+    return 0;
+  }
+
   let count: number = 0;
 
   while (count < text.length && text[text.length - 1 - count] === " ") {
@@ -1001,6 +1049,12 @@ const fillPieces: (
   values: Record<string, SentenceValue>,
   language: string,
 ): Array<FilledPiece> => {
+  if (typeof template !== "string") {
+    return [];
+  }
+
+  const safeValues: Record<string, SentenceValue> =
+    values && typeof values === "object" ? values : {};
   const pieces: Array<FilledPiece> = [];
   let words: string = "";
   let at: number = 0;
@@ -1012,12 +1066,12 @@ const fillPieces: (
     words += template.slice(at, start);
     at = start + match[0].length;
 
-    if (!Object.prototype.hasOwnProperty.call(values, name)) {
+    if (!Object.prototype.hasOwnProperty.call(safeValues, name)) {
       words += match[0];
       continue;
     }
 
-    const value: SentenceValue = values[name] as SentenceValue;
+    const value: SentenceValue = safeValues[name] as SentenceValue;
 
     pieces.push({
       text: words,
@@ -1107,6 +1161,18 @@ const fillSentenceValues: (
   return joinPieces(fillPieces(template, values, language), language);
 };
 
+const coerceToText: (value: unknown) => string = (value: unknown): string => {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (value === undefined || value === null) {
+    return "";
+  }
+
+  return String(value);
+};
+
 /*
  * A value as the English sentence shows it: a composed one composed in
  * English, on a page as a page's English is (drawsOnPage, #8770).
@@ -1115,6 +1181,10 @@ const englishValue: (value: TemplateValue, onPage?: boolean) => string = (
   value: TemplateValue,
   onPage: boolean = false,
 ): string => {
+  if (value === undefined || value === null) {
+    return "";
+  }
+
   if (isTranslatableTerm(value)) {
     // A key that names its meaning goes in as its word (MeaningKeys).
     const term: string = withMeaningKeyAsItsWord(value.translatableTerm);
@@ -1125,8 +1195,10 @@ const englishValue: (value: TemplateValue, onPage?: boolean) => string = (
   }
 
   if (isComposedValue(value)) {
-    return value.compose(
-      onPage ? getEnglishPageTranslator() : getEnglishTranslator(),
+    return coerceToText(
+      value.compose(
+        onPage ? getEnglishPageTranslator() : getEnglishTranslator(),
+      ),
     );
   }
 
@@ -1141,6 +1213,10 @@ const englishDateValues: (values: TemplateValues) => TemplateValues = (
   values: TemplateValues,
 ): TemplateValues => {
   const result: TemplateValues = {};
+
+  if (!values || typeof values !== "object") {
+    return result;
+  }
 
   for (const key of Object.keys(values)) {
     const value: TemplateValue = values[key] as TemplateValue;
@@ -1272,14 +1348,21 @@ export const fillTemplate: (
   values: TemplateValues = {},
   onPage: boolean = false,
 ): string => {
+  if (typeof template !== "string") {
+    return "";
+  }
+
+  const safeValues: TemplateValues =
+    values && typeof values === "object" ? values : {};
+
   return template.replace(
     PLACEHOLDER,
     (match: string, key: string, at: number): string => {
-      if (!Object.prototype.hasOwnProperty.call(values, key)) {
+      if (!Object.prototype.hasOwnProperty.call(safeValues, key)) {
         return match;
       }
 
-      const value: TemplateValue = values[key] as TemplateValue;
+      const value: TemplateValue = safeValues[key] as TemplateValue;
       const text: string = englishValue(value, onPage);
 
       return startsASentence(template, at)
@@ -1388,6 +1471,10 @@ const punctuateInLanguage: (words: string, language: string) => string = (
   words: string,
   language: string,
 ): string => {
+  if (typeof words !== "string") {
+    return "";
+  }
+
   if (!writesZeroAsADot(language) || !words.includes(INLINE_SEPARATOR)) {
     return words;
   }
@@ -1456,7 +1543,7 @@ export const createTranslator: (
   const find: (key: string) => string | undefined = (
     key: string,
   ): string | undefined => {
-    if (!lookup || !key) {
+    if (!lookup || typeof key !== "string" || !key) {
       return undefined;
     }
 
@@ -1523,7 +1610,7 @@ export const createTranslator: (
     text: string | undefined,
     options?: TermOptions,
   ) => string = (text: string | undefined, options?: TermOptions): string => {
-    if (!text) {
+    if (typeof text !== "string" || !text) {
       return "";
     }
 
@@ -1555,16 +1642,22 @@ export const createTranslator: (
   ): Record<string, SentenceValue> => {
     const result: Record<string, SentenceValue> = {};
 
+    if (!values || typeof values !== "object") {
+      return result;
+    }
+
     for (const key of Object.keys(values)) {
       const value: TemplateValue = values[key] as TemplateValue;
       let text: string;
 
-      if (isTranslatableTerm(value)) {
+      if (value === undefined || value === null) {
+        text = "";
+      } else if (isTranslatableTerm(value)) {
         text = translateTerm(value.translatableTerm, {
           inSentence: value.inSentence,
         });
       } else if (isComposedValue(value)) {
-        text = value.compose(translator);
+        text = coerceToText(value.compose(translator));
       } else {
         text = String(value);
       }
@@ -1602,6 +1695,12 @@ export const createTranslator: (
     values: TemplateValues,
     options?: SentenceOptions | undefined,
   ): string => {
+    if (typeof english !== "string") {
+      return "";
+    }
+
+    const safeValues: TemplateValues =
+      values && typeof values === "object" ? values : {};
     const setsValuesApart: boolean = Boolean(options?.setsValuesApart);
     const setsSlotsApart: boolean = Boolean(options?.setsSlotsApart);
 
@@ -1616,14 +1715,14 @@ export const createTranslator: (
         return setsValuesApart
           ? fillSettingValuesApart(
               setEnglish(english),
-              englishTextValues(values, holdsEnglishDurations),
+              englishTextValues(safeValues, holdsEnglishDurations),
               LEFT_TO_RIGHT,
               setsSlotsApart,
               DEFAULT_LANGUAGE,
             )
           : fillTemplate(
               setEnglish(english),
-              englishDateValues(values),
+              englishDateValues(safeValues),
               holdsEnglishDurations,
             );
       }
@@ -1632,14 +1731,14 @@ export const createTranslator: (
       return setsValuesApart
         ? fillSettingValuesApart(
             punctuate(english),
-            translatedValues(values),
+            translatedValues(safeValues),
             readerDirection,
             setsSlotsApart,
             activeLanguage,
           )
         : fillSentenceValues(
             punctuate(english),
-            translatedValues(values),
+            translatedValues(safeValues),
             activeLanguage,
           );
     }
@@ -1647,14 +1746,14 @@ export const createTranslator: (
     return setsValuesApart
       ? fillSettingValuesApart(
           setWording(stored, english),
-          translatedValues(values),
+          translatedValues(safeValues),
           readerDirection,
           setsSlotsApart,
           activeLanguage,
         )
       : fillSentenceValues(
           setWording(stored, english),
-          translatedValues(values),
+          translatedValues(safeValues),
           activeLanguage,
         );
   };
@@ -1699,10 +1798,18 @@ export const createTranslator: (
     values: TemplateValues = {},
     options?: SentenceOptions,
   ): string => {
+    if (typeof template !== "string") {
+      return "";
+    }
+
     return fill(find(template), template, values, options);
   };
 
   const formatNumber: (value: number) => string = (value: number): string => {
+    if (typeof value !== "number") {
+      return coerceToText(value);
+    }
+
     try {
       // In the digits the language writes: Latin ones in Arabic too.
       return value.toLocaleString(getNumberLocale(activeLanguage));
@@ -1803,12 +1910,21 @@ export const createTranslator: (
     values: TemplateValues = {},
     options?: SentenceOptions,
   ): string => {
+    if (!template || typeof template !== "object") {
+      return "";
+    }
+
+    const safeTemplate: PluralTemplate = {
+      one: typeof template.one === "string" ? template.one : "",
+      other: typeof template.other === "string" ? template.other : "",
+    };
+
     // English has two forms: exactly one, and everything else.
-    const english: string = count === 1 ? template.one : template.other;
+    const english: string = count === 1 ? safeTemplate.one : safeTemplate.other;
     const stored: StoredPluralForm | undefined = findPlural(
-      template.other,
+      safeTemplate.other,
       count,
-      isOneFormOnlyForOne(template),
+      isOneFormOnlyForOne(safeTemplate),
     );
 
     /*
@@ -1817,7 +1933,7 @@ export const createTranslator: (
      * the count.
      */
     const translated: string | undefined =
-      stored === undefined || isEnglishPlaceholder(stored, template)
+      stored === undefined || isEnglishPlaceholder(stored, safeTemplate)
         ? undefined
         : stored.text;
 
@@ -1827,7 +1943,7 @@ export const createTranslator: (
       english,
       {
         count: formatNumber(count),
-        ...values,
+        ...(values && typeof values === "object" ? values : {}),
       },
       options,
     );
@@ -1904,6 +2020,10 @@ export const formatList: (
   names: ReadonlyArray<string>,
   translator: Translator,
 ): string => {
+  if (!Array.isArray(names)) {
+    return "";
+  }
+
   return names.join(getListSeparator(translator.language));
 };
 
@@ -1918,6 +2038,10 @@ export const formatInline: (
   parts: ReadonlyArray<string>,
   translator: Translator,
 ): string => {
+  if (!Array.isArray(parts)) {
+    return "";
+  }
+
   return parts.join(getInlineSeparator(translator.language));
 };
 
@@ -1935,7 +2059,11 @@ export const getSentenceLanguage: (
   template: string | PluralTemplate,
 ): string => {
   const english: string =
-    typeof template === "string" ? template : template.other;
+    typeof template === "string"
+      ? template
+      : template && typeof template.other === "string"
+        ? template.other
+        : "";
 
   if (!hasWords(english) || translator.hasTranslation(english)) {
     return translator.language;
@@ -1959,21 +2087,26 @@ export const translateNamedAction: (
   translator: Translator,
   data: { template: string; itemName: string; values?: TemplateValues },
 ): string => {
+  const template: string =
+    typeof data?.template === "string" ? data.template : "";
+  const itemName: string =
+    typeof data?.itemName === "string" ? data.itemName.trim() : "";
+
   // The slot is {{itemName}}, or {{itemsName}} for a plural name.
-  const phrase: string = fillTemplate(data.template, {
-    ...(data.values || {}),
-    itemName: data.itemName.trim(),
-    itemsName: data.itemName.trim(),
+  const phrase: string = fillTemplate(template, {
+    ...(data?.values || {}),
+    itemName: itemName,
+    itemsName: itemName,
   });
 
   if (translator.hasTranslation(phrase)) {
     return translator.translateText(phrase) || phrase;
   }
 
-  return translator.translateTemplate(data.template, {
-    ...(data.values || {}),
-    itemName: translatableTerm(data.itemName),
-    itemsName: translatableTerm(data.itemName),
+  return translator.translateTemplate(template, {
+    ...(data?.values || {}),
+    itemName: translatableTerm(itemName),
+    itemsName: translatableTerm(itemName),
   });
 };
 
@@ -2022,9 +2155,23 @@ export const getSentenceParts: (
 export const getSentencePartsAndLanguage: (
   data: SentencePartsInput,
 ) => SentenceParts = (data: SentencePartsInput): SentenceParts => {
+  if (
+    !data ||
+    (typeof data.template !== "string" &&
+      (!data.template || typeof data.template !== "object"))
+  ) {
+    return {
+      parts: [],
+      language: DEFAULT_LANGUAGE,
+    };
+  }
+
+  const slots: ReadonlyArray<string> = Array.isArray(data.slots)
+    ? data.slots
+    : [];
   const withMarkers: TemplateValues = { ...(data.values || {}) };
 
-  data.slots.forEach((slot: string, index: number): void => {
+  slots.forEach((slot: string, index: number): void => {
     withMarkers[slot] = `\uE000${index}\uE000`;
   });
 
@@ -2040,15 +2187,15 @@ export const getSentencePartsAndLanguage: (
         const slotIndex: number = Number(piece);
 
         seen.push(slotIndex);
-        parts.push({ kind: "slot", slot: data.slots[slotIndex] as string });
+        parts.push({ kind: "slot", slot: slots[slotIndex] as string });
       } else if (piece) {
         parts.push({ kind: "text", text: piece });
       }
     });
 
     const isWhole: boolean =
-      seen.length === data.slots.length &&
-      data.slots.every((_slot: string, index: number): boolean => {
+      seen.length === slots.length &&
+      slots.every((_slot: string, index: number): boolean => {
         return seen.includes(index);
       });
 
@@ -2061,8 +2208,12 @@ export const getSentencePartsAndLanguage: (
     typeof data.template === "string"
       ? data.template
       : count === 1
-        ? data.template.one
-        : data.template.other;
+        ? typeof data.template.one === "string"
+          ? data.template.one
+          : ""
+        : typeof data.template.other === "string"
+          ? data.template.other
+          : "";
 
   /*
    * Drawn on the page and nothing else: its values (and its slots, in a
@@ -2163,7 +2314,13 @@ export const getTemplateAround: (
   values: TemplateValues = {},
   options?: TemplateAroundOptions,
 ): TemplateAround => {
-  const withMarker: TemplateValues = { ...values, [slot]: SLOT_MARKER };
+  if (typeof template !== "string") {
+    return { before: "", after: "" };
+  }
+
+  const safeValues: TemplateValues =
+    values && typeof values === "object" ? values : {};
+  const withMarker: TemplateValues = { ...safeValues, [slot]: SLOT_MARKER };
 
   const split: (sentence: string) => TemplateAround | null = (
     sentence: string,
@@ -2193,7 +2350,7 @@ export const getTemplateAround: (
       }),
     ) ||
     split(fillTemplate(template, englishDateValues(withMarker))) || {
-      before: fillTemplate(template, englishDateValues(values)),
+      before: fillTemplate(template, englishDateValues(safeValues)),
       after: "",
     }
   );
