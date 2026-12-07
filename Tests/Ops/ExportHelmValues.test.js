@@ -41,6 +41,7 @@ const {
   SECRETS_READ_FROM_FILES,
   exportHelmValues,
   toYaml,
+  describeExport,
   main,
 } = require("../../Scripts/Install/ExportHelmValues");
 const {
@@ -373,6 +374,145 @@ describe("what the export carries", () => {
     expect(hasPath(result.values, "vapid.subject")).toBe(false);
   });
 
+  /*
+   * #13082: a config.env made before #12843 holds the support desk's
+   * address config.example.env shipped, which npm run update moves on its
+   * own. Carried, it told the push services on Kubernetes that OneUptime's
+   * support desk ran the server again.
+   */
+  test("VAPID_SUBJECT at the support desk's address an older config.example.env shipped is left to the chart's default, and named with why (#13082)", () => {
+    const result = exportHelmValues(
+      installedConfig({ VAPID_SUBJECT: "mailto:support@oneuptime.com" }),
+      TEMPLATE,
+    );
+
+    expect(hasPath(result.values, "vapid.subject")).toBe(false);
+    expect(carriedKeys(result)).not.toContain("VAPID_SUBJECT");
+    expect(reasonFor(result, "VAPID_SUBJECT")).toBe(
+      "mailto:support@oneuptime.com, the default up to OneUptime 18.4.0, which npm run update changes on its own, so the chart's default applies: the push services that deliver browser notifications are given this server's own address, https:// and HOST, to reach you on, not OneUptime's support desk. To keep mailto:support@oneuptime.com, add ONEUPTIME_KEEP_OLD_DEFAULTS=VAPID_SUBJECT to config.env and export again",
+    );
+    expect(result.toDecide).toEqual([]);
+  });
+
+  test("every old default npm run update moves on its own is left to the chart's default; a value no release shipped is yours, and carried (#13082)", () => {
+    const old = exportHelmValues(
+      installedConfig({
+        TELEMETRY_WAIT_FOR_ASYNC_INSERT: "false",
+        LOG_LEVEL: "ERROR",
+      }),
+      TEMPLATE,
+    );
+
+    expect(hasPath(old.values, "telemetryWaitForAsyncInsert")).toBe(false);
+    expect(hasPath(old.values, "logLevel")).toBe(false);
+    expect(reasonFor(old, "TELEMETRY_WAIT_FOR_ASYNC_INSERT")).toMatch(
+      /^false, the default up to OneUptime 18\.0\.0, which npm run update changes on its own, so the chart's default applies: ClickHouse acknowledges telemetry/,
+    );
+    expect(reasonFor(old, "LOG_LEVEL")).toMatch(
+      /^ERROR, the default up to OneUptime 18\.4\.0, which npm run update/,
+    );
+
+    const yours = exportHelmValues(
+      installedConfig({ LOG_LEVEL: "WARN" }),
+      TEMPLATE,
+    );
+
+    expect(yours.values.logLevel).toBe("WARN");
+    expect(reasonFor(yours, "LOG_LEVEL")).toBeUndefined();
+  });
+
+  test("an old default ONEUPTIME_KEEP_OLD_DEFAULTS names, or that npm run update changed before, is yours, and carried (#13082)", () => {
+    const kept = exportHelmValues(
+      installedConfig({
+        VAPID_SUBJECT: "mailto:support@oneuptime.com",
+        LOG_LEVEL: "ERROR",
+        ONEUPTIME_KEEP_OLD_DEFAULTS: "VAPID_SUBJECT",
+      }),
+      TEMPLATE,
+    );
+
+    expect(kept.values.vapid).toEqual({
+      subject: "mailto:support@oneuptime.com",
+    });
+    // The one it does not name is left, and how to keep it said with the setting there already.
+    expect(hasPath(kept.values, "logLevel")).toBe(false);
+    expect(reasonFor(kept, "LOG_LEVEL")).toMatch(
+      /To keep ERROR, add LOG_LEVEL to ONEUPTIME_KEEP_OLD_DEFAULTS in config\.env and export again$/,
+    );
+    expect(reasonFor(kept, "ONEUPTIME_KEEP_OLD_DEFAULTS")).toBe(
+      "npm run update and npm run doctor read it, and Kubernetes runs neither: each old default it names is carried as a value of yours",
+    );
+    expect(
+      exportHelmValues(
+        installedConfig({
+          VAPID_SUBJECT: "mailto:support@oneuptime.com",
+          ONEUPTIME_KEEP_OLD_DEFAULTS: "true",
+        }),
+        TEMPLATE,
+      ).values.vapid,
+    ).toEqual({ subject: "mailto:support@oneuptime.com" });
+
+    // Set back by hand after npm run update changed it: the comment above it says so.
+    const settings = installedConfig({
+      VAPID_SUBJECT: "mailto:support@oneuptime.com",
+    });
+    const contents = Array.from(settings)
+      .map((setting) => {
+        return `${setting[0] === "VAPID_SUBJECT" ? "# npm run update to 18.4.0 changed VAPID_SUBJECT from mailto:support@oneuptime.com:\n" : ""}${setting[0]}=${setting[1]}`;
+      })
+      .join("\n");
+
+    expect(exportHelmValues(settings, TEMPLATE, contents).values.vapid).toEqual(
+      { subject: "mailto:support@oneuptime.com" },
+    );
+  });
+
+  test("an old default npm run update leaves for you to decide is carried, and named with why (#13082)", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        SESSION_REPLAY_ENABLED_BY_DEFAULT: "true",
+        GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "4",
+      }),
+      TEMPLATE,
+    );
+
+    expect(result.values.extraEnv).toContainEqual({
+      name: "SESSION_REPLAY_ENABLED_BY_DEFAULT",
+      value: "true",
+    });
+    expect(result.values.probes.one.syntheticMonitorMaxConcurrency).toBe(4);
+    expect(
+      result.toDecide.map((entry) => {
+        return [entry.key, entry.value, entry.entry.lastShippedIn];
+      }),
+    ).toEqual([
+      ["GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY", "4", "18.4.0"],
+      ["SESSION_REPLAY_ENABLED_BY_DEFAULT", "true", "18.0.0"],
+    ]);
+
+    const said = describeExport(result, "values.yaml", "config.env");
+
+    expect(said).toContain(
+      "\nCarried over at a default an older OneUptime shipped, which npm run update leaves for you to decide:\n",
+    );
+    expect(said).toMatch(
+      / {2}SESSION_REPLAY_ENABLED_BY_DEFAULT +true, the default up to OneUptime 18\.0\.0\. OneUptime ships false now: session replay is off for every project until you turn it on/,
+    );
+    expect(said).toMatch(
+      / {2}GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY +4, the default up to OneUptime 18\.4\.0\. OneUptime ships it empty now: probe-1 fits/,
+    );
+    expect(said).toContain(
+      "To take OneUptime's default, take the setting out of values.yaml. To keep yours, name it in ONEUPTIME_KEEP_OLD_DEFAULTS in config.env, and it is not named here again.",
+    );
+    expect(
+      describeExport(
+        exportHelmValues(installedConfig(), TEMPLATE),
+        "values.yaml",
+        "config.env",
+      ),
+    ).not.toContain("leaves for you to decide");
+  });
+
   test("a PostgreSQL, ClickHouse and Valkey of your own go to the chart's external values, every setting of them, with the chart's own off", () => {
     const result = exportHelmValues(
       installedConfig({
@@ -692,6 +832,38 @@ describe("the file the export writes", () => {
     expect(written).toMatch(/Carried over, to the chart value named:/);
     expect(written).toMatch(/ENCRYPTION_SECRET +encryptionSecret/);
     expect(written).toMatch(/Not carried over:\n {2}GLOBAL_PROBE_2_KEY +/);
+  });
+
+  test("reads config.env's comments: an old default npm run update changed before, set back since, is carried (#13082)", () => {
+    const file = path.join(workDir, "config.env");
+    const output = path.join(workDir, "values.yaml");
+    const lines = [];
+
+    for (const [key, value] of installedConfig({
+      VAPID_SUBJECT: "mailto:support@oneuptime.com",
+      LOG_LEVEL: "ERROR",
+    })) {
+      if (key === "VAPID_SUBJECT") {
+        lines.push(
+          "# npm run update to 18.4.0 changed VAPID_SUBJECT from mailto:support@oneuptime.com:",
+        );
+      }
+
+      lines.push(`${key}=${value}`);
+    }
+
+    fs.writeFileSync(file, lines.join("\n") + "\n");
+    process.env.ONEUPTIME_CONFIG_FILE = file;
+
+    expect(main(["--output", output])).toBe(0);
+
+    const values = yaml.load(fs.readFileSync(output, "utf8"));
+
+    expect(values.vapid).toEqual({ subject: "mailto:support@oneuptime.com" });
+    expect(values.logLevel).toBeUndefined();
+    expect(written).toMatch(
+      / {2}LOG_LEVEL +ERROR, the default up to OneUptime 18\.4\.0, which npm run update changes on its own/,
+    );
   });
 
   test("is not replaced without --force", () => {

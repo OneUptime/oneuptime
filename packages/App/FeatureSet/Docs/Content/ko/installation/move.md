@@ -155,6 +155,8 @@ npm run export-helm-values
 
 이 명령은 `oneuptime-values.yaml`을 씁니다. `config.env`가 `config.example.env`와 다르게 바꾼 모든 설정의 차트 값이 들어 있고, 주소, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, 프로브와 Runner의 키, 데이터베이스 비밀번호는 항상 들어 있습니다. OneUptime이 읽지만 차트에 자체 값이 없는 설정은 `extraEnv`에 들어갑니다. 각 설정이 어떤 값이 되었는지 출력하고, 옮기지 않은 설정은 이유와 함께 이름을 알려 주니 그 목록을 읽으세요. 이 파일에는 키가 들어 있으므로 `config.env`만큼 안전하게 보관하세요. `helm`을 실행하는 컴퓨터로 복사하세요.
 
+이전 `config.example.env`가 기본값으로 제공하던 값에 그대로 있는 설정(예: `VAPID_SUBJECT=mailto:support@oneuptime.com`)은 여러분이 고른 값이 아닙니다. `npm run update`가 그 기본값을 스스로 바꾸는 설정이면, 내보내기는 그 설정을 차트의 기본값에 맡깁니다. `npm run update`가 결정을 여러분에게 맡기는 설정이면, 내보내기는 그 설정을 옮깁니다. 어느 쪽이든 내보내기는 설정 이름과 이유를 알려 줍니다. `ONEUPTIME_KEEP_OLD_DEFAULTS`에 이름이 있는 설정은 여러분의 값으로 옮겨집니다.
+
 `DATABASE_HOST`, `CLICKHOUSE_HOST` 또는 `VALKEY_HOST`로 지정한 직접 운영하는 PostgreSQL, ClickHouse 또는 Valkey는 `externalPostgres`, `externalClickhouse` 또는 `externalValkey`로 들어가고, 차트 자체의 것은 꺼집니다. 데이터는 이미 그곳에 있으니 아래에서 그 백업과 복원은 건너뛰세요.
 
 ### 같은 버전의 차트 설치하기

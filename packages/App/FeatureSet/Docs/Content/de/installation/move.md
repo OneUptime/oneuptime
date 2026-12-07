@@ -155,6 +155,8 @@ npm run export-helm-values
 
 Es schreibt `oneuptime-values.yaml`: die Werte des Charts für jede Einstellung, die `config.env` gegenüber `config.example.env` geändert hat, und immer für die Adresse, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, die Schlüssel der Sonde und des Runners und die Datenbankpasswörter. Eine Einstellung, die OneUptime liest, für die das Chart aber keinen eigenen Wert hat, kommt in `extraEnv`. Es gibt aus, zu welchem Wert jede Einstellung wurde, und nennt jede Einstellung, die es nicht übernommen hat, mit dem Grund: Lesen Sie diese Liste. Die Datei enthält Ihre Schlüssel, bewahren Sie sie also so sicher auf wie `config.env`. Kopieren Sie sie auf den Computer, auf dem Sie `helm` ausführen.
 
+Eine Einstellung, die noch auf einem Standardwert steht, den eine ältere `config.example.env` ausgeliefert hat, etwa `VAPID_SUBJECT=mailto:support@oneuptime.com`, haben Sie nicht selbst gewählt. Ändert `npm run update` diesen Standardwert von sich aus, überlässt der Export die Einstellung dem Standardwert des Charts. Überlässt `npm run update` die Entscheidung Ihnen, übernimmt der Export sie. In beiden Fällen nennt der Export die Einstellung und sagt, warum. Eine Einstellung, die `ONEUPTIME_KEEP_OLD_DEFAULTS` nennt, wird als Ihre übernommen.
+
 Ein eigenes PostgreSQL, ClickHouse oder Valkey, benannt durch `DATABASE_HOST`, `CLICKHOUSE_HOST` oder `VALKEY_HOST`, kommt in `externalPostgres`, `externalClickhouse` oder `externalValkey`, und das eigene des Charts wird ausgeschaltet. Ihre Daten sind bereits dort: Überspringen Sie unten sein Backup und seine Wiederherstellung.
 
 ### Das Chart in derselben Version installieren
