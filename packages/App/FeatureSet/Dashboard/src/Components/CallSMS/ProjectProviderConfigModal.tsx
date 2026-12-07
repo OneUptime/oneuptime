@@ -16,6 +16,10 @@ import TwilioConfigUses, {
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
 import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
 import Modal from "Common/UI/Components/Modal/Modal";
 import CallAndSmsProviderConfigEditor from "Common/UI/Components/CallAndSMS/CallAndSmsProviderConfigEditor";
 import {
@@ -56,6 +60,9 @@ function defaultUseForProvider(
 
   return TwilioConfigUse.CallsOnly;
 }
+
+// The used-for picker's box, which its label names.
+const USED_FOR_INPUT_ID: string = "project-provider-used-for-input";
 
 const ProjectProviderConfigModal: FunctionComponent<
   ProjectProviderConfigModalProps
@@ -113,6 +120,34 @@ const ProjectProviderConfigModal: FunctionComponent<
 
   const cap: CallAndSmsProviderCapabilities =
     CallAndSmsProviderTypes.getCapabilities(providerType);
+
+  // What the provider can be used for: its labels are English keys the picker looks up.
+  const usedForOptions: Array<DropdownOption> = [
+    ...(cap.supportsSms && cap.supportsCall
+      ? [
+          {
+            value: TwilioConfigUse.CallsAndSms,
+            label: TwilioConfigUseCopy.callsAndSmsTitle,
+          },
+        ]
+      : []),
+    ...(cap.supportsSms
+      ? [
+          {
+            value: TwilioConfigUse.SmsOnly,
+            label: TwilioConfigUseCopy.smsOnlyTitle,
+          },
+        ]
+      : []),
+    ...(cap.supportsCall
+      ? [
+          {
+            value: TwilioConfigUse.CallsOnly,
+            label: TwilioConfigUseCopy.callsOnlyTitle,
+          },
+        ]
+      : []),
+  ];
 
   const editorChannel: TwilioMessageKind | undefined =
     usedFor === TwilioConfigUse.SmsOnly
@@ -273,40 +308,28 @@ const ProjectProviderConfigModal: FunctionComponent<
         />
 
         <div>
-          <label className="block text-sm font-medium text-gray-700">
+          <label
+            htmlFor={USED_FOR_INPUT_ID}
+            className="block text-sm font-medium text-gray-700"
+          >
             {translator.translateText(TwilioConfigUseCopy.fieldTitle) ||
               TwilioConfigUseCopy.fieldTitle}
           </label>
-          <select
-            value={usedFor}
-            data-testid="project-provider-used-for"
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              setUsedFor(e.target.value as TwilioConfigUse);
+          <Dropdown
+            inputId={USED_FOR_INPUT_ID}
+            className="mt-1"
+            options={usedForOptions}
+            value={usedForOptions.find((option: DropdownOption): boolean => {
+              return option.value === usedFor;
+            })}
+            dataTestId="project-provider-used-for"
+            isClearable={false}
+            onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
+              if (TwilioConfigUses.isUse(value)) {
+                setUsedFor(value);
+              }
             }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
-          >
-            {cap.supportsSms && cap.supportsCall ? (
-              <option value={TwilioConfigUse.CallsAndSms}>
-                {translator.translateText("Calls and SMS") || "Calls and SMS"}
-              </option>
-            ) : (
-              <></>
-            )}
-            {cap.supportsSms ? (
-              <option value={TwilioConfigUse.SmsOnly}>
-                {translator.translateText("SMS only") || "SMS only"}
-              </option>
-            ) : (
-              <></>
-            )}
-            {cap.supportsCall ? (
-              <option value={TwilioConfigUse.CallsOnly}>
-                {translator.translateText("Calls only") || "Calls only"}
-              </option>
-            ) : (
-              <></>
-            )}
-          </select>
+          />
         </div>
 
         {!isEditing ? (
