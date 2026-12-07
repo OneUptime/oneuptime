@@ -309,6 +309,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    // Swedish's Dashboard writes these as English too (Dashboard/i18n/Progress/sv.json).
+    "Webhook",
+    "OK",
+    "{{count}} monitor",
   ],
   ru: [
     "Twilio Account SID",
