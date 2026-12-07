@@ -40,7 +40,7 @@ Two containers start as root, on purpose:
 
 ## Keep traffic inside your boundary
 
-- **No connection out on its own.** With the values in [Air-Gapped Installation](/docs/installation/air-gapped#install-from-your-registry), OneUptime makes no connection out of your network until someone sets up an integration. [Connections out of your network](/docs/self-hosted/architecture#네트워크-밖으로-나가는-연결) lists each one.
+- **No connection out on its own.** With the values in [Air-Gapped Installation](/docs/installation/air-gapped#자체-레지스트리에서-설치하기), OneUptime makes no connection out of your network until someone sets up an integration. [Connections out of your network](/docs/self-hosted/architecture#네트워크-밖으로-나가는-연결) lists each one.
 - **Network policies.** The chart creates no `NetworkPolicy`. Write your own: allow traffic into the ingress gateway only, allow the services to reach each other, the databases and your DNS, and deny all other egress. Then allow egress for each integration you set up, such as your mail server.
 - **Private addresses.** Decide what monitors, webhooks and workflows may reach inside your network. See [Private Network Access](/docs/self-hosted/private-network-access).
 
