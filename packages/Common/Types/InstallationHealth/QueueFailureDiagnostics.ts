@@ -469,3 +469,80 @@ export function extractLastExecutionStep(data: {
 
   return null;
 }
+
+/*
+ * Plain-text diagnostic summary for operators copying a failed job report into
+ * an incident ticket or support issue (never includes raw unredacted secrets).
+ */
+export function formatQueueJobDiagnosticReport(data: {
+  queueName: string;
+  jobName: string;
+  jobId: string;
+  category: QueueJobFailureCategory;
+  attemptsMade: number;
+  failedReason?: string | null | undefined;
+  lastStep?: string | null | undefined;
+  createdAt?: string | null | undefined;
+  processedAt?: string | null | undefined;
+  finishedAt?: string | null | undefined;
+  waitDurationMs?: number | null | undefined;
+  runDurationMs?: number | null | undefined;
+  configuredTimeoutMs?: number | null | undefined;
+  repeatPattern?: string | null | undefined;
+  logs?: ReadonlyArray<string> | null | undefined;
+  stackTrace?: string | null | undefined;
+}): string {
+  const lines: Array<string> = [
+    `Queue: ${data.queueName}`,
+    `Job: ${data.jobName}`,
+    `Job ID: ${data.jobId}`,
+    `Category: ${data.category}`,
+    `Attempts: ${data.attemptsMade}`,
+    `Failed reason: ${data.failedReason || "No reason provided"}`,
+  ];
+
+  if (data.lastStep) {
+    lines.push(`Last step: ${data.lastStep}`);
+  }
+
+  if (data.createdAt) {
+    lines.push(`Created: ${data.createdAt}`);
+  }
+
+  if (data.processedAt) {
+    lines.push(`Processed: ${data.processedAt}`);
+  }
+
+  if (data.finishedAt) {
+    lines.push(`Finished: ${data.finishedAt}`);
+  }
+
+  if (data.waitDurationMs !== null && data.waitDurationMs !== undefined) {
+    lines.push(`Queue wait (ms): ${data.waitDurationMs}`);
+  }
+
+  if (data.runDurationMs !== null && data.runDurationMs !== undefined) {
+    lines.push(`Run time (ms): ${data.runDurationMs}`);
+  }
+
+  if (
+    data.configuredTimeoutMs !== null &&
+    data.configuredTimeoutMs !== undefined
+  ) {
+    lines.push(`Timeout limit (ms): ${data.configuredTimeoutMs}`);
+  }
+
+  if (data.repeatPattern) {
+    lines.push(`Schedule: ${data.repeatPattern}`);
+  }
+
+  if (data.logs && data.logs.length > 0) {
+    lines.push("", "Execution log:", ...data.logs);
+  }
+
+  if (data.stackTrace) {
+    lines.push("", "Stack trace:", data.stackTrace);
+  }
+
+  return lines.join("\n");
+}
