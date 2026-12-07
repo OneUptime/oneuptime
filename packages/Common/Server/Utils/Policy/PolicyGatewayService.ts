@@ -302,6 +302,16 @@ export default class PolicyGatewayService {
     this.projectRules.set(projectId.toString().toLowerCase(), rules.slice());
   }
 
+  public static getProjectRules(
+    projectId: ObjectID | string,
+  ): Array<PolicyRule> {
+    const rules: Array<PolicyRule> | undefined = this.projectRules.get(
+      projectId.toString().toLowerCase(),
+    );
+
+    return rules ? rules.slice() : [];
+  }
+
   public static clearProjectRules(projectId: ObjectID | string): void {
     this.projectRules.delete(projectId.toString().toLowerCase());
   }

@@ -6,6 +6,7 @@ import {
   processPlivoCallStatusCallback,
 } from "../Providers/Plivo/PlivoDeliveryCallback";
 import { processAzureAcsCallEventsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
+import { processSinchVoiceCallback } from "../Providers/Sinch/SinchDeliveryCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -1152,6 +1153,40 @@ router.post(
       const outcome: { statusCode: number; message: string } =
         await processAzureAcsCallEventsWebhook({ callLogIdRaw, token, events });
       res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/sinch-voice-callback",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const contentType: string =
+        typeof req.headers["content-type"] === "string"
+          ? req.headers["content-type"]
+          : "application/json";
+      const outcome: { statusCode: number; svaml: JSONObject } =
+        await processSinchVoiceCallback({
+          path: req.originalUrl || req.url,
+          rawBody,
+          contentType,
+          timestampHeader:
+            typeof req.headers["x-timestamp"] === "string"
+              ? req.headers["x-timestamp"]
+              : undefined,
+          authorizationHeader:
+            typeof req.headers["authorization"] === "string"
+              ? req.headers["authorization"]
+              : undefined,
+          body: (req.body || {}) as JSONObject,
+        });
+      res.status(outcome.statusCode).json(outcome.svaml);
     } catch (err) {
       return next(err);
     }

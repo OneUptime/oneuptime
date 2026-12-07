@@ -311,6 +311,9 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
             "https://oneuptime.example/api/on-call/keypad/42",
           ),
           noInputMessage: "Goodbye.",
+          onInputCallRequest: {
+            default: { sayMessage: "Invalid input." },
+          },
         },
       ],
     };
@@ -511,7 +514,7 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
 
     jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
       id: callLogId,
-      status: CallStatus.Ringing,
+      status: CallStatus.Calling,
       statusCallbackToken: "call-tok",
       userOnCallLogTimelineId: timelineId,
       createdAt: new Date(Date.now() - 1000),

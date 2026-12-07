@@ -1003,6 +1003,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
         "Refused inside UnifiedApprovalService once the target engine and record are resolved (RemediationFixProducts for AutoRemediation, ServerProducts.assertProductIsOn for RunbookStep, SecurityPlaybook, PublicNote, AskAi, and Workflow).",
     },
   },
+  // Closed-Loop Command Center & Earned Autonomy Overview (#13223): summary reads; autonomy changes require AI Insights and Code on.
+  "packages/Common/Server/API/ClosedLoopOverviewAPI.ts": {
+    products: [ProductKey.AIInsights, ProductKey.Code],
+    leftAlone: {
+      CLOSED_LOOP_OVERVIEW_SUMMARY_PATH: READ,
+    },
+  },
   // Canary gate endpoints for Argo Rollouts, Flagger, and CI/CD (#13216): read-only statistical telemetry evaluation.
   "packages/Common/Server/API/CanaryGateAPI.ts": {
     products: [ProductKey.Services],
@@ -1594,8 +1601,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * call policy's routes: what already runs keeps running while On-Call
          * is switched off.
          */
-        "packages/App/FeatureSet/Notification/API/Call.ts": 9,
-        "packages/App/FeatureSet/Notification/API/SMS.ts": 8,
+        "packages/App/FeatureSet/Notification/API/Call.ts": 10,
+        "packages/App/FeatureSet/Notification/API/SMS.ts": 9,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
         /*
          * #12950: the server's mail service posts its bounces, spam
