@@ -63,7 +63,7 @@ npm run update
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-請使用您自己的發行名稱和 values 檔案。chart 會在新的 Pod 處理流量之前，在一個獨立的 Job 中執行資料庫移轉。`helm upgrade` 會拒絕跳過主要版本的升級，移轉 Job 也會拒絕：請用 `--version` 依序升級到每個主要版本的最新 chart。如果仍要跳過，請先準備一份您已確認能夠還原的備份，並只為那一次升級設定 `migrate.allowMajorSkip: true`。
+請使用您自己的發行名稱和 values 檔案。chart 會在新的 Pod 處理流量之前，在一個獨立的 Job 中執行資料庫遷移。`helm upgrade` 會拒絕跳過主要版本的升級，遷移 Job 也會拒絕：請用 `--version` 依序升級到每個主要版本的最新 chart。如果仍要跳過，請先準備一份您已確認能夠還原的備份，並只為那一次升級設定 `migrate.allowMajorSkip: true`。
 :::
 
 ### 檢查新版本
@@ -79,48 +79,48 @@ kubectl get pods -n <namespace>
 如果之後又執行了較舊的版本（回復，或 `config.env` 中留下了舊的 `APP_TAG`），**管理員儀表板 → OneUptime 健康狀態** 會顯示資料庫已被較新的版本遷移：較舊版本不認得多少個遷移，以及在較新版本有記錄時，哪個版本從何時起執行過。如果版本說明表示該回復是安全的，就不需要做任何事。否則，請再次執行較新的版本，或還原您在升級前做的備份。
 :::
 
-### 再次執行移轉
+### 再次執行遷移
 
-新版本會透過移轉將您的資料庫更新到最新狀態。當其中一個移轉失敗，或移轉沒有完成時，**管理員儀表板 → OneUptime 健康狀態** 會說明這一點，並附上錯誤。請修正錯誤所指出的問題，然後再次執行移轉：
+新版本會透過遷移將您的資料庫更新到最新狀態。當其中一個遷移失敗，或遷移沒有完成時，**管理員儀表板 → OneUptime 健康狀態** 會說明這一點，並附上錯誤。請修正錯誤所指出的問題，然後再次執行遷移：
 
 :::tabs
 @tab Docker Compose
-應用程式會在啟動時執行移轉。請閱讀它的記錄，然後重新啟動 OneUptime：
+應用程式會在啟動時執行遷移。請閱讀它的記錄，然後重新啟動 OneUptime：
 ```bash
 npm run logs --services=app
 npm stop
 npm start
 ```
 @tab Kubernetes
-chart 的一個 Job 會執行移轉，每次 `helm upgrade` 執行一次，因此重新啟動 Pod 不會再次執行它們。請閱讀該 Job 的記錄、刪除該 Job，再以該發行目前執行的 values 和 chart 版本再次升級它：
+chart 的一個 Job 會執行遷移，每次 `helm upgrade` 執行一次，因此重新啟動 Pod 不會再次執行它們。請閱讀該 Job 的記錄、刪除該 Job，再以該發行目前執行的 values 和 chart 版本再次升級它：
 ```bash
 kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
 kubectl delete job -n <namespace> -l app=<release>-migrate
 helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
 ```
-`helm list -n <namespace>` 會顯示該發行及其 chart，例如版本 `18.4.0` 的 `oneuptime-18.4.0`。在 Argo CD 下，請刪除該 Job 並同步。若設定了 `migrate.enabled: false`，Pod 會在啟動時執行移轉：請改為重新啟動它們。
+`helm list -n <namespace>` 會顯示該發行及其 chart，例如版本 `18.4.0` 的 `oneuptime-18.4.0`。在 Argo CD 下，請刪除該 Job 並同步。若設定了 `migrate.enabled: false`，Pod 會在啟動時執行遷移：請改為重新啟動它們。
 :::
 
-### Upgrade with one command
+### 用一個指令升級
 
-On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+在 Docker Compose 上，`npm run upgrade` 會一步一步執行整個升級，並在第一個失敗的步驟停止，說明它保留原樣的內容：
 
-1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
-2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
-3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
-4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
-5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
-6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+1. **它在變更任何內容之前先檢查**：正在執行的版本和要升級到的版本、是否跳過了主要版本、磁碟上是否有空間容納新映像檔、兩個版本之間的不相容變更（在終端機上，它會詢問是否繼續），以及 `npm run doctor`。`npm run doctor` 指出需要修正的每個問題都會讓升級停止，並指出是哪一個。若要在有這些發現的情況下仍然升級，請執行 `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`。它也會說明新版本要套用多少個資料庫遷移。
+2. **它備份 PostgreSQL**：設定了 Enterprise Edition 的備份時，由正在執行的應用程式建立備份，如 [升級前建立的備份](#升級前建立的備份) 所述；否則會執行 `npm run backup`。`ONEUPTIME_SKIP_BACKUP=true` 會略過備份。
+3. **它把這個資料夾移到新版本**，與 `npm run update` 的做法相同，並拉取新映像檔，或從 `ONEUPTIME_UPDATE_BUNDLE` 指定的發行套件載入它們。
+4. **它套用新版本的遷移**，在它們自己的容器中執行，同時正在執行的版本仍持續提供服務，包括狀態頁面。
+5. **它啟動新版本。** 應用程式會先重新啟動，此時已沒有遷移要執行。在它回應之前，ingress 會從快取提供狀態頁面。接著 `npm start` 會檢查啟動了哪些服務。
+6. **它再次執行 `npm run doctor`**，說明升級後出現了哪些問題、哪些問題已消失，以及當新版本帶來需要修正的問題時，如何回到原來的版本（`npm run rollback`）。
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+`npm run update`，以及先執行 `docker compose pull` 再執行 `npm start`，仍然可以使用。使用它們時，應用程式會在啟動時套用遷移，而在套用完成之前，狀態頁面不會回應。
 
-### The upgrade report
+### 升級報告
 
-Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+無論以哪種方式執行，每次升級都會在新版本啟動 15 分鐘後，於 **管理員儀表板 → OneUptime 健康狀態 → 健康狀態記錄** 中留下一份報告。報告會列出升級前後的版本以及花了多久：從升級前建立的備份或其遷移開始，到新版本啟動為止。它會列出新版本套用的資料庫遷移，以及升級後 OneUptime 健康狀態出現或消失的發現。主要管理員也會以電子郵件收到這份報告。回到較舊的版本同樣會留下一份報告。
 
 ### 查找您的版本的說明
 
@@ -262,12 +262,12 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 
 ### 復原
 
-回到升級前執行的版本，會把 OneUptime 的程式碼帶回舊版本，而不會帶回其資料。沒有任何資料庫移轉會反向執行：較舊的版本會在較新版本留下的資料庫上執行，其中包含較新的結構描述，以及升級後寫入的所有內容。結構描述移轉的寫法，讓前一個主要版本的各個版本能在它們建立的結構描述上繼續運作，而 `npm run rollback` 在變更任何內容之前，會先讀取自它要回到的版本以來的移轉。如果較舊的版本無法在較新的資料庫上執行，請改為還原您在升級前做的備份：該備份之後寫入的內容會遺失。有些主要版本的說明會指出跨越它們回到舊版本還需要什麼，如 [跨主要版本復原](#跨主要版本復原) 所列。回到舊版本也會把 PostgreSQL、ClickHouse 和 Valkey 帶回較舊版本的映像檔：[資料存放區版本](#資料存放區版本) 說明了其中哪些移動可以在相同的資料上回到舊版本。
+回到升級前執行的版本，會把 OneUptime 的程式碼帶回舊版本，而不會帶回其資料。沒有任何資料庫遷移會反向執行：較舊的版本會在較新版本留下的資料庫上執行，其中包含較新的結構描述，以及升級後寫入的所有內容。結構描述遷移的寫法，讓前一個主要版本的各個版本能在它們建立的結構描述上繼續運作，而 `npm run rollback` 在變更任何內容之前，會先讀取自它要回到的版本以來的遷移。如果較舊的版本無法在較新的資料庫上執行，請改為還原您在升級前做的備份：該備份之後寫入的內容會遺失。有些主要版本的說明會指出跨越它們回到舊版本還需要什麼，如 [跨主要版本復原](#跨主要版本復原) 所列。回到舊版本也會把 PostgreSQL、ClickHouse 和 Valkey 帶回較舊版本的映像檔：[資料存放區版本](#資料存放區版本) 說明了其中哪些移動可以在相同的資料上回到舊版本。
 
 | 安裝方式 | 要執行的內容 | 保留的內容 | 何時改為還原 |
 | --- | --- | --- | --- |
 | Docker Compose | `npm run rollback` | 資料庫，包含較新的結構描述以及升級後寫入的內容。含有您的值的 `config.env`，以及 ClickHouse 中的遙測資料。 | 當 `npm run rollback` 停止並指出較舊版本建立的備份，或某個主要版本的說明如此表示時：`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
-| Kubernetes 搭配 Helm | `helm rollback my-oneuptime` | 資料庫（保持較新版本的移轉 Job 留下的狀態），以及每個永久性磁碟區。 | 當某個主要版本的說明如此表示時：還原您在升級前建立的磁碟區快照或 PostgreSQL 備份。 |
+| Kubernetes 搭配 Helm | `helm rollback my-oneuptime` | 資料庫（保持較新版本的遷移 Job 留下的狀態），以及每個永久性磁碟區。 | 當某個主要版本的說明如此表示時：還原您在升級前建立的磁碟區快照或 PostgreSQL 備份。 |
 | Kubernetes 搭配 Helm 和 CloudNativePG | `helm rollback my-oneuptime` | CloudNativePG 叢集及其資料：chart 絕不會刪除其 `Cluster`。 | 當某個主要版本的說明如此表示時：CloudNativePG 會將磁碟區快照還原為從該快照啟動的新叢集（`bootstrap.recovery`）。 |
 
 #### 在 Docker Compose 上復原
@@ -276,7 +276,7 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 npm run rollback
 ```
 
-`npm run rollback` 會回到在目前版本之前執行的版本，這由 `npm start` 和 `npm run update` 記錄。若要回到其他版本，請指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它會簽出該版本的標籤，並將 `config.env` 中的 `APP_TAG` 設為該版本（在 Enterprise Edition 上加上 `enterprise-` 前置詞），然後拉取該版本的映像檔，並以該版本自己的 compose 檔案啟動它們。在變更任何內容之前，它會讀取自該版本以來的結構描述移轉：當其中某個移轉刪除或變更了該版本所使用的內容時，它不會做任何變更，並會指出該版本建立的最新備份。
+`npm run rollback` 會回到在目前版本之前執行的版本，這由 `npm start` 和 `npm run update` 記錄。若要回到其他版本，請指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它會簽出該版本的標籤，並將 `config.env` 中的 `APP_TAG` 設為該版本（在 Enterprise Edition 上加上 `enterprise-` 前置詞），然後拉取該版本的映像檔，並以該版本自己的 compose 檔案啟動它們。在變更任何內容之前，它會讀取自該版本以來的結構描述遷移：當其中某個遷移刪除或變更了該版本所使用的內容時，它不會做任何變更，並會指出該版本建立的最新備份。
 
 若要回到較舊版本建立的備份，請指定該備份：
 
@@ -302,21 +302,21 @@ npm run update
 helm rollback my-oneuptime
 ```
 
-`helm rollback` 會把 chart、您的 values 和映像檔帶回前一個修訂版本。`helm history my-oneuptime` 會列出各個修訂版本，`helm rollback my-oneuptime <revision>` 則會回到其中之一。只要 `image.tag` 指定的是版本號碼（如已發布的 chart 所設定），映像檔就會跟著回到舊版本：`release` 會跟隨每個版本，因此 Pod 會再次拉取最新的版本。資料庫會保持較新版本的移轉 Job 留下的狀態，較舊版本的 Pod 會在其上執行。
+`helm rollback` 會把 chart、您的 values 和映像檔帶回前一個修訂版本。`helm history my-oneuptime` 會列出各個修訂版本，`helm rollback my-oneuptime <revision>` 則會回到其中之一。只要 `image.tag` 指定的是版本號碼（如已發布的 chart 所設定），映像檔就會跟著回到舊版本：`release` 會跟隨每個版本，因此 Pod 會再次拉取最新的版本。資料庫會保持較新版本的遷移 Job 留下的狀態，較舊版本的 Pod 會在其上執行。
 
 使用 CloudNativePG 時，`helm.sh/resource-policy: keep` 會讓 chart 的 `Cluster` 及其磁碟區在 `helm rollback` 和 `helm uninstall` 之後仍保留在原處。CloudNativePG 會將磁碟區快照還原為從該快照啟動的新叢集（`bootstrap.recovery`），如 chart 的 [PostgreSQL 說明](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) 所述。
 
-#### The backup taken before an upgrade
+#### 升級前建立的備份
 
-With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+設定了 Enterprise Edition 的 [備份](/docs/installation/backups) 並開啟排程備份時，有資料庫遷移要執行的升級會先備份 PostgreSQL，並在該備份成功之前不執行任何遷移。備份由正在執行的版本建立，因此 OneUptime 在這段期間會繼續提供服務。**設定 → 備份** 會把它列為 **升級前**。當較舊的版本無法在較新的資料庫上執行時，就要還原這份備份：像還原其他備份一樣還原它，而之後寫入的內容將會遺失。無論它有多舊都會保留，直到下一次升級的備份成功為止。
 
-An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+沒有遷移要執行的升級不會建立備份。當備份失敗、被取消，或未在 `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES`（60）分鐘內完成時，不會執行任何遷移，升級會停止並顯示備份的錯誤。若您已用其他方式備份資料，想在某一次升級時不建立此備份，請為那次升級設定 `SKIP_PRE_UPGRADE_BACKUP=true`。
 
 :::tabs
 @tab Docker Compose
-`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+`npm run update` 會在變更任何內容之前先讓備份建立，此時正在執行的應用程式仍持續提供服務，並每 30 秒說明一次進度。新版本啟動時會找到這份備份，並立即進行遷移。沒有這份備份時（例如使用 `docker compose pull` 和 `npm start` 時），新版本啟動時並沒有正在執行的版本來建立備份：它會等待三分鐘，然後在沒有備份的情況下進行遷移，並在日誌中說明這一點。
 @tab Kubernetes
-The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+遷移 Job 會等待備份，而備份由正在執行的版本的 Pod 建立。使用 `migrate.hook: true` 時，Job 是 pre-upgrade hook，因此 `helm upgrade` 也會等待備份：請給它足夠的 `--timeout`。若您設定了 Job 的 `activeDeadlineSeconds`，它會再延長 `migrate.preUpgradeBackup.timeoutMinutes`（60）分鐘。`migrate.preUpgradeBackup.skip: true` 會讓某一次升級不建立備份。
 :::
 
 #### 跨主要版本復原
@@ -345,7 +345,7 @@ OneUptime 現在以兩個映像檔提供應用程式。**Community Edition** 是
 - **使用 `IS_ENTERPRISE_EDITION=true` 的 Docker Compose:** 升級時在 `config.env` 中設定 `APP_TAG=enterprise-release`（或 `enterprise-<version>`），切換到 Enterprise 映像檔。`APP_TAG=release` 是 Community 映像檔，而 `IS_ENTERPRISE_EDITION=true` 不再開啟任何功能。只要 `IS_ENTERPRISE_EDITION=true`，`npm run update` 就會替您完成這項變更（`release` 變成 `enterprise-release`，固定的 `13.0.7` 變成 `enterprise-13.0.7`），並輸出它所做的變更。現在，當在 Community 映像檔上設定了 `IS_ENTERPRISE_EDITION=true` 時，應用程式會 **拒絕啟動**，而不是悄悄停止 SCIM 佈建和稽核日誌記錄。錯誤訊息會說明要設定什麼：若要保留 Enterprise Edition，請設定 `APP_TAG=enterprise-<version>`；若要執行 Community Edition，請設定 `IS_ENTERPRISE_EDITION=false`。
 - **已設定 SCIM 的 Community 映像檔:** 這次升級後 SCIM 佈建會停止，包括取消佈建。若要繼續使用，請切換到 Enterprise 映像檔。否則，請在升級前閱讀 [從 Enterprise 切換到 Community](/docs/self-hosted/enterprise#從-enterprise-切換到-community)。它說明了哪些功能會停止，以及應先移除哪些人。若要執行 Community Edition，還要設定 `IS_ENTERPRISE_EDITION=false`。單一登入不受影響：Community 映像檔同樣提供它。
 
-您的設定永遠不會被刪除，無論朝哪個方向切換版本都不需要移轉。
+您的設定永遠不會被刪除，無論朝哪個方向切換版本都不需要遷移。
 
 ### 升級後的授權
 
@@ -475,7 +475,7 @@ OneUptime 14 將應用程式分為兩個版本，您拉取的映像檔決定您�
 
 上面的 [Community Edition 與 Enterprise Edition 映像檔](#community-edition-與-enterprise-edition-映像檔) 是這項變更的參考：每個版本包含什麼、每種部署方式要設定什麼，以及授權有什麼作用。本節是升級本身。請從 13 升級——如果您仍在 12，請先完成 12 → 13。
 
-無論哪個版本，都不會刪除任何內容。單一登入在兩個版本中的運作方式相同：您的 SSO 和 OIDC 設定以及「Require SSO to sign in」設定都會原樣保留。您的 SCIM 設定和到目前為止記錄的稽核日誌都保留在資料庫中。Community Edition 只是不提供它們，而無論朝哪個方向切換版本都不需要移轉。
+無論哪個版本，都不會刪除任何內容。單一登入在兩個版本中的運作方式相同：您的 SSO 和 OIDC 設定以及「Require SSO to sign in」設定都會原樣保留。您的 SCIM 設定和到目前為止記錄的稽核日誌都保留在資料庫中。Community Edition 只是不提供它們，而無論朝哪個方向切換版本都不需要遷移。
 
 ### 您需要做什麼
 
@@ -499,7 +499,7 @@ OneUptime 14 將應用程式分為兩個版本，您拉取的映像檔決定您�
 | SCIM 端點 | 兩個版本中路徑相同 | Enterprise 上路徑相同；Community 上為 `404` |
 | 您的企業設定 | 儲存並套用 | 兩種情況下都儲存，在 Enterprise 上套用 |
 
-會執行一個移轉：在只有一列的 `GlobalConfig` 資料表上新增一個可為 null 的欄位 `enterpriseEditionFirstSeenAt`，因此是即時完成的。沒有 ClickHouse 移轉，不會刪除任何內容，無論朝哪個方向切換版本都不需要移轉。
+會執行一個遷移：在只有一列的 `GlobalConfig` 資料表上新增一個可為 null 的欄位 `enterpriseEditionFirstSeenAt`，因此是即時完成的。沒有 ClickHouse 遷移，不會刪除任何內容，無論朝哪個方向切換版本都不需要遷移。
 
 ### Enterprise Edition 上的授權時間軸
 
@@ -543,7 +543,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 :::details 閱讀 14 中的其他變更
 - **OTLP 擷取只在佇列接受批次之後才確認該批次。** 13 先回應 `200`，之後才排入佇列，因此被佇列拒絕的批次會悄悄遺失。14 改為回應 `503` 並附帶 `Telemetry queue unavailable. Please retry.`，gRPC 端點傳回 `UNAVAILABLE`；兩者都可以重試，匯出器也會重試。這適用於日誌、指標、追蹤和效能剖析資料。您無需做任何事，但以前資料會消失的地方，現在能看到匯出器的重試和佇列的背壓——如果您在規劃擷取容量，這一點值得了解。
-- **管理員儀表板的 Health 儀表板和 Query Console 需要 Enterprise Edition**，PostgreSQL 和 Valkey 的健康狀態警示也一樣。在 13 中，僅憑 `IS_ENTERPRISE_EDITION=true` 就能使用它們，因此對於曾使用它們的 Community 安裝來說，這是看得見的功能損失。ClickHouse 容量監控及其清理、移轉狀態、全域探測器和支援套件在兩個版本中都有。
+- **管理員儀表板的 Health 儀表板和 Query Console 需要 Enterprise Edition**，PostgreSQL 和 Valkey 的健康狀態警示也一樣。在 13 中，僅憑 `IS_ENTERPRISE_EDITION=true` 就能使用它們，因此對於曾使用它們的 Community 安裝來說，這是看得見的功能損失。ClickHouse 容量監控及其清理、遷移狀態、全域探測器和支援套件在兩個版本中都有。
 - **透過探測器的代理伺服器連線到 IP 位址的 HTTPS 監測器重新可以運作了。** 探測器過去把 IP 當作 TLS 伺服器名稱傳送，而這不是有效的伺服器名稱，Node 會直接拒絕，因此在設定了 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` 的全域探測器上，監測 `https://<private IP>` 的監測器會在交握時失敗。現在探測器對 IP 目標省略伺服器名稱，並根據 IP 本身驗證憑證。主機名稱目標不變。
 - **`oneuptime` CLI 會回報其真實版本**，`--version` 傳回真實版本而不是預留位置。
 - **新的警示或片段從其建立時指定的狀態開始。** API、Terraform（`current_alert_state_id`、`current_incident_state_id`）和工作流程可以像儀表板的 **初始狀態** 欄位那樣，指定警示、警示片段或事件片段開始時的狀態。以前該狀態會被專案的建立狀態取代；設定了它的 Terraform 設定會得到與計畫不同的值。未指定狀態的建立仍從建立狀態開始，其他專案的狀態會被拒絕。請參閱 [新記錄開始時的狀態](/docs/api-reference/api-reference#新記錄的初始狀態)。
@@ -671,7 +671,7 @@ Slack 和 Microsoft Teams 操作同樣受專案方案約束：在不包含待命
 
 貼上時帶有前後空白的 Ping 或 Port 目標——從 looking glass 或路由器設定中複製位址時就會這樣——過去會被截斷儲存：`2001:518:2800:9::2 ` 會變成主機 `2001` 和連接埠 `518`。兩部分都是合法的，因此不會有任何失敗，也不顯示錯誤；監測器只是在監測一個沒有人輸入過的主機。IPv4 位址從未受到影響，因為其中沒有可以拆分的冒號。14 修正了解析問題，同時修正了 macOS 和 FreeBSD 探測器上的 IPv6 Ping 監測器立即且永久失敗（並被回報為真實故障）的問題，以及 IPv6 SSL 監測器以 `ENOTFOUND` 失敗的問題。
 
-已儲存的目標沒有移轉，因此 **請在升級後重新開啟每個 IPv6 的 Ping、Port 和 SSL 監測器並再次儲存**，並檢查它顯示的目標。預計在 macOS 或 FreeBSD 探測器上一直失敗的監測器會開始回報真實情況，這可能會解決事件，也可能引發新的事件。
+已儲存的目標沒有遷移，因此 **請在升級後重新開啟每個 IPv6 的 Ping、Port 和 SSL 監測器並再次儲存**，並檢查它顯示的目標。預計在 macOS 或 FreeBSD 探測器上一直失敗的監測器會開始回報真實情況，這可能會解決事件，也可能引發新的事件。
 
 ### 日誌與追蹤依屬性值搜尋時使用索引
 
@@ -775,7 +775,7 @@ AI 自行完成的工作的每項限制現在都是選用的，沒有人設定�
 | 事件和警示之外的 AI 工作：洞察分類，以及針對例外、洞察和效能的修正任務 | 同時 3 次執行，每個 UTC 日 25 個修正任務 | 沒有限制 |
 | **開啟中修正 Pull Request 的上限**（存放庫的 **設定** 頁面） | 5 | 沒有上限 |
 
-專案已經設定的值會原樣保留，不會移轉任何內容。它們照常運作，只是並行上限不再被限制在 25：它可以是 1 及以上的任何數字。調查只會在有上限的通道中排隊等待空閒位置，排隊的調查仍會在 30 分鐘後過期。0 仍會在原來暫停的地方暫停：每日修正任務限制為 0 會暫停該通道的修正任務，**開啟中修正 Pull Request 的上限** 為 0 會阻止該存放庫上的 AI 修正拉取請求。冷卻時間仍被限制為最多 1440 分鐘（一天）。
+專案已經設定的值會原樣保留，不會遷移任何內容。它們照常運作，只是並行上限不再被限制在 25：它可以是 1 及以上的任何數字。調查只會在有上限的通道中排隊等待空閒位置，排隊的調查仍會在 30 分鐘後過期。0 仍會在原來暫停的地方暫停：每日修正任務限制為 0 會暫停該通道的修正任務，**開啟中修正 Pull Request 的上限** 為 0 會阻止該存放庫上的 AI 修正拉取請求。冷卻時間仍被限制為最多 1440 分鐘（一天）。
 
 若要保留舊的限制，請自行設定：在 **事件 → 人工智慧 → 設定** 和 **警示 → 人工智慧 → 設定** 上設定 **需調查的最低嚴重程度**、冷卻時間、並行上限和每日修正任務限制，並在每個存放庫的 **設定** 頁面上設定 **開啟中修正 Pull Request 的上限**。事件和警示之外的 AI 工作沒有對應的設定，因此會在沒有這些限制的情況下執行。**事件 AI 權杖每日上限** 和 **警示 AI 權杖每日上限**（0 仍會暫停該通道）以及調查時間限制沒有變化：它們預設本來就未設定，也就是沒有限制。
 
@@ -802,7 +802,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS "IDX_LLM_LOG_PROJECT_CREATED_AT"
 
 如果日誌說留下了未完成的（INVALID）副本，請先使用 `DROP INDEX CONCURRENTLY IF EXISTS "IDX_LLM_LOG_PROJECT_CREATED_AT";` 刪除它。當備份在升級期間執行時就會出現這種情況：備份會一直佔用該資料表直到完成。您在升級前以這種方式建置的索引會原樣保留。
 
-在使用 `migrate.hook: true` 的 Helm 上，`helm upgrade` 會等待移轉，預設等待 5 分鐘。如果您的 AI Logs 資料表非常大，請使用 `--timeout 20m` 執行這次升級。
+在使用 `migrate.hook: true` 的 Helm 上，`helm upgrade` 會等待遷移，預設等待 5 分鐘。如果您的 AI Logs 資料表非常大，請使用 `--timeout 20m` 執行這次升級。
 
 ### 修正新事件和警示有自己的開關
 
@@ -870,7 +870,7 @@ API 用戶端和 Terraform 設定：AI 規則是位於 `/api/auto-remediation-ru
 
 OneUptime 13 以 [Valkey](https://valkey.io) 取代 Redis，作為內建的快取和佇列引擎。Redis 7.4 放棄了 BSD 授權，而 Redis 的大多數原始貢獻者轉向了 Valkey；Valkey 是 Redis 7.2 的分支，使用相同的協定。通訊端之上的一切都沒有變化——如果您願意，仍然可以讓 OneUptime 使用真正的 Redis，或使用代管的 Redis 相容服務。
 
-您所設定的一切現在都以它命名：設定是 `VALKEY_*`，Helm 值是 `valkey:` / `externalValkey:`，Kubernetes 物件是 `<release>-valkey*`。**所有舊名稱仍然有效**，因此未變更的 `config.env` 或 `values.yaml` 會照常升級並繼續執行。沒有必須編輯的設定，也沒有需要移轉的資料——快取不是事實來源，Postgres 和 ClickHouse 不受影響。
+您所設定的一切現在都以它命名：設定是 `VALKEY_*`，Helm 值是 `valkey:` / `externalValkey:`，Kubernetes 物件是 `<release>-valkey*`。**所有舊名稱仍然有效**，因此未變更的 `config.env` 或 `values.yaml` 會照常升級並繼續執行。沒有必須編輯的設定，也沒有需要遷移的資料——快取不是事實來源，Postgres 和 ClickHouse 不受影響。
 
 您需要做什麼取決於您的部署方式：
 
@@ -952,7 +952,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 - **API 保持其形態。** 執行個體健康資料中的 `components.redis` 和 `summary.redis`、路由 `/api/admin/health/redis`，以及管理員 Query Console 中的引擎值 `redis` 都是協定鍵，而不是顯示文字。您針對它們撰寫的任何指令碼都會繼續運作。
 - **Redis 協定詞彙:** `redis-cli`、`INFO` 中的 `redis_version` 欄位，以及健康通知用於比較的已儲存記憶體基準鍵。重新命名該鍵會捨棄每個執行個體的歷史記錄。
 - **預設主機名稱仍然是 `redis`**，供手寫資訊清單和簡單的 `docker run` 設定使用。只有在 `VALKEY_HOST` 和 `REDIS_HOST` 都未設定時才會使用它，而在我們自己的 Compose 和 Helm 中不會出現這種情況。
-- 內部類別名稱和 Postgres 欄位名稱，讀者看不到它們，重新命名它們需要一次移轉。
+- 內部類別名稱和 Postgres 欄位名稱，讀者看不到它們，重新命名它們需要一次遷移。
 
 ## 從 OneUptime 11 → 12 升級
 
@@ -966,14 +966,14 @@ Runner 是一個已安裝的容器，可以擁有多項 **能力**，在儀表�
 - **您在主機上安裝了 Runbook Agent:** 將它們重新部署到新映像檔上——請參閱 [重新部署您的 Runbook Agent](#重新部署您的-runbook-agent)。
 - **Docker Compose:** 環境變數重新命名，外加 **一個與安全性相關的步驟**——請參閱 [Docker Compose 部署](#docker-compose-部署)。
 - **Helm:** values 檔案中的一處重新命名，跳過會導致驗證失敗——請參閱 [Helm 部署](#helm-部署)。
-- **被直接授予代理程式權限的 API 金鑰:** 重新授予它們——請參閱 [權限：團隊會移轉，API 金鑰不會](#權限團隊會移轉api-金鑰不會)。
+- **被直接授予代理程式權限的 API 金鑰:** 重新授予它們——請參閱 [權限：團隊會遷移，API 金鑰不會](#權限團隊會遷移api-金鑰不會)。
 
 ### 自動發生的事情
 
-無需手動操作資料庫。首次啟動時，v12 會執行一個移轉，它會：
+無需手動操作資料庫。首次啟動時，v12 會執行一個遷移，它會：
 
 - 重新命名 Postgres 資料表和欄位（`RunbookAgent` → `Runner`、`RunbookAgentJob` → `RunnerJob`，以及相應的擁有者、標籤和關聯資料表）。Runner 的 ID、金鑰和作業歷史不受影響——這是重新命名，而不是重新註冊。
-- 把每項授予 **團隊** 的權限從舊權限名稱 `…RunbookAgent…` 移轉到新名稱 `…Runner…`，因此團隊角色無需重新指派就能繼續運作。（直接授予 API 金鑰的權限是例外——見下文。）
+- 把每項授予 **團隊** 的權限從舊權限名稱 `…RunbookAgent…` 遷移到新名稱 `…Runner…`，因此團隊角色無需重新指派就能繼續運作。（直接授予 API 金鑰的權限是例外——見下文。）
 
 API 也保持相容：
 
@@ -1048,9 +1048,9 @@ compose 服務 `ai-agent` 現在是 `runner`。如果您使用標準的 `npm run
 - 發行 Secret 的鍵從 `ai-agent-key` 變為 `runner-key`。升級時會產生新金鑰，叢集內 Runner 會自動重新註冊，因此除非有外部內容參照了舊的 Secret 值，否則無需做任何事。
 - 刻意保持不變的是：KEDA 擴縮指標仍名為 `oneuptime_ai_agent_queue_size`——不要在自訂擴縮器中重新命名它。
 
-### 權限：團隊會移轉，API 金鑰不會
+### 權限：團隊會遷移，API 金鑰不會
 
-有十二項權限被重新命名（`CreateRunbookAgent` → `CreateRunner`、`EditRunbookAgent` → `EditRunner`、`DeleteRunbookAgent` → `DeleteRunner`、`ReadRunbookAgent` → `ReadRunner`，以及 `…RunbookAgentOwnerTeam` → `…RunnerOwnerTeam` 和 `…RunbookAgentOwnerUser` → `…RunnerOwnerUser` 的同樣四個動詞）。透過 **團隊** 持有的授予會自動移轉。**直接附加在 API 金鑰上** 的授予不會——持有這十二項權限之一的金鑰在升級後會失去該存取權。請在儀表板中為這些金鑰重新授予新的 `…Runner…` 權限。權限系列 `RunbookSecret`、`RunbookCredential` 和 `RunbookExecution` 保留了原名。
+有十二項權限被重新命名（`CreateRunbookAgent` → `CreateRunner`、`EditRunbookAgent` → `EditRunner`、`DeleteRunbookAgent` → `DeleteRunner`、`ReadRunbookAgent` → `ReadRunner`，以及 `…RunbookAgentOwnerTeam` → `…RunnerOwnerTeam` 和 `…RunbookAgentOwnerUser` → `…RunnerOwnerUser` 的同樣四個動詞）。透過 **團隊** 持有的授予會自動遷移。**直接附加在 API 金鑰上** 的授予不會——持有這十二項權限之一的金鑰在升級後會失去該存取權。請在儀表板中為這些金鑰重新授予新的 `…Runner…` 權限。權限系列 `RunbookSecret`、`RunbookCredential` 和 `RunbookExecution` 保留了原名。
 
 此外，v12 修補了一個漏洞：啟動運行手冊執行現在需要一個持有 `ProjectOwner`、`ProjectAdmin`、`ProjectMember`、`CreateRunbookExecution`、`RunbookAdmin` 或 `RunbookMember` 的已驗證呼叫者——推進或取消執行還接受 `EditRunbookExecution`。未經驗證的觸發不再有效，唯讀角色（例如 `RunbookViewer`）也不再能啟動執行——觸發運行手冊的 API 自動化需要 `CreateRunbookExecution`。
 
@@ -1082,7 +1082,7 @@ OneUptime 11 有兩項變更需要您在升級前注意：
 1. **SCIM 佈建和團隊合規設定已移至 Enterprise Edition**——如果您在自行託管的 Community 版本上使用它們，請先閱讀這部分。
 2. **ClickHouse 遙測儲存已重建**——如果您想把歷史遙測資料帶到新版本，這與您有關。
 
-本頁對這兩項都作了說明——變化了什麼、誰需要採取行動，以及（對於遙測重建）移轉歷史資料所需的每一條查詢。
+本頁對這兩項都作了說明——變化了什麼、誰需要採取行動，以及（對於遙測重建）遷移歷史資料所需的每一條查詢。
 
 ### SCIM 和團隊合規設定現在需要 Enterprise Edition
 
@@ -1117,7 +1117,7 @@ SAML SSO、OpenID Connect（OIDC）和全域（整個執行個體範圍的）SSO
 | `MonitorLogV2` | `MonitorLogV3` |
 | `AuditLogV1` | `AuditLogV2` |
 
-每個遙測資料表上都有兩個欄位被重新命名：`serviceId` → `primaryEntityId` 和 `serviceType` → `primaryEntityType`。這是硬性重新命名—— **如果您直接使用 `serviceId`/`serviceType` 篩選條件查詢 OneUptime 分析 API，請將它們更新為新名稱。** OneUptime 內部的儀表板、監測器和警示會自動移轉。
+每個遙測資料表上都有兩個欄位被重新命名：`serviceId` → `primaryEntityId` 和 `serviceType` → `primaryEntityType`。這是硬性重新命名—— **如果您直接使用 `serviceId`/`serviceType` 篩選條件查詢 OneUptime 分析 API，請將它們更新為新名稱。** OneUptime 內部的儀表板、監測器和警示會自動遷移。
 
 這次切換 **只向前進行**：新資料表開始時為空，升級後擷取的所有遙測資料會立即進入新資料表，歷史資料會隨著時間推移自然填滿。舊資料表會在升級期間 **自動刪除** 以回收磁碟空間——如果您想保留把歷史資料帶過來的選項，請在升級 **之前** 重新命名它們（[升級前，重新命名舊資料表](#升級前重新命名舊資料表)）。
 

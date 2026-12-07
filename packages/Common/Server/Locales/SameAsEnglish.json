@@ -60,5 +60,6 @@
   "ar": ["Valkey"],
   "ja": ["Valkey"],
   "ru": ["Valkey"],
-  "zh-CN": ["Valkey"]
+  "zh-CN": ["Valkey"],
+  "zh-TW": ["Valkey"]
 }

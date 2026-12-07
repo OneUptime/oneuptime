@@ -370,6 +370,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Bot Token",
     "Facebook App Secret",
     "App ID",
+    // The zh-TW Dashboard writes them as English too (i18n/Progress/zh-TW.json).
+    "Webhook",
+    "OK",
+    "Ping",
   ],
   hi: [
     "Twilio Account SID",
