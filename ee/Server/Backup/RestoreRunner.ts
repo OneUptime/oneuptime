@@ -192,7 +192,10 @@ function describeCounts(counts: BackupPostgresCounts): string {
  *     credentials, schedule, retention and restore drill, with their
  *     bookkeeping;
  *   - the same destination (a move to a new server, a disaster recovery, a
- *     restore in place): the restored settings stay, as the backup had them.
+ *     restore in place): the restored settings stay, as the backup had them,
+ *     but with this installation's credentials (#13277). They are the ones
+ *     that just read the backup; the backup's may have been rotated since,
+ *     and revoked.
  *
  * The step says which. A restore that stops after the switch-over, before
  * it settled this, turns scheduled backups off when the restored settings
@@ -221,6 +224,34 @@ function getKeptBackupSettingValues(own: BackupSetting): JSONObject {
     retryBackupAt: own.retryBackupAt ?? null,
     nextDrillAt: own.nextDrillAt ?? null,
     lastFailureNotifiedAt: own.lastFailureNotifiedAt ?? null,
+  } as unknown as JSONObject;
+}
+
+/*
+ * The restored settings with this installation's credentials (#13277): its
+ * secrets, and the parts of its config that sign in
+ * (BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS). One its config leaves out is
+ * taken out of the restored config too. The rest of the restored config
+ * stays as the backup had it.
+ */
+function getOwnCredentialValues(data: {
+  own: BackupSetting;
+  restored: BackupSetting;
+}): JSONObject {
+  const ownConfig: JSONObject = data.own.config || {};
+  const config: JSONObject = { ...(data.restored.config || {}) };
+
+  for (const key of BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS) {
+    if (ownConfig[key] === undefined) {
+      delete config[key];
+    } else {
+      config[key] = ownConfig[key];
+    }
+  }
+
+  return {
+    config,
+    secrets: data.own.secrets || null,
   } as unknown as JSONObject;
 }
 
@@ -397,11 +428,48 @@ export default class RestoreRunner {
   }
 
   /*
+   * A backup made at this installation's destination: the restored backup
+   * settings stay, with this installation's credentials (`own`, read just
+   * before the switch-over), the ones that just read the backup (#13277).
+   * Answers what it kept, for the step's message. Never throws.
+   */
+  private static async keepOwnCredentials(data: {
+    own: BackupSetting | null;
+    restored: BackupSetting;
+    // Where the backup was read from, as the message names it.
+    location: string;
+  }): Promise<string> {
+    // Only credentials of this destination: this installation's may have moved on during the restore.
+    if (
+      !data.own?.destinationType ||
+      getSettingFingerprint(data.own) !== getSettingFingerprint(data.restored)
+    ) {
+      return `Kept the backup settings restored with the backup, with the credentials it was made with: it was made at this installation's destination, ${data.location}, which this installation's own settings no longer named at the switch-over. Check the credentials in Settings > Backups before the next backup.`;
+    }
+
+    try {
+      await BackupSettingService.updateOneById({
+        id: data.restored.id!,
+        data: getOwnCredentialValues({
+          own: data.own,
+          restored: data.restored,
+        }) as never,
+        props: { isRoot: true, ignoreHooks: true },
+      });
+    } catch (error) {
+      return `Kept the backup settings restored with the backup, but could not put this installation's credentials back in them (${errorText(error)}): they hold the credentials the backup was made with. Enter the destination's credentials again in Settings > Backups before the next backup.`;
+    }
+
+    return `Kept the backup settings restored with the backup, with this installation's credentials, which just read the backup: it was made at this installation's destination, ${data.location}.`;
+  }
+
+  /*
    * After the switch-over, once the restored data is brought up to this
    * release: this installation's own backup settings (`own`, read just
    * before the switch-over) are kept, unless the restored ones back up to
-   * the destination the backup was read from. Answers what it kept, for the
-   * step's message. Never throws: the restore is done by now.
+   * the destination the backup was read from; then only its credentials
+   * are (keepOwnCredentials). Answers what it kept, for the step's message.
+   * Never throws: the restore is done by now.
    */
   private static async keepBackupSettings(data: {
     own: BackupSetting | null;
@@ -419,7 +487,11 @@ export default class RestoreRunner {
         restored?.destinationType &&
         getSettingFingerprint(restored) === readFromFingerprint
       ) {
-        return `Kept the backup settings restored with the backup: it was made at this installation's destination, ${BackupSettingsUtil.describeLocation(data.readFrom)}.`;
+        return await RestoreRunner.keepOwnCredentials({
+          own: data.own,
+          restored,
+          location: BackupSettingsUtil.describeLocation(data.readFrom),
+        });
       }
 
       if (!data.own?.destinationType) {

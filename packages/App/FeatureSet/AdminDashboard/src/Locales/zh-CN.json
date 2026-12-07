@@ -1600,6 +1600,7 @@
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime 会继续使用当前数据运行，然后在片刻之间切换到恢复后的数据。每个步骤都会显示在此页面上。",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "之后你可能会被登出：请使用备份中存在的帐户登录。",
   "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "如果备份是在其他目标中创建的，此安装会保留自己的备份设置。在此目标中创建的备份会恢复创建它时的备份设置。",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "Either way, it keeps this installation's credentials: the ones that read the backup.",
   "Choose what to restore.": "请选择要恢复的内容。",
   "Needs a valid Enterprise license that includes backups.": "需要包含备份功能的有效 Enterprise 许可证。",
   "Enterprise license required: no new backups are made.": "需要 Enterprise 许可证：不会创建新的备份。",

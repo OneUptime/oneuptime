@@ -85,8 +85,12 @@ const NOW: Date = new Date("2026-10-24T02:00:00.000Z");
 // Where this installation's backup settings (Fakes/BackupTestBed) back up to, as a run's message names it.
 const OWN_LOCATION: string = "10.0.0.5:9000/oneuptime-backups/prod/";
 
-// What a restore of a backup made at this installation's destination says of its backup settings (#13068).
-const KEPT_AS_RESTORED: string = `Kept the backup settings restored with the backup: it was made at this installation's destination, ${OWN_LOCATION}.`;
+/*
+ * What a restore of a backup made at this installation's destination says
+ * of its backup settings (#13068), whose credentials stay this
+ * installation's (#13277).
+ */
+const KEPT_AS_RESTORED: string = `Kept the backup settings restored with the backup, with this installation's credentials, which just read the backup: it was made at this installation's destination, ${OWN_LOCATION}.`;
 
 /*
  * The backup settings of another installation, production, that backs up to
@@ -746,27 +750,76 @@ describe("RestoreRunner", () => {
       ).toBe(true);
     });
 
-    test("a backup made at this destination keeps the settings restored with it, schedule and credentials included", async () => {
-      restoreBrings(
-        productionSettingRow({
-          config: { ...MINIO_CONFIG },
-          secrets: JSON.stringify({ secretAccessKey: "the-backups-own-key" }),
-        }),
-      );
+    /*
+     * #13277: the backup was made with a key the admin rotated since, and
+     * maybe revoked. The restore read it with this installation's key, so
+     * that one stays; the rest comes back as the backup had it.
+     */
+    function sameDestinationRowWithRotatedKey(): StoredRow {
+      return productionSettingRow({
+        config: {
+          ...MINIO_CONFIG,
+          accessKeyId: "the-backups-rotated-key-id",
+          region: "eu-west-1",
+        },
+        secrets: JSON.stringify({ secretAccessKey: "the-backups-rotated-key" }),
+      });
+    }
+
+    test("a backup made at this destination keeps the settings restored with it, schedule included, with this installation's credentials", async () => {
+      restoreBrings(sameDestinationRowWithRotatedKey());
       const restore: BackupRun = queueRestore();
 
       expect(await restoreRunner.run({ run: restore })).toBe(true);
+      expect(tables.settings.rows).toHaveLength(1);
 
       const kept: StoredRow = tables.settings.rows[0]!;
 
+      // The backup's schedule, retention, drill and the rest of its config.
+      expect(String(kept["_id"])).toBe(PRODUCTION_SETTING_ID);
       expect(kept["frequency"]).toBe(BackupFrequency.EveryHour);
       expect(kept["retentionInDays"]).toBe(90);
       expect(kept["isDrillEnabled"]).toBe(true);
+      expect(kept["config"]).toEqual({ ...MINIO_CONFIG, region: "eu-west-1" });
+
+      // This installation's credentials: the ones that just read the backup.
+      expect((kept["config"] as JSONObject)["accessKeyId"]).toBe(
+        MINIO_CONFIG["accessKeyId"],
+      );
       expect((await destinationOf(PRODUCTION_SETTING_ID)).secrets).toEqual({
-        secretAccessKey: "the-backups-own-key",
+        secretAccessKey: BACKUP_SECRET,
       });
+      expect(JSON.stringify(kept)).not.toContain("the-backups-rotated-key");
       expect(upgradeMessage(restore)).toBe(
         `PostgreSQL was up to date. Cleared 4 cached permissions. ${KEPT_AS_RESTORED} ClickHouse's tables and views are up to date.`,
+      );
+    });
+
+    test("a backup made at this destination: when this installation's credentials cannot be put back, the step says so and what to do", async () => {
+      restoreBrings(sameDestinationRowWithRotatedKey());
+      const update: typeof BackupSettingService.updateOneById =
+        BackupSettingService.updateOneById.bind(BackupSettingService);
+
+      jest
+        .spyOn(BackupSettingService, "updateOneById")
+        .mockImplementation(
+          async (data: Parameters<typeof update>[0]): Promise<number> => {
+            if ((data.data as unknown as JSONObject)["secrets"] !== undefined) {
+              throw new Error("Connection terminated unexpectedly.");
+            }
+
+            return await update(data);
+          },
+        );
+
+      const restore: BackupRun = queueRestore();
+
+      expect(await restoreRunner.run({ run: restore })).toBe(true);
+      expect(
+        (tables.settings.rows[0]!["config"] as JSONObject)["accessKeyId"],
+      ).toBe("the-backups-rotated-key-id");
+      expect(upgradeMessage(restore)).toBe(
+        `PostgreSQL was up to date. Cleared 4 cached permissions. Kept the backup settings restored with the backup, but could not put this installation's credentials back in them (Connection terminated unexpectedly): they hold the credentials the backup was made with. Enter the destination's credentials again in Settings > Backups before the next backup. ClickHouse's tables and views are up to date.`,
       );
     });
 

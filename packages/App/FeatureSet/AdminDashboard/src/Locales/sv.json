@@ -1600,6 +1600,7 @@
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime fortsätter köra på nuvarande data och byter sedan till de återställda data på ett ögonblick. Varje steg visas på den här sidan.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "Du kan bli utloggad efteråt: logga in med ett konto som finns i säkerhetskopian.",
   "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "Den här installationen behåller sina egna inställningar för säkerhetskopior när säkerhetskopian gjordes i ett annat mål. En säkerhetskopia som gjordes i det här målet hämtar tillbaka de inställningar för säkerhetskopior som den gjordes med.",
+  "Either way, it keeps this installation's credentials: the ones that read the backup.": "Either way, it keeps this installation's credentials: the ones that read the backup.",
   "Choose what to restore.": "Välj vad som ska återställas.",
   "Needs a valid Enterprise license that includes backups.": "Kräver en giltig Enterprise-licens som omfattar säkerhetskopior.",
   "Enterprise license required: no new backups are made.": "Enterprise-licens krävs: inga nya säkerhetskopior görs.",

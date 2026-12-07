@@ -565,6 +565,9 @@ const RestoreBackupModal: FunctionComponent<ComponentProps> = (
                   >
                     {translator.translateText(
                       BackupsCopy.restoreBackupSettingsText,
+                    )}{" "}
+                    {translator.translateText(
+                      BackupsCopy.restoreBackupCredentialsText,
                     )}
                   </p>
                 </>
