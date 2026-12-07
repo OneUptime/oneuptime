@@ -5940,7 +5940,6 @@
   "Attackers": "हमलावर",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "आपके ऐप्स जिन अनुरोधों का जवाब देते हैं उनमें हमले, क्लाउड क्रेडेंशियल तक पहुँचने वाले अनुरोध, और आपकी LLM सुविधाओं पर प्रॉम्प्ट इंजेक्शन।",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "हमले अक्सर उन लॉग में दिख जाते हैं जो आप पहले से OneUptime को भेजते हैं। कुछ भी इंस्टॉल नहीं करना है।",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "हमले आपके ट्रेस, नेटवर्क ट्रैफ़िक, ऑडिट लॉग, सेशन रीप्ले और क्लाउड खातों में भी दिखते हैं। जिन पर OneUptime को नज़र रखनी है, उन्हें चालू करें।",
   "Attacks that reached the database": "डेटाबेस तक पहुंचे हमले",
   "Attempt": "प्रयास",
   "Attempt Count": "Attempt Count",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "Podman होस्ट कनेक्ट करें",
   "Connect a Proxmox Cluster": "Connect a Proxmox Cluster",
   "Connect a Repository": "एक रिपॉजिटरी कनेक्ट करें",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "कोई SIEM, EDR / XDR, क्लाउड सुरक्षा, नेटवर्क सुरक्षा या पहचान उत्पाद कनेक्ट करें, और OneUptime हर नए अलर्ट, फ़ाइंडिंग या लॉग इवेंट को OCSF सुरक्षा इवेंट के रूप में आयात करेगा।",
   "Connect a Slack user group": "Slack उपयोगकर्ता समूह कनेक्ट करें",
   "Connect a Storage Array": "स्टोरेज ऐरे कनेक्ट करें",
   "Connect a cloud": "क्लाउड कनेक्ट करें",
@@ -69146,5 +69144,11 @@
   "{{count}} similar exceptions_one": "{{count}} समान अपवाद",
   "{{count}} spans ({{errors}} with errors)": "{{count}} स्पैन ({{errors}} त्रुटि सहित)",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} स्पैन ({{errors}} त्रुटि सहित)",
-  "{{service}} · release {{release}}": "{{service}} · रिलीज़ {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · रिलीज़ {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "हमले आपके ट्रेस, नेटवर्क ट्रैफ़िक, ऑडिट लॉग, सेशन रीप्ले और क्लाउड खातों में भी दिखते हैं। चुनें कि OneUptime किस पर नज़र रखे।",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "कोई SIEM, EDR / XDR, क्लाउड सुरक्षा, नेटवर्क सुरक्षा या पहचान उत्पाद कनेक्ट करें, और OneUptime हर नए अलर्ट, फ़ाइंडिंग या लॉग इवेंट को सुरक्षा इवेंट के रूप में आयात करेगा।",
+  "Turn all on": "सभी चालू करें",
+  "No cloud account": "कोई क्लाउड खाता नहीं",
+  "Filter by category": "श्रेणी के अनुसार फ़िल्टर करें",
+  "Sends alerts": "अलर्ट भेजता है"
 }

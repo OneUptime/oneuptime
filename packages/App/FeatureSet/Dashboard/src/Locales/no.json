@@ -5940,7 +5940,6 @@
   "Attackers": "Angripere",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "Angrep i forespørslene appene dine svarer på, forespørsler som går etter skylegitimasjon, og prompt injection mot LLM-funksjonene dine.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "Angrep viser seg ofte i loggene du allerede sender til OneUptime. Ingenting å installere.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "Angrep viser seg også i sporene dine, nettverkstrafikken, revisjonsloggen, øktavspillingene og skykontoene. Slå på det OneUptime skal følge med på.",
   "Attacks that reached the database": "Angrep som nådde databasen",
   "Attempt": "Forsøk",
   "Attempt Count": "Attempt Count",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "Koble til en Podman-vert",
   "Connect a Proxmox Cluster": "Connect a Proxmox Cluster",
   "Connect a Repository": "Koble til et kodelager",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "Koble til et produkt for SIEM, EDR / XDR, skysikkerhet, nettverkssikkerhet eller identitet, så importerer OneUptime hvert nytt varsel, hvert nytt funn og hver ny logghendelse som en OCSF-sikkerhetshendelse.",
   "Connect a Slack user group": "Koble til en Slack-brukergruppe",
   "Connect a Storage Array": "Koble til et lagringsarray",
   "Connect a cloud": "Koble til en sky",
@@ -69146,5 +69144,11 @@
   "{{count}} similar exceptions_one": "{{count}} lignende unntak",
   "{{count}} spans ({{errors}} with errors)": "{{count}} spans ({{errors}} med feil)",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} span ({{errors}} med feil)",
-  "{{service}} · release {{release}}": "{{service}} · utgivelse {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · utgivelse {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "Angrep viser seg også i sporene dine, nettverkstrafikken, revisjonsloggen, øktavspillingene og skykontoene. Velg hva OneUptime følger med på.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "Koble til et produkt for SIEM, EDR / XDR, skysikkerhet, nettverkssikkerhet eller identitet, så importerer OneUptime hvert nytt varsel, hvert nytt funn og hver ny logghendelse som en sikkerhetshendelse.",
+  "Turn all on": "Slå på alle",
+  "No cloud account": "Ingen skykonto",
+  "Filter by category": "Filtrer etter kategori",
+  "Sends alerts": "Sender varsler"
 }
