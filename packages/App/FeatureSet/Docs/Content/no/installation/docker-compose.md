@@ -710,7 +710,7 @@ Statussider, dashbord og skjemaer på egne domener når også OneUptime gjennom 
 | **Sertifikatet til HOST** | Fra Caddy | Fra proxyen din |
 | **Innstillinger** | De fra stegene ovenfor | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
 
-Nginx does neither: it orders no certificates, and while it ends TLS for `HOST` it cannot also pass other names on whole and still name each visitor to OneUptime. Behind Nginx, upload a certificate for each domain under its **Flere felt**, or put Caddy or HAProxy in front of OneUptime instead.
+Nginx gjør ingen av delene: Den bestiller ingen sertifikater, og mens den avslutter TLS for `HOST`, kan den ikke samtidig sende andre navn videre i sin helhet og likevel oppgi hver besøkende til OneUptime. Bak Nginx laster du opp et sertifikat for hvert domene under domenets **Flere felt**, eller setter Caddy eller HAProxy foran OneUptime i stedet.
 
 #### La Caddy bestille sertifikatene
 
