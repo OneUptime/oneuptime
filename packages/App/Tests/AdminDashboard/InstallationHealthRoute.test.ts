@@ -2144,12 +2144,21 @@ describe("every read within its deadline", () => {
     const answers: () => Promise<boolean> = async (): Promise<boolean> => {
       return true;
     };
+    // The readers of this process's own state answer at once, or are left out.
+    const leftOut: Array<string> = [
+      "queueWorkers",
+      "isEnterpriseEdition",
+      "postgresPool",
+      "valkeyConnectionError",
+    ];
     const hanging: InstallationHealthReaders = Object.fromEntries(
-      Object.keys(DEFAULT_INSTALLATION_HEALTH_READERS).map(
-        (name: string): [string, () => Promise<never>] => {
+      Object.keys(DEFAULT_INSTALLATION_HEALTH_READERS)
+        .filter((name: string): boolean => {
+          return !leftOut.includes(name);
+        })
+        .map((name: string): [string, () => Promise<never>] => {
           return [name, never];
-        },
-      ),
+        }),
     ) as unknown as InstallationHealthReaders;
     const read: { facts?: InstallationHealthFacts } = {};
     const asked: Promise<void> = getInstallationHealthFacts({
@@ -2159,14 +2168,9 @@ describe("every read within its deadline", () => {
       isClickhouseConnected: answers,
       isValkeyConnected: answers,
       isQueueValkeyConnected: answers,
-      // The readers of this process's own state answer at once, or are left out.
       isQueueValkeySeparate: (): boolean => {
         return true;
       },
-      queueWorkers: undefined,
-      isEnterpriseEdition: undefined,
-      postgresPool: undefined,
-      valkeyConnectionError: undefined,
     }).then((facts: InstallationHealthFacts): void => {
       read.facts = facts;
     });
