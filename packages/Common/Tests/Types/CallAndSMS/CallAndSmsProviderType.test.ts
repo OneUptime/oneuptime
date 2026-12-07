@@ -55,6 +55,7 @@ describe("CallAndSmsProviderType catalog and helpers", () => {
       CallAndSmsProviderType.Telnyx,
       CallAndSmsProviderType.Vonage,
       CallAndSmsProviderType.Plivo,
+      CallAndSmsProviderType.SipVoiceGateway,
     ]);
 
     expect(AIR_GAPPED_PROVIDER_TYPES).toEqual([

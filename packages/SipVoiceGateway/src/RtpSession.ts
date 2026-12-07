@@ -95,6 +95,13 @@ export function encodeRfc4733EventPacket(data: {
   });
 }
 
+export interface IncomingRtpFrame {
+  payloadType: number;
+  marker: boolean;
+  timestamp: number;
+  payload: Buffer;
+}
+
 export class RtpSession {
   private socket: dgram.Socket | null = null;
   private localPort: number = 0;
@@ -112,6 +119,7 @@ export class RtpSession {
   private playbackTimer: ReturnType<typeof setInterval> | null = null;
   private playbackFinish: (() => void) | null = null;
   private dtmfListeners: Array<(digit: string) => void> = [];
+  private rawListeners: Array<(frame: IncomingRtpFrame) => void> = [];
   private isClosed: boolean = false;
 
   public async open(options?: {
@@ -178,6 +186,57 @@ export class RtpSession {
     return this.localPort;
   }
 
+  public getCodec(): NegotiatedCodec {
+    return this.codec;
+  }
+
+  public getCodecPayloadType(): number {
+    return this.codecPt;
+  }
+
+  public getTelephoneEventPayloadType(): number | null {
+    return this.telephoneEventPt;
+  }
+
+  public onRawFrame(listener: (frame: IncomingRtpFrame) => void): () => void {
+    this.rawListeners.push(listener);
+    return (): void => {
+      this.rawListeners = this.rawListeners.filter(
+        (fn: (frame: IncomingRtpFrame) => void): boolean => {
+          return fn !== listener;
+        },
+      );
+    };
+  }
+
+  public sendPayload(
+    payload: Buffer,
+    options?: {
+      payloadType?: number | undefined;
+      marker?: boolean | undefined;
+      timestampDelta?: number | undefined;
+    },
+  ): void {
+    if (!this.socket || this.isClosed || !this.remoteIp || !this.remotePort) {
+      return;
+    }
+
+    const pt: number = options?.payloadType ?? this.codecPt;
+    const packet: Buffer = encodeRtpPacket({
+      payloadType: pt,
+      marker: Boolean(options?.marker),
+      sequenceNumber: this.sequenceNumber,
+      timestamp: this.timestamp,
+      ssrc: this.ssrc,
+      payload,
+    });
+    this.sequenceNumber = (this.sequenceNumber + 1) & 0xffff;
+    this.timestamp =
+      (this.timestamp + (options?.timestampDelta ?? RTP_SAMPLES_PER_FRAME)) >>>
+      0;
+    this.socket.send(packet, this.remotePort, this.remoteIp);
+  }
+
   public configureRemote(data: {
     remoteIp: string;
     remotePort: number;
@@ -229,6 +288,16 @@ export class RtpSession {
     }
 
     const payload: Buffer = packet.subarray(offset);
+    const marker: boolean = (packet[1]! & 0x80) !== 0;
+
+    for (const rawListener of this.rawListeners) {
+      rawListener({
+        payloadType,
+        marker,
+        timestamp: rtpTimestamp,
+        payload,
+      });
+    }
 
     // 1. Primary: RFC 4733 telephone-event
     if (
@@ -374,6 +443,7 @@ export class RtpSession {
     this.isClosed = true;
     this.stopPlayback();
     this.dtmfListeners = [];
+    this.rawListeners = [];
 
     if (this.socket) {
       try {
@@ -384,4 +454,75 @@ export class RtpSession {
       this.socket = null;
     }
   }
+}
+
+/*
+ * Bidirectional B2BUA RTP media bridge between two active RtpSessions.
+ * Relays G.711 audio directly when codecs match, transparently transcodes
+ * PCMU <-> PCMA when the caller and callee negotiated different G.711 codecs,
+ * and forwards RFC 4733 telephone-event DTMF packets across legs.
+ */
+export function bridgeRtpSessions(
+  legA: RtpSession,
+  legB: RtpSession,
+): () => void {
+  const relay: (
+    src: RtpSession,
+    dst: RtpSession,
+  ) => (frame: IncomingRtpFrame) => void = (
+    src: RtpSession,
+    dst: RtpSession,
+  ): ((frame: IncomingRtpFrame) => void) => {
+    return (frame: IncomingRtpFrame): void => {
+      const srcDtmfPt: number | null = src.getTelephoneEventPayloadType();
+      const dstDtmfPt: number | null = dst.getTelephoneEventPayloadType();
+
+      if (srcDtmfPt !== null && frame.payloadType === srcDtmfPt) {
+        if (dstDtmfPt !== null) {
+          dst.sendPayload(frame.payload, {
+            payloadType: dstDtmfPt,
+            marker: frame.marker,
+            timestampDelta: 0,
+          });
+        }
+        return;
+      }
+
+      if (frame.payloadType !== 0 && frame.payloadType !== 8) {
+        return;
+      }
+
+      const dstPt: number = dst.getCodecPayloadType();
+
+      if (frame.payloadType === dstPt) {
+        dst.sendPayload(frame.payload, {
+          payloadType: dstPt,
+          marker: frame.marker,
+          timestampDelta: frame.payload.length,
+        });
+        return;
+      }
+
+      // Transparent G.711 PCMU <-> PCMA transcoding across heterogeneous PBXs.
+      const pcm: Int16Array =
+        frame.payloadType === 8
+          ? decodeAlawBuffer(frame.payload)
+          : decodeMulawBuffer(frame.payload);
+      const transcoded: Buffer =
+        dstPt === 8 ? encodeAlawBuffer(pcm) : encodeMulawBuffer(pcm);
+      dst.sendPayload(transcoded, {
+        payloadType: dstPt,
+        marker: frame.marker,
+        timestampDelta: transcoded.length,
+      });
+    };
+  };
+
+  const unsubA: () => void = legA.onRawFrame(relay(legA, legB));
+  const unsubB: () => void = legB.onRawFrame(relay(legB, legA));
+
+  return (): void => {
+    unsubA();
+    unsubB();
+  };
 }

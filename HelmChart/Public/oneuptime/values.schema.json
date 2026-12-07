@@ -11520,6 +11520,40 @@
                     },
                     "additionalProperties": false
                 },
+                "inbound": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "listenPort": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                        },
+                        "transport": {
+                            "type": "string",
+                            "enum": [
+                                "udp",
+                                "tcp",
+                                "both"
+                            ]
+                        },
+                        "allowedIps": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "webhookUrl": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "resources": {
                     "type": [
                         "object",

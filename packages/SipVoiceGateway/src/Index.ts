@@ -1,6 +1,7 @@
 import SipVoiceGatewayServer from "./Server";
-import { SipTransportKind } from "./SipClient";
-import { TtsBackendKind } from "./TtsEngine";
+import { SipEndpointConfig, SipTransportKind } from "./SipClient";
+import SipInboundServer, { SipInboundTransportMode } from "./SipInboundServer";
+import TtsEngine, { TtsBackendKind } from "./TtsEngine";
 
 function readNumberEnv(name: string, fallback: number): number {
   const raw: string | undefined = process.env[name];
@@ -33,26 +34,86 @@ async function main(): Promise<void> {
           ? "synthetic"
           : "auto";
 
+  const piperVoicesDir: string = process.env["PIPER_VOICES_DIR"] || "/voices";
+  const rtpPortMin: number = readNumberEnv("RTP_PORT_MIN", 10000);
+  const rtpPortMax: number = readNumberEnv("RTP_PORT_MAX", 10200);
+  const gatewaySecret: string | undefined =
+    process.env["GATEWAY_SECRET"] || undefined;
+
+  const defaultSip: SipEndpointConfig | undefined = pbxHost
+    ? {
+        pbxHost,
+        pbxPort,
+        transport,
+        domain: process.env["SIP_DOMAIN"] || pbxHost,
+        username: process.env["SIP_USERNAME"] || undefined,
+        password: process.env["SIP_PASSWORD"] || undefined,
+        fromNumber: process.env["SIP_FROM_NUMBER"] || undefined,
+        localIp: process.env["SIP_LOCAL_IP"] || undefined,
+        rtpPortMin,
+        rtpPortMax,
+      }
+    : undefined;
+
+  const incomingWebhookUrl: string = (
+    process.env["INCOMING_CALL_WEBHOOK_URL"] || ""
+  ).trim();
+  const sipListenPort: number = readNumberEnv("SIP_LISTEN_PORT", 5060);
+
+  let inboundServer: SipInboundServer | null = null;
+
+  if (incomingWebhookUrl) {
+    const rawListenTransport: string = (
+      process.env["SIP_LISTEN_TRANSPORT"] || "both"
+    ).toLowerCase();
+    const listenTransport: SipInboundTransportMode =
+      rawListenTransport === "udp"
+        ? "udp"
+        : rawListenTransport === "tcp"
+          ? "tcp"
+          : "both";
+    const allowedIps: Array<string> = (
+      process.env["SIP_INBOUND_ALLOWED_IPS"] || ""
+    )
+      .split(",")
+      .map((s: string): string => {
+        return s.trim();
+      })
+      .filter(Boolean);
+
+    inboundServer = new SipInboundServer({
+      listenHost: process.env["BIND_HOST"] || "0.0.0.0",
+      listenPort: sipListenPort,
+      transport: listenTransport,
+      localIp: process.env["SIP_LOCAL_IP"] || undefined,
+      allowedIps,
+      incomingCallWebhookUrl: incomingWebhookUrl,
+      gatewaySecret,
+      outboundSip: defaultSip,
+      rtpPortMin,
+      rtpPortMax,
+      tts: new TtsEngine({
+        enginePreference: ttsEngine,
+        piperVoicesDir,
+      }),
+    });
+
+    const bound: { udpPort: number; tcpPort: number } =
+      await inboundServer.start();
+    process.stdout.write(
+      `OneUptime Inbound SIP UAS listening (UDP:${bound.udpPort}, TCP:${bound.tcpPort})\n`,
+    );
+  }
+
   const server: SipVoiceGatewayServer = new SipVoiceGatewayServer({
     port,
     host: process.env["BIND_HOST"] || "0.0.0.0",
-    gatewaySecret: process.env["GATEWAY_SECRET"] || undefined,
+    gatewaySecret,
     ttsEngine,
-    piperVoicesDir: process.env["PIPER_VOICES_DIR"] || "/voices",
-    defaultSip: pbxHost
-      ? {
-          pbxHost,
-          pbxPort,
-          transport,
-          domain: process.env["SIP_DOMAIN"] || pbxHost,
-          username: process.env["SIP_USERNAME"] || undefined,
-          password: process.env["SIP_PASSWORD"] || undefined,
-          fromNumber: process.env["SIP_FROM_NUMBER"] || undefined,
-          localIp: process.env["SIP_LOCAL_IP"] || undefined,
-          rtpPortMin: readNumberEnv("RTP_PORT_MIN", 10000),
-          rtpPortMax: readNumberEnv("RTP_PORT_MAX", 10200),
-        }
-      : undefined,
+    piperVoicesDir,
+    defaultSip,
+    inboundSipEnabled: Boolean(inboundServer),
+    inboundSipListenPort: inboundServer ? sipListenPort : undefined,
   });
 
   const boundPort: number = await server.start();
@@ -61,7 +122,10 @@ async function main(): Promise<void> {
   );
 
   const shutdown: () => void = (): void => {
-    void server.stop().finally(() => {
+    void Promise.all([
+      server.stop(),
+      inboundServer ? inboundServer.stop() : Promise.resolve(),
+    ]).finally(() => {
       process.exit(0);
     });
   };

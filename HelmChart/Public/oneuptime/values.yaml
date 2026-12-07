@@ -4930,6 +4930,18 @@ sipVoiceGateway:
     portMax: 10200
     # Enable hostNetwork when your on-premises SIP PBX requires direct RTP reachability.
     hostNetwork: false
+  # Inbound SIP UAS + B2BUA bridge for air-gapped Incoming Call Policies
+  # (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya, 3CX, FreeSWITCH).
+  inbound:
+    enabled: false
+    listenPort: 5060
+    # udp, tcp, or both
+    transport: both
+    # Optional comma-separated peer PBX IP allowlist (empty allows any peer).
+    allowedIps: ""
+    # Optional override for OneUptime's incoming call webhook URL. Empty defaults
+    # to http://<release>-app:3002/notification/incoming-call/voice inside the cluster.
+    webhookUrl: ""
   resources:
   nodeSelector: {}
   affinity: {}
