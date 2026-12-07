@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import ts from "typescript";
 import {
   alignLocale,
   buildEnglishLocale,
@@ -10,6 +11,7 @@ import {
   getDashboardSharedKeys,
   getLocalePath,
   LANGUAGES_WITHOUT_ONE_FORM,
+  listSourceFiles,
   LocaleDictionary,
   PLURAL_ONE_SUFFIX,
   readLocale,
@@ -19,6 +21,7 @@ import {
   toLocaleText,
   TRANSLATED_LANGUAGES,
 } from "../../../Scripts/I18n/ServerLocales";
+import { QUEUE_WAIT_SECONDS } from "../../../Types/InstanceCapacity/QueueWait";
 import { READER_LANGUAGE_CODES } from "../../../Types/ReaderLanguage";
 import { DEFAULT_STATUS_NAMES } from "../../../Types/StatusPage/DefaultStatusNames";
 import { getTemplatePlaceholders } from "../../../UI/Utils/TranslateTemplate";
@@ -414,6 +417,52 @@ describe("findKeysInSource", () => {
     ]);
   });
 
+  test("reads a plural a module keeps with its forms marked as one sentence, and neither form as a key of its own (#13096)", () => {
+    const keys: Array<ServerTextKey> = findKeysInSource({
+      file: "x.ts",
+      text: [
+        "export const SECONDS: Readonly<{ one: string; other: string }> = {",
+        '  one: translationKey("{{count}} second"),',
+        '  other: translationKey("{{count}} seconds"),',
+        "};",
+        // As Prettier writes a long one: across lines, trailing commas.
+        "const WAITED: PluralTemplate = {",
+        "  one: translationKey(",
+        '    "{{count}} job waited past its limit",',
+        "  ),",
+        "  other: translationKey(",
+        '    "{{count}} jobs waited past their limit",',
+        "  ),",
+        "};",
+        // Its other form first, in single quotes.
+        "const ROWS = { other: translationKey('{{count}} \"rows\"'), one: translationKey('{{count}} \"row\"') };",
+        'const plain: string = translationKey("Plain beside them");',
+        // No plural: one form twice, or a third property.
+        'const twice = { one: translationKey("One"), one: translationKey("Again") };',
+        'const three = { one: translationKey("A {{count}}"), other: translationKey("B {{count}}"), none: translationKey("None") };',
+      ].join("\n"),
+    });
+
+    expect(
+      keys.map((key: ServerTextKey): [string, string | undefined] => {
+        return [key.key, key.one];
+      }),
+    ).toEqual([
+      ["Plain beside them", undefined],
+      ["One", undefined],
+      ["Again", undefined],
+      ["A {{count}}", undefined],
+      ["B {{count}}", undefined],
+      ["None", undefined],
+      ["{{count}} seconds", "{{count}} second"],
+      [
+        "{{count}} jobs waited past their limit",
+        "{{count}} job waited past its limit",
+      ],
+      ['{{count}} "rows"', '{{count}} "row"'],
+    ]);
+  });
+
   test("a plural's one form is kept under its key plus _one", () => {
     expect(
       buildEnglishLocale([
@@ -436,5 +485,157 @@ describe("findKeysInSource", () => {
         locale: { B: "Bee", Gone: "Weg" },
       }),
     ).toEqual({ A: "A", B: "Bee" });
+  });
+});
+
+/*
+ * A PLURAL A SERVER SOURCE KEEPS WITH ITS FORMS MARKED IS ONE SENTENCE
+ * (#13096).
+ *
+ * The capacity email's waits under a minute (QUEUE_WAIT_SECONDS) were read
+ * as two keys, "{{count}} second" and "{{count}} seconds": the translator
+ * looks a count of one up under "{{count}} seconds_one", which no file had,
+ * so the email said "1 Sekunden" where the Capacity page said "1 Sekunde",
+ * and a translator's wording of the first key was never read. The files are
+ * complete by their own extraction, so these read the sources as the
+ * TypeScript compiler does: a plural the extraction cannot see as one - one
+ * written in parentheses, cast, or with a comment between its forms - fails
+ * here, with its file, rather than in an email.
+ */
+describe("a plural a server source keeps with its forms marked", () => {
+  interface MarkedPlural {
+    file: string;
+    one: string;
+    other: string;
+  }
+
+  const unwrap: (expression: ts.Expression) => ts.Expression = (
+    expression: ts.Expression,
+  ): ts.Expression => {
+    let current: ts.Expression = expression;
+
+    while (
+      ts.isParenthesizedExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression;
+    }
+
+    return current;
+  };
+
+  // translationKey("...")'s text, or nothing when the form is not marked.
+  const markedText: (expression: ts.Expression) => string | undefined = (
+    expression: ts.Expression,
+  ): string | undefined => {
+    const call: ts.Expression = unwrap(expression);
+
+    if (
+      !ts.isCallExpression(call) ||
+      !ts.isIdentifier(call.expression) ||
+      call.expression.text !== "translationKey" ||
+      call.arguments.length !== 1
+    ) {
+      return undefined;
+    }
+
+    const literal: ts.Expression = unwrap(call.arguments[0]!);
+
+    return ts.isStringLiteral(literal) ||
+      ts.isNoSubstitutionTemplateLiteral(literal)
+      ? literal.text
+      : undefined;
+  };
+
+  // Every { one: translationKey(...), other: translationKey(...) } in a file.
+  const markedPluralsIn: (file: string) => Array<MarkedPlural> = (
+    file: string,
+  ): Array<MarkedPlural> => {
+    const source: ts.SourceFile = ts.createSourceFile(
+      file,
+      fs.readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const found: Array<MarkedPlural> = [];
+
+    const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+      if (ts.isObjectLiteralExpression(node) && node.properties.length === 2) {
+        const forms: Record<string, string> = {};
+
+        for (const property of node.properties) {
+          if (
+            ts.isPropertyAssignment(property) &&
+            (ts.isIdentifier(property.name) ||
+              ts.isStringLiteral(property.name))
+          ) {
+            const text: string | undefined = markedText(property.initializer);
+
+            if (text !== undefined) {
+              forms[property.name.text] = text;
+            }
+          }
+        }
+
+        if (forms["one"] !== undefined && forms["other"] !== undefined) {
+          found.push({
+            file: path.relative(REPOSITORY_ROOT, file),
+            one: forms["one"],
+            other: forms["other"],
+          });
+        }
+      }
+
+      ts.forEachChild(node, visit);
+    };
+
+    visit(source);
+
+    return found;
+  };
+
+  const markedPlurals: Array<MarkedPlural> = listSourceFiles()
+    .filter((file: string): boolean => {
+      return file.endsWith(".ts");
+    })
+    .flatMap(markedPluralsIn);
+
+  test("each is read as one plural, its one form under the key plus _one, and neither form as a key of its own", () => {
+    // The capacity email's waits under a minute, at least.
+    expect(markedPlurals).toContainEqual({
+      file: "packages/Common/Types/InstanceCapacity/QueueWait.ts",
+      one: QUEUE_WAIT_SECONDS.one,
+      other: QUEUE_WAIT_SECONDS.other,
+    });
+
+    for (const plural of markedPlurals) {
+      const keys: Array<ServerTextKey> = findKeysInSource({
+        file: plural.file,
+        text: fs.readFileSync(path.join(REPOSITORY_ROOT, plural.file), "utf8"),
+      });
+
+      expect([plural.file, keys]).toEqual([
+        plural.file,
+        expect.arrayContaining([
+          { key: plural.other, one: plural.one, file: plural.file },
+        ]),
+      ]);
+      expect([
+        plural.file,
+        keys.filter((key: ServerTextKey): boolean => {
+          return key.key === plural.one && key.one === undefined;
+        }),
+      ]).toEqual([plural.file, []]);
+    }
+  });
+
+  test("en.json holds the capacity email's one second under its plural's key, and no key of its own", () => {
+    expect(english[QUEUE_WAIT_SECONDS.other]).toBe(QUEUE_WAIT_SECONDS.other);
+    expect(english[`${QUEUE_WAIT_SECONDS.other}${PLURAL_ONE_SUFFIX}`]).toBe(
+      QUEUE_WAIT_SECONDS.one,
+    );
+    expect(Object.keys(english)).not.toContain(QUEUE_WAIT_SECONDS.one);
   });
 });
