@@ -79,6 +79,8 @@ Angiv disse **Repository permissions** under **Permissions & events**:
 | Pull requests | Read and write | Åbne og opdatere pull requests og poste reviews |
 | Issues | Read and write | Poste appens kommentarer — **også på pull requests**, hvis samtale GitHub sender gennem issues-API'et |
 | Checks | Read and write | Valgfri. Læse CI-resultatet af rettelsers pull requests og tilføje et check med hver produktionsgennemgang. Med Read-only læses CI-resultatet, men der tilføjes intet check; uden den forbliver CI-statussen for rettelsers pull requests uverificeret |
+| Actions | Read-only | Valgfri. Læse logs fra de fejlede GitHub Actions-jobs i en rettelses pull request for at reparere dens CI. Uden den læser en reparation kun det, de fejlede checks rapporterer |
+| Deployments | Read-only | Valgfri. Modtage den endelige status for hver GitHub-udrulning for at registrere den som en udrulning |
 | Metadata | Read-only | Grundlæggende metadata for repositoryet (krævet af GitHub) |
 
 **Det er Issues: Read and write, der gør appen interaktiv.** Uden den modtages omtaler, men de mislykkes lydløst, når appen prøver at svare — GitHub leverer kommentarer i pull request-samtaler fra issues-API'et, så denne ene tilladelse afgør hvert svar, appen skriver. Se [Arbejd med OneUptime fra GitHub](/docs/ai/github-app).
@@ -91,20 +93,24 @@ OneUptime bruger to sæt events, og de har forskellige opgaver.
 
 **Synkronisering af repositories** — `installation` og `installation_repositories`. GitHub Apps modtager dem automatisk; de holder de forbundne repositories i takt med, hvor appen er installeret.
 
-**Den interaktive app** — disse skal du abonnere på eksplicit, og hver af dem muliggør en bestemt måde at give appen opgaver på:
+**Den interaktive app** — disse skal du abonnere på eksplicit, og hver af dem muliggør noget bestemt:
 
 | Event | Hvad det muliggør |
 | --- | --- |
+| **Check run** | at reparere en rettelses pull request, hvis CI fejler: OneUptime læser, hvad det fejlede check rapporterer, og pusher en rettelse til pull requestens branch, højst to gange. GitHub tilbyder kun dette event til en app med tilladelsen **Checks** |
 | **Check suite** | at læse CI-resultatet af en rettelses pull request, så snart dens CI er færdig. GitHub tilbyder kun dette event til en app med tilladelsen **Checks** |
+| **Deployment status** | at registrere hver GitHub-udrulning, der afsluttes (`success`, `failure`, `error` eller `inactive`), under [Udrulninger og ændringer](/docs/telemetry/change-events). GitHub tilbyder kun dette event til en app med tilladelsen **Deployments** |
 | **Issue comment** | `@mention`-kommandoer i issues **og** i pull requests |
 | **Issues** | at tildele appen et issue, og repositoryets trigger-label |
 | **Pull request** | at anmode appen om et review, og produktionsgennemgange af pull requests, når de åbnes og ændres |
 | **Pull request review** | en omtale skrevet i teksten til et indsendt review |
 | **Pull request review comment** | en omtale i en inline-kommentar i diffet |
+| **Release** | at registrere hver udgivet release under [Udrulninger og ændringer](/docs/telemetry/change-events) med dens tag, dens commit og de pull requests, den nævner |
+| **Workflow run** | at reparere en rettelses pull request, hvis GitHub Actions-workflow fejler, ud fra logs fra dens fejlede jobs. GitHub tilbyder kun dette event til en app med tilladelsen **Actions** |
 
 Hvis der ikke er abonneret på nogen af dem, forbinder GitHub-appen stadig repositories og åbner stadig rettelsers pull requests fra OneUptime — den svarer bare aldrig på noget, der skrives i GitHub. Det er den hyppigste årsag til "botten ignorerer mig". Se [Arbejd med OneUptime fra GitHub](/docs/ai/github-app), hvilke kommandoer der findes, og hvem der må give dem.
 
-Andre events (**Push**, **Workflow run**) kvitteres og ignoreres; at abonnere på dem slår hverken notifikationer eller CI/CD-automatisering til.
+Andre events, såsom **Push**, kvitteres og ignoreres; at abonnere på dem slår intet til.
 
 ### Vælg, hvor appen kan installeres
 

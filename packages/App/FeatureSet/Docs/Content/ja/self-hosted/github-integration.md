@@ -79,6 +79,8 @@ GitHub のドキュメントによると、 **Request user authorization (OAuth)
 | Pull requests | Read and write | pull request を作成・更新し、レビューを投稿する |
 | Issues | Read and write | アプリのコメントを投稿する。 **pull request でも同様** で、GitHub は pull request の会話を issues API 経由で扱います |
 | Checks | Read and write | 任意。修正の pull request の CI 結果を読み取り、本番レビューごとにチェックを追加する。Read-only では CI 結果は読み取れますがチェックは追加されません。これがないと、修正の pull request の CI の状態は未検証のままです |
+| Actions | Read-only | 任意。修正の pull request で失敗した GitHub Actions のジョブのログを読み取り、その CI を修復する。これがないと、修復は失敗したチェックが報告する内容だけを読み取ります |
+| Deployments | Read-only | 任意。各 GitHub デプロイの最終ステータスを受け取り、デプロイとして記録する |
 | Metadata | Read-only | リポジトリの基本的なメタデータ (GitHub が必須としています) |
 
 **アプリを対話的にするのは Issues: Read and write です。** これがないと、メンションは受信されるものの、アプリが返信しようとした時点で何も言わずに失敗します。GitHub は pull request の会話のコメントを issues API から提供するため、アプリが書くすべての返信はこの 1 つの権限にかかっています。 [GitHub から OneUptime を使う](/docs/ai/github-app) を参照してください。
@@ -91,20 +93,24 @@ OneUptime は 2 種類のイベントを使い、それぞれ役割が異なり�
 
 **リポジトリの同期** : `installation` と `installation_repositories`。GitHub App はこれらを自動的に受信します。接続されたリポジトリの集合を、アプリのインストール先と一致させ続けます。
 
-**対話的なアプリ** : これらは明示的に購読する必要があり、それぞれがアプリに作業を渡す特定の方法を有効にします。
+**対話的なアプリ** : これらは明示的に購読する必要があり、それぞれが特定の機能を有効にします。
 
 | イベント | 有効になること |
 | --- | --- |
+| **Check run** | CI が失敗した修正の pull request を修復すること。OneUptime は失敗したチェックが報告する内容を読み取り、pull request のブランチに修正を push します (二度まで)。GitHub はこのイベントを **Checks** 権限を持つアプリにだけ提供します |
 | **Check suite** | 修正の pull request の CI が終わりしだい、その CI 結果を読み取ること。GitHub はこのイベントを **Checks** 権限を持つアプリにだけ提供します |
+| **Deployment status** | 終了した各 GitHub デプロイ (`success`、`failure`、`error`、`inactive`) を [デプロイと変更](/docs/telemetry/change-events) に記録すること。GitHub はこのイベントを **Deployments** 権限を持つアプリにだけ提供します |
 | **Issue comment** | issue **および** pull request での `@mention` コマンド |
 | **Issues** | issue をアプリに割り当てることと、リポジトリのトリガーラベル |
 | **Pull request** | アプリにレビューを依頼すること、およびプルリクエストの作成時と変更時の本番レビュー |
 | **Pull request review** | 送信されたレビューの本文に書かれたメンション |
 | **Pull request review comment** | diff のインラインコメントでのメンション |
+| **Release** | 公開された各リリースを、そのタグ、コミット、リリースが挙げる pull request とともに [デプロイと変更](/docs/telemetry/change-events) に記録すること |
+| **Workflow run** | GitHub Actions のワークフローが失敗した修正の pull request を、失敗したジョブのログから修復すること。GitHub はこのイベントを **Actions** 権限を持つアプリにだけ提供します |
 
 これらをどれも購読していなくても、GitHub App はリポジトリを接続し、OneUptime から修正の pull request を作成します。ただし、GitHub で書かれたことには一切応答しません。これが「ボットに無視される」の最も一般的な原因です。コマンドの内容と、誰が使えるかについては [GitHub から OneUptime を使う](/docs/ai/github-app) を参照してください。
 
-その他のイベント ( **Push**、 **Workflow run** ) は受信確認されたうえで無視されます。これらを購読しても、通知や CI/CD の自動化は有効になりません。
+その他のイベント (たとえば **Push** ) は受信確認されたうえで無視されます。これらを購読しても、何も有効になりません。
 
 ### アプリをインストールできる場所を選ぶ
 
