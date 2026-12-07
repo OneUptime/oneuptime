@@ -8,6 +8,7 @@ import {
 } from "Common/Server/EnvironmentConfig";
 import CronTab from "Common/Server/Utils/CronTab";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import QueueJobContext from "Common/Server/Utils/QueueJobContext";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
 import logger from "Common/Server/Utils/Logger";
 import Telemetry, {
@@ -401,9 +402,12 @@ export function buildCronJobFunction(data: {
 
     try {
       if (data.options.allowOverlap) {
+        QueueJobContext.setPhase("Running cron handler", { log: false });
         await data.runFunction(runDeadline);
         return;
       }
+
+      QueueJobContext.setPhase("Acquiring cron lock", { log: false });
 
       const lock: CronLockTake = await CronLock.take({
         jobName: data.jobName,
@@ -412,6 +416,9 @@ export function buildCronJobFunction(data: {
 
       if (lock.result === CronLockTakeResult.HeldByAnotherRun) {
         outcome = "skipped";
+        QueueJobContext.log(
+          "Skipped: previous run still holds the cron lock.",
+        );
         try {
           if (
             typeof Telemetry.isMetricsEnabled === "function" &&
@@ -434,6 +441,7 @@ export function buildCronJobFunction(data: {
       }
 
       try {
+        QueueJobContext.setPhase("Running cron handler", { log: false });
         await data.runFunction(runDeadline);
       } finally {
         await lock.release();
