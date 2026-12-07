@@ -1,6 +1,11 @@
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
+import CompareCriteria from "../../../../Server/Utils/Monitor/Criteria/CompareCriteria";
 import DataToProcess from "../../../../Server/Utils/Monitor/DataToProcess";
 import MonitorCriteriaEvaluator from "../../../../Server/Utils/Monitor/MonitorCriteriaEvaluator";
+import MonitorCriteriaMessageBuilder, {
+  CriteriaFilterText,
+} from "../../../../Server/Utils/Monitor/MonitorCriteriaMessageBuilder";
+import MonitorCriteriaMessageFormatter from "../../../../Server/Utils/Monitor/MonitorCriteriaMessageFormatter";
 import MonitorEvaluationDetailsBuilder from "../../../../Server/Utils/Monitor/MonitorEvaluationDetailsBuilder";
 import URL from "../../../../Types/API/URL";
 import FilterCondition from "../../../../Types/Filter/FilterCondition";
@@ -556,5 +561,165 @@ describe("A root cause a monitor wrote reads in the reader's language", () => {
     expect(timed.inMs).toBeLessThan(1000);
     // Neither line is one OneUptime wrote: both read as written.
     expect(timed.result).toBe(rootCause);
+  });
+});
+
+describe("Malformed criteria filters and minimal probe payloads never crash (issue #13008)", () => {
+  test("evaluating a minimal probe response against a filter missing checkOn and filterType does not throw", async () => {
+    const emptyFilter: CriteriaFilter = {
+      checkOn: undefined as unknown as CheckOn,
+      filterType: undefined,
+      value: undefined,
+    };
+    const instance: MonitorCriteriaInstance = criteriaInstance({
+      filterCondition: FilterCondition.All,
+      filters: [
+        emptyFilter,
+        {
+          checkOn: undefined as unknown as CheckOn,
+          filterType: FilterType.GreaterThan,
+          value: 200,
+        },
+        {
+          checkOn: CheckOn.IsOnline,
+          filterType: undefined,
+          value: undefined,
+        },
+        null as unknown as CriteriaFilter,
+      ],
+    });
+    const step: MonitorStep = new MonitorStep();
+    step.data!.id = "11111111-1111-4111-8111-111111111111";
+    step.data!.monitorCriteria.data!.monitorCriteriaInstanceArray = [instance];
+
+    const monitor: Monitor = monitorFor(step);
+    // Exact minimal probeMonitorResponse shape from issue #13008 job body.
+    const minimalProbeResponse: DataToProcess = {
+      monitorStepId: new ObjectID("11111111-1111-4111-8111-111111111111"),
+      projectId: PROJECT_ID,
+      monitorId: MONITOR_ID,
+      probeId: ObjectID.generate(),
+      failureCause: "",
+      monitoredAt: new Date("2026-12-06T07:39:37.547Z"),
+    } as unknown as DataToProcess;
+    const summary: MonitorEvaluationSummary = {
+      evaluatedAt: new Date("2026-12-06T07:39:37.878Z"),
+      criteriaResults: [],
+      events: [],
+    };
+
+    await expect(
+      MonitorCriteriaEvaluator.processMonitorStep({
+        dataToProcess: minimalProbeResponse,
+        monitorStep: step,
+        monitor: monitor,
+        probeApiIngestResponse: {
+          monitorId: MONITOR_ID,
+          rootCause: null,
+        } as ProbeApiIngestResponse,
+        evaluationSummary: summary,
+      }),
+    ).resolves.toBeDefined();
+
+    const filters: Array<MonitorEvaluationFilterResult> = filtersOf(summary);
+
+    expect(filters).toHaveLength(3);
+    expect(filters[0]!.met).toBe(false);
+    expect(filters[0]!.message).toBe("Condition was not met.");
+    expect(filters[0]!.messageSentence).toBeUndefined();
+    expect(filters[1]!.message).toBe(
+      "Greater Than 200 did not satisfy the configured condition (to be greater than 200).",
+    );
+    expect(filters[2]!.message).toBe("Is Online condition was not met.");
+    expectSentencesMatchTheirEnglish(filters);
+  });
+
+  test("MonitorCriteriaMessageBuilder produces clean fallback text when a filter has no description", () => {
+    const step: MonitorStep = new MonitorStep();
+    const monitor: Monitor = monitorFor(step);
+    const emptyFilter: CriteriaFilter = {
+      checkOn: undefined as unknown as CheckOn,
+      filterType: undefined,
+      value: undefined,
+    };
+
+    const met: CriteriaFilterText =
+      MonitorCriteriaMessageBuilder.buildCriteriaFilterText({
+        monitor,
+        criteriaFilter: emptyFilter,
+        dataToProcess: check(),
+        monitorStep: step,
+        didMeetCriteria: true,
+        matchMessage: null,
+      });
+
+    expect(met).toEqual({ message: "Condition met." });
+
+    const notMet: CriteriaFilterText =
+      MonitorCriteriaMessageBuilder.buildCriteriaFilterText({
+        monitor,
+        criteriaFilter: emptyFilter,
+        dataToProcess: check(),
+        monitorStep: step,
+        didMeetCriteria: false,
+        matchMessage: null,
+      });
+
+    expect(notMet).toEqual({ message: "Condition was not met." });
+
+    const missingFilter: CriteriaFilterText =
+      MonitorCriteriaMessageBuilder.buildCriteriaFilterText({
+        monitor,
+        criteriaFilter: undefined as unknown as CriteriaFilter,
+        dataToProcess: check(),
+        monitorStep: step,
+        didMeetCriteria: false,
+        matchMessage: null,
+      });
+
+    expect(missingFilter).toEqual({ message: "Condition was not met." });
+  });
+
+  test("CompareCriteria and MonitorCriteriaMessageFormatter tolerate undefined checkOn or snippet text", () => {
+    expect(
+      CompareCriteria.checkEqualToOrNotEqualTo({
+        value: 200,
+        threshold: 200,
+        criteriaFilter: {
+          checkOn: undefined as unknown as CheckOn,
+          filterType: FilterType.EqualTo,
+          value: 200,
+        },
+      }),
+    ).toBe(" is equal to 200.");
+
+    expect(
+      CompareCriteria.compareEmptyAndNotEmpty({
+        value: undefined,
+        criteriaFilter: {
+          checkOn: undefined as unknown as CheckOn,
+          filterType: FilterType.IsEmpty,
+          value: undefined,
+        },
+      }),
+    ).toBe(" is empty.");
+
+    expect(
+      CompareCriteria.getCompareMessage({
+        values: 503,
+        threshold: 499,
+        criteriaFilter: {
+          checkOn: undefined as unknown as CheckOn,
+          filterType: FilterType.GreaterThan,
+          value: 499,
+        },
+      }),
+    ).toBe(" was 503, above the 499 threshold.");
+
+    expect(
+      MonitorCriteriaMessageFormatter.formatSnippet(
+        undefined as unknown as string,
+      ),
+    ).toBe("");
   });
 });
