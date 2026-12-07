@@ -496,6 +496,16 @@ export const SHAPE_TABS: ReadonlyArray<string> = [
 ];
 
 /*
+ * The sentences and diagram labels that name the sidecar setup name it as
+ * its tab does too, so a reader told to pick a tab finds one of that name
+ * (#13145). Where a sentence inflects the tab's words, the forms it may
+ * take, in lower case: Russian declines both parts.
+ */
+export const SIDECAR_SETUP_FORMS: Readonly<Record<string, Array<string>>> = {
+  ru: ["коллектора-сайдкара", "коллектором-сайдкаром", "коллекторе-сайдкаре"],
+};
+
+/*
  * The tables of Cloud Resources that hold the product's own resource types
  * (codes, the catalog's labels and the service model): a translation keeps
  * every body row as it is, under the heading in the English one's place.

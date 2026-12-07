@@ -20,7 +20,7 @@ flowchart TB
     subgraph workload["你的工作负载"]
         direction LR
         app["使用 OpenTelemetry<br/>SDK 的应用"]
-        sidecar["Sidecar Collector<br/>(可选)"]
+        sidecar["边车收集器<br/>(可选)"]
     end
     app -->|"OTLP"| sidecar
     app -->|"OTLP + token"| ingest["OneUptime"]
@@ -94,7 +94,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 8. `host.id`
 9. `host.name`
 
-平台自身的标识有意排在最前面。sidecar Collector 和应用的 SDK 都能看到它，而且它在重启后保持不变。SDK 通常会为每个进程生成一个新的 `service.instance.id`（Node.js SDK 默认如此），因此如果先用它作为键，一个 ECS 任务就会被拆成两行。只有当平台没有设置自己的标识时，才会使用 `service.instance.id`。[支持的平台](#支持的平台) 中的 **实例标识** 列给出了每个平台上典型配置所使用的属性。
+平台自身的标识有意排在最前面。边车收集器和应用的 SDK 都能看到它，而且它在重启后保持不变。SDK 通常会为每个进程生成一个新的 `service.instance.id`（Node.js SDK 默认如此），因此如果先用它作为键，一个 ECS 任务就会被拆成两行。只有当平台没有设置自己的标识时，才会使用 `service.instance.id`。[支持的平台](#支持的平台) 中的 **实例标识** 列给出了每个平台上典型配置所使用的属性。
 
 ### 添加环境
 

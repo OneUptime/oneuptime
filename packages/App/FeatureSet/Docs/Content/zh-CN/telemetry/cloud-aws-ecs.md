@@ -3,7 +3,7 @@
 将 Amazon ECS 任务的追踪、日志和指标发送到 OneUptime，Fargate 和 EC2 启动类型均适用。每个上报 `cloud.platform=aws_ecs` 的任务都会进入按 AWS 账户和区域划分的一个 **云环境**（例如 _AWS ECS · us-east-1 · 123456789012_），无论其中运行一个服务还是五十个服务。
 
 :::cards
-- [工作原理](#工作原理): ECS 检测器和 sidecar Collector 各自做什么。
+- [工作原理](#工作原理): ECS 检测器和边车收集器各自做什么。
 - [设置](#设置): 保存令牌，把设置添加到任务定义，部署并检查。
 - [完整的任务定义](#完整的任务定义): 可直接注册的完整 Fargate 任务定义。
 - [故障排除](#故障排除): 卡在 PENDING 的任务、被拒绝的导出、空的实例或磁贴。
@@ -11,7 +11,7 @@
 
 ## 工作原理
 
-```mermaid title="带 sidecar Collector 的 ECS 任务"
+```mermaid title="带边车收集器的 ECS 任务"
 flowchart TB
     subgraph task["ECS 任务"]
         app["你的应用"] -->|"OTLP 发往<br/>localhost:4318"| col["otel-collector<br/>sidecar"]
@@ -24,7 +24,7 @@ flowchart TB
 
 - **ECS 检测器为环境命名。** SDK 或 Collector 中的 OpenTelemetry ECS 资源检测器会读取 ECS 提供给每个容器的任务元数据端点，并把账户、区域和任务标记到任务发送的所有数据上。无需硬编码任何内容。
 - **任务为每个实例命名。** 环境的 **实例** 选项卡按任务 ID 列出运行中的任务，并附带它们的 CPU 和内存。
-- **sidecar Collector 提供 CPU 和内存。** 它的 `awsecscontainermetrics` 接收器从同一个端点读取每个任务的 CPU 和内存，并且令牌由它保存，应用永远看不到令牌。
+- **边车收集器提供 CPU 和内存。** 它的 `awsecscontainermetrics` 接收器从同一个端点读取每个任务的 CPU 和内存，并且令牌由它保存，应用永远看不到令牌。
 
 ECS 检测器会设置以下资源属性：
 
@@ -54,7 +54,7 @@ ECS 检测器会设置以下资源属性：
 | 保存令牌的一方 | Collector | 应用 |
 | 机密中保存的内容 | 只有令牌 | 完整的标头 `x-oneuptime-token=...` |
 
-大多数团队使用 sidecar Collector：它甚至会给那些对 ECS 一无所知的库发出的遥测数据加上 `cloud.*` 属性。对于单个服务，SDK direct 是最简单的选择。下面每一步都为两者各提供一个选项卡；选择其一，所有步骤都会随之切换。
+大多数团队使用边车收集器：它甚至会给那些对 ECS 一无所知的库发出的遥测数据加上 `cloud.*` 属性。对于单个服务，SDK direct 是最简单的选择。下面每一步都为两者各提供一个选项卡；选择其一，所有步骤都会随之切换。
 
 ## 设置
 
@@ -335,7 +335,7 @@ aws ecs update-service \
 :::
 
 :::details Collector 日志中出现 401
-机密中的值不对。对于 sidecar Collector，它必须只是令牌；对于 SDK direct，则必须是完整的标头 `x-oneuptime-token=...`。用 [检查连接](#检查连接) 中的命令检查令牌本身。
+机密中的值不对。对于边车收集器，它必须只是令牌；对于 SDK direct，则必须是完整的标头 `x-oneuptime-token=...`。用 [检查连接](#检查连接) 中的命令检查令牌本身。
 :::
 
 :::details 环境出现了，但实例为空

@@ -15,7 +15,7 @@ Azure Container Apps のトレース、ログ、メトリクスを OneUptime に
 flowchart TB
     detector["Azure 検出器:<br/>プラットフォームと<br/>レプリカ"] --> exporter
     manual["OTEL_RESOURCE_<br/>ATTRIBUTES: リージョン<br/>とサブスクリプション"] --> exporter
-    exporter["アプリ、または<br/>そのサイドカー<br/>Collector"] -->|"HTTPS 経由の OTLP"| ou["OneUptime"]
+    exporter["アプリ、または<br/>そのサイドカーの<br/>コレクター"] -->|"HTTPS 経由の OTLP"| ou["OneUptime"]
     ou --> env["クラウド環境<br/>サブスクリプション<br/>とリージョン"]
     ou --> inst["インスタンス<br/>レプリカごとに 1 行"]
 ```
@@ -50,7 +50,7 @@ Container Apps にはリソース検出器があります。Collector の `azure
 | 属性を設定するもの | SDK と、アプリの `OTEL_RESOURCE_ATTRIBUTES` | Collector (通過するすべてのデータに対して) |
 | シークレット | `oneuptime-otlp-headers`、ヘッダー全体 | `oneuptime-token`、トークンのみ |
 
-三つ目の方法として、環境のマネージド OpenTelemetry エージェントを使うと、サイドカーなしで環境内のすべてのアプリのデータを転送できます。[環境のマネージド OpenTelemetry エージェントを使う](#環境のマネージド-opentelemetry-エージェントを使う) を参照してください。以下の各ステップには SDK direct とサイドカー Collector のタブがあります。一方を選ぶと、すべてのステップがそれに従います。
+三つ目の方法として、環境のマネージド OpenTelemetry エージェントを使うと、サイドカーなしで環境内のすべてのアプリのデータを転送できます。[環境のマネージド OpenTelemetry エージェントを使う](#環境のマネージド-opentelemetry-エージェントを使う) を参照してください。以下の各ステップには SDK direct とサイドカーのコレクターのタブがあります。一方を選ぶと、すべてのステップがそれに従います。
 
 ## セットアップ
 

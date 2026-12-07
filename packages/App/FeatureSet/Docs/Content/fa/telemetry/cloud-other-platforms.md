@@ -215,7 +215,7 @@ az container create \
     "OTEL_EXPORTER_OTLP_HEADERS=x-oneuptime-token=YOUR_TELEMETRY_INGESTION_TOKEN"
 ```
 
-`host.name` تشخیص‌دهندهٔ `host`، یعنی نام میزبان گروه کانتینر، نمونه را نام‌گذاری می‌کند. یک کالکتور sidecar اینجا هم کار می‌کند، چون یک گروه کانتینر مانند یک وظیفهٔ ECS چند کانتینر اجرا می‌کند: الگوی `detectors: [env]` همراه با `OTEL_RESOURCE_ATTRIBUTES` از [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) را به کار ببرید. همین کالکتور است که کاشی‌های **CPU** و **حافظه** را پر می‌کند، اگر `container.cpu.utilization` و `container.memory.usage` را با شناسهٔ گروه بفرستد.
+`host.name` تشخیص‌دهندهٔ `host`، یعنی نام میزبان گروه کانتینر، نمونه را نام‌گذاری می‌کند. یک کالکتور جانبی اینجا هم کار می‌کند، چون یک گروه کانتینر مانند یک وظیفهٔ ECS چند کانتینر اجرا می‌کند: الگوی `detectors: [env]` همراه با `OTEL_RESOURCE_ATTRIBUTES` از [Azure Container Apps](/docs/telemetry/cloud-azure-container-apps) را به کار ببرید. همین کالکتور است که کاشی‌های **CPU** و **حافظه** را پر می‌کند، اگر `container.cpu.utilization` و `container.memory.usage` را با شناسهٔ گروه بفرستد.
 
 :::steps
 1. **Azure portal → Container Instances → + Create**. زبانهٔ **Basics** را پر کنید: گروه منابع، نام، منطقه و ایمیج.

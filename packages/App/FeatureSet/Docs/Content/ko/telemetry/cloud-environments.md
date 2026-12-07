@@ -20,7 +20,7 @@ flowchart TB
     subgraph workload["워크로드"]
         direction LR
         app["OpenTelemetry SDK를<br/>사용하는 앱"]
-        sidecar["사이드카 Collector<br/>(선택 사항)"]
+        sidecar["사이드카 컬렉터<br/>(선택 사항)"]
     end
     app -->|"OTLP"| sidecar
     app -->|"OTLP + token"| ingest["OneUptime"]
@@ -94,7 +94,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 8. `host.id`
 9. `host.name`
 
-플랫폼 자체의 식별자를 의도적으로 먼저 사용합니다. 사이드카 Collector와 애플리케이션의 SDK가 모두 볼 수 있고, 재시작해도 유지되기 때문입니다. SDK는 보통 프로세스마다 새 `service.instance.id`를 만들어 냅니다(Node.js SDK는 기본적으로 그렇게 합니다). 그래서 이것을 먼저 키로 쓰면 ECS 태스크 하나가 두 행으로 나뉩니다. `service.instance.id`는 플랫폼이 자체 식별자를 설정하지 않을 때 사용됩니다. [지원되는 플랫폼](#지원되는-플랫폼)의 **인스턴스 식별자** 열에는 각 플랫폼의 일반적인 구성에서 쓰는 속성이 나와 있습니다.
+플랫폼 자체의 식별자를 의도적으로 먼저 사용합니다. 사이드카 컬렉터와 애플리케이션의 SDK가 모두 볼 수 있고, 재시작해도 유지되기 때문입니다. SDK는 보통 프로세스마다 새 `service.instance.id`를 만들어 냅니다(Node.js SDK는 기본적으로 그렇게 합니다). 그래서 이것을 먼저 키로 쓰면 ECS 태스크 하나가 두 행으로 나뉩니다. `service.instance.id`는 플랫폼이 자체 식별자를 설정하지 않을 때 사용됩니다. [지원되는 플랫폼](#지원되는-플랫폼)의 **인스턴스 식별자** 열에는 각 플랫폼의 일반적인 구성에서 쓰는 속성이 나와 있습니다.
 
 ### 환경 추가하기
 

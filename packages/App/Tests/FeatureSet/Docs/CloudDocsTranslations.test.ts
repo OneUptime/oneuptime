@@ -16,6 +16,7 @@ import {
   PRODUCTS_MENU_KEYS,
   PROSE_LEADS,
   SHAPE_TABS,
+  SIDECAR_SETUP_FORMS,
 } from "./CloudDocsPages";
 import {
   DocsHeading,
@@ -140,6 +141,29 @@ function listed(
   page: string,
 ): Array<string> {
   return lists[page] || [];
+}
+
+// An English line that names the sidecar setup, as its tab does.
+const SIDECAR_SETUP: RegExp = /sidecar collector/i;
+
+/*
+ * A line, as a name is looked for in it: in lower case, without its diagram
+ * line breaks or its spaces, so a diagram label broken over two lines still
+ * names the setup, and so does a sentence that sets spaces round it.
+ */
+function comparableWords(line: string): string {
+  return line
+    .replace(/<br\s*\/?>/gi, "")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
+// The words a line of this language names the sidecar setup with.
+function sidecarSetupNames(language: string): Array<string> {
+  return [
+    drawnDashboardLabel(language, "Sidecar collector"),
+    ...listed(SIDECAR_SETUP_FORMS, language),
+  ].map(comparableWords);
 }
 
 function joined(segments: Array<string>): string {
@@ -322,6 +346,26 @@ describe("the lists this test keeps", () => {
           page,
           name,
           bold: true,
+        });
+      }
+    }
+  });
+
+  it("list as the sidecar setup's forms only words in lower case that a page of that language says", () => {
+    for (const language of Object.keys(SIDECAR_SETUP_FORMS)) {
+      const said: string = CLOUD_PAGE_NAMES.filter((page: string): boolean => {
+        return hasPage(language, page);
+      })
+        .map((page: string): string => {
+          return comparableWords(readPage(language, page));
+        })
+        .join("\n");
+
+      for (const form of listed(SIDECAR_SETUP_FORMS, language)) {
+        expect({ language, form, said: true }).toEqual({
+          language,
+          form: form.toLowerCase(),
+          said: said.includes(comparableWords(form)),
         });
       }
     }
@@ -546,6 +590,30 @@ describe.each(LANGUAGES)("%s", (language: string) => {
           }
         });
       });
+    });
+
+    it("names the sidecar setup as its tab does in every sentence and diagram label that names it", () => {
+      const translated: Array<string> = readPage(language, entry.page).split(
+        "\n",
+      );
+      const names: Array<string> = sidecarSetupNames(language);
+
+      englishPage(entry.page)
+        .split("\n")
+        .forEach((line: string, index: number) => {
+          if (!SIDECAR_SETUP.test(line)) {
+            return;
+          }
+
+          const words: string = comparableWords(translated[index] || "");
+
+          expect({
+            line: index + 1,
+            namesItAsItsTab: names.some((name: string): boolean => {
+              return words.includes(name);
+            }),
+          }).toEqual({ line: index + 1, namesItAsItsTab: true });
+        });
     });
 
     it("keeps every table cell that is only code, row by row", () => {

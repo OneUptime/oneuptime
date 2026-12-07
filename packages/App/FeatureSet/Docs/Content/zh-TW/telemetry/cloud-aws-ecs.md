@@ -3,7 +3,7 @@
 將 Amazon ECS 任務的追蹤、日誌與指標傳送到 OneUptime，Fargate 與 EC2 啟動類型都適用。每個回報 `cloud.platform=aws_ecs` 的任務都會進入依 AWS 帳戶與區域劃分的一個 **雲端環境**（例如 _AWS ECS · us-east-1 · 123456789012_），不論其中執行一個服務還是五十個服務。
 
 :::cards
-- [運作方式](#運作方式): ECS 偵測器與 sidecar Collector 各自做什麼。
+- [運作方式](#運作方式): ECS 偵測器與 Sidecar 收集器各自做什麼。
 - [設定](#設定): 儲存權杖、把設定加入任務定義、部署並檢查。
 - [完整的任務定義](#完整的任務定義): 可以直接註冊的完整 Fargate 任務定義。
 - [疑難排解](#疑難排解): 卡在 PENDING 的任務、被拒絕的匯出、空的執行個體或圖格。
@@ -11,7 +11,7 @@
 
 ## 運作方式
 
-```mermaid title="帶有 sidecar Collector 的 ECS 任務"
+```mermaid title="帶有 Sidecar 收集器的 ECS 任務"
 flowchart TB
     subgraph task["ECS 任務"]
         app["你的應用程式"] -->|"OTLP 送往<br/>localhost:4318"| col["otel-collector<br/>sidecar"]
@@ -24,7 +24,7 @@ flowchart TB
 
 - **ECS 偵測器為環境命名。** SDK 或 Collector 中的 OpenTelemetry ECS 資源偵測器會讀取 ECS 提供給每個容器的任務中繼資料端點，並把帳戶、區域與任務標記到任務傳送的所有資料上。不需要寫死任何內容。
 - **任務為每個執行個體命名。** 環境的 **執行個體** 分頁會依任務 ID 列出執行中的任務，並附上它們的 CPU 與記憶體。
-- **sidecar Collector 提供 CPU 與記憶體。** 它的 `awsecscontainermetrics` 接收器會從同一個端點讀取每個任務的 CPU 與記憶體，而且權杖由它保管，應用程式永遠看不到權杖。
+- **Sidecar 收集器提供 CPU 與記憶體。** 它的 `awsecscontainermetrics` 接收器會從同一個端點讀取每個任務的 CPU 與記憶體，而且權杖由它保管，應用程式永遠看不到權杖。
 
 ECS 偵測器會設定下列資源屬性：
 
@@ -54,7 +54,7 @@ ECS 偵測器會設定下列資源屬性：
 | 保管權杖的一方 | Collector | 應用程式 |
 | 機密中存放的內容 | 只有權杖 | 完整的標頭 `x-oneuptime-token=...` |
 
-大多數團隊使用 sidecar Collector：它甚至會為那些對 ECS 一無所知的程式庫所發出的遙測資料加上 `cloud.*` 屬性。對於單一服務，SDK direct 是最簡單的選擇。下面每個步驟都為兩者各提供一個分頁；選擇其中一個，所有步驟都會跟著切換。
+大多數團隊使用 Sidecar 收集器：它甚至會為那些對 ECS 一無所知的程式庫所發出的遙測資料加上 `cloud.*` 屬性。對於單一服務，SDK direct 是最簡單的選擇。下面每個步驟都為兩者各提供一個分頁；選擇其中一個，所有步驟都會跟著切換。
 
 ## 設定
 
@@ -335,7 +335,7 @@ aws ecs update-service \
 :::
 
 :::details Collector 日誌中出現 401
-機密中的值不正確。對於 sidecar Collector，它必須只有權杖；對於 SDK direct，則必須是完整的標頭 `x-oneuptime-token=...`。用 [檢查連線](#檢查連線) 中的指令檢查權杖本身。
+機密中的值不正確。對於 Sidecar 收集器，它必須只有權杖；對於 SDK direct，則必須是完整的標頭 `x-oneuptime-token=...`。用 [檢查連線](#檢查連線) 中的指令檢查權杖本身。
 :::
 
 :::details 環境出現了，但執行個體是空的

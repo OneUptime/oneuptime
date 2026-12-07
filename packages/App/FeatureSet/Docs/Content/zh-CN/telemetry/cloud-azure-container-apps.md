@@ -15,7 +15,7 @@
 flowchart TB
     detector["Azure 检测器：<br/>平台和副本"] --> exporter
     manual["OTEL_RESOURCE_<br/>ATTRIBUTES：<br/>区域和订阅"] --> exporter
-    exporter["你的应用或其<br/>sidecar Collector"] -->|"通过 HTTPS 的 OTLP"| ou["OneUptime"]
+    exporter["你的应用或其<br/>边车收集器"] -->|"通过 HTTPS 的 OTLP"| ou["OneUptime"]
     ou --> env["云环境<br/>订阅和区域"]
     ou --> inst["实例<br/>每个副本一行"]
 ```
@@ -50,7 +50,7 @@ Container Apps 有资源检测器：Collector 的 `azurecontainerapps` 检测器
 | 设置属性的一方 | SDK 以及应用上的 `OTEL_RESOURCE_ATTRIBUTES` | Collector，作用于经过它的所有数据 |
 | 机密 | `oneuptime-otlp-headers`，完整的标头 | `oneuptime-token`，只有令牌 |
 
-第三种方式是使用环境的托管 OpenTelemetry 代理，它无需 sidecar 即可转发环境中所有应用的数据：参见 [使用环境的托管 OpenTelemetry 代理](#使用环境的托管-opentelemetry-代理)。下面每一步都分别为 SDK direct 和 sidecar Collector 提供选项卡；选择其一，所有步骤都会随之切换。
+第三种方式是使用环境的托管 OpenTelemetry 代理，它无需 sidecar 即可转发环境中所有应用的数据：参见 [使用环境的托管 OpenTelemetry 代理](#使用环境的托管-opentelemetry-代理)。下面每一步都分别为 SDK direct 和边车收集器提供选项卡；选择其一，所有步骤都会随之切换。
 
 ## 设置
 
