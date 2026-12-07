@@ -117,7 +117,7 @@ kubectl delete statefulset --namespace default oneuptime-vllm --cascade=orphan
 helm upgrade ...
 ```
 
-To move the cache to a smaller volume or another storage class, do the same, and delete each replica's PVC once its pod is gone: the weights download again on the next start.
+To move the cache to a smaller volume, to another storage class, or to a bigger volume where the storage class cannot grow the one it has, do the same, and delete each replica's PVC once its pod is gone: the weights download again on the next start.
 
 Also note that rotating `vllm.apiKey` or `vllm.huggingFace.token` via `helm upgrade` restarts the pods automatically (the pod template carries a checksum of the chart-managed secret), but rotating a key inside an externally managed secret (`existingApiKeySecret`/`huggingFace.existingSecret`) does not — run `kubectl rollout restart statefulset oneuptime-vllm` after rotating those.
 

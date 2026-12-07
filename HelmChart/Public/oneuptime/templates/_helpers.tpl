@@ -832,38 +832,44 @@ when they set nothing, oneuptime.stockResources.
 {{/*
 The data volumes of the chart's own StatefulSets that this render creates, as
 YAML: volumes, a list of statefulSet, service, configured, stockDefault,
-sizeKey and replicas (the pods the StatefulSet runs, each with a claim of its
-own: one for the databases). Read by oneuptime.persistence.state,
+sizeKey, replicas (the pods the StatefulSet runs, each with a claim of its
+own: one for the databases) and instead. Read by oneuptime.persistence.state,
 templates/storage-grow.yaml, oneuptime.storageSync.plan and NOTES.txt.
 
 ClickHouse Keeper's and vLLM's are here too (#13033): their StatefulSets keep
 the data volume template they were created with like the databases', so
 changing global.storageClass or their size no longer fails the upgrade.
+
+instead is what the grow hooks (templates/storage-grow.yaml,
+templates/storage-sync-job.yaml) offer, besides setting the size back, when
+a claim's storage class cannot grow it: the doc that moves that volume's
+data to a bigger one, or empty where no doc does. Each volume names its own;
+the hooks named Postgres.md and Clickhouse.md for every claim before.
 */}}
 {{- define "oneuptime.persistence.volumes" -}}
 {{- $volumes := list -}}
 {{- if include "oneuptime.postgres.standalone" . -}}
-{{- $volumes = append $volumes (dict "service" "postgresql" "statefulSet" (printf "%s-postgresql" .Release.Name) "configured" (toString .Values.postgresql.primary.persistence.size) "stockDefault" "25Gi" "sizeKey" "postgresql.primary.persistence.size") -}}
+{{- $volumes = append $volumes (dict "service" "postgresql" "statefulSet" (printf "%s-postgresql" .Release.Name) "configured" (toString .Values.postgresql.primary.persistence.size) "stockDefault" "25Gi" "sizeKey" "postgresql.primary.persistence.size" "instead" "copy the data to a bigger volume (HelmChart/Docs/Postgres.md)") -}}
 {{- end -}}
 {{- if include "oneuptime.clickhouse.standalone" . -}}
-{{- $volumes = append $volumes (dict "service" "clickhouse" "statefulSet" (printf "%s-clickhouse-shard0" .Release.Name) "configured" (toString .Values.clickhouse.persistence.size) "stockDefault" "25Gi" "sizeKey" "clickhouse.persistence.size") -}}
+{{- $volumes = append $volumes (dict "service" "clickhouse" "statefulSet" (printf "%s-clickhouse-shard0" .Release.Name) "configured" (toString .Values.clickhouse.persistence.size) "stockDefault" "25Gi" "sizeKey" "clickhouse.persistence.size" "instead" "copy the data to a bigger volume (HelmChart/Docs/Clickhouse.md)") -}}
 {{- end -}}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
 {{- if and $valkey.enabled $valkey.master.persistence.enabled -}}
-{{- $volumes = append $volumes (dict "service" "valkey" "statefulSet" (printf "%s-valkey" .Release.Name) "configured" (toString $valkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.master.persistence.size") -}}
+{{- $volumes = append $volumes (dict "service" "valkey" "statefulSet" (printf "%s-valkey" .Release.Name) "configured" (toString $valkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.master.persistence.size" "instead" "") -}}
 {{- end -}}
 {{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
 {{- if and $queueValkey.enabled (($queueValkey.master).persistence).enabled -}}
-{{- $volumes = append $volumes (dict "service" "valkey-queue" "statefulSet" (printf "%s-valkey-queue" .Release.Name) "configured" (toString $queueValkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.queue.master.persistence.size") -}}
+{{- $volumes = append $volumes (dict "service" "valkey-queue" "statefulSet" (printf "%s-valkey-queue" .Release.Name) "configured" (toString $queueValkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.queue.master.persistence.size" "instead" "") -}}
 {{- end -}}
 {{- /* As templates/clickhouse-keeper.yaml renders it: with the Altinity operator, and no ZooKeeper of your own. */ -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
 {{- $keeper := $altinity.keeper -}}
 {{- if and (include "oneuptime.altinity.on" .) $keeper.enabled (not ($altinity.zookeeper.nodes | default list)) -}}
-{{- $volumes = append $volumes (dict "service" "clickhouse-keeper" "statefulSet" (printf "%s-clickhouse-keeper" .Release.Name) "configured" (toString ($keeper.persistence.size | default "10Gi")) "stockDefault" "10Gi" "sizeKey" "clickhouseOperator.altinity.keeper.persistence.size" "replicas" (int ($keeper.replicas | default 3))) -}}
+{{- $volumes = append $volumes (dict "service" "clickhouse-keeper" "statefulSet" (printf "%s-clickhouse-keeper" .Release.Name) "configured" (toString ($keeper.persistence.size | default "10Gi")) "stockDefault" "10Gi" "sizeKey" "clickhouseOperator.altinity.keeper.persistence.size" "replicas" (int ($keeper.replicas | default 3)) "instead" "") -}}
 {{- end -}}
 {{- if and .Values.vllm.enabled .Values.vllm.persistence.enabled -}}
-{{- $volumes = append $volumes (dict "service" "vllm" "statefulSet" (printf "%s-vllm" .Release.Name) "configured" (toString .Values.vllm.persistence.size) "stockDefault" "50Gi" "sizeKey" "vllm.persistence.size" "replicas" (int .Values.vllm.replicaCount)) -}}
+{{- $volumes = append $volumes (dict "service" "vllm" "statefulSet" (printf "%s-vllm" .Release.Name) "configured" (toString .Values.vllm.persistence.size) "stockDefault" "50Gi" "sizeKey" "vllm.persistence.size" "replicas" (int .Values.vllm.replicaCount) "instead" "move the model cache to a bigger volume, where the model downloads again (HelmChart/Docs/Vllm.md)") -}}
 {{- end -}}
 {{- toYaml (dict "volumes" $volumes) -}}
 {{- end -}}

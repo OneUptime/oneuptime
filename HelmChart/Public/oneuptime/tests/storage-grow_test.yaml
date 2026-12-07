@@ -142,6 +142,17 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'grow "data-ou-clickhouse-shard0-0" "100Gi" "clickhouse\.persistence\.size" "25Gi"'
+      # When its storage class cannot grow it, the log names ClickHouse's own
+      # doc, and only that.
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-ou-clickhouse-shard0-0" "100Gi" "clickhouse\.persistence\.size" "25Gi" "copy the data to a bigger volume \(HelmChart/Docs/Clickhouse\.md\)"\n'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'Set \$\{3\} back to \$\{4\} to upgrade without growing it\$\{5:\+, or \$\{5\}\}\." >&2'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'Postgres\.md'
       # Only that StatefulSet's claims: not one whose name merely starts alike.
       - notMatchRegex:
           path: spec.template.spec.containers[0].command[2]
@@ -184,7 +195,10 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'grow "data-ou-postgresql-0" "40Gi" "postgresql\.primary\.persistence\.size" "25Gi"'
+          pattern: 'grow "data-ou-postgresql-0" "40Gi" "postgresql\.primary\.persistence\.size" "25Gi" "copy the data to a bigger volume \(HelmChart/Docs/Postgres\.md\)"\n'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'Clickhouse\.md'
 
   # Its own release name: a test's objects are added to the suite's.
   - it: leaves alone a claim that already has the size, so no hook runs
@@ -353,6 +367,22 @@ tests:
         matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'grow "data-keeper-clickhouse-keeper-2" "20Gi" "clickhouseOperator\.altinity\.keeper\.persistence\.size" "10Gi"'
+      # No doc moves Keeper's data to a bigger volume: the log offers setting
+      # the size back, and points to no database's doc.
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-keeper-clickhouse-keeper-2" "20Gi" "clickhouseOperator\.altinity\.keeper\.persistence\.size" "10Gi" ""\n'
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'Postgres\.md|Clickhouse\.md'
       - template: templates/NOTES.txt
         matchRegexRaw:
           pattern: "Storage: clickhouse-keeper's volume grows to 20Gi \\(clickhouseOperator\\.altinity\\.keeper\\.persistence\\.size\\): this upgrade asked for data-keeper-clickhouse-keeper-0, data-keeper-clickhouse-keeper-1, data-keeper-clickhouse-keeper-2 to grow, in place\\."
@@ -416,6 +446,22 @@ tests:
         matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'grow "data-cache-vllm-0" "100Gi" "vllm\.persistence\.size" "50Gi"'
+      # Its cache downloads again on a bigger volume: the log names vLLM's
+      # doc, not a database's.
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-cache-vllm-0" "100Gi" "vllm\.persistence\.size" "50Gi" "move the model cache to a bigger volume, where the model downloads again \(HelmChart/Docs/Vllm\.md\)"\n'
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'Postgres\.md|Clickhouse\.md'
 
   - it: does not try to shrink vLLM's cache volume, and says so
     release:

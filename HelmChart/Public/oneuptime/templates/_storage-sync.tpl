@@ -44,6 +44,9 @@ templates/storage-grow.yaml grows under helm. Each holds
   sizeKey   the setting that sizes it
   explicit  whether that size is set explicitly: a scale profile's size alone
             grows no volume that exists (oneuptime.persistence.state)
+  instead   what else to do when its storage class cannot grow it: the doc
+            that moves its volume's data, or empty
+            (oneuptime.persistence.volumes)
 
 Usage: include "oneuptime.storageSync.plan" . | fromYaml
 */}}
@@ -80,7 +83,8 @@ Usage: include "oneuptime.storageSync.plan" . | fromYaml
   "claim" (printf "data-%s-%d" $volume.statefulSet $ordinal)
   "desired" (toString $state.desired)
   "sizeKey" $volume.sizeKey
-  "explicit" (ne (toString $volume.configured) (toString $volume.stockDefault))) -}}
+  "explicit" (ne (toString $volume.configured) (toString $volume.stockDefault))
+  "instead" (toString ($volume.instead | default ""))) -}}
 {{- end -}}
 {{- end -}}
 {{- toYaml (dict "statefulSets" $statefulSets "volumes" $volumes) -}}
