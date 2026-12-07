@@ -40,7 +40,7 @@ sequenceDiagram
 
 ## 開始之前
 
-- 一個能連到你的 Web 應用程式的 **探測器**。對於你網路內部的應用程式，請使用[自訂探測器](/docs/probe/custom-probe)。探測器的 Docker 映像檔包含 Chromium 和 Firefox；在 Docker 之外執行的探測器則需要自行安裝。
+- 一個能連到你的 Web 應用程式的 **探測器**。對於你網路內部的應用程式，請使用已開啟私有網路設定的[自訂探測器](/docs/probe/custom-probe)：合成監測器的瀏覽器及其 HTTP 請求只有在操作者允許了私有位址的探測器上才能連到私有位址，而且永遠無法連到回送、連結本機或雲端中繼資料位址。探測器的 Docker 映像檔包含 Chromium 和 Firefox；在 Docker 之外執行的探測器則需要自行安裝。
 - 旅程需要的所有密碼和權杖，都應儲存為 [監控密鑰](/docs/monitor/monitor-secrets)。
 
 ## 建立合成監測器
@@ -269,7 +269,7 @@ return {
 | `https` | 僅限用戶端的 `http` 外觀層的 HTTPS 版本。 |
 | `Buffer`、`setTimeout`、`setInterval` | 以及它們對應的 `clear` 函式。 |
 
-指令碼在瀏覽器 Worker 中執行，而不是在 Node.js 中，而且無法開啟自己的網路連線：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都會被封鎖。HTTP 請求請使用 `axios`。
+指令碼在瀏覽器 Worker 中執行，而不是在 Node.js 中，而且無法開啟自己的網路連線：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都會被封鎖。HTTP 請求請使用 `axios`。瀏覽器載入的所有內容以及指令碼的每個 HTTP 請求都會經過探測器，探測器會對它們套用其私有網路政策，也就是 API 和網站監測器所遵循的同一政策。被它拒絕的瀏覽會失敗，以原因作為指令碼的錯誤，並在該次執行的日誌中指出這次拒絕。
 
 ## 限制
 

@@ -1639,6 +1639,8 @@ docker compose -f compose.quickstart.yml up -d
 
 फ़ाइल हर बार डाउनलोड करें: उसमें हर रिलीज़ की सेटिंग्स और उनके डिफ़ॉल्ट होते हैं, जिनकी नई इमेज को ज़रूरत है। नए मेजर संस्करण पर जाने से पहले [OneUptime अपग्रेड करना](/docs/installation/upgrading) पढ़ें।
 
+The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#सेटिंग्स-जिनका-डिफ़ॉल्ट-बदला) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+
 `npm run update` की तरह, नई रिलीज़ के डेटाबेस माइग्रेशन ऐप के शुरू होते समय चलते हैं: `up -d` उनके लिए 20 मिनट तक इंतज़ार करता है, और ऐप के तैयार होते ही `ingress`, `probe-1` और `global-runner` शुरू करता है। अगर यह `dependency failed to start` के साथ रुक जाए, जबकि `docker compose -f compose.quickstart.yml logs app` अब भी `Still applying` कहता हो, तो माइग्रेशन पूरा होने दें, फिर `docker compose -f compose.quickstart.yml up -d` फिर से चलाएँ।
 
 ### त्वरित शुरुआत का बैकअप लें

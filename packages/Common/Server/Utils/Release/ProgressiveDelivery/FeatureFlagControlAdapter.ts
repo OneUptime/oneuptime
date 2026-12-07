@@ -431,7 +431,9 @@ abstract class BaseFeatureFlagControlAdapter
     }
 
     if (!request.projectId || !request.projectId.trim()) {
-      throw new BadDataException("projectId is required.");
+      throw new BadDataException(
+        "The feature flag action names no project. Send the ID of the project the flag belongs to.",
+      );
     }
 
     if (!isFeatureFlagAction(request.action)) {
@@ -714,7 +716,9 @@ abstract class BaseFeatureFlagControlAdapter
     options: ProgressiveDeliveryExecutionOptions = {},
   ): Promise<ProgressiveDeliveryActionResult> {
     if (!undoMetadata || typeof undoMetadata !== "object") {
-      throw new BadDataException("undoMetadata is required.");
+      throw new BadDataException(
+        "The undo has no record of the flag's state before the change, so it cannot be undone. Set the flag back by hand in its provider.",
+      );
     }
 
     if (undoMetadata.provider !== this.provider) {
@@ -864,9 +868,9 @@ export class LaunchDarklyFlagAdapter extends BaseFeatureFlagControlAdapter {
         (response.bodyText || "").slice(0, 500),
       );
       throw new BadDataException(
-        `LaunchDarkly flag read failed with HTTP ${response.statusCode}${
-          sanitizedBody ? `: ${sanitizedBody}` : ""
-        }`,
+        `LaunchDarkly answered HTTP ${response.statusCode}${
+          sanitizedBody ? ` (${sanitizedBody})` : ""
+        } when OneUptime read the flag's state. Check the LaunchDarkly API key, and the flag's project key, environment and key.`,
       );
     }
 
@@ -1120,9 +1124,9 @@ export class UnleashFlagAdapter extends BaseFeatureFlagControlAdapter {
         (response.bodyText || "").slice(0, 500),
       );
       throw new BadDataException(
-        `Unleash feature read failed with HTTP ${response.statusCode}${
-          sanitizedBody ? `: ${sanitizedBody}` : ""
-        }`,
+        `Unleash answered HTTP ${response.statusCode}${
+          sanitizedBody ? ` (${sanitizedBody})` : ""
+        } when OneUptime read the feature's state. Check the Unleash API token, and the feature's project, environment and name.`,
       );
     }
 
@@ -1402,9 +1406,9 @@ export class OpenFeatureWebhookFlagAdapter extends BaseFeatureFlagControlAdapter
         (response.bodyText || "").slice(0, 500),
       );
       throw new BadDataException(
-        `OpenFeature webhook state read failed with HTTP ${response.statusCode}${
-          sanitizedBody ? `: ${sanitizedBody}` : ""
-        }`,
+        `The OpenFeature webhook answered HTTP ${response.statusCode}${
+          sanitizedBody ? ` (${sanitizedBody})` : ""
+        } when OneUptime read the flag's state. Check the webhook's read URL, its signing secret and its token.`,
       );
     }
 

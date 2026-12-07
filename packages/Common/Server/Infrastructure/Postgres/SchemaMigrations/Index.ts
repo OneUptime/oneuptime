@@ -1369,6 +1369,8 @@ import { AddCustomCertificateExpiresAt1809330000000 } from "./1809330000000-AddC
 import { AddCustomDomainCertificateNotice1809330010000 } from "./1809330010000-AddCustomDomainCertificateNotice";
 import { AddMultiProviderSmsAndCall1809330020000 } from "./1809330020000-AddMultiProviderSmsAndCall";
 import { IndexSmsAndCallProviderIds1809330030000 } from "./1809330030000-IndexSmsAndCallProviderIds";
+import { AddOnCallNotificationToEmailLog1809341000000 } from "./1809341000000-AddOnCallNotificationToEmailLog";
+import { AddOnCallNotificationToEmailLogIndexAndKey1809341010000 } from "./1809341010000-AddOnCallNotificationToEmailLogIndexAndKey";
 import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from "./1809342000000-AddGlobalConfigRequireTwoFactorAuthForMasterAdmins";
 
 export default [
@@ -2743,5 +2745,7 @@ export default [
   AddCustomDomainCertificateNotice1809330010000,
   AddMultiProviderSmsAndCall1809330020000,
   IndexSmsAndCallProviderIds1809330030000,
+  AddOnCallNotificationToEmailLog1809341000000,
+  AddOnCallNotificationToEmailLogIndexAndKey1809341010000,
   AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000,
 ];

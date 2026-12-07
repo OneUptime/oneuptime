@@ -1,4 +1,10 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
+import LinearRegExp from "Common/Utils/LinearRegExp/LinearRegExp";
+import {
+  describePatternProblem,
+  getLinearRegExp,
+} from "Common/Utils/LinearRegExp/PatternCache";
+import { PatternWorkLimitError } from "Common/Utils/LinearRegExp/PatternProblem";
 
 export type HttpTemplateEscapeMode = "json" | "form" | "query" | "xml" | "raw";
 
@@ -234,20 +240,44 @@ function extractDefaultProviderId(parsed: unknown): string | undefined {
   return undefined;
 }
 
+/*
+ * Whether a gateway's answer reads as sent, by the pattern the project
+ * wrote, run on the linear-time matcher (Common/Utils/LinearRegExp): the
+ * project writes the pattern and the gateway the answer, and on the
+ * engine's own matcher a pattern that backtracks could hold the
+ * notification worker on one answer for a time out of all proportion to
+ * the answer's length (PatternsAProjectWritesGuard).
+ */
 export function matchesSuccessBodyPattern(
   bodyText: string,
   pattern: string,
 ): boolean {
-  let regex: RegExp;
+  let regex: LinearRegExp;
 
   try {
-    regex = new RegExp(pattern);
+    regex = getLinearRegExp(pattern);
   } catch (err: unknown) {
-    const msg: string = err instanceof Error ? err.message : String(err);
+    const problem: string | null = describePatternProblem(err);
+    const msg: string =
+      problem !== null
+        ? `this pattern ${problem}`
+        : err instanceof Error
+          ? err.message
+          : String(err);
     throw new BadDataException(
       `HTTP Template: Invalid successBodyPattern regular expression (${msg}).`,
     ).asUserError();
   }
 
-  return regex.test(bodyText || "");
+  try {
+    return regex.test(bodyText || "");
+  } catch (err: unknown) {
+    if (err instanceof PatternWorkLimitError) {
+      throw new BadDataException(
+        "HTTP Template: The gateway's answer could not be checked against the successBodyPattern within the work a check may take. Write a simpler successBodyPattern.",
+      ).asUserError();
+    }
+
+    throw err;
+  }
 }

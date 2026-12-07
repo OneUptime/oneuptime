@@ -43,11 +43,24 @@ import {
   EnterpriseSettingsPage,
   getEnterpriseSettingsPageRoute,
 } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
-import { buildAdminPageCommands } from "@oneuptime/admin-dashboard/Components/CommandPalette/AdminPageSearchIndex";
+import {
+  AdminPaletteWords,
+  buildAdminPageCommands,
+} from "@oneuptime/admin-dashboard/Components/CommandPalette/AdminPageSearchIndex";
 import SettingsSideMenu from "@oneuptime/admin-dashboard/Pages/Settings/SideMenu";
 import { PaletteCommand } from "Common/UI/Components/CommandPalette/Types";
 
 const WHITE_LABEL_WORDS: RegExp = /white.?label/i;
+
+// Every name in English, as written: the palette is handed the reader's words (#13121).
+const AS_WRITTEN: AdminPaletteWords = {
+  text: (english: string): string => {
+    return english;
+  },
+  key: (_key: string, english: string): string => {
+    return english;
+  },
+};
 
 const setBrandingEnvironment: (value: string | null) => void = (
   value: string | null,
@@ -180,6 +193,7 @@ describe("Admin Dashboard Cmd+K command palette with the Enterprise plugin", () 
 
     const commands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate: jest.fn(),
+      words: AS_WRITTEN,
       enterpriseSettingsPages: EnterprisePlugins.SettingsPages,
     });
 
@@ -199,6 +213,7 @@ describe("Admin Dashboard Cmd+K command palette with the Enterprise plugin", () 
 
     const commands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate: jest.fn(),
+      words: AS_WRITTEN,
       enterpriseSettingsPages: EnterprisePlugins.SettingsPages,
     });
 

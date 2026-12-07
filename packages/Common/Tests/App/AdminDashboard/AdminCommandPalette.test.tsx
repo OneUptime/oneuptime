@@ -18,7 +18,10 @@ import React from "react";
 import AdminCommandPalette, {
   ADMIN_COMMAND_PALETTE_TOGGLE_EVENT,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminCommandPalette";
-import { buildAdminPageCommands } from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
+import {
+  AdminPaletteWords,
+  buildAdminPageCommands,
+} from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
 import * as AdminPageSearchIndex from "../../../../App/FeatureSet/AdminDashboard/src/Components/CommandPalette/AdminPageSearchIndex";
 import AdminHeaderSearch from "../../../../App/FeatureSet/AdminDashboard/src/Components/Header/Search";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
@@ -38,6 +41,16 @@ const PROJECT_ID: ObjectID = new ObjectID(
   "16000000-0000-4000-8000-000000000002",
 );
 
+// Every name in English, as written: the palette is handed the reader's words (#13121).
+const AS_WRITTEN: AdminPaletteWords = {
+  text: (english: string): string => {
+    return english;
+  },
+  key: (_key: string, english: string): string => {
+    return english;
+  },
+};
+
 describe("Admin Dashboard Cmd+K Command Palette", () => {
   beforeEach(() => {
     jest.restoreAllMocks();
@@ -56,6 +69,15 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
 
     const commands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate,
+      // Every name in English, as written.
+      words: {
+        text: (english: string): string => {
+          return english;
+        },
+        key: (_key: string, english: string): string => {
+          return english;
+        },
+      },
       enterpriseSettingsPages: [
         {
           path: "custom-plugin",
@@ -107,6 +129,7 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
 
     const selfHostedCommands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate,
+      words: AS_WRITTEN,
       isBillingEnabled: false,
       enterpriseSettingsPages: [
         {
@@ -147,6 +170,7 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
 
     const cloudCommands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate,
+      words: AS_WRITTEN,
       isBillingEnabled: true,
       enterpriseSettingsPages: [],
     });

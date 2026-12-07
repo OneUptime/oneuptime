@@ -318,6 +318,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom:
       "a synthetic monitor script's own argument, in the process of that one run, which the probe stops at the run's time limit",
   },
+  {
+    file: "packages/Runner/Utils/ReproductionVerification.ts",
+    count: 1,
+    builtFrom:
+      "the pattern literals the file lists - ASSERTION_PATTERNS, TEST_CASE_DECLARATION_PATTERNS and the rules of SKIP_DIRECTIVE_RULES, EMPTY_OR_TAUTOLOGY_RULES and SWALLOWED_EXCEPTION_RULES - each built again with the g flag to count its matches",
+  },
 ];
 
 /*
@@ -484,6 +490,10 @@ const RUNS_PATTERNS_A_PROJECT_WRITES: ReadonlyArray<string> = [
   "packages/App/FeatureSet/Telemetry/Utils/LogFilterEvaluator.ts",
   // A detection rule exception's value, with * for any run (#10630).
   "packages/Common/Server/Utils/SecurityEvent/DetectionRuleExceptions.ts",
+  // The pattern of a Runbook's or a Workflow's AI step's output schema (#13296).
+  "packages/Common/Utils/AI/StructuredOutput.ts",
+  // The pattern an HTTP SMS or call gateway's answer reads as sent by (#13358).
+  "packages/App/FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateRenderer.ts",
 ];
 
 // The string methods that read their argument as a pattern.

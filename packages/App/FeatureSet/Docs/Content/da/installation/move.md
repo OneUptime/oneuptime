@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-Når din udbyder beder om TLS-indstillinger, så sæt `DATABASE_SSL_CA`, `DATABASE_SSL_CERT` og `DATABASE_SSL_KEY`: udfyld kun det, den har brug for.
+Når din udbyder kræver TLS, så sæt `DATABASE_SSL_ENABLED=true` og `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, så OneUptime tjekker databasens certifikat. Læg den CA, der har udstedt det, i `DATABASE_SSL_CA`, medmindre en offentlig CA har, som hos Azure Database for PostgreSQL: Amazon RDS og Google Cloud SQL har deres egen ([den CA, hver udbyder kræver](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Sæt kun `DATABASE_SSL_CERT` og `DATABASE_SSL_KEY`, når den beder om et klientcertifikat.
 @tab Kubernetes
 Slå chartets PostgreSQL fra, og nævn din egen, i den `values.yaml`, releasen kører med:
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-Når din udbyder kræver TLS, så sæt `externalPostgres.ssl.enabled: true`, med dens certifikatudsteder i `externalPostgres.ssl.ca`.
+Når din udbyder kræver TLS, så sæt `externalPostgres.ssl.enabled: true` og `externalPostgres.ssl.verify: true`, så OneUptime tjekker databasens certifikat, med den CA, der har udstedt det, i `externalPostgres.ssl.ca`, medmindre en offentlig CA har ([den CA, hver udbyder kræver](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Sæt kun `externalPostgres.ssl.cert` og `externalPostgres.ssl.key`, når den beder om et klientcertifikat.
 :::
 
 ### Gendan i den administrerede PostgreSQL
@@ -454,10 +454,12 @@ Log ind, find dine monitorer, og åbn **OneUptime-tilstand** i Admin-dashboardet
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, eller `externalPostgres.password` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
+| `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
 | `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, eller `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
 | `VALKEY_PASSWORD` | `valkey.auth.password`, eller `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
+| `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | `APP_TAG` for Enterprise Edition, eller `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |

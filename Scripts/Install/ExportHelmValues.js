@@ -604,11 +604,18 @@ const SETTINGS = {
   /*
    * The chart sets it from externalPostgres.ssl.verify (#12856): in extraEnv
    * the pods would have it twice, and the chart's own could say otherwise.
+   * Carried at config.example.env's value too: left empty with a CA, the
+   * chart checks the certificate on a new helm install only, and not under
+   * helm template (#13107), where config.env says what this install does.
    */
   DATABASE_SSL_REJECT_UNAUTHORIZED: {
     store: "postgres",
     bundled: { reason: FOR_EXTERNAL },
-    external: { path: "externalPostgres.ssl.verify", as: asBoolean },
+    external: {
+      path: "externalPostgres.ssl.verify",
+      as: asBoolean,
+      always: true,
+    },
   },
   DATABASE_SSL_CA: {
     store: "postgres",

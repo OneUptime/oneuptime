@@ -44,7 +44,7 @@ Container Apps के रिसोर्स डिटेक्टर हैं: 
 
 ## चुनें कि टेलीमेट्री ऐप से कैसे बाहर जाए
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar कलेक्टर |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | अतिरिक्त कंटेनर | कोई नहीं | ऐप में `otel-collector`, जो रेप्लिका का CPU और मेमोरी साझा करता है |
 | एट्रिब्यूट कौन सेट करता है | SDK और ऐप पर `OTEL_RESOURCE_ATTRIBUTES` | कलेक्टर, उससे गुज़रने वाली हर चीज़ के लिए |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 SDK के `OTEL_EXPORTER_OTLP_HEADERS` को पूरा `name=value` हेडर चाहिए, इसलिए सीक्रेट में वही रहता है।
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. **Application → Containers → Edit and deploy** खोलें, **Container** टैब पर अपना कंटेनर चुनें और **Edit** पर क्लिक करें।
 2. **Environment variables** के नीचे ऊपर दिए हर वेरिएबल को स्रोत **Manual entry** के साथ जोड़ें, और `OTEL_EXPORTER_OTLP_HEADERS` को स्रोत **Reference a secret** के साथ, जो `oneuptime-otlp-headers` की ओर इशारा करे।
 3. **Save** पर क्लिक करें।
-@tab Sidecar collector
+@tab Sidecar कलेक्टर
 sidecar उसी रेप्लिका में चलता है, इसलिए वह वही `CONTAINER_APP_NAME` और `CONTAINER_APP_REPLICA_NAME` देखता है। उसका `azurecontainerapps` डिटेक्टर इन्हें `cloud.provider`, `cloud.platform`, `service.name` और `azure.container_app.instance.id` में बदलता है, और उसका `env` डिटेक्टर कलेक्टर के अपने एनवायरनमेंट में मौजूद `OTEL_RESOURCE_ATTRIBUTES` से `cloud.region` और `cloud.account.id` पढ़ता है। एप्लिकेशन सिर्फ़ `http://localhost:4318` पर एक्सपोर्ट करता है।
 
 ऐप की परिभाषा एक्सपोर्ट करें, कलेक्टर को `template.containers` में जोड़ें, और उसे लागू करें:

@@ -88,10 +88,10 @@ En incident, ett larm eller en episod som skapas redan bekräftad eller löst �
 
 En nivå som inte har någon att larma när den nås hoppas över direkt: nästa nivå larmas genast, utan att vänta. Det är en nivå utan mottagare, och en nivå vars mottagare inte ger någon att larma just då: ett team utan medlemmar, ett schema där ingen har jour, eller personer som är borta utan någon som täcker upp, har lämnat projektet eller inte kan nås alls. När ingen nivå har någon att larma slutar policyn direkt och upprepas inte.
 
-En nivå där inget av larmen levererades hoppas också över direkt. När operatören eller push-tjänsten rapporterar att varje larm som en nivå skickade misslyckades (ett sms som inte levererades, ett samtal som misslyckades, en push-avisering som telefonen aldrig fick) och de personer den larmade inte har något kvar att skicka, larmas nästa nivå genast, utan att vänta ut nivåns väntetid. Incidentens eller larmets flöde säger det. Nivån väntar som tidigare när något av dess larm fortfarande kan nå någon:
+En nivå där inget av larmen levererades hoppas också över direkt. När operatören, push-tjänsten eller e-posttjänsten rapporterar att varje larm som en nivå skickade misslyckades (ett sms som inte levererades, ett samtal som misslyckades, en push-avisering som telefonen aldrig fick, ett e-postmeddelande som studsade) och de personer den larmade inte har något kvar att skicka, larmas nästa nivå genast, utan att vänta ut nivåns väntetid. Incidentens eller larmets flöde säger det. Nivån väntar som tidigare när något av dess larm fortfarande kan nå någon:
 
 - ett larm som inte har rapporterats än, eller som fortfarande skickas;
-- ett e-postmeddelande som e-postservern tog emot: OneUptime kan inte avgöra om det kom fram, så det räknas som levererat;
+- ett e-postmeddelande som e-postservern tog emot, om inte serverns egen e-posttjänst rapporterar att det studsade, vilket den gör när den är konfigurerad för det: se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål). Om ett e-postmeddelande som skickats via ett projekts egen SMTP-server kommer aldrig någon rapport, så det räknas som levererat;
 - ett samtal som ringde men inte besvarades: det nådde telefonen;
 - en person vars regler fortfarande har något att skicka, till exempel ett samtal efter 5 minuter, eller en avisering som upprepas tills den bekräftas.
 

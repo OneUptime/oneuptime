@@ -149,32 +149,53 @@ function pinStep(job) {
 }
 
 /**
- * The APP_TAG the job's pin step writes into config.env: the step's script,
- * run by bash in an empty directory, read back.
+ * The job's pin step, run by bash in an empty directory, with a GITHUB_ENV
+ * file of its own, as Actions gives every step one: the self-hosted job's
+ * step writes to it, and outside Actions the variable is unset, so the step
+ * failed there; in Actions it wrote into the env of the job running the suite.
  * @param {Object} job
  * @param {string} workDir
- * @returns {string}
+ * @returns {{tag: string, configEnv: string, githubEnv: string}} the APP_TAG
+ * it pinned, the config.env it wrote, and what it wrote to GITHUB_ENV
  */
-function pinnedTag(job, workDir) {
+function runPinStep(job, workDir) {
   const dir = fs.mkdtempSync(path.join(workDir, "pin-"));
+  const githubEnv = path.join(
+    fs.mkdtempSync(path.join(workDir, "pin-env-")),
+    "env",
+  );
+  fs.writeFileSync(githubEnv, "");
   const result = spawnSync(
     "bash",
     ["--norc", "-c", withVersion(pinStep(job).run)],
     {
       cwd: dir,
       encoding: "utf8",
+      env: { ...process.env, GITHUB_ENV: githubEnv },
     },
   );
   if (result.status !== 0) {
     throw new Error(`the pin step failed: ${result.stderr}`);
   }
-  const line = fs
-    .readFileSync(path.join(dir, "config.env"), "utf8")
-    .split("\n")
-    .find((candidate) => {
-      return candidate.startsWith("APP_TAG=");
-    });
-  return line.slice("APP_TAG=".length);
+  const configEnv = fs.readFileSync(path.join(dir, "config.env"), "utf8");
+  const line = configEnv.split("\n").find((candidate) => {
+    return candidate.startsWith("APP_TAG=");
+  });
+  return {
+    tag: line.slice("APP_TAG=".length),
+    configEnv,
+    githubEnv: fs.readFileSync(githubEnv, "utf8"),
+  };
+}
+
+/**
+ * The APP_TAG the job's pin step writes into config.env.
+ * @param {Object} job
+ * @param {string} workDir
+ * @returns {string}
+ */
+function pinnedTag(job, workDir) {
+  return runPinStep(job, workDir).tag;
 }
 
 /**
@@ -270,6 +291,7 @@ module.exports = {
   imageName,
   tagsNamed,
   pinStep,
+  runPinStep,
   pinnedTag,
   recordingDocker,
   amd64LegPushes,

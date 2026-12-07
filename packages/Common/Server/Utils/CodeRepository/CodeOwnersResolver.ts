@@ -2,6 +2,7 @@ import CodeRepository from "../../../Models/DatabaseModels/CodeRepository";
 import CodeRepositoryType from "../../../Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "../../../Types/CodeRepository/CodeHost";
 import ObjectID from "../../../Types/ObjectID";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import {
   CodeOwnersFile,
   GITHUB_CODE_OWNERS_PATHS,
@@ -529,7 +530,10 @@ function getRepositoryProvider(
 export default class CodeOwnersResolver {
   private static defaultInstance: CodeOwnersResolver = new CodeOwnersResolver();
 
-  private cache: Map<string, CacheEntry> = new Map<string, CacheEntry>();
+  private cache: OldestKeyMap<string, CacheEntry> = new OldestKeyMap<
+    string,
+    CacheEntry
+  >();
   private ttlMs: number;
   private maxEntries: number;
   private now: () => number;
@@ -888,7 +892,7 @@ export default class CodeOwnersResolver {
     }
 
     while (this.cache.size >= this.maxEntries) {
-      const oldestKey: string | undefined = this.cache.keys().next().value;
+      const oldestKey: string | undefined = this.cache.oldestKey();
 
       if (oldestKey === undefined) {
         break;

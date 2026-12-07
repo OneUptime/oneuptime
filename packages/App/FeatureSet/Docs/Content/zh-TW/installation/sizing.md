@@ -175,6 +175,8 @@ ClickHouse 的磁碟區大小來自 [儲存公式](#儲存公式)，而非實際
 
 這些要求是 OneUptime 的 Pod 和內建資料庫在 Pod 數量最少時（自動擴縮新增任何 Pod 之前）的要求。使用 `highAvailability` 時，operator 會以更多 Pod 執行資料庫，每個 Pod 有自己的要求：三個 PostgreSQL 執行個體、每個 ClickHouse 分片兩個副本，以及三個 ClickHouse Keeper 節點。Docker Compose 在一台伺服器上執行所有內容，因此最多到 `medium`，並使用該列所列的檔案（請參閱 [Docker Compose](/docs/installation/docker-compose)）。
 
+這些是新安裝的要求，從 `medium` 起包含佇列專用的 Valkey（`valkey.queue`）。對於沒有它也在執行的安裝，`helm upgrade` 到某個設定檔不會新增它，除非 `valkey.queue.enabled` 如此設定；這樣的安裝在 `medium` 上要求 9.9 個 CPU、19.8 GiB，在 `large` 上要求 44.3 個 CPU、131.3 GiB，在 `petabyte` 上要求 119.0 個 CPU、348.0 GiB。
+
 設定檔只決定新磁碟區的大小。對於已有磁碟區的安裝，請設定較大的大小並執行 `helm upgrade`：在儲存類別允許的情況下，Chart 會就地擴充每個磁碟區。
 
 這些級別用於決定 OneUptime 後端的規模。在每個受監控叢集上安裝的代理程式請參閱 [Kubernetes 代理程式](/docs/telemetry/kubernetes-agent)頁面，那裡也介紹如何減少它傳送的資料量。

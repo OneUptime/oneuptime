@@ -1089,11 +1089,11 @@ export class OnCallTestPageService extends BaseService {
      */
     isEpisode?: boolean | undefined;
     /*
-     * The person's numbers whose last pages were not delivered, by the
-     * lower-cased id of each row, as On-Call Readiness marks them (#12946):
-     * the view of who would be told hands them over, and each method of
-     * those numbers is marked isUndelivered (#13085). A test's preview
-     * leaves them out.
+     * The person's numbers and email addresses whose last pages were not
+     * delivered, by the lower-cased id of each row, as On-Call Readiness
+     * marks them (#12946, #13086): the view of who would be told hands them
+     * over, and each method of those is marked isUndelivered (#13085). A
+     * test's preview leaves them out.
      */
     undeliveredMethodIds?: ReadonlySet<string> | undefined;
   }): Promise<OnCallTestPagePreviewPerson> {
@@ -1123,9 +1123,10 @@ export class OnCallTestPageService extends BaseService {
         select: {
           _id: true,
           notifyAfterMinutes: true,
-          // Which numbers they are, to tell one whose pages fail (#13085).
+          // Which numbers and addresses they are, to tell one whose pages fail (#13085, #13086).
           userSmsId: true,
           userWhatsAppId: true,
+          userEmailId: true,
           userEmail: { email: true, isVerified: true },
           userSms: { phone: true, isVerified: true, isAddedByAdmin: true },
           userCall: { phone: true, isVerified: true, isAddedByAdmin: true },
@@ -2615,11 +2616,11 @@ export function getDeliveryAddress(
  * The methods one rule pages by, as a preview lists them. Each is
  * `isVerified` when a page reaches it: an SMS or a call to a number an
  * administrator added counts once this server pages such numbers before
- * they are verified (#11265), as the page itself counts it. A number among
- * undeliveredMethodIds - those On-Call Readiness marks as getting their
- * pages no more (#12946) - is `isUndelivered` (#13085), told apart by the
- * id of its row, as Readiness tells it: of two numbers on one channel, only
- * the one whose pages fail is.
+ * they are verified (#11265), as the page itself counts it. A number or an
+ * email address among undeliveredMethodIds - those On-Call Readiness marks
+ * as getting their pages no more (#12946, #13086) - is `isUndelivered`
+ * (#13085), told apart by the id of its row, as Readiness tells it: of two
+ * numbers on one channel, only the one whose pages fail is.
  */
 export function getPreviewMethodsOfRule(data: {
   rule: UserNotificationRule;
@@ -2628,8 +2629,8 @@ export function getPreviewMethodsOfRule(data: {
   allowUnverifiedAdminPhoneNotifications?: boolean | undefined;
   /*
    * The ids, lower-cased as Readiness keys them, of the person's numbers
-   * whose last pages were not delivered (ReadinessMethod.isUndelivered).
-   * Left out, nothing is said of it.
+   * and email addresses whose last pages were not delivered
+   * (ReadinessMethod.isUndelivered). Left out, nothing is said of it.
    */
   undeliveredMethodIds?: ReadonlySet<string> | undefined;
 }): Array<OnCallTestPagePreviewMethod> {
@@ -2639,7 +2640,7 @@ export function getPreviewMethodsOfRule(data: {
     data.allowUnverifiedAdminPhoneNotifications,
   );
 
-  // Whether this row is a number whose last pages were not delivered.
+  // Whether this row is a number or an address whose last pages were not delivered.
   const isUndelivered: (
     methodId: { toString: () => string } | null | undefined,
   ) => boolean = (
@@ -2662,6 +2663,8 @@ export function getPreviewMethodsOfRule(data: {
       isPresent: Boolean(rule.userEmail),
       address: rule.userEmail?.email?.toString(),
       isVerified: Boolean(rule.userEmail?.isVerified),
+      // Its last emails bounced, as the server's own mail service reported (#13086).
+      isUndelivered: isUndelivered(rule.userEmailId || rule.userEmail?.id),
     },
     {
       channel: OnCallPageChannel.SMS,

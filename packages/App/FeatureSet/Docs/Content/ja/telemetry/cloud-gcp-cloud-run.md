@@ -45,7 +45,7 @@ OpenTelemetry の GCP リソース検出器は、メタデータサーバーと�
 
 ## テレメトリがサービスから出ていく方法を選ぶ
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | サイドカーのコレクター |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | 追加のコンテナ | なし | サービス内の `otel-collector` |
 | 向いているケース | サービスが一つの場合と Cloud Run ジョブ | 一つのプロジェクトに複数のサービスがある場合、または検出器を実行できない SDK |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run はシークレットの値をそのまま変数に入れますが、`OTEL_EXPORTER_OTLP_HEADERS` には `name=value` の組全体が必要です。そのため、このシークレットにはヘッダー全体を入れます。
-@tab Sidecar collector
+@tab サイドカーのコレクター
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 接頭辞 `^@^` を付けると、`gcloud` はそのフラグのリストを `,` ではなく `@` で区切ります。付けないと、`gcloud` は `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` をカンマごとに分割し、`Bad syntax for dict arg [host]` で失敗します。
-@tab Sidecar collector
+@tab サイドカーのコレクター
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**。
 2. **Containers** タブでコンテナを開き、**Variables & Secrets** に移動します。下記のアプリケーション変数を追加します。
 3. **+ Add container** をクリックします。コンテナイメージの URL を `otel/opentelemetry-collector-contrib:latest` にし、**Container command and arguments** で引数 `--config=env:OTEL_COLLECTOR_CONFIG` を追加します。

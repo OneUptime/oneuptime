@@ -12,7 +12,7 @@ Esta página explica cómo permitirlo, de forma deliberada y acotada. Lo deciden
 | --- | --- | --- |
 | Workflows, webhooks de proyecto, webhooks de usuario de guardia | El entorno del **servidor de API** | Direcciones privadas rechazadas |
 | Fuentes de datos, proveedores de LLM, servidores SMTP, descubrimiento OIDC y otras conexiones | El entorno del **servidor de API** | Direcciones privadas permitidas |
-| **Monitores** API, Website, Página de estado externa y Código JavaScript personalizado | El entorno propio de la **sonda** | Direcciones privadas rechazadas |
+| **Monitores** de tipo API, Sitio web, Página de estado externa, Código JavaScript personalizado y Monitor sintético | El entorno propio de la **sonda** | Direcciones privadas rechazadas |
 
 ```mermaid title="Tres interruptores, cada uno para su propio tipo de conexión"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Fuentes de datos,<br/>proveedores<br/>de LLM,<br/>SMTP y otras<br/>conexiones"]
     end
     subgraph Probe["Cada sonda"]
-        Monitors["Monitores<br/>API, Website,<br/>External<br/>Status Page y<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitores de tipo<br/>API, Sitio web,<br/>Página de estado externa,<br/>Código JavaScript<br/>personalizado y<br/>Monitor sintético"]
     end
     Private["Tu red privada"]
     Webhooks -->|"desactivado<br/>por defecto"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"desactivado<br/>por defecto"| Private
 ```
 
-Los tipos de monitor nativos de red, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de red, Consulta SQL, Salud de base de datos, Synthetic y Network Path, usan sus propios transportes. El ajuste de esta página rige los transportes HTTP que devuelven contenido de respuesta arbitrario a un proyecto: los monitores API, Website, Página de estado externa y Código JavaScript personalizado.
+Los tipos de monitor nativos de red, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de red, Consulta SQL, Salud de base de datos y Network Path, usan sus propios transportes. El ajuste de esta página rige las solicitudes que devuelven contenido de respuesta arbitrario a un proyecto: las de los monitores de tipo API, Sitio web, Página de estado externa, Código JavaScript personalizado y Monitor sintético, tanto las del navegador de un monitor sintético como las solicitudes HTTP de su script.
 
 :::cards
 - [Webhooks y workflows](#webhooks-y-workflows): Permite que un webhook publique en tu red.
@@ -241,7 +241,7 @@ Vuelve a ejecutar el workflow o el monitor. Si sigue rechazado, el mensaje de er
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ – una sonda privada (personalizada) ejecutó el monitor y su interruptor está desactivado. Ten en cuenta que se define en la sonda, no en el servidor de API.
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ – una sonda incluida (global) ejecutó el monitor y su interruptor está desactivado. Actívalo para esa sonda como se describe arriba si todos los proyectos de la instancia pueden alcanzar esa red; si no, selecciona una sonda privada en el monitor.
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ – una sonda global con `BILLING_ENABLED=true` en su entorno ejecutó el monitor. Las sondas globales registradas automáticamente siguen ahí siendo solo públicas, diga lo que diga su interruptor; despliega una sonda privada dentro de la red del destino y selecciónala en el monitor.
-- _"Monitor target host ... could not be reached."_ – un monitor API, Website o Página de estado externa cuyo destino es un **nombre de host** informa de esto tanto cuando el nombre se resuelve en una dirección rechazada como cuando falla el DNS, para que un monitor no pueda usarse para mapear qué nombres internos existen. Los detalles del error que se muestran con él mencionan `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` en ambos casos; no dicen cuál se dio. Si el nombre apunta a una dirección privada, revisa en el registro de arranque de la sonda su política de red privada; si está desactivada, la solución es la misma que para los mensajes de arriba. Con `LOG_LEVEL=DEBUG`, la sonda también registra el motivo exacto de cada nombre rechazado.
+- _"Monitor target host ... could not be reached."_ – un monitor de tipo API, Sitio web, Página de estado externa o Monitor sintético cuyo destino es un **nombre de host** informa de esto tanto cuando el nombre se resuelve en una dirección rechazada como cuando falla el DNS, para que un monitor no pueda usarse para mapear qué nombres internos existen. Los detalles del error que se muestran con él mencionan `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` en ambos casos; no dicen cuál se dio. Si el nombre apunta a una dirección privada, revisa en el registro de arranque de la sonda su política de red privada; si está desactivada, la solución es la misma que para los mensajes de arriba. Con `LOG_LEVEL=DEBUG`, la sonda también registra el motivo exacto de cada nombre rechazado.
 - _"Request URL could not be reached."_ – la misma regla para un monitor **Código JavaScript personalizado**: un script que pide un **nombre de host** recibe esto tanto cuando el nombre se resuelve en una dirección rechazada como cuando falla el DNS. Con `LOG_LEVEL=DEBUG`, la sonda registra el motivo exacto.
 - _"Webhook URL could not be reached."_ o, desde un workflow, _"Request URL could not be reached."_ – la instancia se ejecuta con `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (o `BILLING_ENABLED=true`), así que un **nombre de host** rechazado no se explica: o se resolvió en una dirección rechazada o no se resolvió en absoluto. Con `LOG_LEVEL=DEBUG`, la aplicación o el worker registran cuál de los dos, y la dirección.
 - _"...points to a private, loopback, or link-local address and is not allowed."_ – el destino está en el nivel prohibido. Para un webhook, nombra el host o CIDR exacto en `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` si de verdad lo necesitas. Para un monitor, no hay excepción.
@@ -252,7 +252,7 @@ Vuelve a ejecutar el workflow o el monitor. Si sigue rechazado, el mensaje de er
 Abrir esto cambia de verdad lo que tu instancia de OneUptime puede llegar a alcanzar, así que conviene hacerlo de forma deliberada:
 
 - **Prefiere la lista de permitidos al interruptor general.** Nombrar `mattermost.internal` es una autorización mucho menor que abrir todas las direcciones RFC-1918.
-- **Cualquiera que pueda crear un workflow o un monitor API, Website, External Status Page o Custom JavaScript Code, o añadir un suscriptor a una página de estado, puede alcanzar todo lo que hayas permitido.** Trata la pertenencia a esos proyectos en consecuencia.
+- **Cualquiera que pueda crear un workflow o un monitor de tipo API, Sitio web, Página de estado externa, Código JavaScript personalizado o Monitor sintético, o añadir un suscriptor a una página de estado, puede alcanzar todo lo que hayas permitido.** Trata la pertenencia a esos proyectos en consecuencia.
 - **El cuerpo de la respuesta vuelve.** Un componente API de workflow devuelve el estado, las cabeceras y el cuerpo al registro del workflow, así que un host permitido se puede leer, no solo escribir.
 - **Las redirecciones nunca se siguen** en las peticiones de webhook, así que un host público permitido no puede rebotar el servidor a uno interno en un segundo salto.
 - **OneUptime se conecta a la dirección que comprobó.** El nombre de host de un webhook se resuelve una vez, cuando se comprueba su URL, y la petición va a una dirección que esa resolución aprobó, así que un nombre que un momento después responde otra cosa (DNS rebinding) nunca recibe la conexión. TLS sigue comprobando el certificado contra el nombre de la URL.

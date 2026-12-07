@@ -175,6 +175,8 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 
 요청량은 자동 확장이 파드를 더하기 전, 가장 적은 파드 수에서 OneUptime의 파드와 내장 데이터베이스가 요청하는 양입니다. `highAvailability`를 쓰면 오퍼레이터가 데이터베이스를 더 많은 파드로 실행하며, 각 파드가 따로 요청합니다. PostgreSQL 인스턴스 세 개, ClickHouse 샤드마다 복제본 두 개, ClickHouse Keeper 노드 세 개입니다. Docker Compose는 모든 것을 서버 한 대에서 실행하므로 `medium`까지이며, 행에 적힌 파일을 사용합니다([Docker Compose](/docs/installation/docker-compose) 참고).
 
+이 값은 새 설치의 요청량이며, `medium` 이상에서는 큐 전용 Valkey(`valkey.queue`)를 포함합니다. 프로필로의 `helm upgrade`는 `valkey.queue.enabled`가 그렇게 정하지 않는 한 그것 없이 실행 중인 설치에 그것을 추가하지 않으며, 그런 설치의 요청량은 `medium`에서 9.9 CPU, 19.8 GiB, `large`에서 44.3 CPU, 131.3 GiB, `petabyte`에서 119.0 CPU, 348.0 GiB입니다.
+
 프로필은 새 볼륨의 크기만 정합니다. 볼륨이 이미 있는 설치에서는 더 큰 크기를 설정하고 `helm upgrade`를 실행하세요. 스토리지 클래스가 허용하는 경우 차트가 각 볼륨을 그 자리에서 늘립니다.
 
 이 단계는 OneUptime 백엔드의 사이징입니다. 모니터링하는 각 클러스터에 설치하는 에이전트는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent) 페이지에서 다루며, 그 페이지에서 에이전트가 보내는 데이터 양을 줄이는 방법도 볼 수 있습니다.

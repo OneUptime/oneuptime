@@ -414,3 +414,146 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  # The upgrade that finishes the switch (migrateFrom removed) takes the
+  # installation the cutover made into the release as it runs, and Helm sends
+  # it no change: a value changed in that upgrade never reached it (#13023).
+  - it: refuses the upgrade that finishes the switch when its values change the installation the cutover made
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+          spec:
+            configuration:
+              clusters:
+                - name: oneuptime
+                  layout:
+                    shardsCount: 1.0
+                    replicasCount: 1.0
+            templates:
+              podTemplates:
+                - name: clickhouse-pod-template
+                  spec:
+                    containers:
+                      - name: clickhouse
+                        image: clickhouse/clickhouse-server:26.7.38.18
+              volumeClaimTemplates:
+                - name: data-volume-template
+                  spec:
+                    resources:
+                      requests:
+                        storage: 25Gi
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    release:
+      upgrade: true
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.cluster.replicasCount: 2
+      clickhouseOperator.altinity.image.tag: "26.8.1.1"
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "clickhouseOperator.altinity.migrateFrom is removed, so this upgrade takes the ClickHouseInstallation ou-clickhouse-altinity, which the cutover made, into the release as it runs, and Helm does not change an object it takes over: what this upgrade's values change in it would never reach it (replicasCount 1 there, 2 in this upgrade; image clickhouse/clickhouse-server:26.7.38.18 there, clickhouse/clickhouse-server:26.8.1.1 in this upgrade). Finish the move with the values the cutover ran with, changing nothing else, and change these in the upgrade after it, which applies them like any other change."
+
+  - it: lets the upgrade that finishes the switch through when it changes nothing in the installation
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+          spec:
+            configuration:
+              clusters:
+                - name: oneuptime
+                  layout:
+                    shardsCount: 1.0
+                    replicasCount: 1.0
+            templates:
+              podTemplates:
+                - name: clickhouse-pod-template
+                  spec:
+                    containers:
+                      - name: clickhouse
+                        image: clickhouse/clickhouse-server:26.7.38.18
+              volumeClaimTemplates:
+                - name: data-volume-template
+                  spec:
+                    resources:
+                      requests:
+                        storage: 25Gi
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    release:
+      upgrade: true
+    set:
+      clickhouseOperator.altinity.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0

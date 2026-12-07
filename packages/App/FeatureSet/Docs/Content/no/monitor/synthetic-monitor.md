@@ -40,7 +40,7 @@ Nettleserne er Chromium og Firefox.
 
 ## Før du begynner
 
-- En **sonde** som når webappen din. Bruk en [egendefinert sonde](/docs/probe/custom-probe) for en app inne i nettverket ditt. Sondens Docker-bilde inneholder Chromium og Firefox; en sonde som kjører utenfor Docker, må ha dem installert.
+- En **sonde** som når webappen din. Bruk en [egendefinert sonde](/docs/probe/custom-probe) for en app inne i nettverket ditt, med innstillingen for private nettverk slått på: nettleseren til en syntetisk monitor og HTTP-forespørslene dens når private adresser bare på en sonde der operatøren har tillatt dem, og aldri loopback-, link-local- eller skymetadataadresser. Sondens Docker-bilde inneholder Chromium og Firefox; en sonde som kjører utenfor Docker, må ha dem installert.
 - Alle passord og tokener reisen trenger, lagret som [monitorhemmeligheter](/docs/monitor/monitor-secrets).
 
 ## Opprett en syntetisk monitor
@@ -269,7 +269,7 @@ I hendelses- og varslingsmaler ligger hver kjøring i `{{syntheticResponses}}`: 
 | `https` | HTTPS-motstykket til fasaden `http` som bare er for klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Og `clear`-funksjonene deres. |
 
-Skriptet kjører i en nettleser-worker, ikke i Node.js, og kan ikke åpne egne nettverkstilkoblinger: `fetch`, `XMLHttpRequest` og `WebSocket` er blokkert. Bruk `axios` til HTTP-forespørsler.
+Skriptet kjører i en nettleser-worker, ikke i Node.js, og kan ikke åpne egne nettverkstilkoblinger: `fetch`, `XMLHttpRequest` og `WebSocket` er blokkert. Bruk `axios` til HTTP-forespørsler. Alt nettleseren laster inn og hver HTTP-forespørsel fra skriptet går gjennom sonden, som holder dem til sin policy for private nettverk, den samme som monitorer av typen API og Nettsted holdes til. En navigering sonden avviser, feiler med årsaken som skriptets feil, og avvisningen nevnes i loggen for kjøringen.
 
 ## Grenser
 

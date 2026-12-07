@@ -212,6 +212,8 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "keeps a failed sign-in's origin for the audit log entry it writes once the route has answered; what it counts is each account's attempts, keyed on the account, and the sign-in's are counted per client by IdentityRateLimit",
   "packages/Probe/Services/SyslogReceiver.ts":
     "records the address a syslog message arrived from",
+  "packages/SipVoiceGateway/src/SipInboundServer.ts":
+    "checks the address a SIP request arrived from against the PBX addresses the gateway takes calls from, answers it there, and binds the call's audio by it (#13383); it counts nothing",
   "packages/Probe/Utils/ProbeApiDiagnostics.ts":
     "reports the address an outbound connection to the API reached",
   "packages/Common/Server/Utils/CustomDomain/CustomDomainServerReadiness.ts":
