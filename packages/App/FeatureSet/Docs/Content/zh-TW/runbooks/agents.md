@@ -139,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 每個 OneUptime 都提供其自身發行版本的安裝指令碼：下面的命令從 `https://oneuptime.com` 下載它，因此在自行架設的 OneUptime 上請把這個位址換成你的 URL。安裝指令碼會先儲存為 `install.sh`，讓你可以在執行前先閱讀它。
@@ -161,7 +161,7 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 當代理程式執行的版本比您的 OneUptime 舊時，其頁面上的 **Runner 版本** 旁會出現警告標記。選擇它即可查看升級方式：拉取新的映像檔，移除容器，然後重新執行第 2 步的安裝指令。由 Kubernetes 代理程式的 Chart 安裝的代理程式，則改用該 Chart 升級。
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 

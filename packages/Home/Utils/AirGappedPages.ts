@@ -3414,7 +3414,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           "  -e ONEUPTIME_RUNNER_ID=<runner-id> \\",
           "  -e ONEUPTIME_RUNNER_KEY=<runner-key> \\",
           "  -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \\",
-          "  -d registry.example.com/oneuptime/runner:release",
+          "  -d registry.example.com/oneuptime/runner:<version>",
         ].join("\n"),
         separator: "=",
       },

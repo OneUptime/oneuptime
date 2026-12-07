@@ -157,6 +157,11 @@ export interface AgentUpgradeGuideContext {
    * running that command again, not by the manual guide's steps.
    */
   isHostCollectorManaged?: boolean | undefined;
+  /*
+   * The release this OneUptime runs (APP_VERSION): a Runner is upgraded to
+   * that release's image (#13062), the newest release when it is not given.
+   */
+  serverVersion?: string | undefined;
 }
 
 // ---- shared wording --------------------------------------------------------
@@ -580,7 +585,7 @@ function getDatabaseAgentGuide(
   return { methods: methods };
 }
 
-function getRunnerGuide(): AgentUpgradeGuide {
+function getRunnerGuide(context: AgentUpgradeGuideContext): AgentUpgradeGuide {
   return {
     methods: [
       {
@@ -593,7 +598,7 @@ function getRunnerGuide(): AgentUpgradeGuide {
             description: translationKey(
               "Run this on the host the Runner runs on.",
             ),
-            code: getRunnerUpgradeCommand(),
+            code: getRunnerUpgradeCommand(context.serverVersion),
           },
           {
             title: translationKey("Start the Runner again"),
@@ -861,7 +866,7 @@ export function getAgentUpgradeGuide(
     case AgentKind.DatabaseAgent:
       return getDatabaseAgentGuide(context);
     case AgentKind.Runner:
-      return getRunnerGuide();
+      return getRunnerGuide(context);
     case AgentKind.ResourceAiAgent:
       return getResourceAiAgentGuide(context);
     case AgentKind.HostCollector:

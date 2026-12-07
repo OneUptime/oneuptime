@@ -621,7 +621,8 @@ describe("the upgrade dialog", () => {
         "This Runner runs version 14.0.10. Version 14.0.14 is available.",
       ),
     ).toBeInTheDocument();
-    expect(codeBlocksIn(dialog)).toEqual([getRunnerUpgradeCommand()]);
+    // The image of the release this OneUptime runs (#13062).
+    expect(codeBlocksIn(dialog)).toEqual([getRunnerUpgradeCommand("14.0.14")]);
     expect(
       within(dialog).getByText(
         "Run the docker run command under Setup Instructions on this page. It starts the Runner on the new image with the same ID and key.",

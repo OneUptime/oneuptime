@@ -75,9 +75,9 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Database/Utils/DatabaseAgentConfigs";
 import {
   RUNNER_CONTAINER_NAME,
-  RUNNER_IMAGE,
   getRunnerUpgradeCommand,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
+import { getRunnerImage } from "../../../Types/Runner/RunnerContainer";
 import {
   PROXMOX_AGENT_INSTALL_DIR,
   PROXMOX_AGENT_RECREATE_COMMAND,
@@ -870,14 +870,43 @@ describe("Database agent", () => {
 });
 
 describe("Runner: the image again, then the setup command on the same page", () => {
-  const guide: AgentUpgradeGuide = guideFor(AgentKind.Runner);
+  const guide: AgentUpgradeGuide = guideFor(AgentKind.Runner, {
+    serverVersion: "18.3.0",
+  });
 
   test("pulls the image the setup command runs and removes the container it names", () => {
     expect(guide.methods).toHaveLength(1);
-    expect(codesOf(guide.methods[0]!)).toEqual([getRunnerUpgradeCommand()]);
-    expect(getRunnerUpgradeCommand()).toBe(
-      `docker pull ${RUNNER_IMAGE}\ndocker rm -f ${RUNNER_CONTAINER_NAME}`,
+    expect(codesOf(guide.methods[0]!)).toEqual([
+      getRunnerUpgradeCommand("18.3.0"),
+    ]);
+    expect(getRunnerUpgradeCommand("18.3.0")).toBe(
+      `docker pull ${getRunnerImage("18.3.0")}\ndocker rm -f ${RUNNER_CONTAINER_NAME}`,
     );
+  });
+
+  /*
+   * The newest release can be newer than a self-hosted OneUptime that has
+   * not upgraded yet (#13062): the upgrade pulls the release OneUptime
+   * runs, and the newest only when it runs none.
+   */
+  test("pulls the release OneUptime runs, and the newest only when it runs none", () => {
+    expect(codesOf(guide.methods[0]!)).toEqual([
+      "docker pull oneuptime/runner:18.3.0\ndocker rm -f oneuptime-runner",
+    ]);
+
+    for (const serverVersion of [undefined, "", "1.0.0", "18.4.0-rc.1"]) {
+      expect({
+        serverVersion,
+        codes: codesOf(
+          guideFor(AgentKind.Runner, { serverVersion }).methods[0]!,
+        ),
+      }).toEqual({
+        serverVersion,
+        codes: [
+          "docker pull oneuptime/runner:release\ndocker rm -f oneuptime-runner",
+        ],
+      });
+    }
   });
 
   test("the setup command runs that image under that name", () => {
@@ -889,8 +918,7 @@ describe("Runner: the image again, then the setup command on the same page", () 
       "utf8",
     );
     expect(source).toContain("docker run --name ${RUNNER_CONTAINER_NAME}");
-    expect(source).toContain("-d ${RUNNER_IMAGE}`");
-    expect(RUNNER_IMAGE).toBe("oneuptime/runner:release");
+    expect(source).toContain("-d ${getRunnerImage(AppVersion)}`");
     expect(RUNNER_CONTAINER_NAME).toBe("oneuptime-runner");
   });
 

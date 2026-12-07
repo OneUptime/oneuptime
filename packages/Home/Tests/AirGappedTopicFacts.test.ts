@@ -3179,7 +3179,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "A Runner of your own runs the image you mirrored",
       RUNBOOK_AGENTS,
-      "docker pull oneuptime/runner:release",
+      "docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}",
     ),
   ],
   "workflows/proof/0": [
@@ -3599,8 +3599,8 @@ function expectLinesIn(
 
 /*
  * A page shows its own host and registry where the docs show oneuptime.com's,
- * and a probe's release as <version> where the docs name the release of the
- * OneUptime that serves them (#12960).
+ * and a probe's or a Runner's release as <version> where the docs name the
+ * release of the OneUptime that serves them (#12960, #13062).
  */
 function asTheDocsWriteIt(line: string): string {
   return line
@@ -3609,7 +3609,9 @@ function asTheDocsWriteIt(line: string): string {
     .split("registry.example.com/oneuptime/")
     .join("oneuptime/")
     .split("oneuptime/probe:<version>")
-    .join("oneuptime/probe:{{PROBE_IMAGE_TAG}}");
+    .join("oneuptime/probe:{{PROBE_IMAGE_TAG}}")
+    .split("oneuptime/runner:<version>")
+    .join("oneuptime/runner:{{RUNNER_IMAGE_TAG}}");
 }
 
 describe("the code each page shows is the code the docs and the chart give", () => {

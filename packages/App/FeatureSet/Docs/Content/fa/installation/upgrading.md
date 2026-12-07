@@ -996,7 +996,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 (یا Runner را در **رانبوک‌ها** > **Runnerها** باز کنید و برای یک دستور ازپیش‌پرشده از **نمایش دستورالعمل‌های راه‌اندازی** استفاده کنید.)
