@@ -54,12 +54,23 @@ const ADDRESS_REPLY_CODES: Readonly<Record<string, string>> = {
   "553": "The mailbox name is not allowed",
 };
 
-// Every code the pattern finds in these texts, in order.
-function findCodes(texts: Array<string>, pattern: RegExp): Array<string> {
+/*
+ * Every code of a kind in these texts, in order. Each kind's pattern is
+ * written here, never handed in (PatternsAProjectWritesGuard).
+ */
+function findCodes(
+  texts: Array<string>,
+  kind: "enhanced" | "reply",
+): Array<string> {
   const codes: Array<string> = [];
 
   for (const text of texts) {
-    for (const match of text.matchAll(pattern)) {
+    const matches: IterableIterator<RegExpMatchArray> =
+      kind === "enhanced"
+        ? text.matchAll(ENHANCED_CODE)
+        : text.matchAll(REPLY_CODE);
+
+    for (const match of matches) {
       if (match[1]) {
         codes.push(match[1]);
       }
@@ -80,12 +91,12 @@ export function getEmailBounceAddressCode(data: {
 }): string | null {
   const texts: Array<string> = [data.code || "", data.answer || ""];
 
-  const enhanced: string | undefined = findCodes(texts, ENHANCED_CODE).find(
+  const enhanced: string | undefined = findCodes(texts, "enhanced").find(
     (code: string): boolean => {
       return !code.endsWith(".0.0");
     },
   );
-  const reply: string | undefined = findCodes(texts, REPLY_CODE)[0];
+  const reply: string | undefined = findCodes(texts, "reply")[0];
 
   if (enhanced) {
     if (!ADDRESS_ENHANCED_CODES[enhanced]) {
