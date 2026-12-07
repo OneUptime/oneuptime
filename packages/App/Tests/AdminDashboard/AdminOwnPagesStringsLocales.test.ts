@@ -346,7 +346,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
   ],
   fa: [],
-  ar: [],
+  ar: [
+    // A global probe's check on the Fleet card, as the Arabic Dashboard words it.
+    "Ping",
+  ],
 };
 
 /*
