@@ -15,7 +15,8 @@ export type ClaimedJobStepType =
   | "JavaScript"
   | "SSH"
   | "Kubernetes"
-  | "Kubectl";
+  | "Kubectl"
+  | "McpProxy";
 
 export interface ClaimedJob {
   jobId: string;
