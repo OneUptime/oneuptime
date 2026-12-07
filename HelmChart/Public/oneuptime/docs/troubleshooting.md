@@ -39,6 +39,10 @@ Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneu
 OneUptime passed helm test.
 ```
 
+A test that finds a problem ends, as the install notes do, with the commands
+that download [the diagnostic script](#run-it) from your OneUptime, which
+serves the one of its own release, and run it against your release.
+
 It does not ask the address people open, because many load balancers do not
 answer a request from inside their own cluster. To have it ask anyway, set
 `testHook.external: true`; that result is labelled as an external check. Argo
@@ -456,7 +460,8 @@ chmod +x diagnose.sh
 Every OneUptime serves the `diagnose.sh` of its own release at
 `/install/diagnose`: put the address you open OneUptime at in place of
 `https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
-commands for your release. While OneUptime does not answer, download it from
+commands for your release, and so does `helm test` when it finds a problem.
+While OneUptime does not answer, download it from
 `https://oneuptime.com/install/diagnose` instead, the latest release's, which
 checks earlier releases too. Inside an air gap, the folder `air-gap.sh save`
 writes holds it.

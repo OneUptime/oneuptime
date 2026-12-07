@@ -34,6 +34,7 @@ const ONEUPTIME_CHART = path.join(
   "oneuptime",
 );
 const SCRIPT_FILE = path.join(ONEUPTIME_CHART, "files", "helm-test.js");
+const NOTES_FILE = path.join(ONEUPTIME_CHART, "templates", "NOTES.txt");
 
 const RELEASE = "ou";
 const NAMESPACE = "oneuptime";
@@ -109,6 +110,25 @@ function envOf(pod) {
     values[entry.name] = entry.value;
   }
   return values;
+}
+
+/*
+ * The install notes' next step when something does not work (#12817): the
+ * commands that download diagnose.sh from the OneUptime at `openAt` and run
+ * it against this release, then OneUptime Cloud's for while OneUptime does
+ * not answer, as templates/NOTES.txt writes them for this release.
+ */
+function notesNextStep(openAt) {
+  const match = fs
+    .readFileSync(NOTES_FILE, "utf8")
+    .match(
+      /\n( {2}curl -fsSL \{\{ \$openAt \}\}\/install\/diagnose -o diagnose\.sh\n {2}bash diagnose\.sh [^\n]+\n\nWhile OneUptime does not answer, [^\n]+)\n/,
+    );
+  expect(match).not.toBeNull();
+  return match[1]
+    .replace("{{ $openAt }}", openAt)
+    .replace("{{ $.Release.Namespace }}", NAMESPACE)
+    .replace("{{ $.Release.Name }}", RELEASE);
 }
 
 /*
@@ -542,6 +562,99 @@ describeWithHelm("helm test checks OneUptime from inside the cluster", () => {
     expect(nginx.requests).toHaveLength(1);
     expect(Date.now() - startedAt).toBeLessThan(10 * 1000);
     expect(output).not.toMatch(/npm run|docker compose/);
+  });
+
+  /*
+   * #13103: a failed test ends with the next step the install notes give,
+   * diagnose.sh from this OneUptime's own /install/diagnose, which serves the
+   * one of its release, run against this release, and OneUptime Cloud's for
+   * while OneUptime does not answer. Never a page on GitHub's main branch,
+   * which describes main's script and which an air-gapped cluster may not
+   * reach.
+   */
+  test("a failed test ends with the install notes' next step: diagnose.sh from this OneUptime, run against this release", async () => {
+    const { pod } = renderTestHook({
+      host: "oneuptime.example.com",
+      httpProtocol: "https",
+    });
+    expect(envOf(pod).ONEUPTIME_TEST_OPEN_URL).toBe(
+      "https://oneuptime.example.com",
+    );
+    const app = await started(appPod(withFindings([POSTGRES_DOWN])));
+    const nginx = await started(gateway("oneuptime.example.com", 503));
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: app.url,
+      ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+    });
+
+    expect(code).toBe(1);
+    expect(output.split("\n").slice(-8)).toEqual([
+      "",
+      "helm test found 2 problems, each with its fix above. For more, run diagnose.sh: it checks the pods, the databases, the address people open and the logs with your kubectl, and says what to fix. OneUptime serves the one of this release:",
+      "",
+      "  curl -fsSL https://oneuptime.example.com/install/diagnose -o diagnose.sh",
+      `  bash diagnose.sh --namespace ${NAMESPACE} --release ${RELEASE}`,
+      "",
+      "While OneUptime does not answer, download it from https://oneuptime.com/install/diagnose instead. Add --logs for the errors each pod logged in the last hour.",
+      "",
+    ]);
+    // The same commands, word for word, as the install notes print.
+    expect(output).toContain(
+      `${notesNextStep("https://oneuptime.example.com")}\n`,
+    );
+    expect(output).not.toMatch(/github\.com|troubleshooting\.md/);
+  });
+
+  test("when no app pod answers, it still ends with diagnose.sh, and OneUptime Cloud's for while OneUptime does not answer", async () => {
+    const { pod } = renderTestHook({});
+    const nowhere = await closedAddress();
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: nowhere,
+    });
+
+    expect(code).toBe(1);
+    expect(output).toContain(`${notesNextStep("http://localhost")}\n`);
+    expect(output.trimEnd()).toMatch(
+      /download it from https:\/\/oneuptime\.com\/install\/diagnose instead\. Add --logs for the errors each pod logged in the last hour\.$/,
+    );
+  });
+
+  test("a pod given no address to open downloads diagnose.sh from OneUptime Cloud", async () => {
+    const { pod } = renderTestHook({});
+    const nowhere = await closedAddress();
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: nowhere,
+      ONEUPTIME_TEST_OPEN_URL: "",
+    });
+
+    expect(code).toBe(1);
+    expect(output.split("\n").slice(-7)).toEqual([
+      "helm test found 1 problem, each with its fix above. For more, run diagnose.sh: it checks the pods, the databases, the address people open and the logs with your kubectl, and says what to fix.",
+      "",
+      "  curl -fsSL https://oneuptime.com/install/diagnose -o diagnose.sh",
+      `  bash diagnose.sh --namespace ${NAMESPACE} --release ${RELEASE}`,
+      "",
+      "Add --logs for the errors each pod logged in the last hour.",
+      "",
+    ]);
+  });
+
+  test("a test that passes prints no next step", async () => {
+    const { pod } = renderTestHook({});
+    const app = await started(appPod(NEW_SERVER));
+    const nginx = await started(gateway("localhost"));
+
+    const { code, output } = await runPod(pod, {
+      ONEUPTIME_TEST_APP_URL: app.url,
+      ONEUPTIME_TEST_GATEWAY_URL: nginx.url,
+    });
+
+    expect(code).toBe(0);
+    expect(output.trimEnd().endsWith("OneUptime passed helm test.")).toBe(true);
+    expect(output).not.toContain("diagnose.sh");
   });
 
   test("with Valkey down, it fails and prints the server's finding to fix", async () => {
