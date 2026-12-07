@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Kjører du allerede en reverse proxy, som Caddy, Nginx eller en lastbalanserer? Behold `PROVISION_SSL=false`, sett `HTTP_PROTOCOL=https` og `TRUSTED_PROXY_HOPS=2`, og se [Bruk din egen reverse proxy](/docs/installation/docker-compose#bruk-din-egen-reverse-proxy).
 
-Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
+Har du allerede et sertifikat, fra din egen sertifikatutsteder, et wildcard-sertifikat eller et du har kjøpt? Behold `PROVISION_SSL=false`, og se [Bruk ditt eget sertifikat](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Sett disse verdiene i `values.yaml`, og bruk dem deretter:
 
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 For heller å avslutte TLS i en egen ingress-kontroller holder du `ssl.provision` av, setter `httpProtocol: https`, og setter `ingress.enabled: true` med kontrollerens `ingress.className`. Chartet gjør da gatewayens Service intern og setter `trustedProxyHops`, så OneUptime ser hver besøkendes egen adresse.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+For å levere et sertifikat du allerede har i stedet, lar du `ssl.provision` være av og oppgir en `kubernetes.io/tls`-Secret som inneholder det, i `ssl.certificate.existingSecret`: se [Bruk ditt eget sertifikat](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Det virket når** `https://oneuptime.example.com` åpner uten sertifikatadvarsel. Det første sertifikatet kommer som regel i løpet av noen minutter. Prøver du OneUptime på `localhost`? Hopp over dette trinnet: et sertifikat krever et domenenavn. Fra da av sjekker OneUptime-tilstand i Admin Dashboard sertifikatet folk får på denne adressen, uansett hvem som serverer det, og sender e-post til hovedadministratorene når nettlesere avviser det eller det snart utløper. En server som ikke kan åpne sin egen adresse, bak hairpin-NAT eller split-DNS, sier at den ikke kunne sjekke: En monitor av typen SSL-sertifikat på adressen, i et hvilket som helst prosjekt, følger da med på sertifikatet utenfra i stedet.
