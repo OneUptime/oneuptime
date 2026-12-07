@@ -59,6 +59,7 @@ import {
 import { getRunnerUpgradeCommand } from "../Runner/RunnerImage";
 import {
   doesInstallScriptStartResourceAiAgent,
+  getResourceAiAgentInstallScriptImageSetting,
   getResourceAiAgentUpgradeCommand,
 } from "../ResourceAiAgent/ResourceAiAgentInstall";
 import AiResourceType, {
@@ -67,11 +68,16 @@ import AiResourceType, {
 import {
   AWS_CLOUD_AI_AGENT_CLUSTER_NAME,
   AWS_CLOUD_AI_AGENT_SERVICE_NAME,
+  CLOUD_AI_AGENT_NAME,
   AZURE_CLOUD_AI_AGENT_APP_NAME,
   AZURE_CLOUD_AI_AGENT_RESOURCE_GROUP,
   GCP_CLOUD_AI_AGENT_SERVICE_NAME,
 } from "Common/Types/ResourceAiAgent/CloudAiAgentNames";
-import { RESOURCE_AI_AGENT_IMAGE_REPOSITORY } from "Common/Types/ResourceAiAgent/ResourceAiAccess";
+import { getCloudAiAgentImage } from "Common/Types/CloudConnection/CloudAiAgentSetupCommands";
+import {
+  getResourceAiAgentImageMoveCommand,
+  getResourceAiAgentImageTag,
+} from "Common/Types/AI/ResourceAiAgentImage";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { SETUP_GUIDE_URL_PLACEHOLDER } from "../SetupGuide/SetupGuide";
 
@@ -158,8 +164,9 @@ export interface AgentUpgradeGuideContext {
    */
   isHostCollectorManaged?: boolean | undefined;
   /*
-   * The release this OneUptime runs (APP_VERSION): a Runner is upgraded to
-   * that release's image (#13062), the newest release when it is not given.
+   * The release this OneUptime runs (APP_VERSION): a Runner (#13062) and a
+   * resource AI agent (#13276) are upgraded to that release's image, the
+   * newest release when it is not given.
    */
   serverVersion?: string | undefined;
 }
@@ -613,21 +620,56 @@ function getRunnerGuide(context: AgentUpgradeGuideContext): AgentUpgradeGuide {
 }
 
 /*
- * A cloud account's Cloud AI agent: its service started again on the
- * newest image, in the cloud's own shell — a new ECS deployment, a new
- * Container App revision, a new Cloud Run revision. Running the setup
- * command again changes nothing when nothing in it changed.
+ * The fields of an ECS task definition that registering it again takes:
+ * the ones the setup's template sets (CloudAiAgentSetupCommands), without
+ * the revision, status and dates ECS adds.
+ */
+const AWS_TASK_DEFINITION_FIELDS: string =
+  "taskDefinition.{family:family,taskRoleArn:taskRoleArn,executionRoleArn:executionRoleArn,networkMode:networkMode,containerDefinitions:containerDefinitions,requiresCompatibilities:requiresCompatibilities,cpu:cpu,memory:memory,runtimePlatform:runtimePlatform}";
+
+// Where the AWS command keeps the task definition (its family is the agent's name) it registers again.
+const AWS_TASK_DEFINITION_FILE: string = `${CLOUD_AI_AGENT_NAME}-task-definition.json`;
+
+/*
+ * A cloud account's Cloud AI agent, started again on the release this
+ * OneUptime runs (#13276), in the cloud's own shell: a new Container App
+ * revision or Cloud Run revision of that release's image. ECS runs the
+ * image its task definition names, the tag the setup wrote, so on AWS the
+ * command registers the task definition again with that release's image
+ * and moves the service to it. A build that runs no release has none to
+ * move to: ECS starts the tag its task definition names again.
  */
 export function getCloudAiAgentUpgradeCommand(
   resourceType: AiResourceType,
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown,
 ): string {
+  const image: string = getCloudAiAgentImage(
+    getResourceAiAgentImageTag(serverVersion),
+  );
+
   switch (resourceType) {
-    case AiResourceType.AwsAccount:
-      return `aws ecs update-service --cluster ${AWS_CLOUD_AI_AGENT_CLUSTER_NAME} --service ${AWS_CLOUD_AI_AGENT_SERVICE_NAME} --force-new-deployment > /dev/null`;
+    case AiResourceType.AwsAccount: {
+      const moveImage: string | null = getResourceAiAgentImageMoveCommand(
+        serverVersion,
+        AWS_TASK_DEFINITION_FILE,
+      );
+
+      if (!moveImage) {
+        return `aws ecs update-service --cluster ${AWS_CLOUD_AI_AGENT_CLUSTER_NAME} --service ${AWS_CLOUD_AI_AGENT_SERVICE_NAME} --force-new-deployment > /dev/null`;
+      }
+
+      return [
+        `aws ecs describe-task-definition --task-definition ${CLOUD_AI_AGENT_NAME} --query "${AWS_TASK_DEFINITION_FIELDS}" --output json > ${AWS_TASK_DEFINITION_FILE}`,
+        moveImage,
+        `aws ecs register-task-definition --cli-input-json file://${AWS_TASK_DEFINITION_FILE} > /dev/null`,
+        `aws ecs update-service --cluster ${AWS_CLOUD_AI_AGENT_CLUSTER_NAME} --service ${AWS_CLOUD_AI_AGENT_SERVICE_NAME} --task-definition ${CLOUD_AI_AGENT_NAME} > /dev/null`,
+      ].join("\n");
+    }
     case AiResourceType.AzureSubscription:
-      return `az containerapp update --name ${AZURE_CLOUD_AI_AGENT_APP_NAME} --resource-group ${AZURE_CLOUD_AI_AGENT_RESOURCE_GROUP} --image docker.io/${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:release --revision-suffix "upgrade-$(date +%s)" --output none`;
+      return `az containerapp update --name ${AZURE_CLOUD_AI_AGENT_APP_NAME} --resource-group ${AZURE_CLOUD_AI_AGENT_RESOURCE_GROUP} --image ${image} --revision-suffix "upgrade-$(date +%s)" --output none`;
     default:
-      return `gcloud run services update ${GCP_CLOUD_AI_AGENT_SERVICE_NAME} --region "$(gcloud run services list --filter "metadata.name=${GCP_CLOUD_AI_AGENT_SERVICE_NAME}" --format "value(region)" | head -1)" --image docker.io/${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:release`;
+      return `gcloud run services update ${GCP_CLOUD_AI_AGENT_SERVICE_NAME} --region "$(gcloud run services list --filter "metadata.name=${GCP_CLOUD_AI_AGENT_SERVICE_NAME}" --format "value(region)" | head -1)" --image ${image}`;
   }
 }
 
@@ -638,12 +680,14 @@ const CLOUD_SHELL_NAMES: Partial<Record<AiResourceType, string>> = {
 };
 
 /*
- * A resource's AI agent: its compose service pulled and recreated, from the
- * directory of its docker-compose.yml (ResourceAiAgentInstall, the install
- * instructions on the resource's AI agent page). On a Docker or Podman
- * host, whose collector's install script starts it as a plain container,
- * running that script again comes first. A cloud account's agent is
- * started again in its cloud.
+ * A resource's AI agent, moved to the release this OneUptime runs (#13276):
+ * the image its docker-compose.yml names moved to that release, then its
+ * compose service pulled and recreated, from the directory of that file
+ * (ResourceAiAgentInstall, the install instructions on the resource's AI
+ * agent page). On a Docker or Podman host, whose collector's install
+ * script starts it as a plain container, running that script again, told
+ * that release's image, comes first. A cloud account's agent is started
+ * again in its cloud.
  */
 function getResourceAiAgentGuide(
   context: AgentUpgradeGuideContext,
@@ -659,12 +703,15 @@ function getResourceAiAgentGuide(
           steps: [
             {
               title: translationKey(
-                "Start the agent again on its newest image",
+                "Start the agent again on the release this OneUptime runs",
               ),
               description: translationKey(
                 "Run this in the cloud's own shell, in the account the agent runs in.",
               ),
-              code: getCloudAiAgentUpgradeCommand(resourceType),
+              code: getCloudAiAgentUpgradeCommand(
+                resourceType,
+                context.serverVersion,
+              ),
             },
           ],
         },
@@ -679,7 +726,10 @@ function getResourceAiAgentGuide(
         {
           title: translationKey("Run the install script again"),
           description: translationKey(
-            "Run it on the host with the same settings. It pulls the agent's newest image and starts the agent again.",
+            "Run it on the host with the same settings and this one. It pulls the agent of the release this OneUptime runs and starts the agent again.",
+          ),
+          code: getResourceAiAgentInstallScriptImageSetting(
+            context.serverVersion,
           ),
         },
       ],
@@ -693,11 +743,16 @@ function getResourceAiAgentGuide(
         : translationKey("Docker Compose"),
     steps: [
       {
-        title: PULL_AND_RECREATE,
-        description: translationKey(
-          "Run this where the agent's docker-compose.yml is.",
+        title: translationKey(
+          "Pull the release this OneUptime runs and recreate the agent",
         ),
-        code: getResourceAiAgentUpgradeCommand(resourceType),
+        description: translationKey(
+          "Run this where the agent's docker-compose.yml is. It names that release's image in the file first: Compose pulls the image the file names.",
+        ),
+        code: getResourceAiAgentUpgradeCommand(
+          resourceType,
+          context.serverVersion,
+        ),
       },
     ],
   });
@@ -848,6 +903,7 @@ export function getAgentUpgradeGuide(
         upgradeCommand: (method: "cli" | "compose"): string => {
           return getDockerAgentUpgradeCommand(
             method === "cli" ? "docker-cli" : "docker-compose",
+            context.serverVersion,
           );
         },
       });
@@ -858,6 +914,7 @@ export function getAgentUpgradeGuide(
         upgradeCommand: (method: "cli" | "compose"): string => {
           return getPodmanAgentUpgradeCommand(
             method === "cli" ? "podman-cli" : "podman-compose",
+            context.serverVersion,
           );
         },
       });
