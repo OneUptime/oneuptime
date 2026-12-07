@@ -1518,13 +1518,13 @@ Antes de descargar, `npm run update` comprueba que el disco donde Docker guarda 
 
 Antes de cambiar nada, `npm run update` pregunta si ejecutar `npm run backup`. Con las copias de seguridad de la Enterprise Edition configuradas y las copias de seguridad programadas activadas, hace en su lugar que la aplicación en marcha haga una copia de seguridad de PostgreSQL, cuando la nueva versión tiene migraciones de base de datos que ejecutar, y espera a esa copia: cuando falla, la actualización se detiene con su error y no cambia nada. Con `npm run backup` programado cada noche y nadie en la terminal para responder, como en una tarea de cron, ejecuta primero `npm run backup`, salvo que la nueva versión no tenga ninguna migración que ejecutar. `ONEUPTIME_SKIP_BACKUP=true npm run update` no hace ninguna copia de seguridad, y `SKIP_PRE_UPGRADE_BACKUP=true npm run update`, ninguna de las de la Enterprise Edition.
 
-`npm run upgrade` hace todo esto, y más: se detiene antes de cambiar nada cuando `npm run doctor` encuentra algo que arreglar, aplica las migraciones de la nueva versión mientras la versión en marcha sigue sirviendo, para que las páginas de estado sigan respondiendo, y dice después qué llegó y qué se fue. Consulta [Actualizar con un solo comando](/docs/installation/upgrading#upgrade-with-one-command).
+`npm run upgrade` hace todo esto, y más: se detiene antes de cambiar nada cuando `npm run doctor` encuentra algo que arreglar, aplica las migraciones de la nueva versión mientras la versión en marcha sigue sirviendo, para que las páginas de estado sigan respondiendo, y dice después qué llegó y qué se fue. Consulta [Actualizar con un solo comando](/docs/installation/upgrading#actualizar-con-un-solo-comando).
 
 Pasar a una versión mayor nueva (de la 13 a la 14, por ejemplo) puede requerir más: lee [Actualizar a una nueva versión de OneUptime](/docs/installation/upgrading) antes de empezar.
 
 `APP_TAG=release` en `config.env` descarga siempre la última versión de la Community Edition. Para quedarte en una versión, define `APP_TAG` con su número, por ejemplo `14.0.22`. Para la Enterprise Edition, las etiquetas son `enterprise-release` y `enterprise-14.0.22`.
 
-Para seguir en su lugar el canal estable, define `APP_TAG=stable` (`enterprise-stable` para la Enterprise Edition) y ejecuta `npm run update`: esta carpeta sigue entonces la rama `stable`, que contiene la versión más reciente que lleva una semana publicada sin ninguna versión de corrección. [Canales de versiones](/docs/installation/upgrading#release-channels) da más detalles.
+Para seguir en su lugar el canal estable, define `APP_TAG=stable` (`enterprise-stable` para la Enterprise Edition) y ejecuta `npm run update`: esta carpeta sigue entonces la rama `stable`, que contiene la versión más reciente que lleva una semana publicada sin ninguna versión de corrección. [Canales de versiones](/docs/installation/upgrading#canales-de-versiones) da más detalles.
 
 Para pasar a una versión y quedarte en ella, ejecuta `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: obtiene los archivos de esa versión y define `APP_TAG` con ella, para que las imágenes de la versión se ejecuten con sus propios archivos. `npm run update` se detiene antes de cambiar nada cuando la actualización se saltaría una versión mayor, e imprime este comando para cada versión mayor, una tras otra.
 
@@ -1532,7 +1532,7 @@ En un servidor sin acceso a internet, `npm run update` toma la versión de un pa
 
 Un ajuste que sigue en un valor predeterminado que una versión posterior cambió a propósito no es un valor tuyo: `npm run update` define el nuevo valor predeterminado, o dice qué cambió cuando el nuevo valor predeterminado cambia lo que hace OneUptime, como lista [Ajustes cuyo valor predeterminado cambió](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió). `ONEUPTIME_KEEP_OLD_DEFAULTS` en `config.env` conserva los ajustes que nombra.
 
-Antes de hacer ninguna copia de seguridad o descargar una imagen, `npm run update` lista los cambios incompatibles entre la versión en marcha y aquella a la que pasa, con el título que les dan las notas de cada versión, y en una terminal pregunta si continuar, como dice [Cambios incompatibles entre versiones](/docs/installation/upgrading#breaking-changes-between-releases).
+Antes de hacer ninguna copia de seguridad o descargar una imagen, `npm run update` lista los cambios incompatibles entre la versión en marcha y aquella a la que pasa, con el título que les dan las notas de cada versión, y en una terminal pregunta si continuar, como dice [Cambios incompatibles entre versiones](/docs/installation/upgrading#cambios-incompatibles-entre-versiones).
 
 ### Pasar PostgreSQL a una versión principal más reciente
 
