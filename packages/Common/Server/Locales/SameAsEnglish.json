@@ -49,5 +49,6 @@
     "Status:",
     "[Incident] {{title}}"
   ],
-  "ar": ["Valkey"]
+  "ar": ["Valkey"],
+  "zh-CN": ["Valkey"]
 }
