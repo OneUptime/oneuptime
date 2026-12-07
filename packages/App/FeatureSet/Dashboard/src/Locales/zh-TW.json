@@ -69186,5 +69186,15 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "沒有規則時，OneUptime AI 會立即調查它找到的每個例外，並在開啟修正時為每個它能修正的例外開啟 Pull Request。新增規則可選擇它處理哪些服務以及如何處理。",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "沒有規則時，OneUptime AI 會立即調查您日誌中的每個問題，並在開啟修正時為每個它能修正的問題開啟 Pull Request。新增規則可選擇它處理哪些服務以及如何處理。",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "沒有規則時，OneUptime AI 會立即調查您指標中的每個問題，並在開啟修正時為每個它能修正的問題開啟 Pull Request。新增規則可選擇它處理哪些服務以及如何處理。",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "沒有規則時，OneUptime AI 會立即調查您追蹤中的每個問題，並在開啟修正時為每個它能修正的問題開啟 Pull Request。新增規則可選擇它處理哪些服務以及如何處理。"
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "沒有規則時，OneUptime AI 會立即調查您追蹤中的每個問題，並在開啟修正時為每個它能修正的問題開啟 Pull Request。新增規則可選擇它處理哪些服務以及如何處理。",
+  "Frustration Spike": "Frustration Spike",
+  "Funnel Conversion Drop": "Funnel Conversion Drop",
+  "Improved in production": "Improved in production",
+  "Log issues fixed": "Log issues fixed",
+  "Metric issues fixed": "Metric issues fixed",
+  "No improvement after the fix": "No improvement after the fix",
+  "Open in RUM": "Open in RUM",
+  "Open in Session Replay": "Open in Session Replay",
+  "Slow code made faster": "Slow code made faster",
+  "Web Vitals Regression": "Web Vitals Regression"
 }

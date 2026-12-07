@@ -69186,5 +69186,15 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "बिना किसी नियम के, OneUptime AI मिले हुए हर अपवाद की तुरंत जाँच करता है और ठीक करना चालू होने पर जिसे वह ठीक कर सकता है उसके लिए पुल रिक्वेस्ट खोलता है। यह चुनने के लिए नियम जोड़ें कि यह किन सेवाओं पर और कैसे काम करे।",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "बिना किसी नियम के, OneUptime AI आपके लॉग की हर समस्या की तुरंत जाँच करता है और ठीक करना चालू होने पर जिसे वह ठीक कर सकता है उसके लिए पुल रिक्वेस्ट खोलता है। यह चुनने के लिए नियम जोड़ें कि यह किन सेवाओं पर और कैसे काम करे।",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "बिना किसी नियम के, OneUptime AI आपके मेट्रिक्स की हर समस्या की तुरंत जाँच करता है और ठीक करना चालू होने पर जिसे वह ठीक कर सकता है उसके लिए पुल रिक्वेस्ट खोलता है। यह चुनने के लिए नियम जोड़ें कि यह किन सेवाओं पर और कैसे काम करे।",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "बिना किसी नियम के, OneUptime AI आपके ट्रेस की हर समस्या की तुरंत जाँच करता है और ठीक करना चालू होने पर जिसे वह ठीक कर सकता है उसके लिए पुल रिक्वेस्ट खोलता है। यह चुनने के लिए नियम जोड़ें कि यह किन सेवाओं पर और कैसे काम करे।"
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "बिना किसी नियम के, OneUptime AI आपके ट्रेस की हर समस्या की तुरंत जाँच करता है और ठीक करना चालू होने पर जिसे वह ठीक कर सकता है उसके लिए पुल रिक्वेस्ट खोलता है। यह चुनने के लिए नियम जोड़ें कि यह किन सेवाओं पर और कैसे काम करे।",
+  "Frustration Spike": "Frustration Spike",
+  "Funnel Conversion Drop": "Funnel Conversion Drop",
+  "Improved in production": "Improved in production",
+  "Log issues fixed": "Log issues fixed",
+  "Metric issues fixed": "Metric issues fixed",
+  "No improvement after the fix": "No improvement after the fix",
+  "Open in RUM": "Open in RUM",
+  "Open in Session Replay": "Open in Session Replay",
+  "Slow code made faster": "Slow code made faster",
+  "Web Vitals Regression": "Web Vitals Regression"
 }

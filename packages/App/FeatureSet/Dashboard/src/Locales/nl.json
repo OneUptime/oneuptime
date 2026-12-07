@@ -69186,5 +69186,15 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Zonder regel onderzoekt OneUptime AI elke gevonden uitzondering meteen en opent voor elke uitzondering die het kan oplossen een pull request zolang oplossen aan staat. Voeg regels toe om te kiezen aan welke diensten het werkt en hoe.",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Zonder regel onderzoekt OneUptime AI elk probleem in uw logs meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. Voeg regels toe om te kiezen aan welke diensten het werkt en hoe.",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Zonder regel onderzoekt OneUptime AI elk probleem in uw metrieken meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. Voeg regels toe om te kiezen aan welke diensten het werkt en hoe.",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Zonder regel onderzoekt OneUptime AI elk probleem in uw traces meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. Voeg regels toe om te kiezen aan welke diensten het werkt en hoe."
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Zonder regel onderzoekt OneUptime AI elk probleem in uw traces meteen en opent voor elk probleem dat het kan oplossen een pull request zolang oplossen aan staat. Voeg regels toe om te kiezen aan welke diensten het werkt en hoe.",
+  "Frustration Spike": "Frustration Spike",
+  "Funnel Conversion Drop": "Funnel Conversion Drop",
+  "Improved in production": "Improved in production",
+  "Log issues fixed": "Log issues fixed",
+  "Metric issues fixed": "Metric issues fixed",
+  "No improvement after the fix": "No improvement after the fix",
+  "Open in RUM": "Open in RUM",
+  "Open in Session Replay": "Open in Session Replay",
+  "Slow code made faster": "Slow code made faster",
+  "Web Vitals Regression": "Web Vitals Regression"
 }

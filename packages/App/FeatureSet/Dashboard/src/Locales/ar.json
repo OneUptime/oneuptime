@@ -69186,5 +69186,15 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل استثناء يعثر عليه فورًا، ويفتح طلب سحب لكل استثناء يستطيع إصلاحه عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في سجلاتك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في مقاييسك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في تتبعاتك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف."
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في تتبعاتك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
+  "Frustration Spike": "Frustration Spike",
+  "Funnel Conversion Drop": "Funnel Conversion Drop",
+  "Improved in production": "Improved in production",
+  "Log issues fixed": "Log issues fixed",
+  "Metric issues fixed": "Metric issues fixed",
+  "No improvement after the fix": "No improvement after the fix",
+  "Open in RUM": "Open in RUM",
+  "Open in Session Replay": "Open in Session Replay",
+  "Slow code made faster": "Slow code made faster",
+  "Web Vitals Regression": "Web Vitals Regression"
 }

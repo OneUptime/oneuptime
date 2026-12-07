@@ -69186,5 +69186,15 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "규칙이 없으면 OneUptime AI는 발견한 모든 예외를 즉시 살펴보고, 수정이 켜져 있는 동안 수정할 수 있는 예외마다 풀 리퀘스트를 엽니다. 작업할 서비스와 방식을 선택하려면 규칙을 추가하세요.",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "규칙이 없으면 OneUptime AI는 로그의 모든 문제를 즉시 살펴보고, 수정이 켜져 있는 동안 수정할 수 있는 문제마다 풀 리퀘스트를 엽니다. 작업할 서비스와 방식을 선택하려면 규칙을 추가하세요.",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "규칙이 없으면 OneUptime AI는 메트릭의 모든 문제를 즉시 살펴보고, 수정이 켜져 있는 동안 수정할 수 있는 문제마다 풀 리퀘스트를 엽니다. 작업할 서비스와 방식을 선택하려면 규칙을 추가하세요.",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "규칙이 없으면 OneUptime AI는 트레이스의 모든 문제를 즉시 살펴보고, 수정이 켜져 있는 동안 수정할 수 있는 문제마다 풀 리퀘스트를 엽니다. 작업할 서비스와 방식을 선택하려면 규칙을 추가하세요."
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "규칙이 없으면 OneUptime AI는 트레이스의 모든 문제를 즉시 살펴보고, 수정이 켜져 있는 동안 수정할 수 있는 문제마다 풀 리퀘스트를 엽니다. 작업할 서비스와 방식을 선택하려면 규칙을 추가하세요.",
+  "Frustration Spike": "Frustration Spike",
+  "Funnel Conversion Drop": "Funnel Conversion Drop",
+  "Improved in production": "Improved in production",
+  "Log issues fixed": "Log issues fixed",
+  "Metric issues fixed": "Metric issues fixed",
+  "No improvement after the fix": "No improvement after the fix",
+  "Open in RUM": "Open in RUM",
+  "Open in Session Replay": "Open in Session Replay",
+  "Slow code made faster": "Slow code made faster",
+  "Web Vitals Regression": "Web Vitals Regression"
 }
