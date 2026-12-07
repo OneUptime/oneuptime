@@ -410,7 +410,9 @@ describe("a Worker queue job at its time limit, on a real Valkey", () => {
       | QueueJob
       | undefined;
 
-    expect(failedJob?.failedReason).toBe("Job Timeout");
+    // A Job Timeout that names the job and its limit (#13247).
+    expect(failedJob?.failedReason).toMatch(/^Job Timeout: /);
+    expect(failedJob?.failedReason).toContain(jobName);
     expect(loggedFailedJobs()).toHaveLength(1);
     expect(loggedFailedJobs()[0]).toContain(jobName);
 

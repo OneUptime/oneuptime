@@ -1820,11 +1820,13 @@ const ReplayRailComponent: React.ForwardRefRenderFunction<
         className="flex flex-wrap items-center gap-2 px-3 py-2"
         data-testid="replay-rail-search-row"
       >
-        <div className="relative min-w-[10rem] flex-1">
-          <Icon
-            icon={IconProp.Search}
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-          />
+        <div className="group relative min-w-[10rem] flex-1">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+          >
+            <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+          </span>
           <input
             data-unsaved-changes-ignore
             ref={searchRef}
@@ -1836,7 +1838,9 @@ const ReplayRailComponent: React.ForwardRefRenderFunction<
               "Search text, status:>=400, level:error, or trace: followed by an ID",
             )}
             aria-label={translator.translateText("Filter signals")}
-            className="h-8 w-full rounded-md border border-gray-300 bg-white pl-8 pr-9 text-sm text-gray-800 shadow-sm placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className={`h-8 w-full rounded-md border border-gray-300 bg-white ps-8 text-sm text-gray-800 shadow-sm placeholder:text-gray-400 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ${
+              query ? "pe-9" : "pe-2.5"
+            }`}
             onChange={(event: React.ChangeEvent<HTMLInputElement>): void => {
               setQuery(event.target.value);
             }}
@@ -1857,7 +1861,7 @@ const ReplayRailComponent: React.ForwardRefRenderFunction<
               type="button"
               data-testid="rail-search-clear"
               aria-label={translator.translateText("Clear event search")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded text-gray-400 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               onClick={(): void => {
                 setQuery("");
                 searchRef.current?.focus();

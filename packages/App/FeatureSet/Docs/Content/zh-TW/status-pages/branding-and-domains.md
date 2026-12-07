@@ -273,7 +273,7 @@ OneUptime 會檢查每個未驗證網域的 CNAME 記錄，一旦記錄生效就
 
 如果您在 **更多欄位** 下上傳了自己的憑證，OneUptime 會改為提供該憑證，在儲存後 15 分鐘內生效。請在它到期之前，透過編輯網域上傳替換憑證。
 
-當網域即將因只有您的專案才能修正的原因而無法再透過 HTTPS 開啟時，專案擁有者會收到一封電子郵件，其中列出該網域、原因、它停止運作的日期及其 **自訂網域** 頁面，專案的設定健康狀況也會在頂端說明。這些原因包括：免費憑證已有一天無法續約且剩餘不到三週、CNAME 記錄在憑證仍在提供服務時不再指向 OneUptime，或您上傳的憑證將在 30 天內到期（7 天內會再通知一次）。每種情況只通知一次，每天最多一封電子郵件。伺服器端的原因（例如所有網域的 80 連接埠都已關閉）則會改為通知伺服器的管理員。自行託管的伺服器在設定 `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`（Helm chart 中為 `letsEncrypt.customDomainCertificateEmails: false`）時不會傳送此類電子郵件。
+當網域即將因只有您的專案才能修正的原因而無法再透過 HTTPS 開啟時，專案擁有者會收到一封電子郵件，其中列出該網域、原因、它停止運作的日期及其 **自訂網域** 頁面，專案的設定健康狀況也會在頂端說明。這些原因包括：免費憑證已有一天無法續約且剩餘不到三週、CNAME 記錄在憑證仍在提供服務時不再指向 OneUptime，或您上傳的憑證將在 30 天內到期（7 天內會再通知一次）。每種情況只通知一次，每天最多一封電子郵件。自行託管的伺服器在設定 `CUSTOM_DOMAIN_CERTIFICATE_EMAILS=false`（Helm chart 中為 `letsEncrypt.customDomainCertificateEmails: false`）時不會傳送此類電子郵件。
 
 自行託管的安裝在有 Let's Encrypt 帳戶金鑰時會核發免費憑證。設定 `PROVISION_SSL=true`（Helm chart 中為 `ssl.provision`）時，OneUptime 會自行建立並保存一把金鑰。在您自己的 Proxy 後方，`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（Helm chart 中為 `letsEncrypt.enabled: true`）也有相同效果：此時自訂網域必須能透過 80 和 443 連接埠直接連到伺服器本身。`LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中為 `letsEncrypt.accountKey`）則改為設定您自己的金鑰。以上都未設定時，安裝不會核發免費憑證。在這種安裝中，網域的 CNAME 記錄一經驗證即可存取，狀態欄也會如此顯示：請透過您自己的 Proxy 或負載平衡器為其提供 HTTPS，或在 **更多欄位** 下上傳憑證。
 

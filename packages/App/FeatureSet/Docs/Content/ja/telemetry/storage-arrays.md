@@ -229,7 +229,7 @@ Everything is ready. Begin running and processing data.
 
 ## Dell PowerStore
 
-エージェントは Dell の PowerStore Metrics Exporter (リリース `powerstore-metrics-exporter_v1.0.3`) を通じて PowerStore クラスターを読み取ります。Dell はこれをイメージではなくバイナリとして公開しているため、`powerstore-exporter` サービスは初回起動時に Dell が文書化しているイメージを `powerstore-exporter.Dockerfile` からビルドし、バイナリの SHA-256 を検証します。このビルドには一度だけ `quay.io` と `github.com` への接続が必要です。
+エージェントは Dell の PowerStore Metrics Exporter (リリース `powerstore-metrics-exporter_v1.0.3`) を通じて PowerStore クラスターを読み取ります。Dell はこれをイメージではなくバイナリとして公開しているため、`powerstore-exporter` サービスは初回起動時に Dell が文書化しているイメージを `powerstore-exporter.Dockerfile` からビルドし、バイナリの SHA-256 を検証します。このビルドには一度だけ `public.ecr.aws` と `github.com` への接続が必要です。
 
 PowerStore には API トークンがないため、Dell のエクスポーターはユーザー名とパスワードでログインします。PowerStore Manager の _Settings → Users_ で、エージェント専用のローカルユーザーを **Storage Operator** ロールで追加してください。エクスポーターは PowerStore の 5 分間の一括メトリクスアーカイブからパフォーマンスを読み取ります。このアーカイブはエクスポーター自身が有効にし、PowerStoreOS 4.1 以降では必須ですが、Dell の README によると Operator ロールでは有効にできません。古い PowerStoreOS では、`POWERSTORE_BULK_METRICS=false` にすれば読み取り専用の **Operator** ロールで十分です。パスワードを `.env` から読むのはエクスポーターだけです。
 

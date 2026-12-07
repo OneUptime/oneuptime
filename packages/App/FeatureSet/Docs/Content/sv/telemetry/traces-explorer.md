@@ -117,7 +117,7 @@ Begränsa den till vissa tjänster med listrutan bredvid tidsväljaren.
 
 ## Hitta och åtgärda långsamma och felande operationer med AI
 
-Varje timme går OneUptime igenom varje tjänsts spår från den senaste timmen efter operationer som är långsamma, som misslyckas eller vars spår inte kan visa varför, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts spår från den senaste timmen efter operationer som är långsamma, som misslyckas eller vars spår inte kan visa varför, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 En operation är en tjänsts spans med samma namn, till exempel `GET /orders`. OneUptime läser en tjänst så snart den har skickat minst 100 spans under den senaste timmen, och registrerar tre sorters fynd:
 
@@ -131,13 +131,13 @@ OneUptime AI öppnar bara själv pull requesten för en felande operation när d
 
 ### Slå på det
 
-**Spår → AI → Inställningar** har reglaget **Hitta och åtgärda långsamma och felande operationer**, som är på för nya projekt. När **Aktivera AI** är av hittas långsamma och felande operationer fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Spår → AI → Inställningar** har två reglage: **Hitta långsamma och felande operationer**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Åtgärda långsamma och felande operationer med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas långsamma och felande operationer fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem den hittar i dina spår och öppnar en pull request för vart och ett den kan åtgärda. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI direkt varje problem i dina spår och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

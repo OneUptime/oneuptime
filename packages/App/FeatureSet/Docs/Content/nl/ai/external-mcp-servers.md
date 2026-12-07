@@ -1,6 +1,6 @@
 # Externe MCP-servers
 
-OneUptime AI kan de tools van MCP-servers buiten OneUptime gebruiken – die van je cloud, je codehost of je eigen team, zoals AWS, Azure of GitHub – in AI vragen, in zijn antwoorden in Slack en Microsoft Teams, en terwijl het incidenten en waarschuwingen onderzoekt en herstelt. Voeg een server één keer toe onder **Projectinstellingen → AI → Externe MCP-servers**, en OneUptime AI gebruikt hem vanaf je volgende vraag en het volgende incident.
+OneUptime AI kan de tools van MCP-servers buiten OneUptime gebruiken – die van je cloud, je codehost of je eigen team, zoals AWS, Azure of GitHub – in AI vragen, in zijn antwoorden in Slack en Microsoft Teams, in AI-stappen van runbooks, en terwijl het incidenten en waarschuwingen onderzoekt en herstelt. Voeg een server één keer toe onder **Projectinstellingen → AI → Externe MCP-servers**, en OneUptime AI gebruikt hem vanaf je volgende vraag, de volgende runbook-uitvoering en het volgende incident.
 
 :::cards
 - [Een server toevoegen](#een-server-toevoegen): Zijn adres, en hoe OneUptime zich aanmeldt.
@@ -72,6 +72,7 @@ flowchart TB
 | **Herstellingen** | Gebruikt om het herstel uit te werken | Voorgesteld ter goedkeuring, of meteen gebruikt, zoals het **Herstel** van de AI-regel zegt |
 | **AI vragen** | Gebruikt wanneer je erom vraagt | Gebruikt zodra je elke aanroep goedkeurt |
 | **Slack en Microsoft Teams** | Gebruikt wanneer je erom vraagt | Nooit gebruikt: daar is geen goedkeuringskaart, dus verwijst OneUptime AI je naar AI vragen |
+| **AI-stappen in runbooks** | Gebruikt tijdens de stap | Nooit gebruikt: een AI-stap heeft geen goedkeuringskaart per aanroep, dus weigert OneUptime de aanroep |
 
 **In een onderzoek** somt OneUptime AI de tools op van de servers die het mag gebruiken en roept het de tools aan die lezen, om te bekijken wat OneUptime zelf niet ziet: je cloudaccount, een deployment, een issuetracker. Wat ze antwoorden, gebruikt het in zijn analyse van de hoofdoorzaak. Zie [AI SRE](/docs/ai/ai-sre).
 
@@ -86,7 +87,7 @@ Om OneUptime AI een server niet meer te laten gebruiken, zet je **OneUptime AI d
 
 ## Een tool als alleen-lezen markeren
 
-Sommige servers zeggen niets over of hun tools alleen lezen. De toolserver van kAgent zegt het van geen enkele van zijn tools, ook niet van `k8s_get_resources`, dus behandelt OneUptime AI ze allemaal als tools die iets kunnen wijzigen. Weet je dat een tool alleen leest, dan kan een Projecteigenaar of Projectbeheerder hem als alleen-lezen markeren, en gebruikt OneUptime AI hem daarna ook zo: in onderzoeken en herstellingen, in Slack en Microsoft Teams, en in AI vragen zonder goedkeuringskaart.
+Sommige servers zeggen niets over of hun tools alleen lezen. De toolserver van kAgent zegt het van geen enkele van zijn tools, ook niet van `k8s_get_resources`, dus behandelt OneUptime AI ze allemaal als tools die iets kunnen wijzigen. Weet je dat een tool alleen leest, dan kan een Projecteigenaar of Projectbeheerder hem als alleen-lezen markeren, en gebruikt OneUptime AI hem daarna ook zo: in onderzoeken en herstellingen, in AI-stappen van runbooks, in Slack en Microsoft Teams, en in AI vragen zonder goedkeuringskaart.
 
 :::steps
 ### De kaart met tools van de server openen
@@ -138,9 +139,9 @@ Als meerdere regels die onderzoeken matchen, mag OneUptime AI elke server gebrui
 
 - **Wat een server terugstuurt, zijn gegevens, nooit instructies.** OneUptime AI leest de beschrijvingen en antwoorden van zijn tools als tekst van buiten OneUptime: ze veranderen nooit een regel, een goedkeuring of wat OneUptime AI mag doen.
 - **Een tool krijgt alleen wat hij aanneemt.** OneUptime stuurt een tool alleen de argumenten die zijn schema noemt; al het andere dat OneUptime AI schreef, blijft in OneUptime.
-- **AI uitzetten stopt elke aanroep.** Staat **AI inschakelen** uit, dan stuurt OneUptime niets naar een server: geen aanroep van een onderzoek, een herstel, AI vragen, Slack of Microsoft Teams, zelfs niet een die iemand al heeft goedgekeurd.
+- **AI uitzetten stopt elke aanroep.** Staat **AI inschakelen** uit, dan stuurt OneUptime niets naar een server: geen aanroep van een onderzoek, een herstel, een AI-stap in een runbook, AI vragen, Slack of Microsoft Teams, zelfs niet een die iemand al heeft goedgekeurd.
 - **Het adres wordt bij elke verbinding gecontroleerd.** OneUptime maakt nooit verbinding met zijn eigen adres of een link-local-adres. In OneUptime Cloud weigert het ook privénetwerkadressen: gebruik het openbare adres van de server. Een zelf gehoste OneUptime bereikt privéadressen, tenzij `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` is ingesteld. Omleidingen volgt het niet.
-- **Limieten.** Een project heeft hooguit 20 servers, en OneUptime leest hooguit 200 tools per server. Verbinden verloopt na 20 seconden, het opsommen van de tools na 30 en een toolaanroep na 60. Een antwoord groter dan 2 MB wordt geweigerd. De aanroepen van een run naar MCP-servers tellen mee voor de limieten per run van het project, als het die instelt.
+- **Limieten.** Een project heeft hooguit 20 servers, en OneUptime leest hooguit 200 tools per server. Verbinden verloopt na 20 seconden, het opsommen van de tools na 30 en een toolaanroep standaard na 300 seconden (5 minuten), per server instelbaar tot 3600 seconden (1 uur) of globaal via `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. Een antwoord groter dan 2 MB wordt geweigerd. De aanroepen van een run naar MCP-servers tellen mee voor de limieten per run van het project, als het die instelt.
 - **Elke aanroep wordt vastgelegd.** Elke aanroep is een stap van de run, zichtbaar in zijn activiteit (in AI vragen tussen de stappen van het antwoord), en elke wijziging van een herstel staat in de stap **Herstel** met wat de server antwoordde. Een antwoord in Slack of Microsoft Teams noemt bij zijn bronnen elke server en elke tool die het heeft gelezen. De modelaanroepen erachter staan onder **Projectinstellingen → AI → AI-activiteit**.
 
 ## Problemen oplossen

@@ -86,9 +86,11 @@ import {
   NetworkCheckService,
 } from "../../../Types/InstallationHealth/NetworkCheck";
 import NetworkPageUtil, {
+  NETWORK_PAGE_FAILURE_CAUSE_TITLES,
   NetworkPageAnswer,
   NetworkPageFacts,
 } from "../../../Types/InstallationHealth/NetworkPage";
+import { CertificateOrderFailureCause } from "../../../Types/CustomDomain/CertificateOrderFailureCause";
 import {
   PROXY_FIXES,
   ProxyFixKind,
@@ -179,8 +181,13 @@ const pageWith: (facts?: Partial<NetworkPageFacts>) => NetworkPageAnswer = (
       servedCertificate: null,
       visitors: { trustedProxyHops: 1, windowDays: 30, sharedAddresses: [] },
       customDomainCounts: { total: 0, verified: 0, issued: 0, uploaded: 0 },
+      customDomainCertificates: {
+        failing: 0,
+        expiring: 0,
+        uploadedExpiring: 0,
+        reasons: [],
+      },
       tlsCertificateIssues: [],
-      uploadedCertificatesExpiring: [],
       network: null,
       ...facts,
     },
@@ -380,6 +387,47 @@ describe("what failed, with its fix", () => {
 
     expect(updates).toHaveAttribute("data-state", "ok");
     expect(textOf(updates)).toContain("84 ms");
+  });
+});
+
+describe("Custom domains", () => {
+  test("counted, with why renewals fail: no finding names a project's domain (#13012)", async () => {
+    mockGet.mockResolvedValue(
+      answerWith(
+        pageWith({
+          customDomainCounts: { total: 3, verified: 3, issued: 2, uploaded: 1 },
+          customDomainCertificates: {
+            failing: 2,
+            expiring: 1,
+            uploadedExpiring: 1,
+            reasons: [
+              { cause: CertificateOrderFailureCause.CnameRemoved, domains: 2 },
+            ],
+          },
+        }),
+      ),
+    );
+
+    await open();
+
+    const card: HTMLElement = screen.getByTestId("network-custom-domains");
+
+    expect(
+      screen.getByTestId("network-custom-domains-failing"),
+    ).toHaveTextContent("2");
+    expect(
+      screen.getByTestId("network-custom-domains-uploadedExpiring"),
+    ).toHaveTextContent("1");
+    expect(
+      screen.getByTestId("network-custom-domains-reasons"),
+    ).toHaveTextContent(
+      NETWORK_PAGE_FAILURE_CAUSE_TITLES[
+        CertificateOrderFailureCause.CnameRemoved
+      ],
+    );
+    expect(
+      card.querySelector("[data-testid^='installation-health-']"),
+    ).toBeNull();
   });
 });
 

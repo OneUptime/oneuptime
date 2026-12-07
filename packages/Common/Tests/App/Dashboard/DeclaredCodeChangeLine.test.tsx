@@ -39,6 +39,7 @@ import {
   AiRemediationCommandExecutionStatus,
   AiRemediationCommandPolicyVerdict,
 } from "../../../Types/AutoRemediation/AiRemediationCommandPlan";
+import { GitOpsController } from "../../../Types/AutoRemediation/AiRemediationGitOps";
 import AutoRemediationSuggestionStatus from "../../../Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -819,6 +820,70 @@ describe("the words behind it", () => {
     ).toBe(false);
     expect(
       canAskForDeclaredCodeChange(command({ managedAsCode: undefined })),
+    ).toBe(false);
+    // Kubectl steps flagged as temporary under Argo CD / Flux or reverted (putBackAt) also offer a lasting GitOps PR.
+    expect(
+      canAskForDeclaredCodeChange({
+        ...command({
+          stepType: RunbookStepType.Kubectl,
+          resourceType: undefined,
+          managedAsCode: undefined,
+          command: "kubectl scale deployment/web --replicas=4 -n shop",
+        }),
+        gitOps: {
+          controller: GitOpsController.ArgoCD,
+          ownerKind: "Application",
+          ownerName: "shop",
+          evidence: "annotation argocd.argoproj.io/tracking-id",
+          objectKind: "deployment",
+          objectName: "web",
+          objectNamespace: "shop",
+          putsBack: true,
+          reconcilesOnItsOwn: true,
+          summary: 'Argo CD Application "shop" declares deployment/web ...',
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canAskForDeclaredCodeChange({
+        ...command({
+          stepType: RunbookStepType.Kubectl,
+          resourceType: undefined,
+          managedAsCode: undefined,
+          command: "kubectl scale deployment/web --replicas=4 -n shop",
+        }),
+        revertWatch: {
+          kind: "deployment",
+          name: "web",
+          namespace: "shop",
+          fields: [{ path: "spec.replicas", before: "2", after: "4" }],
+          capturedAt: "2026-12-07T10:00:00.000Z",
+          putBackAt: "2026-12-07T10:02:00.000Z",
+          putBackFields: ["spec.replicas"],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canAskForDeclaredCodeChange({
+        ...command({
+          stepType: RunbookStepType.Kubectl,
+          resourceType: undefined,
+          managedAsCode: undefined,
+          command: "kubectl rollout restart deployment/web -n shop",
+        }),
+        gitOps: {
+          controller: GitOpsController.ArgoCD,
+          ownerKind: "Application",
+          ownerName: "shop",
+          evidence: "annotation argocd.argoproj.io/tracking-id",
+          objectKind: "deployment",
+          objectName: "web",
+          objectNamespace: "shop",
+          putsBack: false,
+          reconcilesOnItsOwn: true,
+          summary: "... so it stays.",
+        },
+      }),
     ).toBe(false);
   });
 

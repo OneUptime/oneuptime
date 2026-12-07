@@ -1079,6 +1079,12 @@ export const PULL_REQUEST_FIX_KIND_LABELS: Record<FixProductionCheck, string> =
     [FixProductionCheck.StoreConfiguration]: translationKey(
       "Stores fixed in infrastructure code",
     ),
+    [FixProductionCheck.Profile]: translationKey("Slow code made faster"),
+    [FixProductionCheck.LogPattern]: translationKey("Log issues fixed"),
+    [FixProductionCheck.MetricHealth]: translationKey("Metric issues fixed"),
+    [FixProductionCheck.CostOptimization]: translationKey(
+      "Cost optimizations verified",
+    ),
   };
 
 /*

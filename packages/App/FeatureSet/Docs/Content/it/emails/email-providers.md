@@ -280,37 +280,37 @@ Viene segnalato anche un backup che non riesce, o nessun backup fatto in una set
 
 Sotto le sue scelte, la scheda elenca tutto ciò che segnala, quando lo ha fatto l'ultima volta e dove andrà il suo prossimo messaggio. Dice quanti dispositivi raggiunge il push, e avvisa quando nessuno verrebbe a sapere che l'email si è fermata. **Invia prova** invia una prova tramite ogni modo scelto, e dice cosa ha fatto ciascuno.
 
-### A weekly summary
+### Un riepilogo settimanale
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+Il lunedì mattina, tra le 08:00 e le 09:00 ora del server, ogni amministratore principale e l'**E-mail di notifica admin** ricevono un'email che riassume la settimana di Integrità di OneUptime:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- il punteggio di integrità di ogni giorno: la quota dei suoi controlli senza nulla da correggere;
+- ciò che è ancora aperto, e ciò che si è aperto e risolto nella settimana, prima ciò che va corretto e poi ciò che dura da più tempo: cinque elementi, ciascuno con un link alla pagina in cui si corregge, e un link a Integrità di OneUptime per il resto;
+- ciò che si esaurisce entro 30 giorni al ritmo attuale, come un disco di ClickHouse o la memoria di Valkey;
+- una release più recente di OneUptime, quando ne esce una.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+Viene inviata solo quando c'è qualcosa da dire: una settimana senza nulla di aperto, nulla che si sia aperto o risolto e nulla che si stia esaurendo non invia nulla. Per fermarla, disattiva **Riepilogo settimanale dell'integrità** nella scheda **Notifiche di interruzione**. Finché un amministratore principale non sceglie, è attiva su un server self-hosted e disattivata su OneUptime Cloud.
 
-### Send them somewhere else too
+### Inviarle anche altrove
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+In **Destinazioni degli avvisi**, sotto la scheda **Notifiche di interruzione**, aggiungi fino a 10 posti a cui va anche ogni notifica di interruzione, così le persone che si occupano di OneUptime ne vengono a sapere dove lavorano già:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**: ogni evento viene inviato come JSON all'URL, firmato con un segreto condiviso. Vedi [Gli eventi di un webhook](#gli-eventi-di-un-webhook).
+- **Slack** e **Microsoft Teams**: il webhook in entrata di un canale, o l'URL di un flusso di lavoro di Teams che pubblica in uno. Il messaggio dice ciò che dice l'email, con link a Integrità di OneUptime e alla guida.
+- **PagerDuty**: la chiave di integrazione Events API v2 di un servizio, nella regione US o EU. Ogni cosa apre un incidente, risolto quando è finita.
+- **Opsgenie**: la chiave dell'integrazione API di un team, nella regione US o EU. Ogni cosa apre un avviso, chiuso quando è finita.
+- **Un altro OneUptime o OneUptime Cloud**: il suo URL e una chiave API del progetto in cui aprire gli avvisi.
+- **Un progetto su questo server**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+Preferisci un altro OneUptime o OneUptime Cloud a un progetto su questo server. Quando questo server è inattivo, lo è anche un progetto su di esso, che chiama i suoi reperibili tramite l'email, gli SMS, le chiamate e il push di questo stesso server. Per questo a un progetto su questo server non viene mai inviato un messaggio su ciò che gli impedirebbe di chiamare: l'email, gli SMS, le chiamate, il push, WhatsApp, Telegram, i canali di notifica personalizzati, il lavoro in background, le connessioni a Valkey o a PostgreSQL di questo server.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+Un progetto OneUptime riceve un avviso per ogni cosa, con la gravità di avviso più alta del progetto, etichettato `oneuptime-server`, così le regole di reperibilità degli avvisi del progetto possono chiamare chi indicano per quell'etichetta. Indica l'ID di una policy di reperibilità per chiamare anche quella policy. L'avviso viene risolto quando la cosa è finita.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+Una destinazione che non accetta un messaggio non impedisce a nessun'altra di riceverlo. Quando una destinazione l'ha accettato, l'email degli amministratori principali non lo riceve. Una risoluzione che una destinazione non accetta viene inviata di nuovo 5 minuti dopo. **Invia prova** sulla riga di una destinazione le invia una prova, risolta subito dove apre un incidente o un avviso, e dice se è arrivata e, se no, che cosa ha risposto il destinatario.
 
-#### A webhook's events
+#### Gli eventi di un webhook
 
-Each event is a `POST` of JSON:
+Ogni evento è un `POST` di JSON:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` è `opened`, `reminder` (una volta al giorno finché la cosa dura), `cleared` o `test`.
+- `findingKey` indica la cosa: una rilevazione di Integrità di OneUptime, oppure `outage:` e ciò che si è fermato, come `outage:email`.
+- `level` è `fix` o `warn`. `fix` dice cosa fare, ed è vuoto quando lo dice `words`.
+- `adminUrl` apre la pagina in cui la cosa si corregge, oppure Integrità di OneUptime. `guideUrl` apre la sua guida, oppure è `null`.
+- Anche l'intestazione `X-OneUptime-Event` nomina l'evento, come `server-alert.opened`.
+- L'intestazione `X-OneUptime-Signature` è `sha256=` seguito dall'HMAC-SHA256 del corpo, in esadecimale, con il segreto condiviso come chiave. Verificala sul corpo così come è arrivato prima di agire sull'evento:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+Rispondi con un 2xx quando hai ricevuto l'evento. A un destinatario che risponde 429 o un 5xx l'evento viene inviato di nuovo, al massimo due volte, dopo 1 secondo e poi 2, oppure dopo il suo `Retry-After` quando ne dà uno, fino a 5 secondi.
 
 ## Risoluzione dei problemi
 
@@ -377,7 +377,7 @@ Il server accede con il suo ruolo IAM, ma AWS non gli dà credenziali. Eseguilo 
 La policy del ruolo non consente `ses:SendEmail` sulla tua identità: aggiungi la policy indicata sopra. Oppure, su Amazon EKS, la policy di attendibilità del ruolo non consente `sts:AssumeRoleWithWebIdentity` per il provider OIDC del tuo cluster e l'account di servizio di OneUptime.
 :::
 
-:::details "This role lets OneUptime sign in without this config's external ID" oppure "This role is in this OneUptime's own AWS account"
+:::details "Questo ruolo fa accedere OneUptime senza l'ID esterno di questa configurazione" oppure "Questo ruolo si trova nell'account AWS proprio di questo OneUptime"
 OneUptime non invia tramite il ruolo, come spiega [Accedere con un ruolo IAM del tuo account AWS](#accedere-con-un-ruolo-iam-del-tuo-account-aws). Aggiungi alla policy di attendibilità del ruolo la condizione `sts:ExternalId` che **Configura il ruolo in AWS** mostra nella configurazione, oppure crea il ruolo nel tuo account AWS, poi invia un'e-mail di prova.
 :::
 

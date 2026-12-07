@@ -280,37 +280,37 @@ En sikkerhedskopiering, der mislykkes, eller ingen sikkerhedskopi i en uge, meld
 
 Under sine valg viser kortet alt, hvad det melder, hvornår det sidst gjorde det, og hvor dets næste besked sendes hen. Det siger, hvor mange enheder push når, og advarer, når ingen ville få besked om, at e-mail er stoppet. **Send test** sender en test ad alle valgte veje og siger, hvad hver gjorde.
 
-### A weekly summary
+### En ugentlig oversigt
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+Mandag morgen mellem 08:00 og 09:00 servertid får hver masteradministrator og **Admin-notifikations-e-mail** én e-mail, der opsummerer ugen i OneUptime-tilstand:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- hver dags score: andelen af dagens tjek, der ikke fandt noget at rette;
+- det, der stadig er åbent, og det, der åbnede og blev løst i ugens løb, med det, der skal rettes, først og derefter det, der har varet længst: fem af dem, hver med et link til den side, det rettes på, og et link til OneUptime-tilstand for resten;
+- det, der slipper op inden for 30 dage i sit nuværende tempo, f.eks. en ClickHouse-disk eller Valkeys hukommelse;
+- en nyere udgivelse af OneUptime, når der er kommet en.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+Den sendes kun, når der er noget at sige: en uge, hvor intet er åbent, intet åbnede eller blev løst, og intet er ved at slippe op, sender intet. Du stopper den ved at slå **Ugentlig tilstandsoversigt** fra i kortet **Besked om nedbrud**. Indtil en masteradministrator vælger, er den slået til på en selvhostet server og slået fra på OneUptime Cloud.
 
-### Send them somewhere else too
+### Send dem også et andet sted hen
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+Under **Advarselsdestinationer**, under kortet **Besked om nedbrud**, kan du tilføje op til 10 steder, som hver besked om nedbrud også går til, så de, der passer OneUptime, hører om det dér, hvor de allerede arbejder:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**: hver begivenhed sendes som JSON til URL'en, signeret med en delt hemmelighed. Se [En webhooks begivenheder](#en-webhooks-begivenheder).
+- **Slack** og **Microsoft Teams**: en kanals indgående webhook eller URL'en til en Teams-workflow, der skriver i en kanal. Beskeden siger det samme som e-mailen, med links til OneUptime-tilstand og til vejledningen.
+- **PagerDuty**: integrationsnøglen til Events API v2 for en tjeneste, i regionen US eller EU. Hvert problem åbner én hændelse, der løses, når problemet er ovre.
+- **Opsgenie**: nøglen til et teams API-integration, i regionen US eller EU. Hvert problem åbner én advarsel, der lukkes, når problemet er ovre.
+- **En anden OneUptime eller OneUptime Cloud**: dens URL og en API-nøgle til det projekt, advarslerne skal åbnes i.
+- **Et projekt på denne server**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+Vælg hellere en anden OneUptime eller OneUptime Cloud end et projekt på denne server. Når denne server er nede, er et projekt på den også nede, og det tilkalder sin vagt via denne servers egen e-mail, SMS, opkald og push. Derfor får et projekt på denne server aldrig en besked om det, der ville forhindre det i at tilkalde: denne servers e-mail, SMS, opkald, push, WhatsApp, Telegram, brugerdefinerede notifikationskanaler, baggrundsarbejde, Valkey- eller PostgreSQL-forbindelser.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+Et OneUptime-projekt får en advarsel for hvert problem, med projektets højeste alvorlighedsgrad for advarsler og etiketten `oneuptime-server`, så projektets vagtregler for advarsler kan tilkalde den, de nævner for den etiket. Angiv en vagtpolitiks id for også at tilkalde den politik. Advarslen løses, når problemet er ovre.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+En destination, der ikke tager imod en besked, forhindrer ingen anden i at få den. Når én destination har taget imod den, får masteradministratorernes egen e-mail den ikke. En besked om, at problemet er løst, sendes igen 5 minutter senere til en destination, der ikke tog imod den. **Send test** i en destinations række sender den en test, der løses med det samme dér, hvor den åbner en hændelse eller en advarsel, og siger, om den kom frem, og hvis ikke, hvad modtageren svarede.
 
-#### A webhook's events
+#### En webhooks begivenheder
 
-Each event is a `POST` of JSON:
+Hver begivenhed er en `POST` med JSON:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` er `opened`, `reminder` (én gang om dagen, mens problemet varer), `cleared` eller `test`.
+- `findingKey` navngiver problemet: et fund i OneUptime-tilstand eller `outage:` og det, der stoppede, f.eks. `outage:email`.
+- `level` er `fix` eller `warn`. `fix` siger, hvad du skal gøre, og er tom, når `words` siger det.
+- `adminUrl` åbner den side, hvor problemet rettes, eller OneUptime-tilstand. `guideUrl` åbner dets vejledning eller er `null`.
+- Headeren `X-OneUptime-Event` nævner også begivenheden, f.eks. `server-alert.opened`.
+- Headeren `X-OneUptime-Signature` er `sha256=` og HMAC-SHA256 af indholdet, i hex, med den delte hemmelighed som nøgle. Tjek den mod indholdet, som det kom frem, før du handler på begivenheden:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+Svar med en 2xx, når du har fået begivenheden. En modtager, der svarer 429 eller en 5xx, får den sendt igen, højst to gange, efter 1 sekund og derefter 2, eller efter sin `Retry-After`, når den angiver en, op til 5 sekunder.
 
 ## Fejlfinding
 

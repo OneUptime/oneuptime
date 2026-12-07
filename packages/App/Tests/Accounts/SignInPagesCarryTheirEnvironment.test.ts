@@ -35,6 +35,10 @@ import {
   FRONTEND_ENVIRONMENT_VIEW_VARIABLE,
 } from "Common/Server/Utils/FrontendEnvironment";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
+import {
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "Common/Tests/Server/Enterprise/FakeEnterpriseModule";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import {
   getDefaultHelpAndSupportSettings,
@@ -82,6 +86,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  installFakeEnterpriseModule();
   jest
     .spyOn(HelpAndSupportServerSettings, "getSettings")
     .mockResolvedValue(HELP_AND_SUPPORT);
@@ -102,6 +107,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  uninstallEnterpriseModule();
   jest.restoreAllMocks();
 });
 
@@ -182,6 +188,16 @@ describe("the sign-in pages, on OneUptime's own host", () => {
     expect(
       String(environmentJsonOf(res)[HELP_AND_SUPPORT_ENVIRONMENT_KEY]),
     ).toContain("help@acme.example");
+  });
+
+  it("on Community Edition, never carries HELP_AND_SUPPORT in the sign-in page environment", async () => {
+    uninstallEnterpriseModule();
+
+    const res: FakeResponse = await signInPage("/accounts/forgot-password");
+
+    expect(environmentJsonOf(res)).not.toHaveProperty(
+      HELP_AND_SUPPORT_ENVIRONMENT_KEY,
+    );
   });
 
   it("carry the same script env.js answers with", async () => {

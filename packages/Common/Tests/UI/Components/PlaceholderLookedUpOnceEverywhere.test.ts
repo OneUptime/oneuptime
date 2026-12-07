@@ -474,7 +474,11 @@ describe("every nav title, menu word, aria label and empty value's words written
       }).length,
     ).toBeGreaterThanOrEqual(14);
 
-    // The Admin Dashboard's detail cards: t("common.none") and its kind.
+    /*
+     * The Admin Dashboard's detail cards: t("common.none") and its kind.
+     * Reduced by 3 when Settings > Telegram replaced CardModelDetail with Quick Connect (#13016),
+     * and by 4 when Settings > WhatsApp replaced CardModelDetail with Quick Connect (#13015).
+     */
     expect(
       checkout.sites.filter((site: PlaceholderSite): boolean => {
         return (
@@ -484,7 +488,7 @@ describe("every nav title, menu word, aria label and empty value's words written
           site.isSaidTranslated
         );
       }).length,
-    ).toBeGreaterThanOrEqual(26);
+    ).toBeGreaterThanOrEqual(19);
     /*
      * Every placeholder the subscription page draws is looked up once and
      * said translated - however many it has: it gained a second, for a
@@ -1448,11 +1452,12 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
 
     /*
-     * Settings' menu: its 17 entries (Push Notifications too, #9134, Help
-     * and Support, #10887, Monitor This OneUptime, #12833, and
-     * Configuration, #12880). StatusPage's Subscribe menu no longer uses
-     * SideMenuItem since #11859 replaced it with a responsive channel nav of
-     * UILink items drawing <span>{item.title}</span> directly.
+     * Settings' menu: its 16 entries (Push Notifications too, #9134,
+     * Monitor This OneUptime, #12833, and Configuration, #12880; Help and
+     * Support moved to the Enterprise Edition in #13153). StatusPage's
+     * Subscribe menu no longer uses SideMenuItem since #11859 replaced it with
+     * a responsive channel nav of UILink items drawing <span>{item.title}</span>
+     * directly.
      */
     expect(
       sitesIn(
@@ -1460,7 +1465,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
       ).filter((site: PlaceholderSite): boolean => {
         return site.handedTo === MENU_LINK_TITLE && site.isSaidTranslated;
       }).length,
-    ).toBe(17);
+    ).toBe(16);
     expect(handedIn(STATUS_PAGE, [MENU_LINK_TITLE])).toEqual([]);
   });
 
@@ -2074,7 +2079,7 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
     ).toEqual([[true, true]]);
     expect(
       statesIn(
-        "App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityTelemetrySourcesCard.tsx",
+        "App/FeatureSet/Dashboard/src/Components/AISettings/SecurityCaseAiRespondFirstCard.tsx",
         "<Toggle tooltip>",
       ),
     ).toEqual([[true, true]]);

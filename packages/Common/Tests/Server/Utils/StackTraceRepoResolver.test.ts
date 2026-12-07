@@ -1,9 +1,11 @@
 import {
   RepoResolution,
   ResolvableRepository,
+  extractCandidatePathsFromResolvedFrames,
   extractCandidatePathsFromStackTrace,
   resolveRepositoryForExceptionFix,
 } from "../../../Server/Utils/CodeRepository/StackTraceRepoResolver";
+import { ResolvedStackFrame } from "../../../Types/Telemetry/SourceMap";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -523,5 +525,123 @@ describe("resolveRepositoryForExceptionFix", () => {
       });
 
     expect(resolution).toBeNull();
+  });
+});
+
+describe("source-map-resolved stack frames (#13185)", () => {
+  const minifiedStack: string = [
+    "TypeError: Cannot read properties of undefined (reading 'amount')",
+    "    at e.charge (https://shop.example.com/assets/main.a8f1b2.js:1:48219)",
+    "    at t.run (https://shop.example.com/assets/vendor.999999.js:1:1200)",
+  ].join("\n");
+
+  const resolvedFrames: Array<ResolvedStackFrame> = [
+    {
+      functionName: "e.charge",
+      fileName: "https://shop.example.com/assets/main.a8f1b2.js",
+      lineNumber: 1,
+      columnNumber: 48219,
+      inApp: true,
+      resolved: true,
+      originalFileName: "webpack://storefront/./src/billing/charge.ts?v=1",
+      originalLineNumber: 41,
+      originalColumnNumber: 20,
+      originalFunctionName: "chargeCard",
+    },
+    {
+      functionName: "t.run",
+      fileName: "https://shop.example.com/assets/vendor.999999.js",
+      lineNumber: 1,
+      columnNumber: 1200,
+      inApp: false,
+      resolved: true,
+      originalFileName: "node_modules/react-dom/cjs/react-dom.production.js",
+      originalLineNumber: 900,
+    },
+  ];
+
+  test("extractCandidatePathsFromResolvedFrames prefers original source paths and skips node_modules", () => {
+    expect(extractCandidatePathsFromResolvedFrames(resolvedFrames)).toEqual([
+      "src/billing/charge.ts",
+    ]);
+  });
+
+  test("resolves minified bundle stack trace to the connected repository and monorepo subdirectory via resolvedFrames", async () => {
+    // Without source maps, minified bundle paths miss all connected repos.
+    const withoutMaps: RepoResolution | null =
+      await resolveRepositoryForExceptionFix({
+        stackTrace: minifiedStack,
+        serviceName: "frontend-web",
+        repositories: [repo("r1", "platform"), repo("r2", "infra")],
+        getTreePaths: treesByRepoId({
+          r1: [
+            "apps/storefront/src/billing/charge.ts",
+            "apps/api/src/index.ts",
+          ],
+          r2: ["main.tf"],
+        }),
+      });
+    expect(withoutMaps).toBeNull();
+
+    // With resolved frames, matches the exact repo and derives monorepo subdir.
+    const withMaps: RepoResolution | null =
+      await resolveRepositoryForExceptionFix({
+        stackTrace: minifiedStack,
+        serviceName: "frontend-web",
+        resolvedFrames,
+        repositories: [repo("r1", "platform"), repo("r2", "infra")],
+        getTreePaths: treesByRepoId({
+          r1: [
+            "apps/storefront/src/billing/charge.ts",
+            "apps/api/src/index.ts",
+          ],
+          r2: ["main.tf"],
+        }),
+      });
+
+    expect(withMaps).not.toBeNull();
+    expect(withMaps!.method).toBe("stack-trace");
+    expect(withMaps!.codeRepositoryId).toBe("r1");
+    expect(withMaps!.servicePathInRepository).toBe("apps/storefront");
+    expect(withMaps!.evidence).toBe(
+      "Matched src/billing/charge.ts in acme/platform",
+    );
+  });
+
+  test("resolves minified frames via injected enrichStackTrace and falls back gracefully if enricher throws", async () => {
+    const withEnricher: RepoResolution | null =
+      await resolveRepositoryForExceptionFix({
+        stackTrace: minifiedStack,
+        serviceName: null,
+        enrichStackTrace: async (): Promise<Array<ResolvedStackFrame>> => {
+          return resolvedFrames;
+        },
+        repositories: [repo("r1", "storefront"), repo("r2", "infra")],
+        getTreePaths: treesByRepoId({
+          r1: ["src/billing/charge.ts"],
+          r2: ["main.tf"],
+        }),
+      });
+
+    expect(withEnricher?.codeRepositoryId).toBe("r1");
+    expect(withEnricher?.method).toBe("stack-trace");
+
+    // Throwing enricher falls back cleanly to raw stack-trace / name-match.
+    const fallbackOnError: RepoResolution | null =
+      await resolveRepositoryForExceptionFix({
+        stackTrace: "Error\n    at charge (/app/src/billing/charge.ts:10:5)",
+        serviceName: null,
+        enrichStackTrace: async (): Promise<never> => {
+          throw new Error("source map service unavailable");
+        },
+        repositories: [repo("r1", "storefront"), repo("r2", "infra")],
+        getTreePaths: treesByRepoId({
+          r1: ["src/billing/charge.ts"],
+          r2: ["main.tf"],
+        }),
+      });
+
+    expect(fallbackOnError?.codeRepositoryId).toBe("r1");
+    expect(fallbackOnError?.method).toBe("stack-trace");
   });
 });

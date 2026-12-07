@@ -50,6 +50,7 @@ const getMock: MockFunction = getJestMockFunction();
 const postMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const getItemMock: MockFunction = getJestMockFunction();
+const createOrUpdateMock: MockFunction = getJestMockFunction();
 const getCommonHeadersMock: MockFunction = getJestMockFunction();
 
 interface PendingCode {
@@ -90,6 +91,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       getItem: (...args: Array<unknown>) => {
         return getItemMock(...args);
+      },
+      createOrUpdate: (...args: Array<unknown>) => {
+        return createOrUpdateMock(...args);
       },
     },
   };
@@ -280,6 +284,7 @@ afterEach(() => {
   postMock.mockReset();
   getListMock.mockReset();
   getItemMock.mockReset();
+  createOrUpdateMock.mockReset();
   getCommonHeadersMock.mockReset();
   localStorage.clear();
   sessionStorage.clear();
@@ -542,5 +547,47 @@ describe("Telegram's Verify dialog on a phone, in the reader's language", () => 
       }),
     ).toHaveAttribute("href", FIRST_LINK);
     expect(mockQRCodeImage.pending).toEqual([]);
+  });
+});
+
+describe("Telegram verification UX polish (#13016)", () => {
+  test("Verify dialog shows a copy button beside the manual /start command", async () => {
+    render(<TelegramMethods />);
+    const dialog: HTMLElement = await openVerifyDialog();
+    await drawCode();
+
+    expect(
+      within(dialog).getByTestId("telegram-copy-start-command"),
+    ).toBeInTheDocument();
+  });
+
+  test("adding a Telegram account automatically opens the Verify dialog", async () => {
+    createOrUpdateMock.mockResolvedValue({
+      data: {
+        _id: ROW_ID,
+        telegramUserHandle: "@alexchen",
+        isVerified: false,
+      },
+    });
+
+    render(<TelegramMethods />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add Telegram Account" }),
+    );
+
+    const dialog: HTMLElement = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByTestId("modal-footer-submit-button"));
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("telegram-copy-start-command"),
+      ).toBeInTheDocument();
+    });
+    expect(postMock).toHaveBeenCalled();
   });
 });

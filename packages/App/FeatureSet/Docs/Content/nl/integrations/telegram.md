@@ -106,6 +106,7 @@ Telegram beperkt hoe snel één bot berichten stuurt, vooral naar een groep. Een
 ## Volgende stappen
 
 :::cards
+- [Telegram-integratie](/docs/self-hosted/telegram-integration): Koppel een Telegram-bot op een zelfgehoste server voor persoonlijke on-call meldingen.
 - [Workflow-componenten](/docs/workflows/components#telegram): Elke instelling van de stap en wat de uitgangen betekenen.
 - [Discord](/docs/integrations/discord): Hetzelfde idee, in een Discord-kanaal.
 - [Workflow-uitvoeringen](/docs/workflows/runs-and-logs): Lees wat elke run van de workflow heeft gedaan.

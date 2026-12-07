@@ -38,6 +38,9 @@ import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../Types/AI/CodeFixTaskType";
 import CodeFixTaskContext, {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixFolder,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixFolder,
   getInfrastructureFixTaskContext,
   getInvestigationCodeFixTaskSnapshot,
@@ -53,6 +56,10 @@ import {
   sanitizeExceptionMessage,
   sanitizeStackTrace,
 } from "../Utils/Telemetry/ExceptionSanitizer";
+import { ResolvedStackFrame } from "../../Types/Telemetry/SourceMap";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../Utils/Telemetry/ExceptionStackFrameEnricher";
 import ToolResultSerializer from "../Utils/AI/Toolbox/Serializer";
 import OpenPullRequestCap, {
   OpenPullRequestCapDecision,
@@ -626,6 +633,8 @@ export default class AIAgentDataAPI {
                 aiClassification: true,
                 primaryEntityId: true,
                 primaryEntityType: true,
+                firstSeenInRelease: true,
+                lastSeenInRelease: true,
               },
               props: {
                 isRoot: true,
@@ -701,6 +710,34 @@ export default class AIAgentDataAPI {
               })
             : null;
 
+          const enrichedStack: EnrichedExceptionStackTrace | null =
+            exception.projectId &&
+            exception.primaryEntityId &&
+            exception.stackTrace &&
+            (exception.lastSeenInRelease || exception.firstSeenInRelease)
+              ? await ExceptionStackFrameEnricher.enrich({
+                  projectId: exception.projectId,
+                  serviceId: exception.primaryEntityId,
+                  serviceVersion: exception.lastSeenInRelease || null,
+                  fallbackServiceVersion: exception.firstSeenInRelease || null,
+                  stackTrace: exception.stackTrace,
+                  includeSnippets: true,
+                })
+              : null;
+
+          const hasResolvedSourceMaps: boolean = Boolean(
+            enrichedStack && enrichedStack.resolvedCount > 0,
+          );
+          const effectiveStackTrace: string = hasResolvedSourceMaps
+            ? enrichedStack!.enrichedStackTrace
+            : exception.stackTrace || "";
+          const sourceCodeContext: string = hasResolvedSourceMaps
+            ? ExceptionStackFrameEnricher.formatSourceSnippets(
+                enrichedStack!.frames,
+                { maxSnippets: 3 },
+              )
+            : "";
+
           /*
            * Sanitize at the choke point: everything the AI agent worker
            * sees — and therefore everything that can end up in an LLM
@@ -714,11 +751,63 @@ export default class AIAgentDataAPI {
             exception: {
               id: exception._id?.toString(),
               message: sanitizeExceptionMessage(exception.message || ""),
-              stackTrace: sanitizeStackTrace(exception.stackTrace || ""),
+              stackTrace: sanitizeStackTrace(effectiveStackTrace),
               // Legacy pre-batch-upsert rows can carry NULL here.
               exceptionType: exception.exceptionType || "",
               fingerprint: exception.fingerprint,
               aiClassification: exception.aiClassification || null,
+              ...(hasResolvedSourceMaps
+                ? {
+                    resolvedFrames: enrichedStack!.frames
+                      .slice(0, 30)
+                      .map((frame: ResolvedStackFrame): JSONObject => {
+                        return {
+                          functionName: ToolResultSerializer.redact(
+                            frame.functionName,
+                          ).text,
+                          fileName: ToolResultSerializer.redact(frame.fileName)
+                            .text,
+                          lineNumber: frame.lineNumber,
+                          ...(frame.columnNumber !== undefined
+                            ? { columnNumber: frame.columnNumber }
+                            : {}),
+                          inApp: frame.inApp,
+                          resolved: frame.resolved,
+                          ...(frame.originalFileName !== undefined
+                            ? {
+                                originalFileName: ToolResultSerializer.redact(
+                                  frame.originalFileName,
+                                ).text,
+                              }
+                            : {}),
+                          ...(frame.originalLineNumber !== undefined
+                            ? { originalLineNumber: frame.originalLineNumber }
+                            : {}),
+                          ...(frame.originalColumnNumber !== undefined
+                            ? {
+                                originalColumnNumber:
+                                  frame.originalColumnNumber,
+                              }
+                            : {}),
+                          ...(frame.originalFunctionName !== undefined
+                            ? {
+                                originalFunctionName:
+                                  ToolResultSerializer.redact(
+                                    frame.originalFunctionName,
+                                  ).text,
+                              }
+                            : {}),
+                          ...(frame.sourceCodeSnippet
+                            ? {
+                                sourceCodeSnippet:
+                                  frame.sourceCodeSnippet as unknown as JSONObject,
+                              }
+                            : {}),
+                        };
+                      }),
+                  }
+                : {}),
+              ...(sourceCodeContext ? { sourceCodeContext } : {}),
               ...(exception.projectId && exception.id
                 ? {
                     url: ExceptionFixStartedBy.getExceptionUrl({
@@ -794,6 +883,8 @@ export default class AIAgentDataAPI {
                 projectId: true,
                 stackTrace: true,
                 primaryEntityId: true,
+                firstSeenInRelease: true,
+                lastSeenInRelease: true,
               },
               props: {
                 isRoot: true,
@@ -845,6 +936,9 @@ export default class AIAgentDataAPI {
               projectId: exception.projectId,
               stackTrace: exception.stackTrace || null,
               serviceName: service?.name || null,
+              serviceId: exception.primaryEntityId || null,
+              serviceVersion: exception.lastSeenInRelease || null,
+              fallbackServiceVersion: exception.firstSeenInRelease || null,
             });
 
           if (!resolution) {
@@ -1333,6 +1427,96 @@ export default class AIAgentDataAPI {
                     repository.gitHubAppInstallationId || null,
                   resolutionMethod: "only-repository",
                   resolutionEvidence: `The repository ${fix.serviceName || "the service"}'s leaks are written in.`,
+                },
+              ],
+            });
+          }
+
+          /*
+           * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+           * (FixCostOptimization, #13211): target sizing, safety headroom
+           * floors, and DeclaredCodeOwner file hints were captured at trigger
+           * time, and it works strictly in the pinned repository of this
+           * project.
+           */
+          if (taskType === CodeFixTaskType.FixCostOptimization) {
+            const fix: CostOptimizationFixTaskContext | null =
+              getCostOptimizationFixTaskContext(
+                run.taskContext?.costOptimizationFix,
+              );
+
+            if (!fix) {
+              return Response.sendErrorResponse(
+                req,
+                res,
+                new BadDataException(
+                  "This cost optimization fix has no stored sizing recommendation: the task has nothing to work from.",
+                ),
+              );
+            }
+
+            const repository: CodeRepository | null = run.codeRepositoryId
+              ? await CodeRepositoryService.findOneBy({
+                  query: {
+                    _id: run.codeRepositoryId.toString(),
+                    projectId: run.projectId,
+                  },
+                  select: {
+                    _id: true,
+                    name: true,
+                    repositoryHostedAt: true,
+                    organizationName: true,
+                    repositoryName: true,
+                    mainBranchName: true,
+                    setupCommand: true,
+                    buildCommand: true,
+                    testCommand: true,
+                    gitHubAppInstallationId: true,
+                  },
+                  props: { isRoot: true },
+                })
+              : null;
+            const folder: string | null = getCostOptimizationFixFolder(
+              fix.paths,
+            );
+            const basePayload: JSONObject = {
+              subjectType: "infrastructure",
+              subjectTitle: fix.title,
+              analysisMarkdown: ToolResultSerializer.redact(fix.request).text,
+              serviceName: fix.serviceName || null,
+              projectId: run.projectId.toString(),
+              costOptimizationFix: fix as unknown as JSONObject,
+            };
+
+            if (!repository) {
+              return Response.sendJsonObjectResponse(req, res, {
+                ...basePayload,
+                repositories: [],
+                resolutionError:
+                  "The repository this cost optimization fix was asked in is no longer connected to the project. Connect it again in Code, then ask for the right-sizing pull request again.",
+              });
+            }
+
+            return Response.sendJsonObjectResponse(req, res, {
+              ...basePayload,
+              repositories: [
+                {
+                  id: repository.id!.toString(),
+                  name: repository.name || "",
+                  repositoryHostedAt: repository.repositoryHostedAt || "",
+                  organizationName: repository.organizationName || "",
+                  repositoryName: repository.repositoryName || "",
+                  mainBranchName: repository.mainBranchName || "main",
+                  // None for a global Runner, which runs no repository command.
+                  ...CodeFixAgentAuth.getRepositoryCommands(
+                    aiAgent,
+                    repository,
+                  ),
+                  servicePathInRepository: folder,
+                  gitHubAppInstallationId:
+                    repository.gitHubAppInstallationId || null,
+                  resolutionMethod: "only-repository",
+                  resolutionEvidence: `The repository that declares ${fix.resourceName} (${fix.managedAs || fix.codeKind || "infrastructure code"}).`,
                 },
               ],
             });
@@ -2453,6 +2637,9 @@ export default class AIAgentDataAPI {
                 baseRefName: request.baseRefName,
                 runnerVerificationStatus: request.runnerVerificationStatus,
                 runnerVerificationSummary: request.runnerVerificationSummary,
+                ...(request.reproductionEvidence
+                  ? { reproductionEvidence: request.reproductionEvidence }
+                  : {}),
               },
             });
 
@@ -2470,6 +2657,12 @@ export default class AIAgentDataAPI {
             hostPullRequestId: opened.id,
             title: opened.title,
             isNew: opened.isNew,
+            ...(opened.requestedReviewers
+              ? { requestedReviewers: opened.requestedReviewers }
+              : {}),
+            ...(opened.requestedTeamReviewers
+              ? { requestedTeamReviewers: opened.requestedTeamReviewers }
+              : {}),
           });
         } catch (err) {
           next(err);

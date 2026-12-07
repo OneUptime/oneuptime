@@ -10,9 +10,9 @@ OneUptime은 5분마다 데이터베이스, 백그라운드 작업, 프로브, �
 - [ClickHouse 상태](#clickhouse-상태): 거부된 삽입, 뮤테이션, 파트, 디스크, 스키마.
 - [텔레메트리와 시계](#텔레메트리와-시계): 거부된 텔레메트리와 서로 맞지 않는 시계.
 - [프로브](#프로브): 배치, 핑, 합성 브라우저, 레플리카.
-- [Address and certificates](#주소와-인증서): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [주소와 인증서](#주소와-인증서): 방문자 주소, 실시간 업데이트, OneUptime 앞의 프록시, TLS, 자체 인증 기관.
 - [설정, 라이선스, 메시징](#설정-라이선스-메시징): 환경 변수, 시작 마이그레이션, 마스터 관리자의 2단계 인증, Enterprise 라이선스, 메시징과 사용자 지정 채널, Slack과 Microsoft Teams.
-- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
+- [호스트와 클러스터에서 본 결과](#호스트와-클러스터에서-본-결과): 예약된 doctor가 서버나 클러스터에서 찾은 것, 그리고 보고가 멈출 때.
 - [실행할 수 없었던 검사](#실행할-수-없었던-검사): OneUptime이 검사 대상을 읽을 수 없었을 때.
 - [자체 가이드가 있는 발견 사항](#자체-가이드가-있는-발견-사항): 마이그레이션과 업그레이드, 백그라운드 작업과 예약 작업, 프로세스와 릴리스, ClickHouse의 거부된 삽입과 보존, 시크릿, 하트비트, 네트워크, Twilio의 콜백, 업데이트.
 :::
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL이 `max_connections`에 가까워졌습니다. 모든 연결이 사용 중이 되면 새 연결을 거부하고, 요청과 백그라운드 작업이 실패합니다.
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+OneUptime 상태는 모든 연결을 OneUptime의 역할이 열 수 있는 연결 수와 비교해 세며, 발견 사항, **상태 > 용량**과 그 이메일, 중단 알림에서 하나의 규칙으로 판단합니다. 80%부터는 살펴볼 만한 것입니다. 용량 페이지가 한도에 가까워졌다고 알리고 마스터 관리자에게 이메일을 보냅니다. 90%부터는 고쳐야 할 것입니다. 용량 이메일이 심각으로 표시되고 중단 알림이 나갑니다. 연결 수가 다시 80% 아래로 내려가면 알림이 상황이 끝났다고 알립니다.
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 ### Valkey 메모리
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey가 `maxmemory`에 가까워졌거나, 그 값이 아예 없습니다. 가득 차면 쓰기를 거부합니다. 백그라운드 작업을 큐에 넣을 수 없고, 텔레메트리가 거부됩니다.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime 상태는 발견 사항, **상태 > 용량**과 그 이메일, 중단 알림에서 이를 하나의 규칙으로 판단합니다. `maxmemory`의 70%부터는 살펴볼 만한 것입니다. 용량 페이지가 한도에 가까워졌다고 알리고 마스터 관리자에게 이메일을 보냅니다. 85%부터는 고쳐야 할 것입니다. OneUptime이 그 지점에서 텔레메트리를 거부하고(`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`. 이 값을 더 낮게 설정하면 그 값부터 고쳐야 할 것이 됩니다), 용량 이메일이 심각으로 표시되며, 중단 알림이 나갑니다. Valkey가 다시 70% 아래로 내려가면 알림이 상황이 끝났다고 알립니다. `maxmemory`가 없는 Valkey도 살펴볼 만한 것입니다. 서버의 메모리가 바닥날 때까지 커지다가 강제로 종료됩니다.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey가 공간을 만들기 위해 키를 버렸고, 그와 함께 백그라운드 작업, 속도 제한 카운터 또는 잠금도 버려졌습니다. 제거 정책이 `noeviction`이 아니고 메모리가 가득 찼을 때 발생합니다. [Valkey 제거 정책](#valkey-제거-정책)과 [Valkey 메모리](#valkey-메모리)에 나온 대로 둘 다 고치세요.
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey는 시작한 순간부터 제거한 키를 셉니다. OneUptime 상태는 시작 이후의 수와 함께 지난 30분 동안 제거된 키의 수를 알려 줍니다. 몇 분마다 Valkey의 카운터를 읽어 Valkey에 보관하고 비교하기 때문입니다. 마지막 제거 후 30분이 지나면 발견 사항이 사라지고 중단 알림도 끝나며, Valkey를 다시 시작할 필요는 없습니다. 이전에 읽은 값이 없으면, 시작한 지 1시간이 안 된 Valkey의 수는 최근의 것으로 셉니다. 더 오래 실행된 Valkey의 수는 언제 일어났는지 OneUptime이 알 수 없으므로 알리지 않습니다.
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey가 `maxclients`에 도달해 연결을 거부했습니다. app, worker, 프로브의 연결이 모두 하나씩 계산됩니다.
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+제거된 키와 마찬가지로 OneUptime 상태는 지난 30분 동안 거부된 연결의 수를 알려 주며, 마지막 거부 후 30분이 지나면 발견 사항이 사라집니다. 그 시간 동안 100개부터는 고쳐야 할 것입니다.
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 볼륨이 가득 찼다면 `valkey.master.persistence.size`를 늘린 다음 `helm upgrade`를 실행하세요.
 :::
 
-### Valkey restarted
+### Valkey가 다시 시작됨
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+OneUptime의 큐를 담고 있는 Valkey가 지난 하루 안에 다시 시작되었습니다. 컨테이너나 파드가 다시 시작되었거나, 메모리 때문에 강제 종료되었거나, 다른 노드로 옮겨졌거나, 서버가 재부팅된 경우입니다. 기본적으로 Valkey는 디스크에 아무것도 보관하지 않으므로 빈 상태로 돌아오며, 그 안에서 기다리던 모든 작업이 사라집니다. 방금 열린 인시던트의 이메일, SMS, 전화처럼 아직 보내지 않은 알림, 워크플로 실행, 차례를 기다리던 재시도, 아직 처리되지 않은 모니터 결과와 텔레메트리가 그렇습니다. 예약된 작업은 사라지지 않습니다. Valkey가 돌아오면 각 OneUptime 서버가 다시 추가합니다.
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+발견 사항은 Valkey가 언제 다시 시작되었는지 하루 동안 알려 줍니다. Valkey가 추가 전용 파일(append-only file)을 유지하면 큐의 작업이 보존되었다고 알려 줍니다. OneUptime이 실행되는 동안 Valkey가 담고 있던 것을 잃으면, OneUptime은 작업이 있던 큐와 그 수도 기록하며, **유실된 텔레메트리** 발견 사항과 **다운타임 및 유실된 텔레메트리** 카드에 그 큐가 나옵니다.
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+작업을 보존하는 데는 비용이 따릅니다. Valkey는 모든 변경을 매초 동기화되는 추가 전용 파일에 써서 디스크에 남기므로, 디스크 공간을 차지하고 느린 디스크에서는 지연 시간이 조금 늘어납니다. Kubernetes에서는 파일을 다시 쓸 여유를 남기기 위해 메모리 한도도 더 낮게 설정됩니다.
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+다시 시작해도 큐의 작업이 보존되게 하려면 `config.env`에 `VALKEY_APPEND_ONLY=yes`를 설정한 다음 `npm start`를 실행하세요. Valkey는 이를 켜기 위해 한 번 다시 시작하며, 그 재시작에서는 담고 있던 것이 보존되지 않습니다.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+다시 시작해도 큐의 작업이 보존되게 하려면 디스크에 보존되는 별도의 Valkey에서 큐를 실행하거나(`valkey.queue.enabled: true`), 빠른 디스크에서 `valkey.master.persistence.enabled: true`를 설정한 다음 `helm upgrade`를 실행하세요. Kubernetes는 업그레이드로 Valkey StatefulSet에 볼륨을 추가할 수 없게 하므로, 그 전에 StatefulSet을 삭제하되 파드는 실행 중인 채로 두세요: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## ClickHouse 상태
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## 주소와 인증서
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+Admin Dashboard의 **OneUptime 상태** 아래에 있는 **네트워크 및 도메인**은 이 섹션이 검사하는 것을 한 페이지에 보여 주며, 실패한 각 항목의 해결 방법도 함께 보여 줍니다. 방문자가 여는 방식으로 연 주소(그 이름, OneUptime에 도달할 때의 호스트 이름과 HTTPS, WebSocket, 50 MB 요청, gRPC 기반 OTLP, HSTS, 사람들이 받는 인증서), OneUptime이 방문자의 주소를 구별하는 방법, 프로젝트들의 사용자 정의 도메인 수와 그중 인증서 갱신에 실패하거나 만료되는 도메인 수 및 그 이유, 그리고 설정이 사용하는 서버 밖의 각 서비스(직접 연결하거나 아웃바운드 프록시를 통해 연결)입니다. 설정에 지정된 호스트에만 묻습니다. 사용자 정의 도메인은 어느 것의 이름도 밝히지 않고 개수만 세며, 각 도메인은 해당 프로젝트의 것이므로 무엇이 잘못되었는지는 그 프로젝트의 **설정 상태**가 알려 줍니다. 페이지를 열면 검사가 마지막으로 찾은 것이 표시되며, 지난 하루 동안 실행된 검사가 없으면 검사를 실행합니다. **다시 실행**은 지금 검사를 실행합니다. **지원용으로 복사**는 이 모든 내용을 복사하며, 지원 번들의 `networkAndDomains`에도 같은 내용이 들어 있습니다.
 
 ### 공유 방문자 주소
 
@@ -978,7 +978,7 @@ AWS Classic Load Balancer처럼 연결을 직접 종료하는 로드 밸런서�
 
 ### 실시간 업데이트
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+페이지는 `/realtime/socket` 연결을 통해 스스로 업데이트됩니다. OneUptime 앞의 프록시가 `Upgrade`와 `Connection` 헤더를 전달하지 않으면 WebSocket이 멈추고, 열려 있는 연결을 닫는 프록시는 연결을 끊으며, 한 페이지의 롱 폴링 요청을 여러 앱 서버로 분산하는 프록시는 대체 방식을 망가뜨립니다. 하루 동안의 연결 중 WebSocket을 쓴 것이 하나도 없으면 OneUptime은 앞에 있는 프록시가 WebSocket을 차단한다고 알리고, [주소 검사](#oneuptime-앞의-프록시)가 마지막으로 지목한 프록시에 맞는 해결 방법을 알려 줍니다. WebSocket 연결이 하나라도 있으면 이 발견 사항은 사라집니다.
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 OneUptime의 gateway는 WebSocket을 전달합니다. 직접 운영하는 인그레스 컨트롤러 뒤에 있다면 컨트롤러의 읽기 및 전송 타임아웃을 1분보다 길게 늘리고, WebSocket을 전달하게 하세요. [실시간 업데이트가 브라우저에 도달하지 않음](/docs/installation/kubernetes#실시간-업데이트가-브라우저에-도달하지-않음)을 참고하세요.
 :::
 
-### The proxy in front of OneUptime
+### OneUptime 앞의 프록시
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor`와 `diagnose.sh`는 브라우저와 익스포터가 하듯이, 앞에 무엇이 있든 그것을 거쳐 사람들이 여는 주소를 OneUptime이 열게 합니다. 통과하지 못하는 각 항목은 발견 사항이 되며, 응답한 프록시에서 바꿀 줄이 함께 나옵니다:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#자체-프록시를-통해) shows.
+- **호스트 이름.** OneUptime은 자체 주소, 상태 페이지, 사용자 정의 도메인을 `Host` 헤더로 구별하므로, 프록시는 브라우저가 보낸 헤더를 그대로 전달해야 합니다. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** TLS를 종료하는 프록시는 `X-Forwarded-Proto: https`를 보내야 합니다. 그렇지 않으면 OneUptime이 `http://` 링크를 만들고, 로그인 쿠키를 HTTPS에만 두지 않습니다. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSocket.** 실시간 업데이트는 `/realtime/`에서 WebSocket을 엽니다. WebSocket이 없으면 페이지는 롱 폴링으로 전환하는데, 이는 더 느리고 각 페이지의 요청이 같은 앱 서버에 도달해야 합니다. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, `proxy_set_header Connection "upgrade";`. Cloudflare: **Network** 아래의 **WebSockets**.
+- **50 MB 요청.** OneUptime은 첨부 파일, 프로브의 스크린샷, 텔레메트리 배치처럼 최대 50 MB의 요청을 받습니다. Nginx는 따로 설정하지 않으면 1 MB가 넘는 요청을 거부합니다: `client_max_body_size 50M;`. ingress-nginx: 어노테이션 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **gRPC 기반 OTLP.** 익스포터가 이 주소로 gRPC 기반 OTLP를 보내지 않는다면 바꿀 것이 없습니다. 보낸다면 [자체 프록시를 통해](/docs/installation/docker-compose#자체-프록시를-통해)에 나온 대로, 프록시가 HTTP/2를 사용하고 `/opentelemetry.proto.collector.`를 포트 4317로 전달해야 합니다.
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime은 프록시의 응답, 곧 `Server`와 `Via` 헤더와 오류 페이지로 프록시를 알아봅니다. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, 그리고 AWS와 Google Cloud의 로드 밸런서는 각각 고유한 줄을 받으며, 그 밖의 프록시는 흔히 쓰이는 프록시들의 줄을 받습니다. 검사는 프록시를 거쳐 약 55 MB를 보내며, OneUptime은 그중 아무것도 보관하지 않습니다. `localhost`처럼 서버 자체를 가리키는 `HOST`는 검사하지 않습니다.
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#프록시-구성) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+발견 사항이 지목한 줄을 프록시에서 바꾸고, 프록시를 다시 불러온 다음 `npm run doctor`를 다시 실행하세요. [프록시 구성](/docs/installation/docker-compose#프록시-구성)에는 모든 것을 통과시키는 Caddy와 Nginx용 구성이 있습니다. 직접 운영하는 프록시가 없으면 OneUptime의 ingress가 응답하며, 모든 것을 통과시킵니다.
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#설치-확인하기) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh`는 릴리스 앞에 무엇이 있든 그것을 거쳐 앱 파드에서 검사를 실행합니다. 받는 방법은 [설치 확인하기](/docs/installation/kubernetes#설치-확인하기)에 나와 있습니다. 차트의 gateway는 모든 것을 통과시키며, 차트가 자체 Ingress에 설정하는 어노테이션을 가진 `nginx` 클래스의 인그레스 컨트롤러(`ingress.enabled`)도 마찬가지입니다. 다른 클래스라면 그 컨트롤러에 필요한 것을 Helm 값의 `ingress.annotations`에 추가한 다음 `helm upgrade`와 `diagnose.sh`를 다시 실행하세요. 클러스터 앞의 로드 밸런서나 CDN은 각자의 콘솔에서 설정합니다.
 :::
 
 ### TLS 인증서
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 각 단계는 [자체 인증 기관 신뢰하기](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기)에 나와 있습니다.
-
-### 사용자 정의 도메인 인증서
-
-OneUptime은 프로젝트가 추가하는 각 사용자 정의 도메인에 대해 Let's Encrypt에 인증서를 주문하고 스스로 갱신합니다. 도메인의 주문이 계속 실패하면 발견 사항이 원인이 어느 쪽에 있는지에 따라 그 도메인을 알려 줍니다:
-
-- DNS나 CAA 레코드처럼 도메인의 프로젝트만 고칠 수 있는 원인: 이 서버에서는 바꿀 것이 없습니다. 프로젝트의 **사용자 정의 도메인** 페이지에 있는 도메인의 **상태**에 이유가 나오며, OneUptime은 계속 시도합니다.
-- Let's Encrypt가 연결할 수 없는 포트 80이나, 여기서 연결할 수 없는 Let's Encrypt처럼 이 서버 쪽에 있는 원인: 각 주문이 도메인 옆에 Let's Encrypt가 밝힌 이유를 로그로 남깁니다. 원인을 고치면 OneUptime이 스스로 인증서를 갱신합니다.
-
-프로젝트가 업로드한 인증서는 그 프로젝트만 갱신할 수 있습니다. 프로젝트가 **사용자 정의 도메인** 페이지에서 갱신된 인증서를 업로드합니다.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker` 컨테이너가 실행 중이라면 `npm run logs --services=worker`도 읽으세요. 이 서버의 포트 80을 인터넷에 열고, 서버가 Let's Encrypt에 연결할 수 있게 하세요.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker.enabled`이면 `kubectl logs deploy/my-oneuptime-worker`도 읽으세요. Let's Encrypt가 로드 밸런서나 인그레스를 통해 포트 80에 연결할 수 있게 하고, 파드가 Let's Encrypt에 연결할 수 있게 하세요.
-:::
 
 ## 설정, 라이선스, 메시징
 
@@ -1314,16 +1288,16 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
-## Seen from the host and the cluster
+## 호스트와 클러스터에서 본 결과
 
-OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+OneUptime은 안에서 스스로를 검사하므로, 계속 다시 시작되는 자체 컨테이너, 차오르는 서버 디스크, 끝내 시작되지 않는 파드는 볼 수 없습니다. 예약된 doctor는 이런 것을 밖에서 검사하고 찾은 것을 OneUptime 상태에 보고합니다. Docker Compose에서는 **호스트에서 본 결과** 아래에, Kubernetes에서는 **클러스터에서 본 결과** 아래에 각각 마지막 보고 시각과 함께 나옵니다. 고쳐야 할 발견 사항은 OneUptime 자체의 발견 사항처럼 마스터 관리자에게 한 번 알려집니다. 보고에는 각 발견 사항의 내용과 해결 방법만 들어 있으며, 로그 줄이나 설정은 절대 들어 있지 않습니다.
 
-- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
-- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+- Docker Compose에서는 `npm start`가 systemd 타이머로, systemd를 쓸 수 없는 곳에서는 cron 줄로 `npm run doctor -- --report`를 15분마다 예약합니다. `config.env`의 `DOCTOR_SCHEDULE`이 주기를 정합니다: `5m`, `10m`, `15m`, `30m`, `1h` 또는 `off`.
+- Kubernetes에서는 Helm 차트의 doctor CronJob이 OneUptime의 네임스페이스에서 15분마다 `diagnose.sh`를 실행합니다. 그 역할은 그곳의 OneUptime 파드, 이벤트, Job, Deployment, 볼륨 클레임, 오토스케일러를 읽으며, 시크릿, 로그, 셸은 읽지 않습니다. Helm 값의 `doctor.schedule.everyMinutes`가 주기를 정하고, `doctor.schedule.enabled: false`로 끕니다.
 
-### Seen from the host or the cluster
+### 호스트나 클러스터에서 본 결과
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+각 발견 사항은 doctor가 찾은 것과 그 해결 방법을 알려 줍니다. 전체 내용을 보려면 doctor를 실행하세요:
 
 :::tabs
 @tab Docker Compose
@@ -1331,23 +1305,23 @@ Each finding gives what the doctor found, and its fix. Run the doctor to see eac
 npm run doctor
 ```
 
-Fix what it says. The next report leaves out what is fixed, and the finding goes.
+알려 주는 대로 고치세요. 다음 보고에서는 고친 것이 빠지고, 발견 사항이 사라집니다.
 @tab Kubernetes
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+알려 주는 대로 고치세요. CronJob의 다음 보고에서는 고친 것이 빠지고, 발견 사항이 사라집니다.
 :::
 
-### No report from the scheduled doctor
+### 예약된 doctor의 보고 없음
 
-OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+일정 주기의 두 배 동안 보고가 오지 않으면 OneUptime 상태가 그렇다고 알립니다. 보고가 올 때까지 호스트나 클러스터만 볼 수 있는 것은 검사되지 않습니다.
 
 :::tabs
 @tab Docker Compose
-See whether the schedule runs, and why a run did not report:
+일정이 실행되는지, 그리고 실행이 보고하지 않은 이유를 확인하세요:
 
 ```bash
 systemctl status oneuptime-doctor.timer
@@ -1355,16 +1329,16 @@ journalctl -u oneuptime-doctor.service -n 50
 npm run doctor -- --report
 ```
 
-Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+systemd가 없으면 `crontab -l`이나, root로 `/etc/cron.d/oneuptime-doctor`에서 그 줄을 확인할 수 있습니다. `npm start`가 일정을 다시 넣습니다. 멈추려면 `config.env`에 `DOCTOR_SCHEDULE=off`를 설정하고 `npm start`를 실행하세요.
 @tab Kubernetes
-See the CronJob's last runs, and read one's log:
+CronJob의 최근 실행을 확인하고, 그중 하나의 로그를 읽으세요:
 
 ```bash
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
-To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+멈추려면 Helm 값에서 `doctor.schedule.enabled`를 `false`로 설정하고 `helm upgrade`를 실행하세요. OneUptime 상태는 마지막 보고 후 7일이 지나면 보고를 기다리지 않습니다.
 :::
 
 ## 실행할 수 없었던 검사
@@ -1412,5 +1386,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | 이 서버에 도달하지 않는 Twilio 콜백 | [프라이빗 배포에서 콜백 공개하기](/docs/self-hosted/twilio-integration#프라이빗-배포에서-콜백-공개하기) |
 | Kubernetes의 Helm 차트 | [차트가 경고하는 것](/docs/installation/kubernetes#차트가-경고하는-것) |
 | 텔레메트리 쓰기 | [기본값이 바뀐 설정](/docs/installation/upgrading#기본값이-바뀐-설정) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#빠른-시작-업데이트) |
+| 버전, 진행 중인 업그레이드, 더 새 버전이 마이그레이션한 데이터베이스 | [업그레이드](/docs/installation/upgrading), 독립 실행 빠른 시작에서는 [빠른 시작 업데이트](/docs/installation/docker-compose#빠른-시작-업데이트) |
 | 데이터 저장소 버전: OneUptime이 실행되는 버전보다 오래되었거나, 지원이 종료되었거나, OneUptime이 테스트된 버전보다 새로운 경우 | [데이터 저장소 버전](/docs/installation/upgrading#데이터-저장소-버전) |

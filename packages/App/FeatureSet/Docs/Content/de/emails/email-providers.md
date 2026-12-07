@@ -232,28 +232,28 @@ Auf einem selbst gehosteten Server endet **Einstellungen > Benachrichtigungen > 
 - Das Protokoll speichert nie die Nachricht selbst, denn ein Zurücksetzen des Passworts oder ein Anmeldelink lässt jeden herein, der ihn hat. Ein Link in einem Betreff wird als `[link]` gespeichert.
 - Nur Master-Admins können es lesen. Jede E-Mail wird 30 Tage lang aufbewahrt.
 
-## Read bounces and spam complaints
+## Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen
 
-A mail service taking an email is not the email arriving: a mailbox deleted after its owner left bounces it later, and a subscriber who no longer wants status page emails marks one as spam. Point the server's mail service at OneUptime and it reads both:
+Dass ein Maildienst eine E-Mail annimmt, heißt nicht, dass sie ankommt: Ein Postfach, das gelöscht wurde, nachdem sein Inhaber gegangen ist, weist sie später ab, und ein Abonnent, der keine Statusseiten-E-Mails mehr möchte, markiert eine als Spam. Richten Sie den Maildienst des Servers auf OneUptime, und es liest beides:
 
-- The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
-- A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
-- **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
-- The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
+- Die Zeile der E-Mail im **E-Mail Log** ihres Projekts wechselt von **Erfolg** zu **Zugestellt**, zu **Unzustellbar**, mit der Antwort des Mailservers des Empfängers, oder zu **Als Spam markiert**.
+- Eine unzustellbare Adresse kommt unter **Einstellungen > Benachrichtigungen > E-Mails** zu **Vom Mailserver abgelehnte Adressen** hinzu und verlässt die Liste, sobald eine E-Mail an sie zugestellt wird.
+- **OneUptime-Zustand > Zustellung** zählt jede Unzustellbarkeitsmeldung als nicht zugestellte E-Mail, mit ihrem SMTP-Antwortcode.
+- Die Karte **Unzustellbare E-Mails und Spam-Beschwerden** unter **Einstellungen > Benachrichtigungen > E-Mails** zeigt die Unzustellbarkeits- und Beschwerdequoten der letzten 24 Stunden. „OneUptime-Zustand“ warnt, wenn die Beschwerdequote 0,1 % überschreitet oder die Unzustellbarkeitsquote 5 % erreicht (mindestens fünf unzustellbare E-Mails), die Quoten, bei denen Amazon SES ein Konto überprüft, und verlangt die Behebung bei 0,5 % und 10 %, wo SES das Konto pausieren kann und jede E-Mail fehlschlägt.
 
-Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
+Gelesen wird nur der eigene Maildienst des Servers. Eine E-Mail, die über den eigenen Mailserver eines Projekts, über Microsoft Graph oder vor dieser Einrichtung gesendet wurde, behält **Erfolg**. Eine vorübergehende Unzustellbarkeit, etwa ein volles Postfach, wird nicht gelesen: Der Maildienst versucht es erneut.
 
-To set it up, copy the mail service's address from **Event URLs** on the card, such as `https://oneuptime.example.com/api/notification/email/events/sendgrid`, then:
+Kopieren Sie zur Einrichtung die Adresse des Maildienstes aus **Ereignis-URLs** auf der Karte, etwa `https://oneuptime.example.com/api/notification/email/events/sendgrid`, und dann:
 
-| Mail service | In the mail service | Save under **Edit Email Events** |
+| Maildienst | Im Maildienst | Unter **E-Mail-Ereignisse bearbeiten** speichern |
 | --- | --- | --- |
-| Amazon SES | Create an SNS topic, and send the identity's or configuration set's bounce, complaint and delivery notifications to it. Save its ARN here first, then subscribe the address to the topic over HTTPS: OneUptime confirms the subscription. | The topic's ARN, in **Amazon SNS Topic ARNs**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: the address as the Post URL, with Delivered, Bounced and Spam Reports, and **Signed Event Webhook Requests** on. | The **Verification Key** SendGrid shows. |
-| Mailgun | **Sending > Webhooks**: the address for Delivered Messages, Permanent Failure and Spam Complaints. | The **HTTP webhook signing key**. |
-| Postmark | The server's **Webhooks**: the address with a username and password of your own in it, such as `https://name:password@oneuptime.example.com/...`, for Delivery, Bounce and Spam Complaint. | The same username and password. |
-| Resend | **Webhooks**: the address, for `email.delivered`, `email.bounced` and `email.complained`. | The webhook's **Signing Secret**, starting with `whsec_`. |
+| Amazon SES | Erstellen Sie ein SNS-Topic und senden Sie die Benachrichtigungen der Identität oder des Konfigurationssatzes über Unzustellbarkeit, Beschwerden und Zustellung an es. Speichern Sie zuerst hier seinen ARN und abonnieren Sie dann das Topic mit der Adresse über HTTPS: OneUptime bestätigt das Abonnement. | Der ARN des Topics, in **Amazon-SNS-Topic-ARNs**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: die Adresse als Post URL, mit Delivered, Bounced und Spam Reports und eingeschaltetem **Signed Event Webhook Requests**. | Der **Verification Key**, den SendGrid zeigt. |
+| Mailgun | **Sending > Webhooks**: die Adresse für Delivered Messages, Permanent Failure und Spam Complaints. | Der **HTTP webhook signing key**. |
+| Postmark | Die **Webhooks** des Servers: die Adresse mit einem eigenen Benutzernamen und Passwort darin, etwa `https://name:password@oneuptime.example.com/...`, für Delivery, Bounce und Spam Complaint. | Derselbe Benutzername und dasselbe Passwort. |
+| Resend | **Webhooks**: die Adresse, für `email.delivered`, `email.bounced` und `email.complained`. | Das **Signing Secret** des Webhooks, das mit `whsec_` beginnt. |
 
-An event that is not signed with what you saved is refused, and so is every event of a mail service with nothing saved: the server's log says why, once a minute. Mailgun's signing key, Resend's signing secret and the Postmark password are stored encrypted. SendGrid's verification key is a public key, and a topic's ARN is not a secret.
+Ein Ereignis, das nicht mit dem signiert ist, was Sie gespeichert haben, wird abgelehnt, ebenso jedes Ereignis eines Maildienstes, für den nichts gespeichert ist: Das Log des Servers sagt warum, einmal pro Minute. Der Signaturschlüssel von Mailgun, das Signaturgeheimnis von Resend und das Passwort von Postmark werden verschlüsselt gespeichert. Der Verifizierungsschlüssel von SendGrid ist ein öffentlicher Schlüssel, und der ARN eines Topics ist kein Geheimnis.
 
 ## Erfahren, wenn E-Mail oder die Sonden ausfallen
 
@@ -272,7 +272,7 @@ Auch ein eingeschalteter [benutzerdefinierter Benachrichtigungskanal](/docs/self
 
 Auf dieselbe Weise benachrichtigt OneUptime sie auch, wenn ein globaler Runner keinen Heartbeat mehr sendet. Die Nachricht nennt den Runner, der offline gegangen ist, oder sagt, wie viele es sind, und ob Runbook-Schritte noch auf einem anderen globalen Runner laufen. Ein globaler Runner gilt als offline, sobald er 5 Minuten lang keinen Heartbeat gesendet hat, nie wegen der Minuten, in denen OneUptime selbst ausgefallen war, und wieder als erreichbar, sobald er erneut einen Heartbeat sendet, frühestens 6 Minuten nachdem er offline gegangen ist, sodass einer, der immer wieder anhält und startet, nur einmal gemeldet wird. Siehe [Wenn ein globaler Runner keinen Heartbeat mehr sendet](/docs/runbooks/agents#wenn-ein-globaler-runner-keinen-heartbeat-mehr-sendet).
 
-OneUptime tells them too, the same way, when a global probe stops reporting while another still reports, and once more when they all report again. The message names the probe, says for how long it has not reported, and how many of its monitors no other probe checks. A global probe counts as stopped once it has not reported for 3 minutes, never for the minutes OneUptime itself was down, and each one is named once when it stops, then once a day while it stays stopped. One that no monitor uses and that stopped more than 30 days ago is not told of at all. OneUptime Health in the Admin Dashboard names each one, with when it last reported, in your time zone and on your clock. See [Diagnosing a Disconnected Probe](/docs/probe/custom-probe#eine-getrennte-sonde-untersuchen).
+Auf dieselbe Weise benachrichtigt OneUptime sie auch, wenn eine globale Sonde nicht mehr berichtet, während eine andere noch berichtet, und noch einmal, sobald alle wieder berichten. Die Nachricht nennt die Sonde, sagt, wie lange sie nicht berichtet hat und wie viele ihrer Monitore keine andere Sonde prüft. Eine globale Sonde gilt als angehalten, sobald sie 3 Minuten lang nicht berichtet hat, nie wegen der Minuten, in denen OneUptime selbst ausgefallen war, und jede wird einmal genannt, wenn sie anhält, dann einmal täglich, solange sie angehalten bleibt. Eine, die kein Monitor nutzt und die vor mehr als 30 Tagen angehalten hat, wird gar nicht gemeldet. „OneUptime-Zustand“ im Admin-Dashboard nennt jede, mit dem Zeitpunkt, an dem sie zuletzt berichtet hat, in Ihrer Zeitzone und in Ihrem Zeitformat. Siehe [Eine getrennte Sonde untersuchen](/docs/probe/custom-probe#eine-getrennte-sonde-untersuchen).
 
 Auch die eigenen SMS, Anrufe, Push-Benachrichtigungen, WhatsApp- und Telegram-Nachrichten des Servers werden gemeldet, wenn sie nicht mehr hinausgehen, nie über den Weg, der ausgefallen ist. Eine Nachricht über SMS oder Anrufe nennt den Fehlercode von Twilio und was er bedeutet.
 
@@ -280,37 +280,37 @@ Auch ein Backup, das fehlschlägt, oder eine Woche ohne Backup wird gemeldet, so
 
 Unter ihren Auswahlmöglichkeiten listet die Karte alles auf, was sie meldet, wann sie es zuletzt getan hat und wohin ihre nächste Nachricht geht. Sie sagt, wie viele Geräte Push erreicht, und warnt, wenn niemand erfahren würde, dass die E-Mail ausgefallen ist. **Test senden** sendet einen Test über jeden gewählten Weg und sagt, was jeder bewirkt hat.
 
-### A weekly summary
+### Eine wöchentliche Übersicht
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+Montags morgens, zwischen 08:00 und 09:00 Uhr Serverzeit, erhalten jeder Master-Admin und die **Admin-Benachrichtigungs-E-Mail** eine E-Mail, die die Woche von „OneUptime-Zustand“ zusammenfasst:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- den Zustandswert jedes Tages: den Anteil seiner Prüfungen, bei denen nichts zu beheben war;
+- was noch offen ist und was in der Woche aufgetreten und behoben ist, zuerst was behoben werden muss und dann das Längste: fünf davon, jedes mit einem Link zu der Seite, auf der es behoben wird, und ein Link zu „OneUptime-Zustand“ für den Rest;
+- was bei seiner Rate innerhalb von 30 Tagen zur Neige geht, etwa ein ClickHouse-Datenträger oder der Arbeitsspeicher von Valkey;
+- ein neueres Release von OneUptime, wenn eines erschienen ist.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+Sie wird nur gesendet, wenn es etwas zu sagen gibt: Eine Woche, in der nichts offen ist, nichts aufgetreten oder behoben wurde und nichts zur Neige geht, sendet nichts. Um sie abzustellen, schalten Sie **Wöchentliche Zustandsübersicht** auf der Karte **Ausfallbenachrichtigungen** aus. Bis ein Master-Admin wählt, ist sie auf einem selbst gehosteten Server eingeschaltet und auf OneUptime Cloud ausgeschaltet.
 
-### Send them somewhere else too
+### Auch anderswohin senden
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+Fügen Sie unter **Alarmierungsziele**, unterhalb der Karte **Ausfallbenachrichtigungen**, bis zu 10 Orte hinzu, an die jede Ausfallbenachrichtigung zusätzlich geht, damit die Personen, die sich um OneUptime kümmern, dort davon erfahren, wo sie ohnehin arbeiten:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**: Jedes Ereignis wird als JSON an die URL gesendet, signiert mit einem gemeinsamen Geheimnis. Siehe [Die Ereignisse eines Webhooks](#die-ereignisse-eines-webhooks).
+- **Slack** und **Microsoft Teams**: der eingehende Webhook eines Kanals oder die URL eines Teams-Workflows, der in einem postet. Die Nachricht sagt, was die E-Mail sagt, mit Links zu „OneUptime-Zustand“ und zur Anleitung.
+- **PagerDuty**: der Integrationsschlüssel der Events API v2 eines Dienstes, in der Region US oder EU. Jedes Problem öffnet einen Vorfall, der behoben wird, wenn es vorbei ist.
+- **Opsgenie**: der Schlüssel der API-Integration eines Teams, in der Region US oder EU. Jedes Problem öffnet eine Warnung, die geschlossen wird, wenn es vorbei ist.
+- **Ein anderes OneUptime oder OneUptime Cloud**: seine URL und ein API-Schlüssel des Projekts, in dem Warnungen geöffnet werden.
+- **Ein Projekt auf diesem Server**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+Ziehen Sie ein anderes OneUptime oder OneUptime Cloud einem Projekt auf diesem Server vor. Ist dieser Server ausgefallen, ist ein Projekt auf ihm ebenfalls ausgefallen, und es alarmiert seine Bereitschaft über die eigenen E-Mails, SMS, Anrufe und Push-Benachrichtigungen dieses Servers. Daher erhält ein Projekt auf diesem Server nie eine Nachricht über das, was seine Alarmierung stoppen würde: die E-Mail, SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Telegram und benutzerdefinierten Benachrichtigungskanäle dieses Servers, seine Hintergrundarbeit und seine Verbindungen zu Valkey oder PostgreSQL.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+Ein OneUptime-Projekt erhält für jedes Problem eine Warnung mit dem höchsten Warnungsschweregrad des Projekts, beschriftet mit `oneuptime-server`, damit die Bereitschaftsregeln des Projekts für Warnungen alarmieren können, wen sie für dieses Label nennen. Geben Sie die ID einer Bereitschaftsrichtlinie an, um auch diese Richtlinie zu alarmieren. Die Warnung wird behoben, wenn das Problem vorbei ist.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+Ein Ziel, das eine Nachricht nicht annimmt, hindert kein anderes daran, sie zu erhalten. Hat ein Ziel sie angenommen, erhält die eigene E-Mail der Master-Admins sie nicht. Eine Behebung, die ein Ziel nicht annimmt, wird 5 Minuten später erneut gesendet. **Test senden** in der Zeile eines Ziels sendet ihm einen Test, der sofort behoben wird, wo er einen Vorfall oder eine Warnung öffnet, und sagt, ob er angekommen ist und, falls nicht, was der Empfänger geantwortet hat.
 
-#### A webhook's events
+#### Die Ereignisse eines Webhooks
 
-Each event is a `POST` of JSON:
+Jedes Ereignis ist ein `POST` mit JSON:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` ist `opened`, `reminder` (einmal täglich, solange das Problem andauert), `cleared` oder `test`.
+- `findingKey` nennt das Problem: einen Befund von „OneUptime-Zustand“ oder `outage:` und was ausgefallen ist, etwa `outage:email`.
+- `level` ist `fix` oder `warn`. `fix` sagt, was zu tun ist, und ist leer, wenn `words` es sagt.
+- `adminUrl` öffnet die Seite, auf der das Problem behoben wird, oder „OneUptime-Zustand“. `guideUrl` öffnet seine Anleitung oder ist `null`.
+- Der Header `X-OneUptime-Event` nennt das Ereignis ebenfalls, etwa `server-alert.opened`.
+- Der Header `X-OneUptime-Signature` ist `sha256=` und der HMAC-SHA256 des Bodys, hexadezimal, mit dem gemeinsamen Geheimnis als Schlüssel. Prüfen Sie ihn gegen den Body, so wie er angekommen ist, bevor Sie auf das Ereignis reagieren:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+Antworten Sie mit einem 2xx, sobald Sie das Ereignis haben. Ein Empfänger, der mit 429 oder einem 5xx antwortet, erhält es erneut, höchstens zweimal, nach 1 Sekunde und dann nach 2, oder nach seinem `Retry-After`, wenn er eines angibt, bis zu 5 Sekunden.
 
 ## Fehlerbehebung
 

@@ -16,6 +16,11 @@ import {
   ExceptionExplanationConfidence,
 } from "../../../Types/Telemetry/ExceptionAIExplanation";
 import {
+  TELEMETRY_AI_STREAM_CONTENT_TYPE,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../Types/Telemetry/TelemetryAiProgress";
+import {
   afterEach,
   beforeAll,
   beforeEach,
@@ -158,5 +163,98 @@ describe("POST ai-explanation", () => {
     expect(error).toBeInstanceOf(BadDataException);
     expect((error as Error).message).toBe("AI is turned off for this project.");
     expect(sent).toHaveLength(0);
+  });
+
+  test("streams real-time NDJSON step events and final result when requested via Accept header", async () => {
+    const chunks: Array<string> = [];
+    const headers: Record<string, string> = {};
+    const res: ExpressResponse = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: (name: string, value: string) => {
+        headers[name.toLowerCase()] = value;
+        return res;
+      },
+      flushHeaders: jest.fn(),
+      write: (chunk: string) => {
+        chunks.push(chunk);
+        return true;
+      },
+      end: jest.fn(),
+      writableEnded: false,
+    } as unknown as ExpressResponse;
+
+    jest
+      .spyOn(ExceptionExplainer, "explain")
+      .mockImplementation(
+        async (args: Parameters<typeof ExceptionExplainer.explain>[0]) => {
+          args.onProgress?.({
+            id: TelemetryAiStepId.ReadException,
+            status: TelemetryAiStepStatus.Done,
+          });
+          args.onProgress?.({
+            id: TelemetryAiStepId.ReadTrace,
+            status: TelemetryAiStepStatus.Done,
+            detail: { count: 8, errorSpanCount: 1 },
+          });
+
+          return {
+            explanation: {
+              version: 1,
+              summary: "Checkout fails when the cart is empty.",
+              rootCause: "r",
+              suggestedFix: "f",
+              confidence: ExceptionExplanationConfidence.High,
+              category: ExceptionExplanationCategory.Code,
+              suspectFrames: [],
+              nextSteps: [],
+            },
+            generatedAt: GENERATED_AT,
+          };
+        },
+      );
+
+    const req: ExpressRequest = {
+      params: { telemetryExceptionId: EXCEPTION_ID.toString() },
+      headers: {
+        accept: `${TELEMETRY_AI_STREAM_CONTENT_TYPE}, application/json`,
+      },
+      query: {},
+      body: {},
+    } as unknown as ExpressRequest;
+    const next: NextFunction = jest.fn() as unknown as NextFunction;
+
+    await mockRouter.match("POST", ROUTE).handlerFunction(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(headers["content-type"]).toContain(TELEMETRY_AI_STREAM_CONTENT_TYPE);
+    expect(headers["x-accel-buffering"]).toBe("no");
+
+    const parsed: Array<Record<string, unknown>> = chunks.map(
+      (chunk: string) => {
+        return JSON.parse(chunk.trim()) as Record<string, unknown>;
+      },
+    );
+
+    expect(parsed[0]).toEqual({
+      type: "step",
+      step: {
+        id: TelemetryAiStepId.ReadException,
+        status: TelemetryAiStepStatus.Done,
+      },
+    });
+    expect(parsed[1]).toEqual({
+      type: "step",
+      step: {
+        id: TelemetryAiStepId.ReadTrace,
+        status: TelemetryAiStepStatus.Done,
+        detail: { count: 8, errorSpanCount: 1 },
+      },
+    });
+    expect(parsed[2]?.["type"]).toBe("result");
+    expect(
+      ((parsed[2]?.["data"] as JSONObject)["explanation"] as JSONObject)[
+        "summary"
+      ],
+    ).toBe("Checkout fails when the cart is empty.");
   });
 });

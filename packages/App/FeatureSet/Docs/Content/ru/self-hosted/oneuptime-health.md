@@ -10,7 +10,7 @@ OneUptime проверяет себя каждые 5 минут: свои баз
 - [Состояние ClickHouse](#состояние-clickhouse): Отклонённые вставки, мутации, части, диск и схема.
 - [Телеметрия и часы](#телеметрия-и-часы): Отклонённая телеметрия и расходящиеся часы.
 - [Зонды](#зонды): Пакетирование, пинги, синтетический браузер и реплики.
-- [Address and certificates](#адрес-и-сертификаты): Visitor addresses, live updates, the proxy in front of OneUptime, TLS and custom domains' certificates.
+- [Адрес и сертификаты](#адрес-и-сертификаты): Адреса посетителей, обновления в реальном времени, прокси перед OneUptime, сертификаты TLS и собственный центр сертификации.
 - [Настройки, лицензия и сообщения](#настройки-лицензия-и-сообщения): Переменные окружения, миграции при запуске, двухфакторная аутентификация главных администраторов, лицензия Enterprise, каналы сообщений и пользовательские каналы, а также Slack и Microsoft Teams.
 - [Со стороны хоста и кластера](#со-стороны-хоста-и-кластера): Что doctor по расписанию нашёл на сервере или в кластере и когда его отчёты прекращаются.
 - [Проверки, которые не удалось выполнить](#проверки-которые-не-удалось-выполнить): Когда OneUptime не смог прочитать то, что проверяет.
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL близок к `max_connections`. Когда все подключения заняты, он отклоняет новые, и запросы к OneUptime и фоновые задания завершаются ошибкой.
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+«Состояние OneUptime» сравнивает число всех подключений с тем, сколько их может открыть роль OneUptime, и оценивает его по одному правилу: в своих находках, на странице **Состояние > Ёмкость** и в её письмах, а также в уведомлениях о сбоях. От 80% стоит взглянуть: страница «Ёмкость» сообщает, что число подключений близко к пределу, и отправляет письмо главным администраторам. От 90% нужно исправлять: письмо о ёмкости помечается как критичное, и отправляется уведомление о сбое. Уведомление сообщает, что сбой закончился, когда число подключений снова опускается ниже 80%.
 
 :::tabs
 @tab Docker Compose
@@ -472,7 +472,7 @@ Valkey чарта запускается с `noeviction`: сохраните э�
 
 Valkey близок к своему `maxmemory` или работает без него. Заполнившись, он отклоняет запись: фоновые задания нельзя поставить в очередь, а телеметрия отклоняется.
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+«Состояние OneUptime» оценивает её по одному правилу: в своих находках, на странице **Состояние > Ёмкость** и в её письмах, а также в уведомлениях о сбоях. От 70% `maxmemory` стоит взглянуть: страница «Ёмкость» сообщает, что память близка к пределу, и отправляет письмо главным администраторам. От 85% нужно исправлять: с этого порога OneUptime отклоняет телеметрию (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`; если задать его ниже, исправлять нужно уже начиная с его собственного значения), письмо о ёмкости помечается как критичное, и отправляется уведомление о сбое. Уведомление сообщает, что сбой закончился, когда заполнение Valkey снова опускается ниже 70%. На Valkey без `maxmemory` тоже стоит взглянуть: он растёт, пока на его сервере не закончится память, а затем его принудительно завершают.
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey удалил ключи, чтобы освободить место, а вместе с ними фоновые задания, счётчики ограничения частоты или блокировки. Так бывает, когда политика вытеснения — не `noeviction` и память заполнена. Исправьте и то и другое, как в разделах [Политика вытеснения Valkey](#политика-вытеснения-valkey) и [Память Valkey](#память-valkey).
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey считает вытесненные ключи с момента своего запуска. «Состояние OneUptime» сообщает, сколько ключей он вытеснил за последние 30 минут и сколько с момента запуска: для этого каждые несколько минут оно сохраняет показания счётчиков Valkey в самом Valkey и сравнивает их. Через полчаса после последнего вытеснения находка исчезает, и уведомление о сбое закрывается, без перезапуска Valkey. Если более раннего показания нет, вытеснения на Valkey, запущенном меньше часа назад, считаются недавними; о вытеснениях на Valkey, который работает дольше, не сообщается, так как OneUptime не может определить, когда они произошли.
 
 :::tabs
 @tab Docker Compose
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## Адрес и сертификаты
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+**Сеть и домены** в разделе **Состояние OneUptime** в Admin Dashboard собирает на одной странице всё, что проверяет этот раздел, с исправлением для каждой проверки, которая не проходит: ваш адрес, открытый так, как его открывают посетители (его имя, имя хоста и HTTPS, с которыми он доходит до OneUptime, WebSocket-соединения, запросы размером 50 МБ, OTLP по gRPC, HSTS и сертификат, который получают люди), то, как OneUptime различает адреса посетителей, сколько пользовательских доменов у проектов, сколько их сертификатов не продлеваются или истекают, и почему, а также каждый внешний сервис из настроек сервера, к которому он подключается напрямую или через ваш исходящий прокси. Страница обращается только к хостам, названным в ваших настройках. Пользовательские домены она только считает, не называя ни одного: каждый принадлежит своему проекту, и что с ним не так, говорит **Состояние настройки** этого проекта. При открытии она показывает последние результаты проверок и запускает их, если за последние сутки они не выполнялись; **Запустить снова** запускает их сейчас. **Скопировать для поддержки** копирует всё это, а пакет поддержки содержит то же самое в `networkAndDomains`.
 
 ### Общий адрес посетителей
 
@@ -978,7 +978,7 @@ nginx:
 
 ### Обновления в реальном времени
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+Страницы обновляются сами через подключение к `/realtime/socket`. Прокси перед OneUptime, который не передаёт дальше заголовки `Upgrade` и `Connection`, останавливает WebSocket-соединения; прокси, который закрывает подключения, остающиеся открытыми, обрывает их; прокси, который распределяет запросы long-polling одной страницы между серверами App, ломает запасной способ. Если ни одно подключение за целые сутки не использовало WebSocket, OneUptime сообщает, что прокси перед ним блокирует WebSocket, и даёт исправление для прокси, который в последний раз назвала [проверка адреса](#прокси-перед-oneuptime); одно подключение по WebSocket снимает находку.
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 Шлюз OneUptime пропускает WebSocket. За собственным ingress-контроллером увеличьте его тайм-ауты чтения и отправки больше чем до минуты и разрешите ему пропускать WebSocket: см. [Обновления в реальном времени не доходят до браузера](/docs/installation/kubernetes#обновления-в-реальном-времени-не-доходят-до-браузера).
 :::
 
-### The proxy in front of OneUptime
+### Прокси перед OneUptime
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` и `diagnose.sh` заставляют OneUptime открыть адрес, который открывают люди, через всё, что стоит перед ним, так, как это делают браузеры и экспортёры. Всё, что не проходит, становится находкой со строкой, которую нужно изменить в ответившем прокси:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#через-собственный-прокси) shows.
+- **Имя хоста.** OneUptime отличает свой собственный адрес, страницы статуса и пользовательские домены друг от друга по заголовку `Host`, поэтому прокси должен передавать тот, который отправил браузер. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
+- **HTTPS.** Прокси, который завершает TLS, должен отправлять `X-Forwarded-Proto: https`, иначе OneUptime пишет ссылки с `http://` и cookie входа не сохраняются по HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
+- **WebSocket-соединения.** Обновления в реальном времени открывают WebSocket на `/realtime/`. Без него страницы переходят на long-polling, который медленнее и требует, чтобы запросы каждой страницы доходили до одного и того же сервера App. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` и `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets** в разделе **Network**.
+- **Запросы размером 50 МБ.** OneUptime принимает запросы размером до 50 МБ: вложения, снимки экрана зондов, пакеты телеметрии. Nginx по умолчанию отклоняет запросы больше 1 МБ: `client_max_body_size 50M;`. ingress-nginx: аннотация `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
+- **OTLP по gRPC.** Менять ничего не нужно, если экспортёры не отправляют OTLP по gRPC на этот адрес. Если отправляют, прокси должен поддерживать HTTP/2 и передавать `/opentelemetry.proto.collector.` на порт 4317, как показано в разделе [Через собственный прокси](/docs/installation/docker-compose#через-собственный-прокси).
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime узнаёт прокси по его ответам: заголовкам `Server` и `Via` и страницам ошибок. Для Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare и балансировщиков нагрузки AWS и Google Cloud даётся своя строка; для любого другого прокси — строки самых распространённых. Проверка отправляет через прокси около 55 МБ, из которых OneUptime ничего не сохраняет. `HOST`, принадлежащий самому серверу, например `localhost`, не проверяется.
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#настройте-прокси) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+Измените в своём прокси строку, которую называет находка, перезагрузите прокси, затем снова выполните `npm run doctor`. В разделе [Настройте прокси](/docs/installation/docker-compose#настройте-прокси) есть конфигурации для Caddy и Nginx, которые пропускают всё. Без собственного прокси отвечает ingress OneUptime, и он пропускает всё.
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#проверьте-установку) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` выполняет проверку из пода приложения через всё, что стоит перед выпуском: как его получить, описано в разделе [Проверьте установку](/docs/installation/kubernetes#проверьте-установку). Шлюз чарта пропускает всё, как и ingress-контроллер класса `nginx` (`ingress.enabled`) с аннотациями, которые чарт задаёт для своего Ingress. Для другого класса добавьте то, что нужно его контроллеру, в `ingress.annotations` в своих значениях Helm, затем снова выполните `helm upgrade` и `diagnose.sh`. Балансировщик нагрузки или CDN перед кластером настраивается в его собственной консоли.
 :::
 
 ### Сертификат TLS
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 Все шаги — в разделе [Доверие собственному центру сертификации](/docs/self-hosted/private-network-access#доверие-собственному-центру-сертификации).
-
-### Сертификаты пользовательских доменов
-
-OneUptime заказывает у Let's Encrypt сертификат для каждого пользовательского домена, который добавляют проекты, и сам его продлевает. Если заказы для домена продолжают завершаться ошибкой, находка называет его — в зависимости от того, на чьей стороне причина:
-
-- Причина, которую может устранить только проект домена, например его запись DNS или CAA: на этом сервере ничего менять не нужно. **Статус** домена на странице **Пользовательские домены** его проекта объясняет причину, а OneUptime продолжает попытки.
-- Причина на стороне этого сервера, например порт 80, до которого Let's Encrypt не может достучаться, или Let's Encrypt, недоступный отсюда: каждый заказ записывает в журнал причину от Let's Encrypt рядом с доменом. Устраните её, и OneUptime сам продлит сертификаты.
-
-Сертификат, который загрузил проект, продлевает только сам проект: он загружает продлённый сертификат на своей странице **Пользовательские домены**.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Если работают контейнеры `worker`, прочитайте также `npm run logs --services=worker`. Откройте порт 80 этого сервера для интернета и дайте серверу доступ к Let's Encrypt.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-При `worker.enabled` прочитайте также `kubectl logs deploy/my-oneuptime-worker`. Дайте Let's Encrypt доступ к порту 80 через ваш балансировщик нагрузки или ingress, а подам — доступ к Let's Encrypt.
-:::
 
 ## Настройки, лицензия и сообщения
 
@@ -1412,5 +1386,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | Обратные вызовы Twilio, которые не доходят до этого сервера | [Публикация обратных вызовов из частной установки](/docs/self-hosted/twilio-integration#публикация-обратных-вызовов-из-частной-установки) |
 | Helm-чарт в Kubernetes | [О чём предупреждает чарт](/docs/installation/kubernetes#о-чём-предупреждает-чарт) |
 | Запись телеметрии | [Настройки, у которых изменилось значение по умолчанию](/docs/installation/upgrading#настройки-у-которых-изменилось-значение-по-умолчанию) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#обновление-быстрого-старта) |
+| Версия, незавершённое обновление и база данных, к которой применены миграции более новой версии | [Обновление](/docs/installation/upgrading), а для автономного быстрого старта — [Обновление быстрого старта](/docs/installation/docker-compose#обновление-быстрого-старта) |
 | Версии хранилищ данных: старше, чем нужно OneUptime, с истёкшим сроком поддержки или новее, чем те, на которых OneUptime проверяется | [Версии хранилищ данных](/docs/installation/upgrading#версии-хранилищ-данных) |

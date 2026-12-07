@@ -18,6 +18,14 @@ import logger from "../../../Logger";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import TelemetryAiRules from "../../TelemetryAi/TelemetryAiRules";
 import { TelemetryAiLane } from "../../../../../Types/AI/TelemetryAi";
+import {
+  AIInsightCorrelationEvidence,
+  DeployRegressionResponseEvidence,
+} from "../../../../../Types/AI/AIInsightEvidence";
+import InsightCorrelator from "../../../../../Utils/AI/InsightCorrelator";
+import DeployRegressionResponder, {
+  DeployRegressionResponseResult,
+} from "./DeployRegressionResponder";
 
 /*
  * Deterministic fix routing for newly created insights — gated on the
@@ -38,6 +46,10 @@ import { TelemetryAiLane } from "../../../../../Types/AI/TelemetryAi";
 export interface InsightFixRoutingResult {
   // Set when a fix task was queued for the insight.
   fixAiRunId?: ObjectID | undefined;
+  // Set when a deterministic Kubernetes rollback proposal was filed for a deploy regression.
+  rollbackSuggestionId?: ObjectID | undefined;
+  // Structured response recorded for a DeployRegression insight.
+  deployRegressionResponse?: DeployRegressionResponseEvidence | undefined;
 }
 
 export default class InsightFixRouting {
@@ -77,6 +89,58 @@ export default class InsightFixRouting {
       }
 
       /*
+       * Correlated Insight Episode dedupe (#13195): when multi-detector
+       * findings collapse into one episode, only the primary root finding
+       * dispatches an automated fix/rollback — secondary siblings stay linked
+       * via evidence.correlation without opening redundant pull requests.
+       */
+      if (InsightCorrelator.isDuplicateFixSuppressed(insight.evidence)) {
+        const correlation: AIInsightCorrelationEvidence | undefined =
+          insight.evidence?.correlation;
+        logger.debug(
+          `AI insights: not routing a fix for correlated secondary insight ${insight.id.toString()} (episode ${correlation?.episodeKey || "unknown"}, primary ${correlation?.primaryFingerprint || "unknown"}) — coordinated fix dispatch belongs to the episode primary.`,
+        );
+        return {};
+      }
+
+      /*
+       * DeployRegression routes to DeployRegressionResponder right after the
+       * master AI kill switch:
+       *   - offending PR alert comments are gated by repository opt-in
+       *     (CodeRepository.isProductionReviewEnabled) and public-repo
+       *     privacy rules;
+       *   - Kubernetes rollbacks are gated by cluster remediation readiness
+       *     and always require human approval (Suggest mode);
+       *   - non-Kubernetes Git revert PRs always prepare a one-click proposal
+       *     and only auto-queue a CodeRequest run when
+       *     Project.enableInsightFixTasks === true.
+       */
+      if (insight.insightType === AIInsightType.DeployRegression) {
+        const deployResult: DeployRegressionResponseResult =
+          await DeployRegressionResponder.respond({
+            insight,
+            project,
+          });
+
+        const routingResult: InsightFixRoutingResult = {};
+
+        if (deployResult.fixAiRunId) {
+          routingResult.fixAiRunId = deployResult.fixAiRunId;
+        }
+
+        if (deployResult.rollbackSuggestionId) {
+          routingResult.rollbackSuggestionId =
+            deployResult.rollbackSuggestionId;
+        }
+
+        if (deployResult.response) {
+          routingResult.deployRegressionResponse = deployResult.response;
+        }
+
+        return routingResult;
+      }
+
+      /*
        * Strictly === true — the column defaults to false, so unset/legacy
        * rows never enqueue. New projects get it on from ProjectService.
        */
@@ -104,17 +168,17 @@ export default class InsightFixRouting {
       }
 
       /*
-       * While the Traces product's AI section works on the project's traces
-       * ("Find and fix slow and failing operations", Types/AI/TelemetryAi),
-       * a slow request's pull request is its: it opens one for each slow
-       * operation it finds, as its own AI rules say - never a second one
-       * from here for the same slowness. The latency insight is still filed
-       * and triaged. The scanner selects every lane's switch onto the
-       * project row it hands us.
+       * While the Traces product's AI section opens pull requests for the
+       * project's traces ("Fix slow and failing operations with pull
+       * requests", Types/AI/TelemetryAi), a slow request's pull request is
+       * its: it opens one for each slow operation it finds, as its own AI
+       * rules say - never a second one from here for the same slowness. The
+       * latency insight is still filed and triaged. The scanner selects every
+       * lane's switches onto the project row it hands us.
        */
       if (
         isLatencyInsight &&
-        TelemetryAiRules.isLaneOn(project, TelemetryAiLane.Trace)
+        TelemetryAiRules.isFixOn(project, TelemetryAiLane.Trace)
       ) {
         logger.debug(
           `AI insights: not routing a fix for latency insight ${insight.id.toString()} — the Traces AI section fixes the project's slow operations.`,
@@ -123,17 +187,16 @@ export default class InsightFixRouting {
       }
 
       /*
-       * While the Exceptions product's AI section works on the project's
-       * exceptions ("Find and fix new and rising exceptions",
-       * Types/AI/TelemetryAi), a new or spiking exception's pull request is
-       * its, as its own AI rules say - never a second one from here. Its
-       * callers already leave such an insight to it; this keeps it so for
-       * any other. The scanner selects every lane's switch onto the
-       * project row it hands us.
+       * While the Exceptions product's AI section opens pull requests for
+       * the project's exceptions ("Fix new and rising exceptions with pull
+       * requests", Types/AI/TelemetryAi), a new or spiking exception's pull
+       * request is its, as its own AI rules say - never a second one from
+       * here. The scanner selects every lane's switches onto the project row
+       * it hands us.
        */
       if (
         isExceptionInsight &&
-        TelemetryAiRules.isLaneOn(project, TelemetryAiLane.Exception)
+        TelemetryAiRules.isFixOn(project, TelemetryAiLane.Exception)
       ) {
         logger.debug(
           `AI insights: not routing a fix for exception insight ${insight.id.toString()} — the Exceptions AI section fixes the project's exceptions.`,

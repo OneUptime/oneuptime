@@ -17,6 +17,7 @@ import SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import CloudMarketplace from "../../../Types/Marketplace/CloudMarketplace";
 import Stripe from "stripe";
 import { getJestSpyOn } from "../../Spy";
+import logger from "../../../Server/Utils/Logger";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
@@ -1293,18 +1294,43 @@ describe("PayAsYouGoBillingService", () => {
       expect(meteredBillingStart).not.toHaveBeenCalled();
     });
 
-    it("propagates a provider failure rather than authorizing or refusing", async () => {
+    it("propagates a provider failure of the live check rather than authorizing or refusing", async () => {
       hasPaymentMethods.mockRejectedValue(
         new Error("Payment provider unavailable"),
       );
       await expect(service.authorizeMeteredReport(PROJECT_ID)).rejects.toThrow(
         "Payment provider unavailable",
       );
+    });
 
-      hasPaymentMethods.mockResolvedValue(true);
-      meteredBillingStart.mockRejectedValue(new Error("Stripe rate limited"));
-      await expect(service.authorizeMeteredReport(PROJECT_ID)).rejects.toThrow(
-        "Stripe rate limited",
+    /*
+     * The cutoff unread is kept on the answer: the project's usage is still
+     * staged, so the usage pages show it, and none of it is charged.
+     */
+    it("keeps a failure to read the cutoff on an authorization with no cutoff", async () => {
+      const warn: jest.SpyInstance = getJestSpyOn(
+        logger,
+        "warn",
+      ).mockImplementation((() => {
+        return undefined;
+      }) as never);
+      const failure: Error = new Error("Stripe rate limited");
+      meteredBillingStart.mockRejectedValue(failure);
+
+      await expect(service.authorizeMeteredReport(PROJECT_ID)).resolves.toEqual(
+        {
+          projectId: PROJECT_ID.toString(),
+          decidedAt: 100_000,
+          liveAuthorization: {
+            projectId: PROJECT_ID.toString(),
+            decidedAt: 100_000,
+          },
+          telemetryBillingStartsAt: undefined,
+          telemetryBillingStartError: failure,
+        },
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("Stripe rate limited"),
       );
     });
   });

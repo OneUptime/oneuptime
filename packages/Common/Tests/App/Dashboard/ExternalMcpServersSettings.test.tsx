@@ -109,6 +109,7 @@ import {
   ExternalMcpServerStatusKind,
   getExternalMcpServerAuthTitle,
   getExternalMcpServerFailureHint,
+  getExternalMcpServerShownToolCallTimeout,
   getExternalMcpServerStatus,
   getInvestigationRuleMoreFieldsSummary,
   INVESTIGATION_RULE_MORE_FIELDS_SUMMARIES,
@@ -119,9 +120,11 @@ import {
   getExternalMcpServerFormFields,
   getExternalMcpServerFormSteps,
   getFormHeadersProblem,
+  getFormToolCallTimeoutProblem,
   getFormUrlProblem,
   readFormHeaders,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/ExternalMcpServerFormFields";
+import { createTranslator, Translator } from "../../../Types/Translator";
 import { readExternalMcpServerCheck } from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/ExternalMcpServerTestApi";
 import TestExternalMcpServerModal from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/TestExternalMcpServerModal";
 import RuleMcpServersFieldHint from "../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/RuleMcpServersFieldHint";
@@ -369,6 +372,7 @@ describe("the add / edit form", () => {
       ["name", "server", ""],
       ["url", "server", ""],
       ["description", "server", MORE_FIELDS_SECTION_TITLE],
+      ["toolCallTimeoutInSeconds", "server", MORE_FIELDS_SECTION_TITLE],
       ["authType", "authentication", ""],
       ["bearerToken", "authentication", ""],
       ["headers", "authentication", ""],
@@ -380,9 +384,39 @@ describe("the add / edit form", () => {
     ]);
 
     // Two folds, one per step: the OAuth one is its own.
+    expect(fieldNamed("description").collapsibleSection?.id).toBe(
+      fieldNamed("toolCallTimeoutInSeconds").collapsibleSection?.id,
+    );
     expect(fieldNamed("description").collapsibleSection?.id).not.toBe(
       fieldNamed("oauthScope").collapsibleSection?.id,
     );
+  });
+
+  test("Tool Call Timeout (Seconds) accepts empty or 1..3600 and refuses invalid values", () => {
+    const timeoutField: Field<ExternalMcpServer> = fieldNamed(
+      "toolCallTimeoutInSeconds",
+    );
+
+    expect(timeoutField.fieldType).toBe(FormFieldSchemaType.Number);
+    expect(timeoutField.required).toBe(false);
+    expect(timeoutField.validation).toEqual({ minValue: 1, maxValue: 3600 });
+
+    expect(getFormToolCallTimeoutProblem({})).toBeNull();
+    expect(
+      getFormToolCallTimeoutProblem({ toolCallTimeoutInSeconds: "" }),
+    ).toBeNull();
+    expect(
+      getFormToolCallTimeoutProblem({ toolCallTimeoutInSeconds: 900 }),
+    ).toBeNull();
+    expect(
+      getFormToolCallTimeoutProblem({ toolCallTimeoutInSeconds: 0 }),
+    ).toContain("1 to 3600");
+    expect(
+      getFormToolCallTimeoutProblem({ toolCallTimeoutInSeconds: 3601 }),
+    ).toContain("1 to 3600");
+    expect(
+      getFormToolCallTimeoutProblem({ toolCallTimeoutInSeconds: 12.5 }),
+    ).toContain("1 to 3600");
   });
 
   test("Authentication is one card per way of signing in, starting from none", () => {
@@ -1100,6 +1134,34 @@ describe("a server's page", () => {
         },
       )?.fieldType,
     ).toBe(FieldType.ObjectID);
+
+    const timeoutDetailField:
+      | { field?: Record<string, unknown>; fieldType?: FieldType }
+      | undefined = detailFields.find(
+      (field: { field?: Record<string, unknown> }): boolean => {
+        return Object.keys(field.field || {})[0] === "toolCallTimeoutInSeconds";
+      },
+    );
+    expect(timeoutDetailField?.fieldType).toBe(FieldType.Element);
+
+    const translator: Translator = createTranslator({
+      language: "en",
+      lookup: (text: string): string => {
+        return text;
+      },
+    });
+    expect(
+      getExternalMcpServerShownToolCallTimeout({
+        toolCallTimeoutInSeconds: undefined,
+        translator,
+      }),
+    ).toBe("Default");
+    expect(
+      getExternalMcpServerShownToolCallTimeout({
+        toolCallTimeoutInSeconds: 1800,
+        translator,
+      }),
+    ).toBe("1,800");
   });
 
   test("a switch lets OneUptime AI use it; turning it off asks first", async () => {

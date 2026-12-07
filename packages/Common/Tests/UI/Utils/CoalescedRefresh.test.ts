@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
 import CoalescedRefresh, {
   CoalescedRefreshTimers,
 } from "../../../UI/Utils/CoalescedRefresh";
@@ -310,5 +310,77 @@ describe("CoalescedRefresh", () => {
     await flush();
 
     expect(c.calls()).toBe(3);
+  });
+});
+
+/*
+ * THE INTERVAL IS A SPAN OF TIME, ON A CLOCK NOTHING SETS BACK. Measured on
+ * the wall clock (Date.now()), a computer's clock set back an hour - a sync
+ * after sleep, a hand-set clock - held the next refresh for that hour: the
+ * header's counts, a live list and Ask AI's answer stood still. Jest's clock
+ * stands in for the system's: setSystemTime moves the wall clock alone, as
+ * such a correction does, and performance.now() goes on.
+ */
+describe("CoalescedRefresh on the system's clocks", () => {
+  test("a wall clock set back an hour does not hold the next refresh for that hour", async () => {
+    jest.useFakeTimers();
+
+    try {
+      let calls: number = 0;
+      const refresh: CoalescedRefresh = new CoalescedRefresh({
+        refresh: async (): Promise<void> => {
+          calls++;
+        },
+        minIntervalInMs: 1000,
+      });
+
+      refresh.request();
+      await flush();
+      expect(calls).toBe(1);
+
+      jest.setSystemTime(Date.now() - 60 * 60 * 1000);
+      jest.advanceTimersByTime(1000);
+
+      // The interval has passed: the next change is read at once.
+      refresh.request();
+      await flush();
+      expect(calls).toBe(2);
+
+      refresh.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("the interval still holds on the system's clocks", async () => {
+    jest.useFakeTimers();
+
+    try {
+      let calls: number = 0;
+      const refresh: CoalescedRefresh = new CoalescedRefresh({
+        refresh: async (): Promise<void> => {
+          calls++;
+        },
+        minIntervalInMs: 1000,
+      });
+
+      refresh.request();
+      await flush();
+      refresh.request();
+      await flush();
+      expect(calls).toBe(1);
+
+      jest.advanceTimersByTime(999);
+      await flush();
+      expect(calls).toBe(1);
+
+      jest.advanceTimersByTime(1);
+      await flush();
+      expect(calls).toBe(2);
+
+      refresh.stop();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

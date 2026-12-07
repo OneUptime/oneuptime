@@ -88,14 +88,14 @@ flowchart TB
 
 سطحی که وقتی به آن می‌رسد کسی برای خبر کردن ندارد، بی‌درنگ رد می‌شود: سطح بعدی همان لحظه خبر می‌شود، بدون انتظار. چنین سطحی یا پاسخ‌دهنده‌ای ندارد، یا پاسخ‌دهندگانش در آن لحظه کسی برای خبر کردن به دست نمی‌دهند: تیمی بدون عضو، زمان‌بندی‌ای که کسی در آن آنکال نیست، یا افرادی که غایب‌اند و کسی جایشان را پر نمی‌کند، پروژه را ترک کرده‌اند یا اصلاً در دسترس نیستند. وقتی هیچ سطحی کسی برای خبر کردن ندارد، سیاست بی‌درنگ متوقف می‌شود و تکرار نمی‌شود.
 
-A level none of whose pages was delivered is passed at once too. When the carrier or the push service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:
+سطحی که هیچ‌یک از فراخوانی‌هایش تحویل داده نشد هم بی‌درنگ رد می‌شود. وقتی اپراتور یا سرویس پوش گزارش می‌دهد که همهٔ فراخوانی‌هایی که سطحی فرستاد ناموفق ماندند (پیامکی تحویل‌نشده، تماسی ناموفق، اعلان پوشی که هرگز به تلفن نرسید) و افرادی که خبر کرد چیزی برای فرستادن باقی ندارند، سطح بعدی بی‌درنگ خبر می‌شود، بی‌آنکه مدت انتظار آن سطح سپری شود. فید رخداد یا هشدار همین را می‌گوید. سطح تا وقتی هر یک از فراخوانی‌هایش هنوز ممکن است به کسی برسد، مانند پیش منتظر می‌ماند:
 
-- a page not reported yet, or still being sent;
-- an email the mail server accepted: OneUptime cannot tell whether it arrived, so it counts as delivered;
-- a call that rang but was not answered: it reached the phone;
-- a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.
+- فراخوانی‌ای که هنوز گزارشی از آن نیامده، یا هنوز در حال فرستادن است؛
+- ایمیلی که سرور ایمیل پذیرفت: OneUptime نمی‌تواند بداند که آیا رسید، پس تحویل‌شده به شمار می‌آید؛
+- تماسی که زنگ خورد اما پاسخ داده نشد: به تلفن رسید؛
+- فردی که قواعدش هنوز چیزی برای فرستادن دارند، مانند تماسی پس از ۵ دقیقه، یا اعلانی که تا تأیید تکرار می‌شود.
 
-A page sent again after a failure is not failed until its last try fails. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
+فراخوانی‌ای که پس از یک شکست دوباره فرستاده می‌شود تا وقتی آخرین تلاشش شکست نخورد ناموفق نیست. آخرین سطح سیاست همیشه پیش از آنکه سیاست دوباره شروع کند یا متوقف شود مدت انتظارش را سپری می‌کند، تا تلفنی که خاموش است در کمتر از یک دقیقه دوباره خبر نشود. خبر کردن، مانند همیشه، به‌محض تأیید یا برطرف شدن رخداد یا هشدار متوقف می‌شود.
 
 برای تکرار یک سیاست، روی **ویرایش** در کارت **تکرار سیاست** کلیک کنید، **دوباره از Level 1 شروع کن** را انتخاب کنید و **چند بار دیگر؟** را تنظیم کنید.
 

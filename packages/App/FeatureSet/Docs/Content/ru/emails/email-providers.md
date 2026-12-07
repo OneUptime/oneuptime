@@ -280,37 +280,37 @@ OneUptime читает переменные при запуске. Если ка
 
 Под вариантами выбора карточка перечисляет всё, о чём она сообщает, когда сообщала в последний раз и куда пойдёт её следующее сообщение. Она показывает, до скольких устройств доходит push, и предупреждает, если о том, что почта перестала работать, не узнал бы никто. **Отправить тест** отправляет тестовое сообщение всеми выбранными способами и показывает, что произошло с каждым.
 
-### A weekly summary
+### Еженедельная сводка
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+По понедельникам утром, между 08:00 и 09:00 по времени сервера, каждый главный администратор и **Email уведомлений администратора** получают одно письмо со сводкой раздела «Состояние OneUptime» за неделю:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- оценка каждого дня: доля его проверок, которые не нашли ничего, что нужно исправить;
+- что ещё открыто, а также что открылось и было устранено за неделю — сначала то, что требует исправления, затем то, что длится дольше всего: пять пунктов, каждый со ссылкой на страницу, где это исправляется, и ссылка на «Состояние OneUptime» для остального;
+- что закончится в течение 30 дней при текущем темпе, например диск ClickHouse или память Valkey;
+- более новый выпуск OneUptime, если он вышел.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+Письмо отправляется, только когда есть о чём сообщить: за неделю, в которой ничего не открыто, ничего не открылось и не было устранено и ничего не заканчивается, не отправляется ничего. Чтобы остановить его, выключите переключатель **Еженедельная сводка состояния** в карточке **Уведомления о сбоях**. Пока главный администратор не сделал выбор, сводка включена на сервере с самостоятельным размещением и выключена в OneUptime Cloud.
 
-### Send them somewhere else too
+### Отправлять их и в другие места
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+В разделе **Места назначения оповещений**, под карточкой **Уведомления о сбоях**, добавьте до 10 мест, куда также отправляется каждое уведомление о сбое, чтобы люди, которые следят за OneUptime, узнавали о нём там, где они уже работают:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Вебхук**: каждое событие отправляется на URL в формате JSON и подписывается общим секретом. См. [События вебхука](#события-вебхука).
+- **Slack** и **Microsoft Teams**: входящий вебхук канала или URL рабочего процесса Teams, который публикует в канал. Сообщение говорит то же, что и письмо, со ссылками на «Состояние OneUptime» и на руководство.
+- **PagerDuty**: ключ интеграции Events API v2 сервиса в регионе US или EU. Каждая проблема открывает один инцидент, который разрешается, когда она заканчивается.
+- **Opsgenie**: ключ API-интеграции команды в регионе US или EU. Каждая проблема открывает одно оповещение, которое закрывается, когда она заканчивается.
+- **Другой OneUptime или OneUptime Cloud**: его URL и API-ключ проекта, в котором открывать оповещения.
+- **Проект на этом сервере**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+Предпочитайте другой OneUptime или OneUptime Cloud проекту на этом сервере. Когда этот сервер не работает, не работает и проект на нём, а своих дежурных он вызывает через собственные почту, SMS, звонки и push этого сервера. Поэтому проекту на этом сервере никогда не отправляется сообщение о том, что помешало бы ему вызывать дежурных: о почте, SMS, звонках, push, WhatsApp, Telegram, пользовательских каналах уведомлений, фоновой работе, подключениях к Valkey или PostgreSQL этого сервера.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+Проект OneUptime получает оповещение по каждой проблеме — с самой высокой серьёзностью оповещений проекта и с меткой `oneuptime-server`, чтобы правила дежурства для оповещений проекта могли вызывать тех, кого они назначают для этой метки. Укажите ID политики дежурства, чтобы вызывать и эту политику. Оповещение разрешается, когда проблема заканчивается.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+Место назначения, которое не приняло сообщение, не мешает получить его остальным. Если хотя бы одно место назначения его приняло, собственная почта главных администраторов его не получает. Разрешение, которое место назначения не приняло, отправляется снова через 5 минут. **Отправить тест** в строке места назначения отправляет ему тестовое сообщение — оно сразу разрешается там, где открывает инцидент или оповещение, — и сообщает, дошло ли оно, а если нет, что ответил получатель.
 
-#### A webhook's events
+#### События вебхука
 
-Each event is a `POST` of JSON:
+Каждое событие — это `POST` с JSON:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` — это `opened`, `reminder` (раз в сутки, пока проблема длится), `cleared` или `test`.
+- `findingKey` называет проблему: находку раздела «Состояние OneUptime» или `outage:` и то, что перестало работать, например `outage:email`.
+- `level` — это `fix` или `warn`. `fix` говорит, что делать, и пуст, когда это уже говорит `words`.
+- `adminUrl` открывает страницу, где проблема исправляется, или «Состояние OneUptime». `guideUrl` открывает её руководство или равен `null`.
+- Заголовок `X-OneUptime-Event` тоже называет событие, например `server-alert.opened`.
+- Заголовок `X-OneUptime-Signature` — это `sha256=` и HMAC-SHA256 тела в шестнадцатеричном виде с общим секретом в качестве ключа. Прежде чем реагировать на событие, сверьте его с телом в том виде, в каком оно пришло:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+Получив событие, ответьте кодом 2xx. Получателю, который отвечает 429 или 5xx, событие отправляется снова, не более двух раз: через 1 секунду, затем через 2 или через его `Retry-After`, если он его указал, но не позже чем через 5 секунд.
 
 ## Устранение неполадок
 

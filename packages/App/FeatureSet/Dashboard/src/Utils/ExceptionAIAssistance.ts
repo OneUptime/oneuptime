@@ -66,6 +66,11 @@ export interface AIFixProductionInfo {
   deployedCommitSha: string | undefined;
   deployedAt: Date | undefined;
   statusAt: Date | undefined;
+  pullRequestId?: string | undefined;
+  canRevert?: boolean | undefined;
+  revertPullRequestUrl?: string | undefined;
+  revertAiRunId?: string | undefined;
+  round2AiRunId?: string | undefined;
 }
 
 // An exception fix's words; FixProduction.ts has every kind of fix's.
@@ -127,7 +132,7 @@ export function parseFixProduction(
     return undefined;
   }
 
-  return {
+  const info: AIFixProductionInfo = {
     status,
     summary:
       typeof json["summary"] === "string" && json["summary"]
@@ -144,6 +149,31 @@ export function parseFixProduction(
     deployedAt: parseDate(json["deployedAt"]),
     statusAt: parseDate(json["statusAt"]),
   };
+
+  if (typeof json["pullRequestId"] === "string" && json["pullRequestId"]) {
+    info.pullRequestId = json["pullRequestId"];
+  }
+
+  if (typeof json["canRevert"] === "boolean") {
+    info.canRevert = json["canRevert"];
+  }
+
+  if (
+    typeof json["revertPullRequestUrl"] === "string" &&
+    json["revertPullRequestUrl"]
+  ) {
+    info.revertPullRequestUrl = json["revertPullRequestUrl"];
+  }
+
+  if (typeof json["revertAiRunId"] === "string" && json["revertAiRunId"]) {
+    info.revertAiRunId = json["revertAiRunId"];
+  }
+
+  if (typeof json["round2AiRunId"] === "string" && json["round2AiRunId"]) {
+    info.round2AiRunId = json["round2AiRunId"];
+  }
+
+  return info;
 }
 
 // The task types this page can start (FixException is the legacy default).

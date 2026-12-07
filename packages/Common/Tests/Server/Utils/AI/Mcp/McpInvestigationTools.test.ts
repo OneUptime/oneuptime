@@ -1,4 +1,6 @@
-import McpInvestigationTools from "../../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
+import McpInvestigationTools, {
+  RunbookMcpTools,
+} from "../../../../../Server/Utils/AI/Mcp/McpInvestigationTools";
 import McpRunToolkit from "../../../../../Server/Utils/AI/Mcp/McpRunToolkit";
 import ExternalMcpServerConnection from "../../../../../Server/Utils/AI/Mcp/ExternalMcpServerConnection";
 import { clearMcpSignInCachesForTests } from "../../../../../Server/Utils/AI/Mcp/McpSignIn";
@@ -320,5 +322,180 @@ describe("what an investigation may do with them", () => {
         return call.name;
       }),
     ).toEqual(["describe_instances"]);
+  });
+});
+
+describe("McpInvestigationTools.forRunbookStep (#13147)", () => {
+  test("returns null when the project has no external MCP servers at all", async () => {
+    servers = [];
+    jest.spyOn(ExternalMcpServerService, "findBy").mockResolvedValue([]);
+
+    const tools: RunbookMcpTools | null =
+      await McpInvestigationTools.forRunbookStep({
+        projectId: PROJECT_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    expect(tools).toBeNull();
+  });
+
+  test("offers runbook read-only tools and output pager when servers are enabled, and names disabled ones too", async () => {
+    servers = [server(AWS_ID, "AWS")];
+    const disabled: ExternalMcpServer = server(AZURE_ID, "Azure");
+    disabled.isEnabled = false;
+    jest
+      .spyOn(ExternalMcpServerService, "findBy")
+      .mockResolvedValue([disabled]);
+
+    const tools: RunbookMcpTools | null =
+      await McpInvestigationTools.forRunbookStep({
+        projectId: PROJECT_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    expect(tools).not.toBeNull();
+    expect(
+      tools!.extraTools.map((t: ObservabilityAssistantExtraTool): string => {
+        return t.definition.name;
+      }),
+    ).toEqual(["list_mcp_tools", "call_mcp_tool", "read_tool_output"]);
+    expect(tools!.instructions).toContain("# External MCP servers");
+    expect(tools!.instructions).toContain("- AWS");
+    expect(tools!.instructions).toContain("runbook AI step");
+    expect(tools!.instructions).toContain(
+      "Turned off for OneUptime AI (Let OneUptime AI use this server is off on its page): Azure.",
+    );
+    await tools!.close();
+  });
+
+  test("returns instructions-only with no tools when every server in the project is turned off", async () => {
+    servers = [];
+    const disabled: ExternalMcpServer = server(AZURE_ID, "Azure");
+    disabled.isEnabled = false;
+    jest
+      .spyOn(ExternalMcpServerService, "findBy")
+      .mockResolvedValue([disabled]);
+
+    const tools: RunbookMcpTools | null =
+      await McpInvestigationTools.forRunbookStep({
+        projectId: PROJECT_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    expect(tools).not.toBeNull();
+    expect(tools!.extraTools).toEqual([]);
+    expect(tools!.instructions).toContain("# External MCP servers");
+    expect(tools!.instructions).toContain("Azure");
+    expect(tools!.instructions).toContain("turned off for OneUptime AI");
+    await tools!.close();
+  });
+
+  test("fails open (returns null) when reading servers throws so the runbook step still runs", async () => {
+    jest
+      .spyOn(ExternalMcpServerService, "findServersForRun")
+      .mockRejectedValue(new Error("db offline") as never);
+
+    const tools: RunbookMcpTools | null =
+      await McpInvestigationTools.forRunbookStep({
+        projectId: PROJECT_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    expect(tools).toBeNull();
+  });
+});
+
+describe("McpInvestigationTools.forRemediationRule", () => {
+  const RULE_ID: ObjectID = new ObjectID(
+    "8a1b6f0e-1f1c-4f43-9a7c-3e4a2d6c8b99",
+  );
+
+  test("allows every enabled project server when no autoRemediationRuleId is set", async () => {
+    servers = [server(AWS_ID, "AWS")];
+
+    const kit: McpRunToolkit | null =
+      await McpInvestigationTools.forRemediationRule({
+        projectId: PROJECT_ID,
+        aiRunId: RUN_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    if (kit) {
+      toolkits.push(kit);
+    }
+
+    expect(kit).not.toBeNull();
+    expect(allowances).toEqual([{ isEveryServer: true, serverIds: [] }]);
+  });
+
+  test("scopes to the servers named on the rule when autoRemediationRuleId is set", async () => {
+    servers = [server(AWS_ID, "AWS")];
+    jest
+      .spyOn(AutoRemediationRuleService, "findOneBy")
+      .mockResolvedValue(rule("AWS only", [AWS_ID]));
+
+    const kit: McpRunToolkit | null =
+      await McpInvestigationTools.forRemediationRule({
+        projectId: PROJECT_ID,
+        autoRemediationRuleId: RULE_ID,
+        aiRunId: RUN_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    if (kit) {
+      toolkits.push(kit);
+    }
+
+    expect(kit).not.toBeNull();
+    expect(allowances).toEqual([{ isEveryServer: false, serverIds: [AWS_ID] }]);
+  });
+
+  test("allows every enabled server when the rule names none", async () => {
+    servers = [server(AWS_ID, "AWS")];
+    jest
+      .spyOn(AutoRemediationRuleService, "findOneBy")
+      .mockResolvedValue(rule("All servers", []));
+
+    const kit: McpRunToolkit | null =
+      await McpInvestigationTools.forRemediationRule({
+        projectId: PROJECT_ID,
+        autoRemediationRuleId: RULE_ID,
+        aiRunId: RUN_ID,
+        outputPager: new ToolOutputPager(),
+      });
+
+    if (kit) {
+      toolkits.push(kit);
+    }
+
+    expect(kit).not.toBeNull();
+    expect(allowances).toEqual([{ isEveryServer: true, serverIds: [] }]);
+  });
+
+  test("fails closed (returns null) if the rule was deleted or cannot be read", async () => {
+    servers = [server(AWS_ID, "AWS")];
+    jest.spyOn(AutoRemediationRuleService, "findOneBy").mockResolvedValue(null);
+
+    expect(
+      await McpInvestigationTools.forRemediationRule({
+        projectId: PROJECT_ID,
+        autoRemediationRuleId: RULE_ID,
+        aiRunId: RUN_ID,
+        outputPager: new ToolOutputPager(),
+      }),
+    ).toBeNull();
+
+    jest
+      .spyOn(AutoRemediationRuleService, "findOneBy")
+      .mockRejectedValue(new Error("db down") as never);
+
+    expect(
+      await McpInvestigationTools.forRemediationRule({
+        projectId: PROJECT_ID,
+        autoRemediationRuleId: RULE_ID,
+        aiRunId: RUN_ID,
+        outputPager: new ToolOutputPager(),
+      }),
+    ).toBeNull();
   });
 });

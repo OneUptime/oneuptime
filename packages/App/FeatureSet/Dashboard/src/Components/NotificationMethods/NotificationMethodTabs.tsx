@@ -27,7 +27,7 @@ import { usePushNotificationsTurnedOff } from "../../Utils/PushNotificationsTurn
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
-import { Tab } from "Common/UI/Components/Tabs/Tab";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import React, { FunctionComponent, ReactElement } from "react";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -199,6 +199,8 @@ const NotificationMethodTabs: FunctionComponent = (): ReactElement => {
   return (
     <Tabs
       label="Notification Methods"
+      variant={TabsVariant.Underline}
+      wrap={true}
       tabs={tabs}
       initialTabName={
         requestedTab ? NOTIFICATION_METHODS_TAB_NAMES[requestedTab] : undefined
