@@ -95,7 +95,7 @@ U hebt ook nodig:
 | 2055, 4739 en 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX en sFlow van uw netwerkapparaten. Zie [Netwerkverkeer](/docs/monitor/network-traffic). |
 | 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP-traps. De sonde heeft geen rechten voor een poort onder 1024, dus op de meeste servers kan hij deze niet openen: stel een poort boven 1024 in, zoals `1162`, en stuur de traps van uw apparaten daarheen. Zie [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor). |
 
-`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM overlay, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+`probe-1` gebruikt het netwerk van de host en luistert dus op elk adres van de server naar syslog, flowrecords en SNMP-traps. Laat via uw firewall alleen uw netwerkapparaten die poorten bereiken. Om een ontvanger te sluiten, zet u zijn instelling op `false` in `config.env` en voert u `npm start` uit: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (alle drie de flowpoorten) of `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. Een flowpoort die op `0` staat, sluit alleen die poort. De overlay voor weinig RAM, `docker-compose.low-ram.yml`, houdt de syslog-ontvanger en de flowcollector uit.
 
 Deze poorten hoeven niet vrij te zijn. Houdt een ander programma er een bezet, dan blijft die ontvanger uit en draait de rest van OneUptime. Het log van de sonde zegt welke poort hij niet kon openen, en `npm run doctor` noemt de instelling die hem verplaatst.
 
@@ -140,7 +140,7 @@ De snelstart draait OneUptime vanuit één bestand, om het uit te proberen: gebr
 - Geheugenlimieten afgestemd op de server: stel ze bij minder dan 16 GB geheugen zelf in `.env` in, zoals de kop van het bestand laat zien.
 - De overlay voor weinig RAM en de schaal-overlay, de meegeleverde ClamAV en het append-only-bestand van Valkey (`VALKEY_APPEND_ONLY`).
 - OTLP via gRPC op poort 4317, die de volledige installatie opent: de snelstart opent hem alleen zolang `ONEUPTIME_OTLP_GRPC_PORT` in `.env` is ingesteld, zoals de kop van het bestand laat zien.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
+- Een eigen certificeringsinstantie (`TRUSTED_CA_CERTIFICATES_FILE`): de snelstart koppelt zo'n bestand niet.
 
 Als u Docker met de Compose v2-plugin al hebt en OneUptime wilt starten zonder de repository te klonen of Node.js op de host te installeren, downloadt u het zelfstandige bestand `compose.quickstart.yml`, met het seccomp-profiel van de sonde ernaast, en start u het in die map:
 
@@ -165,7 +165,7 @@ Werkt er iets niet, voer dan de doctor van de snelstart uit naast `compose.quick
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix, then what is worth knowing but no fault, marked •, such as which products are switched off. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+Hij controleert of PostgreSQL, Valkey en ClickHouse antwoorden en of de app gereed is, vraagt OneUptime wat het van zichzelf ziet, zoals `npm run doctor` doet, en somt op wat er mis is, het ergste eerst, elk met de oplossing, en daarna wat het weten waard is maar geen fout is, gemarkeerd met •, zoals welke producten zijn uitgeschakeld. Hij eindigt met `1` wanneer iets dat met ✗ is gemarkeerd moet worden opgelost, en accepteert `--json` en `--quiet` zoals `npm run doctor`. De containers zelf ziet hij niet, en hij zegt daarvoor `docker compose -f compose.quickstart.yml ps` uit te voeren, tenzij u hem voor die run de Docker-socket geeft, alleen-lezen:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
@@ -271,14 +271,14 @@ Het laatste commando geeft `0`: er is geen tijdelijke waarde meer over. De lus g
 
 ## HTTPS instellen
 
-OneUptime serves plain HTTP until you choose one of three ways to add HTTPS:
+OneUptime serveert gewoon HTTP totdat u een van drie manieren kiest om HTTPS toe te voegen:
 
-| | Let OneUptime get a certificate | Use your own certificate | Use your own reverse proxy |
+| | OneUptime een certificaat laten halen | Uw eigen certificaat gebruiken | Uw eigen reverse proxy gebruiken |
 | --- | --- | --- | --- |
-| **TLS ends at** | OneUptime's `ingress`, with a free Let's Encrypt certificate it renews itself | OneUptime's `ingress`, with a certificate you give it: from your own certificate authority, a wildcard, or one you bought | Your proxy: Caddy, Nginx or a load balancer |
-| **You need** | A public domain name pointing at the server, and ports 80 and 443 reachable from the internet | A certificate for your domain and its private key | A proxy, and a certificate for your domain |
-| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |
-| **Status pages on custom domains** | Work with no extra setup | Free certificates with `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, or one you upload for each domain | Your proxy has to serve those domains too: see [Custom domains behind your own proxy](#custom-domains-behind-your-own-proxy) |
+| **TLS eindigt bij** | De `ingress` van OneUptime, met een gratis certificaat van Let's Encrypt dat hij zelf vernieuwt | De `ingress` van OneUptime, met een certificaat dat u hem geeft: van uw eigen certificeringsinstantie, een wildcardcertificaat of een gekocht certificaat | Uw proxy: Caddy, Nginx of een load balancer |
+| **U hebt nodig** | Een openbare domeinnaam die naar de server wijst, en poorten 80 en 443 die vanaf internet bereikbaar zijn | Een certificaat voor uw domein en de bijbehorende privésleutel | Een proxy, en een certificaat voor uw domein |
+| **Instellingen** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |
+| **Statuspagina's op eigen domeinen** | Werken zonder extra instellingen | Gratis certificaten met `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, of een certificaat dat u voor elk domein uploadt | Uw proxy moet die domeinen ook serveren: zie [Eigen domeinen achter uw eigen proxy](#eigen-domeinen-achter-uw-eigen-proxy) |
 
 Als u statuspagina's of dashboards op eigen domeinen zet, is OneUptime TLS laten afhandelen de eenvoudigste opzet: de ingress bestelt de certificaten van die domeinen zelf en levert ze uit.
 
@@ -315,18 +315,18 @@ npm start
 Open `https://oneuptime.example.com`. OneUptime bestelt het certificaat bij het starten, controleert het daarna elk uur en vernieuwt het als er minder dan 30 dagen over zijn. Totdat het eerste certificaat binnen is, meestal binnen enkele minuten, levert de ingress een tijdelijk zelfondertekend certificaat en waarschuwt uw browser u.
 :::
 
-### Order certificates from another ACME server, or over DNS
+### Certificaten bestellen bij een andere ACME-server, of via DNS
 
-OneUptime orders `HOST`'s certificate and the custom domains' from Let's Encrypt, which checks each name by connecting to it on port 80 from the internet. Settings in `config.env` change that:
+OneUptime bestelt het certificaat van `HOST` en die van de eigen domeinen bij Let's Encrypt, dat elke naam controleert door er vanaf internet verbinding mee te maken op poort 80. Instellingen in `config.env` veranderen dat:
 
-- **Another ACME server.** `ACME_DIRECTORY_URL` orders them from a certificate authority of your own that speaks ACME, such as step-ca, HashiCorp Vault or Active Directory Certificate Services, which a server without internet access can reach; or from a public one that asks for an external account binding, such as ZeroSSL or Sectigo.
-- **`HOST`'s name over DNS (DNS-01).** `ACME_DNS_PROVIDER` proves `HOST`'s name with the TXT record `_acme-challenge.<HOST>`, which OneUptime adds through your DNS provider's API before the check and removes after it, so port 80 can stay closed to the internet. It works with Cloudflare and Amazon Route 53. Custom domains are their owners' names, in zones OneUptime cannot write to: they are still checked on port 80.
+- **Een andere ACME-server.** `ACME_DIRECTORY_URL` bestelt ze bij een eigen certificeringsinstantie die ACME spreekt en die een server zonder internettoegang kan bereiken, zoals step-ca, HashiCorp Vault of Active Directory Certificate Services; of bij een openbare die om een external account binding vraagt, zoals ZeroSSL of Sectigo.
+- **De naam van `HOST` via DNS (DNS-01).** `ACME_DNS_PROVIDER` bewijst de naam van `HOST` met het TXT-record `_acme-challenge.<HOST>`, dat OneUptime vóór de controle via de API van uw DNS-provider toevoegt en erna weer verwijdert, zodat poort 80 dicht kan blijven voor internet. Het werkt met Cloudflare en Amazon Route 53. Eigen domeinen zijn de namen van hun eigenaren, in zones waarin OneUptime niet kan schrijven: die worden nog steeds op poort 80 gecontroleerd.
 
-Set them besides the settings of [Let OneUptime get a certificate](#oneuptime-een-certificaat-laten-halen), and restart with `npm start`. A `config.env` from before these settings does not have their lines: `npm run update` adds them.
+Stel ze in naast de instellingen van [OneUptime een certificaat laten halen](#oneuptime-een-certificaat-laten-halen), en herstart met `npm start`. Een `config.env` van vóór deze instellingen heeft hun regels niet: `npm run update` voegt ze toe.
 
-#### Your own ACME server
+#### Uw eigen ACME-server
 
-With step-ca, for example, on a network the internet does not reach:
+Met step-ca bijvoorbeeld, op een netwerk dat internet niet bereikt:
 
 ```ini title="config.env"
 HOST=oneuptime.example.internal
@@ -336,9 +336,9 @@ ACME_DIRECTORY_URL=https://ca.example.internal/acme/acme/directory
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-OneUptime connects to the ACME server over HTTPS, so it has to trust the server's certificate: put your certificate authority's root in the file `TRUSTED_CA_CERTIFICATES_FILE` names (see [Trust your own certificate authority](#uw-eigen-certificeringsinstantie-vertrouwen)). Without it, the order fails and says so. The ACME server then checks `HOST`'s name on port 80 of the server, or over DNS with `ACME_DNS_PROVIDER`. Browsers trust the certificate when the devices they run on trust your certificate authority, and `npm run doctor` checks it against that file too.
+OneUptime maakt via HTTPS verbinding met de ACME-server en moet dus het certificaat van die server vertrouwen: zet het rootcertificaat van uw certificeringsinstantie in het bestand dat `TRUSTED_CA_CERTIFICATES_FILE` noemt (zie [Uw eigen certificeringsinstantie vertrouwen](#uw-eigen-certificeringsinstantie-vertrouwen)). Zonder dat mislukt de bestelling, en dat wordt gemeld. De ACME-server controleert daarna de naam van `HOST` op poort 80 van de server, of via DNS met `ACME_DNS_PROVIDER`. Browsers vertrouwen het certificaat wanneer de apparaten waarop ze draaien uw certificeringsinstantie vertrouwen, en `npm run doctor` controleert het ook aan de hand van dat bestand.
 
-For an ACME server that asks for an external account binding, set the key ID and the HMAC key it shows you, here ZeroSSL's:
+Vraagt een ACME-server om een external account binding, stel dan de sleutel-ID en de HMAC-sleutel in die hij u toont, hier die van ZeroSSL:
 
 ```ini title="config.env"
 ACME_DIRECTORY_URL=https://acme.zerossl.com/v2/DV90
@@ -346,18 +346,18 @@ ACME_EAB_KID=your-eab-key-id
 ACME_EAB_HMAC_KEY=your-eab-hmac-key
 ```
 
-OneUptime spaces its orders to stay within Let's Encrypt's rate limits only when it orders from Let's Encrypt. A certificate that lives less than 90 days, as step-ca's do (24 hours unless you change it), is renewed, and warned about by **OneUptime Health** and `npm run doctor`, in the same share of its life as a 90-day one: `HOST`'s is renewed in its last third, 8 hours before a 24-hour certificate expires.
+OneUptime spreidt zijn bestellingen alleen om binnen de limieten van Let's Encrypt te blijven wanneer het bij Let's Encrypt bestelt. Een certificaat dat korter dan 90 dagen geldig is, zoals die van step-ca (24 uur, tenzij u dat wijzigt), wordt vernieuwd, en **OneUptime-gezondheid** en `npm run doctor` waarschuwen ervoor, op hetzelfde deel van zijn looptijd als bij een certificaat van 90 dagen: dat van `HOST` wordt in het laatste derde vernieuwd, 8 uur voordat een certificaat van 24 uur verloopt.
 
-#### Prove HOST's name over DNS
+#### Bewijs de naam van HOST via DNS
 
-With Cloudflare, create an API token in **My Profile > API Tokens** with the **Zone > Zone > Read** and **Zone > DNS > Edit** permissions for the zone that holds `HOST`:
+Maak bij Cloudflare in **My Profile > API Tokens** een API-token aan met de machtigingen **Zone > Zone > Read** en **Zone > DNS > Edit** voor de zone die `HOST` bevat:
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=cloudflare
 ACME_DNS_CLOUDFLARE_API_TOKEN=your-api-token
 ```
 
-With Amazon Route 53, give the access key of an IAM user:
+Geef bij Amazon Route 53 de toegangssleutel van een IAM-gebruiker op:
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=route53
@@ -367,7 +367,7 @@ ACME_DNS_ROUTE53_SECRET_ACCESS_KEY=your-secret-access-key
 ACME_DNS_ROUTE53_HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ
 ```
 
-On an EC2 instance, leave the access key empty to use the role of the instance's profile instead, and set the instance's metadata hop limit to 2, so that containers reach it. The IAM user or role needs these permissions:
+Laat op een EC2-instantie de toegangssleutel leeg om in plaats daarvan de rol van het instantieprofiel te gebruiken, en stel de hoplimiet voor metadata van de instantie in op 2, zodat containers die bereiken. De IAM-gebruiker of -rol heeft deze machtigingen nodig:
 
 ```json
 {
@@ -387,16 +387,16 @@ On an EC2 instance, leave the access key empty to use the role of the instance's
 }
 ```
 
-OneUptime waits until Route 53 serves the record on all of its name servers before the ACME server checks it. When an order fails, **OneUptime Health** in the Admin Dashboard says why, as the DNS provider answered: a token or key it does not take, a missing permission, or no zone that holds `HOST`. A record OneUptime cannot remove after an order does no harm: the log names it, and you can remove it by hand.
+OneUptime wacht tot Route 53 het record op al zijn naamservers serveert voordat de ACME-server het controleert. Mislukt een bestelling, dan zegt **OneUptime-gezondheid** in het Admin Dashboard waarom, zoals de DNS-provider antwoordde: een token of sleutel die hij niet accepteert, een ontbrekende machtiging, of geen zone die `HOST` bevat. Een record dat OneUptime na een bestelling niet kan verwijderen, kan geen kwaad: het log noemt het, en u kunt het met de hand verwijderen.
 
-### Use your own certificate
+### Uw eigen certificaat gebruiken
 
-OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have: one your own certificate authority issued, a wildcard certificate, or one you bought. No proxy goes in front, and nothing is ordered from Let's Encrypt.
+De ingress van OneUptime serveert `HOST` via HTTPS met een certificaat dat u al hebt: een certificaat dat uw eigen certificeringsinstantie uitgaf, een wildcardcertificaat of een gekocht certificaat. Er komt geen proxy voor, en er wordt niets bij Let's Encrypt besteld.
 
 :::steps
-#### Put the certificate in the certs folder
+#### Zet het certificaat in de map certs
 
-Copy the certificate, followed by its chain, and its private key into the `certs` folder of the OneUptime folder, and keep the key to its owner:
+Kopieer het certificaat, gevolgd door zijn keten, en de privésleutel naar de map `certs` van de OneUptime-map, en maak de sleutel alleen leesbaar voor de eigenaar:
 
 ```bash
 cp /path/to/fullchain.pem certs/oneuptime.crt
@@ -404,9 +404,9 @@ cp /path/to/privkey.pem certs/oneuptime.key
 chmod 600 certs/oneuptime.key
 ```
 
-Both files are in PEM form. The certificate file starts with `-----BEGIN CERTIFICATE-----`: your domain's certificate first, then the certificates of the authorities that issued it, as `fullchain.pem` holds them. The key file starts with `-----BEGIN PRIVATE KEY-----`, or a line like it, and has no passphrase, which the ingress cannot type: `openssl pkey -in key.pem -out key-without-passphrase.pem` writes it without one. A `.pfx` or `.p12` file gives both with `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` and `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key`. Git leaves your files in the `certs` folder alone.
+Beide bestanden zijn in PEM-vorm. Het certificaatbestand begint met `-----BEGIN CERTIFICATE-----`: eerst het certificaat van uw domein, daarna de certificaten van de instanties die het uitgaven, zoals `fullchain.pem` ze bevat. Het sleutelbestand begint met `-----BEGIN PRIVATE KEY-----`, of een vergelijkbare regel, en heeft geen wachtwoordzin, want die kan de ingress niet intypen: `openssl pkey -in key.pem -out key-without-passphrase.pem` schrijft het zonder. Een `.pfx`- of `.p12`-bestand levert beide met `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` en `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key`. Git laat uw bestanden in de map `certs` met rust.
 
-#### Name the files in config.env
+#### Noem de bestanden in config.env
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -416,26 +416,26 @@ SSL_CERTIFICATE_FILE=./certs/oneuptime.crt
 SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 ```
 
-The certificate has to cover `HOST`: its name, or a wildcard such as `*.example.com`. Both paths start with `./certs/`: Docker Compose mounts that folder, read-only, in the ingress, and no other folder of this server. A `config.env` from before these settings does not have the lines: `npm run update` adds them.
+Het certificaat moet `HOST` dekken: de naam zelf, of een wildcard zoals `*.example.com`. Beide paden beginnen met `./certs/`: Docker Compose koppelt die map alleen-lezen aan de ingress, en geen andere map van deze server. Een `config.env` van vóór deze instellingen heeft de regels niet: `npm run update` voegt ze toe.
 
-#### Restart with the new settings
+#### Herstart met de nieuwe certificaatinstellingen
 
 ```bash
 npm start
 ```
 
-`npm start` checks the files first, as the ingress does. It stops when a file is missing, when the key is not the certificate's, when the certificate does not cover `HOST`, has expired or comes after its chain, and when `PROVISION_SSL=true` would order another certificate for `HOST` besides. It says what to change, and which certificate `HOST` is served with when nothing is wrong. `npm run doctor` says the same.
+`npm start` controleert eerst de bestanden, zoals de ingress dat doet. Het stopt wanneer een bestand ontbreekt, wanneer de sleutel niet bij het certificaat hoort, wanneer het certificaat `HOST` niet dekt, verlopen is of na zijn keten komt, en wanneer `PROVISION_SSL=true` daarnaast nog een certificaat voor `HOST` zou bestellen. Het zegt wat u moet wijzigen, en met welk certificaat `HOST` wordt geserveerd wanneer er niets mis is. `npm run doctor` zegt hetzelfde.
 
-#### Open your instance over HTTPS
+#### Open uw instantie en bekijk uw certificaat
 
-Open `https://oneuptime.example.com`. Your browser shows your certificate.
+Open `https://oneuptime.example.com`. Uw browser toont uw certificaat.
 :::
 
-To renew the certificate, copy the new files over the old ones, under the same names. The ingress reads them again every minute and serves the new certificate within a minute or two, with no restart. It serves only a pair that passes its checks: a renewed certificate with the old key, for example, is not served. The ingress then keeps the certificate it has and says why in its log, `docker compose logs ingress`.
+Om het certificaat te vernieuwen, kopieert u de nieuwe bestanden over de oude, onder dezelfde namen. De ingress leest ze elke minuut opnieuw en serveert het nieuwe certificaat binnen een minuut of twee, zonder herstart. Hij serveert alleen een paar dat zijn controles doorstaat: een vernieuwd certificaat met de oude sleutel wordt bijvoorbeeld niet geserveerd. De ingress houdt dan het certificaat dat hij heeft en zegt waarom in zijn log, `docker compose logs ingress`.
 
-**OneUptime Health** in the Admin Dashboard warns 14 days before the certificate `HOST` is served with expires, and emails the server admins. It also says when the ingress serves its temporary certificate instead, which happens when it has never been able to serve yours, and where to look.
+**OneUptime-gezondheid** in het Admin Dashboard waarschuwt 14 dagen voordat het certificaat waarmee `HOST` wordt geserveerd verloopt, en stuurt de serverbeheerders een e-mail. Het zegt ook wanneer de ingress in plaats daarvan zijn tijdelijke certificaat serveert, wat gebeurt wanneer hij het uwe nog nooit heeft kunnen serveren, en waar u moet kijken.
 
-The [standalone quickstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) mounts no `certs` folder: to use your own certificate, run OneUptime with the installer.
+De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt geen map `certs`: draai OneUptime met het installatieprogramma om uw eigen certificaat te gebruiken.
 
 ### Uw eigen reverse proxy gebruiken
 
@@ -488,7 +488,7 @@ oneuptime.example.com {
 ```
 Caddy haalt en vernieuwt het certificaat zelf, stuurt HTTP door naar HTTPS en laat WebSocket-verbindingen door. Laad Caddy opnieuw nadat u het bestand hebt gewijzigd, bijvoorbeeld met `sudo systemctl reload caddy`.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Caddy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stappen hierboven: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die Caddy en de ingress telt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Nginx
 ```nginx title="/etc/nginx/conf.d/oneuptime.conf"
 map $http_upgrade $oneuptime_connection_upgrade {
@@ -536,9 +536,9 @@ server {
 ```
 De certificaatpaden zijn de plekken waar Certbot een Let's Encrypt-certificaat neerzet; gebruik de paden van uw eigen certificaat als het ergens anders vandaan komt. Controleer het bestand en laad Nginx opnieuw met `sudo nginx -t && sudo systemctl reload nginx`.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Nginx and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stappen hierboven: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die Nginx en de ingress telt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Traefik
-Run Traefik on this server as a service, or in a container with `network_mode: host`, so it reaches `127.0.0.1:8080`. Its static configuration names the entry points, a certificate resolver and a longer read timeout, and a file of dynamic configuration sends `HOST` to OneUptime:
+Draai Traefik op deze server als service, of in een container met `network_mode: host`, zodat hij `127.0.0.1:8080` bereikt. De statische configuratie noemt de entrypoints, een certificaatresolver en een langere leestime-out, en een bestand met dynamische configuratie stuurt `HOST` naar OneUptime:
 
 ```yaml title="/etc/traefik/traefik.yml"
 entryPoints:
@@ -584,13 +584,13 @@ http:
         servers:
           - url: http://127.0.0.1:8080
 ```
-Traefik gets and renews the certificate itself, passes on the host name, sets `X-Forwarded-Proto` and `X-Forwarded-For` in place of any a visitor sends, and passes WebSocket connections and MCP streams through. From Traefik 3 on, it ends a request it has not read within 60 seconds, such as a long upload: `readTimeout` gives it the 300 seconds of OneUptime's own ingress. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Restart Traefik after you change its static configuration; it reads the dynamic file again by itself.
+Traefik haalt en vernieuwt het certificaat zelf, geeft de hostnaam door, zet `X-Forwarded-Proto` en `X-Forwarded-For` in de plaats van wat een bezoeker meestuurt, en laat WebSocket-verbindingen en MCP-streams door. Vanaf Traefik 3 breekt hij een verzoek af dat hij niet binnen 60 seconden heeft gelezen, zoals een lange upload: `readTimeout` geeft hem de 300 seconden van de eigen ingress van OneUptime. Hij beperkt de verzoekbody niet, en de ingress van OneUptime weigert er een van meer dan 50 MB. Herstart Traefik nadat u de statische configuratie hebt gewijzigd; het dynamische bestand leest hij zelf opnieuw.
 
-With Cloudflare's proxy in front of Traefik too, list Cloudflare's addresses under the entry point's `forwardedHeaders.trustedIPs`, so that Traefik keeps the visitor's address Cloudflare sends, and set `TRUSTED_PROXY_HOPS=3`: Cloudflare, Traefik and the ingress.
+Staat ook de proxy van Cloudflare voor Traefik, zet dan de adressen van Cloudflare onder `forwardedHeaders.trustedIPs` van het entrypoint, zodat Traefik het adres van de bezoeker behoudt dat Cloudflare meestuurt, en stel `TRUSTED_PROXY_HOPS=3` in: Cloudflare, Traefik en de ingress.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Traefik and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stappen hierboven: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die Traefik en de ingress telt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab HAProxy
-HAProxy reads the certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`. Keep the `global` section of `/etc/haproxy/haproxy.cfg`, and put these sections after it, in place of the rest:
+HAProxy leest het certificaat, gevolgd door zijn keten, en de sleutel uit één bestand: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`. Behoud de sectie `global` van `/etc/haproxy/haproxy.cfg`, en zet deze secties erna, in plaats van de rest:
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -614,11 +614,11 @@ frontend oneuptime_https
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy passes on the host name as the browser sent it, `option forwardfor` adds the visitor's address to `X-Forwarded-For`, and `timeout tunnel` keeps WebSocket connections open while they are quiet. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`.
+HAProxy geeft de hostnaam door zoals de browser die stuurde, `option forwardfor` voegt het adres van de bezoeker toe aan `X-Forwarded-For`, en `timeout tunnel` houdt WebSocket-verbindingen open zolang ze stil zijn. Hij beperkt de verzoekbody niet, en de ingress van OneUptime weigert er een van meer dan 50 MB. Controleer het bestand en laad HAProxy opnieuw met `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts HAProxy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stappen hierboven: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die HAProxy en de ingress telt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Apache
-On Debian and Ubuntu, turn on the modules the site needs:
+Zet op Debian en Ubuntu de modules aan die de site nodig heeft:
 
 ```bash
 sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
@@ -656,11 +656,11 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache adds the visitor's address to `X-Forwarded-For` itself. The certificate paths are where Certbot puts a Let's Encrypt certificate; use your own certificate's paths if it comes from elsewhere. Turn the site on and reload Apache with `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2`.
+Apache voegt het adres van de bezoeker zelf toe aan `X-Forwarded-For`. De certificaatpaden zijn de plekken waar Certbot een Let's Encrypt-certificaat neerzet; gebruik de paden van uw eigen certificaat als het ergens anders vandaan komt. Zet de site aan en laad Apache opnieuw met `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2`.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Apache and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stappen hierboven: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die Apache en de ingress telt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Cloudflare Tunnel
-Cloudflare ends TLS at its edge, and `cloudflared` on this server brings each request to the ingress, so no port of this server has to be open to the internet. Create the tunnel with `cloudflared tunnel create oneuptime`, which writes its credentials file, and point `HOST` at it with `cloudflared tunnel route dns oneuptime oneuptime.example.com`. Then move the credentials file to `/etc/cloudflared`, and send `HOST` to the ingress:
+Cloudflare beëindigt TLS aan zijn edge, en `cloudflared` op deze server brengt elk verzoek naar de ingress, zodat geen enkele poort van deze server open hoeft te staan voor internet. Maak de tunnel aan met `cloudflared tunnel create oneuptime`, dat het bestand met de inloggegevens schrijft, en wijs `HOST` ernaar met `cloudflared tunnel route dns oneuptime oneuptime.example.com`. Verplaats daarna het bestand met de inloggegevens naar `/etc/cloudflared`, en stuur `HOST` naar de ingress:
 
 ```yaml title="/etc/cloudflared/config.yml"
 tunnel: <tunnel ID>
@@ -671,26 +671,26 @@ ingress:
     service: http://localhost:8080
   - service: http_status:404
 ```
-Run `cloudflared` on this server as a service, or in a container with `network_mode: host`, so it reaches `localhost:8080`, and restart it after you change the file. In a tunnel you manage from Cloudflare's dashboard instead, route `HOST` to the service `http://localhost:8080` there.
+Draai `cloudflared` op deze server als service, of in een container met `network_mode: host`, zodat het `localhost:8080` bereikt, en herstart het nadat u het bestand hebt gewijzigd. Beheert u de tunnel in plaats daarvan vanuit het dashboard van Cloudflare, routeer `HOST` daar dan naar de service `http://localhost:8080`.
 
-Cloudflare passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It ends a request with error 524 when OneUptime takes more than 100 seconds to answer it, where OneUptime's own ingress waits 300 seconds. It takes request bodies of up to 100 MB on its Free and Pro plans, more than the 50 MB OneUptime's ingress takes.
+Cloudflare geeft de hostnaam door, stuurt `X-Forwarded-Proto`, voegt het adres van de bezoeker toe aan `X-Forwarded-For` en laat WebSocket-verbindingen door. Het breekt een verzoek af met fout 524 wanneer OneUptime er meer dan 100 seconden over doet om te antwoorden, waar de eigen ingress van OneUptime 300 seconden wacht. Op de abonnementen Free en Pro accepteert het verzoekbody's tot 100 MB, meer dan de 50 MB die de ingress van OneUptime accepteert.
 
-Cloudflare passes on only the names it serves: status pages, dashboards and forms on their own domains reach the tunnel only as zones of your Cloudflare account, each routed to the tunnel with a rule of its own above the last one, or as custom hostnames of Cloudflare for SaaS.
+Cloudflare geeft alleen de namen door die het serveert: statuspagina's, dashboards en formulieren op hun eigen domeinen bereiken de tunnel alleen als zones van uw Cloudflare-account, elk naar de tunnel gerouteerd met een eigen regel boven de laatste, of als custom hostnames van Cloudflare for SaaS.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Cloudflare and the ingress, as `cloudflared` adds no address to `X-Forwarded-For`. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stappen hierboven: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die Cloudflare en de ingress telt, omdat `cloudflared` geen adres aan `X-Forwarded-For` toevoegt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab AWS ALB
-An Application Load Balancer ends TLS with a certificate from AWS Certificate Manager, and forwards each request to port 80 of this server. As with any proxy on another machine, skip the first step above: the ingress stays on ports 80 and 443, and only the load balancer's security group may reach them. Set up the load balancer with:
+Een Application Load Balancer beëindigt TLS met een certificaat van AWS Certificate Manager, en stuurt elk verzoek door naar poort 80 van deze server. Sla, zoals bij elke proxy op een andere machine, de eerste stap hierboven over: de ingress blijft op poort 80 en 443, en alleen de beveiligingsgroep van de load balancer mag ze bereiken. Stel de load balancer in met:
 
-- A target group with the protocol `HTTP` and the port `80`, this server as its target, and health checks on the path `/status/live`, which OneUptime answers whatever the host name.
-- A listener for `HTTPS` on port 443, with your certificate, that forwards to the target group, and one for `HTTP` on port 80 that redirects to HTTPS.
-- An idle timeout of 300 seconds in the load balancer's attributes, in place of 60, as long as OneUptime's own ingress waits for its slowest answers.
+- Een target group met het protocol `HTTP` en de poort `80`, deze server als target, en health checks op het pad `/status/live`, waarop OneUptime antwoordt wat de hostnaam ook is.
+- Een listener voor `HTTPS` op poort 443, met uw certificaat, die doorstuurt naar de target group, en een voor `HTTP` op poort 80 die omleidt naar HTTPS.
+- Een idle timeout van 300 seconden in de attributen van de load balancer, in plaats van 60, zo lang als de eigen ingress van OneUptime op zijn traagste antwoorden wacht.
 
-The load balancer passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It limits no request body, and OneUptime's ingress refuses one over 50 MB.
+De load balancer geeft de hostnaam door, stuurt `X-Forwarded-Proto`, voegt het adres van de bezoeker toe aan `X-Forwarded-For` en laat WebSocket-verbindingen door. Hij beperkt de verzoekbody niet, en de ingress van OneUptime weigert er een van meer dan 50 MB.
 
-`config.env` keeps the settings of the step that tells OneUptime it is behind a proxy: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts the load balancer and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` behoudt de instellingen uit de stap die OneUptime vertelt dat het achter een proxy staat: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` en `TRUSTED_PROXY_HOPS=2`, die de load balancer en de ingress telt. `npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 :::
 
-Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor came over HTTPS. Any other proxy has to send it too, or the sign-in cookies of status pages and dashboards on your custom domains are not kept on HTTPS.
+Elk van hen stuurt `X-Forwarded-Proto`, dat OneUptime vertelt dat een bezoeker via HTTPS kwam. Elke andere proxy moet het ook sturen, anders worden de aanmeldcookies van statuspagina's en dashboards op uw eigen domeinen niet op HTTPS gehouden.
 
 #### Open uw instantie via de proxy
 
@@ -700,21 +700,21 @@ Open `https://oneuptime.example.com`. U zou de aanmeldpagina van OneUptime moete
 > [!NOTE]
 > OTLP via HTTP (`/otlp`) bereikt OneUptime via uw proxy zonder verdere instellingen. Laat uw proxy OTLP via gRPC doorgeven aan poort 4317: zie [Via uw eigen proxy](#via-uw-eigen-proxy).
 
-### Custom domains behind your own proxy
+### Eigen domeinen achter uw eigen proxy
 
-Status pages, dashboards and forms on their own domains reach OneUptime through your proxy as well, so the proxy has to serve each of those domains over HTTPS. Two setups do that with no change to the proxy when someone adds a domain, and only for a domain whose CNAME record OneUptime has verified:
+Statuspagina's, dashboards en formulieren op hun eigen domeinen bereiken OneUptime ook via uw proxy, dus de proxy moet elk van die domeinen via HTTPS serveren. Twee opstellingen doen dat zonder dat de proxy hoeft te veranderen wanneer iemand een domein toevoegt, en alleen voor een domein waarvan OneUptime het CNAME-record heeft geverifieerd:
 
-| | Caddy orders the certificates | HAProxy passes the domains on to OneUptime |
+| | Caddy bestelt de certificaten | HAProxy geeft de domeinen door aan OneUptime |
 | --- | --- | --- |
-| **Who orders a domain's certificate** | Caddy, the first time someone opens the domain | OneUptime, from Let's Encrypt, once the domain is verified |
-| **HOST's certificate** | Caddy's | Your proxy's |
-| **Settings** | Those of the steps above | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
+| **Wie het certificaat van een domein bestelt** | Caddy, de eerste keer dat iemand het domein opent | OneUptime, bij Let's Encrypt, zodra het domein is geverifieerd |
+| **Het certificaat van HOST** | Dat van Caddy | Dat van uw proxy |
+| **Instellingen** | Die van de stappen hierboven | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
 
-Nginx does neither: it orders no certificates, and while it ends TLS for `HOST` it cannot also pass other names on whole and still name each visitor to OneUptime. Behind Nginx, upload a certificate for each domain under its **Meer velden**, or put Caddy or HAProxy in front of OneUptime instead.
+Nginx doet geen van beide: het bestelt geen certificaten, en terwijl het TLS voor `HOST` beëindigt, kan het niet ook andere namen in hun geheel doorgeven en toch elke bezoeker aan OneUptime noemen. Upload achter Nginx voor elk domein een certificaat onder **Meer velden** van dat domein, of zet in plaats daarvan Caddy of HAProxy voor OneUptime.
 
-#### Let Caddy order the certificates
+#### Laat Caddy de certificaten bestellen
 
-Before Caddy orders a certificate for a name it has none for, it asks OneUptime. `GET /status-page-api/custom-domain-allowed?domain=<name>` answers `200` for the domain of a status page, a dashboard or a form whose CNAME record OneUptime has verified, and `404` for any other name, so nobody can make Caddy order certificates for names of their own. Replace the Caddyfile of the steps above with:
+Voordat Caddy een certificaat bestelt voor een naam waarvoor het er nog geen heeft, vraagt het OneUptime. `GET /status-page-api/custom-domain-allowed?domain=<name>` antwoordt `200` voor het domein van een statuspagina, een dashboard of een formulier waarvan OneUptime het CNAME-record heeft geverifieerd, en `404` voor elke andere naam, zodat niemand Caddy certificaten kan laten bestellen voor eigen namen. Vervang de Caddyfile uit de stappen hierboven door:
 
 ```text title="Caddyfile"
 {
@@ -735,21 +735,21 @@ https:// {
 }
 ```
 
-Reload Caddy, for example with `sudo systemctl reload caddy`. `config.env` keeps the settings of the steps above, `TRUSTED_PROXY_HOPS=2` included: Caddy replaces any `X-Forwarded-For` a visitor sends with the address it sees.
+Laad Caddy opnieuw, bijvoorbeeld met `sudo systemctl reload caddy`. `config.env` behoudt de instellingen uit de stappen hierboven, `TRUSTED_PROXY_HOPS=2` inbegrepen: Caddy vervangt elke `X-Forwarded-For` die een bezoeker meestuurt door het adres dat het ziet.
 
-The first visit to a newly verified domain waits a few seconds while Caddy orders its certificate. A domain verified in the last minute may answer `404` until the minute is over, as OneUptime keeps each answer a minute. Caddy passes each name on as the browser sent it, so OneUptime serves that domain's status page, dashboard or form.
+Het eerste bezoek aan een pas geverifieerd domein wacht een paar seconden terwijl Caddy het certificaat ervan bestelt. Een domein dat in de laatste minuut is geverifieerd, kan `404` antwoorden totdat die minuut voorbij is, omdat OneUptime elk antwoord een minuut bewaart. Caddy geeft elke naam door zoals de browser die stuurde, zodat OneUptime de statuspagina, het dashboard of het formulier van dat domein serveert.
 
-#### Pass the domains on to OneUptime with HAProxy
+#### Geef de domeinen met HAProxy door aan OneUptime
 
-Here HAProxy ends TLS for `HOST` with its own certificate, and passes every other name on whole to OneUptime's ingress, which orders each domain's certificate from Let's Encrypt and serves it, as it does with no proxy in front. A connection passed on whole has no `X-Forwarded-For` for the proxy to add the visitor to, so HAProxy names each visitor with the PROXY protocol instead, on every connection it opens to the ingress, `HOST`'s included. The ingress then adds the only `X-Forwarded-For` entry OneUptime counts, so `TRUSTED_PROXY_HOPS` goes back to `1`.
+Hier beëindigt HAProxy TLS voor `HOST` met zijn eigen certificaat, en geeft het elke andere naam in zijn geheel door aan de ingress van OneUptime, die het certificaat van elk domein bij Let's Encrypt bestelt en serveert, zoals hij dat zonder proxy ervoor doet. Een verbinding die in haar geheel wordt doorgegeven, heeft geen `X-Forwarded-For` waaraan de proxy de bezoeker kan toevoegen, dus noemt HAProxy elke bezoeker in plaats daarvan met het PROXY-protocol, op elke verbinding die het naar de ingress opent, ook die van `HOST`. De ingress voegt dan het enige `X-Forwarded-For`-item toe dat OneUptime telt, dus gaat `TRUSTED_PROXY_HOPS` terug naar `1`.
 
-The ingress sees HAProxy's connections come from the gateway of OneUptime's Docker network. Print its address:
+De ingress ziet de verbindingen van HAProxy binnenkomen vanaf de gateway van het Docker-netwerk van OneUptime. Toon het adres ervan:
 
 ```bash
 docker network ls --quiet --filter name=_oneuptime | xargs docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}'
 ```
 
-Put it in `config.env`, in place of `172.18.0.1`, next to the settings of the steps above:
+Zet het in `config.env`, in plaats van `172.18.0.1`, naast de instellingen uit de stappen hierboven:
 
 ```ini title="config.env"
 TRUSTED_PROXY_HOPS=1
@@ -758,7 +758,7 @@ INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=172.18.0.1
 ```
 
-HAProxy reads `HOST`'s certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
+HAProxy leest het certificaat van `HOST`, gevolgd door zijn keten, en de sleutel ervan uit één bestand: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -803,9 +803,9 @@ backend oneuptime_ingress_tls
     server ingress 127.0.0.1:8443 send-proxy-v2
 ```
 
-Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`, then run `npm start`. The ingress now takes only connections that open with the PROXY protocol on ports 8080 and 8443, and `npm start`, `npm run doctor` and the bundled probe reach it on `127.0.0.1:7848` instead (see [Behind a load balancer that sends the PROXY protocol](#achter-een-load-balancer-die-het-proxy-protocol-stuurt)).
+Controleer het bestand en laad HAProxy opnieuw met `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`, en voer daarna `npm start` uit. De ingress neemt nu op poort 8080 en 8443 alleen verbindingen aan die met het PROXY-protocol openen, en `npm start`, `npm run doctor` en de meegeleverde sonde bereiken hem in plaats daarvan op `127.0.0.1:7848` (zie [Achter een load balancer die het PROXY-protocol stuurt](#achter-een-load-balancer-die-het-proxy-protocol-stuurt)).
 
-`npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` A custom domain is served with its own Let's Encrypt certificate within 15 minutes of being verified: its Status column says when.
+`npm run doctor -- --all` zegt dan `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` Een eigen domein wordt binnen 15 minuten na de verificatie met zijn eigen Let's Encrypt-certificaat geserveerd: de kolom Status ervan zegt wanneer.
 
 ## OTLP via gRPC versturen
 
@@ -821,7 +821,7 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself, with a Let's Encrypt certificate (`PROVISION_SSL=true`) or [your own](#use-your-own-certificate) (`SSL_CERTIFICATE_FILE`), or through your own proxy.
+Zonder TLS kan iedereen op het netwerk tussen de exporter en OneUptime de ingestiesleutel en de telemetrie lezen, dus gebruik poort 4317 op een netwerk dat u vertrouwt. Stuur gRPC via internet over TLS: naar poort 443 wanneer OneUptime zijn adres zelf via HTTPS serveert, met een Let's Encrypt-certificaat (`PROVISION_SSL=true`) of [uw eigen certificaat](#uw-eigen-certificaat-gebruiken) (`SSL_CERTIFICATE_FILE`), of via uw eigen proxy.
 
 ### Via uw eigen proxy
 
@@ -961,7 +961,7 @@ Bereikt deze server het internet alleen via een proxy, dan hebben drie delen van
 
 | Wat het internet bereikt | Waar de proxy ervan wordt ingesteld |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| De app en de globale Runner van OneUptime, en de worker, de kritieke worker en de telemetry writer van de schaal-overlay: e-mail- en sms-providers, Slack, Microsoft Teams, webhooks, LLM-providers en Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` en `NO_PROXY` in `config.env` |
 | De sonde, voor de sites die hij bewaakt | `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL` en `GLOBAL_PROBE_1_NO_PROXY` in `config.env` |
 | Docker, bij het ophalen van de images van OneUptime | De eigen proxy van de Docker-daemon |
 
@@ -1049,7 +1049,7 @@ npm start
 `npm start` controleert eerst het bestand. Het stopt wanneer het bestand ontbreekt of geen certificaat bevat, en zegt hoeveel certificeringsinstanties OneUptime vertrouwt.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt or [your own ACME server](#order-certificates-from-another-acme-server-or-over-dns), and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose koppelt het bestand alleen-lezen aan de app, de ingress, de sondes en de globale Runner, en aan de worker, de kritieke worker en de telemetry writer van de schaal-overlay. Elk daarvan vertrouwt het naast de openbare certificeringsinstanties: voor e-mail, single sign-on, webhooks, LLM-providers, Let's Encrypt of [uw eigen ACME-server](#certificaten-bestellen-bij-een-andere-acme-server-of-via-dns), en elke monitor. Bij het starten geven de sondes het ook aan de browsers van synthetische monitors. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt zo'n bestand niet: draai OneUptime met het installatieprogramma om een eigen certificeringsinstantie te vertrouwen.
 
 Elke container leest het bestand wanneer hij start. Herstart OneUptime nadat u de inhoud van het bestand hebt gewijzigd:
 
@@ -1283,7 +1283,7 @@ Op een server waar Docker minder dan 16 GB geheugen heeft, geeft `npm start` elk
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT` is 2048 MB op elke server waar het wordt ingesteld: ruimte voor de sonde en één synthetische uitvoering van maximaal 1,5 GiB, zodat `probe-1` zijn synthetische uitvoeringen één voor één doet, wat zijn log bij het starten meldt. Het telt niet mee in de vier vijfde, want de browser van een uitvoering, meestal 600 tot 900 MiB, neemt zijn geheugen alleen in zolang de uitvoering loopt. Zolang `config.env` `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` of `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` instelt, geeft `npm start` `probe-1` geen limiet, en meldt het dat bij elke start: een `config.env` uit release 18.3.0 of eerder stelt ze in op `4` en `1610612736`, vier uitvoeringen tegelijk van elk maximaal 1,5 GiB, wat niet in 2048 MB past. Maak beide leeg om de limiet te laten instellen.
 
-`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
+`npm start` vult een instelling die leeg is of ontbreekt, en behoudt een waarde die u instelde: een instelling die u leegmaakt, wordt bij de volgende start opnieuw berekend. Met 16 GB of meer stelt het er geen in, en houdt elke service haar eigen standaard. Met de overlay voor weinig RAM stelt het er ook geen in, want die begrenst zelf elke container. Een installatie van vóór deze instellingen heeft `VALKEY_MAX_MEMORY=2gb` in `config.env`, wat `npm start` behoudt: zegt het dat de limieten samen te veel van het geheugen innemen, maak die instelling dan leeg.
 
 `npm start` schrijft ook het geheugen waarvoor het de limieten berekende naar `config.env`, als `ONEUPTIME_MEMORY_SIZED_FOR`. Verandert het geheugen van Docker met meer dan 5%, zoals wanneer u de server groter of kleiner maakt, dan berekent het elke limiet die nog de waarde heeft die het schreef opnieuw. Met 16 GB of meer, en zonder de schaal-overlay, maakt het ze leeg, zodat elke service weer haar eigen standaard neemt. Het toont elke limiet die het veranderde. Een limiet die u veranderde, blijft zoals u hem instelde; is die minder dan de helft van wat `npm start` hem zou geven, dan meldt `npm start` dat bij elke start.
 
@@ -1444,9 +1444,9 @@ sudo resize2fs /dev/nvme0n1p1
 
 Vergroot bij XFS in plaats daarvan het bestandssysteem met `sudo xfs_growfs` en het koppelpunt ervan, zoals `sudo xfs_growfs /`. Bij een schijf zonder partities hoeft alleen het bestandssysteem te worden vergroot. Vergroot met LVM de partitie, daarna het fysieke volume en het logische volume met zijn bestandssysteem, zoals `sudo pvresize /dev/sda2` en `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`. `growpart` zit in het pakket `cloud-guest-utils` (`cloud-utils-growpart` op systemen die op RHEL zijn gebaseerd).
 
-## Run everyday operations
+## Dagelijkse taken uitvoeren
 
-`./oneuptime`, in the folder OneUptime is installed in, runs the everyday operations of a Docker Compose installation. Each one acts on this installation's Compose project only: no command stops or removes the containers, images or volumes of anything else on the server.
+`./oneuptime`, in de map waarin OneUptime is geïnstalleerd, voert de dagelijkse taken van een Docker Compose-installatie uit. Elke taak werkt alleen op het Compose-project van deze installatie: geen enkel commando stopt of verwijdert de containers, images of volumes van iets anders op de server.
 
 ```bash
 ./oneuptime start              # start OneUptime with config.env
@@ -1461,25 +1461,25 @@ Vergroot bij XFS in plaats daarvan het bestandssysteem met `sudo xfs_growfs` en 
 ./oneuptime help               # every command
 ```
 
-`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm, except `upgrade`, which needs npm as `npm run upgrade` does. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
+`logs`, `ps`, `stop` en `restart` hebben alleen Docker nodig, dus ze werken op een server zonder Node.js of npm. De andere commando's draaien dezelfde scripts als `npm start`, `npm run update` en de rest, met Node.js en zonder npm, behalve `upgrade`, dat npm nodig heeft zoals `npm run upgrade`. De npm-scripts werken nog steeds. Geef `npm run logs` de service na `--`, zoals in `npm run logs -- app`: npm waarschuwt dat `--services=app` zal ophouden te werken. Wanneer `./oneuptime doctor` de doctor draait, noemen zijn oplossingen `./oneuptime`-commando's.
 
-### Change the address, HTTPS or products
+### Het adres, HTTPS of de producten wijzigen
 
-The installer asks for the address people open OneUptime at, how they connect over HTTPS and which products it runs, but only on a new server. `./oneuptime configure` asks the same questions on an installation you already have. Each question shows the current value from `config.env`, which you keep by pressing Enter. It changes only the settings you changed, then starts OneUptime with them. Docker Compose recreates only the containers whose settings changed.
+Het installatieprogramma vraagt naar het adres waarop mensen OneUptime openen, hoe ze via HTTPS verbinden en welke producten het draait, maar alleen op een nieuwe server. `./oneuptime configure` stelt dezelfde vragen bij een installatie die u al hebt. Elke vraag toont de huidige waarde uit `config.env`, die u behoudt door op Enter te drukken. Het wijzigt alleen de instellingen die u wijzigde, en start OneUptime daarna met die instellingen. Docker Compose maakt alleen de containers opnieuw aan waarvan de instellingen veranderden.
 
 ```bash
 ./oneuptime configure
 ```
 
-To give the answers without being asked, as in a script:
+Om de antwoorden te geven zonder dat ernaar wordt gevraagd, zoals in een script:
 
 ```bash
 ./oneuptime configure --host oneuptime.example.com --https letsencrypt --email ops@example.com --products everything
 ```
 
-`--https` takes `http`, `letsencrypt` or `proxy` (your own reverse proxy). `--products` takes `everything`, `monitoring-and-status-pages` or `incident-response`. Add `--no-restart` to change `config.env` without starting OneUptime.
+`--https` accepteert `http`, `letsencrypt` of `proxy` (uw eigen reverse proxy). `--products` accepteert `everything`, `monitoring-and-status-pages` of `incident-response`. Voeg `--no-restart` toe om `config.env` te wijzigen zonder OneUptime te starten.
 
-To read or change one setting, then start OneUptime with it:
+Om één instelling te lezen of te wijzigen en OneUptime daarna ermee te starten:
 
 ```bash
 ./oneuptime config get HOST
@@ -1487,15 +1487,15 @@ To read or change one setting, then start OneUptime with it:
 ./oneuptime start
 ```
 
-`config set` says which services read the setting, which `./oneuptime start` recreates with it. It refuses a name that no part of OneUptime reads, and names the setting you probably meant.
+`config set` zegt welke services de instelling lezen; `./oneuptime start` maakt die opnieuw aan met de nieuwe waarde. Het weigert een naam die geen enkel deel van OneUptime leest, en noemt de instelling die u waarschijnlijk bedoelde.
 
-### Start OneUptime when the server boots
+### OneUptime starten wanneer de server opstart
 
 ```bash
 ./oneuptime enable-boot
 ```
 
-This makes systemd start Docker when the server boots. Docker then starts OneUptime's containers again.
+Hierdoor start systemd Docker wanneer de server opstart. Docker start daarna de containers van OneUptime opnieuw.
 
 ## OneUptime bijwerken
 
@@ -1516,9 +1516,9 @@ De databasemigraties van de nieuwe release draaien terwijl de app start, voordat
 
 Voordat het downloadt, controleert `npm run update` of de schijf waarop Docker zijn images bewaart ruimte heeft voor de nieuwe: ongeveer zoveel als de OneUptime-images die nu draaien innemen, en daarbovenop 2 GB voor de databases. Is er minder, dan stopt het voordat het iets verandert en zegt het hoeveel u moet vrijmaken; `ONEUPTIME_SKIP_DISK_CHECK=true npm run update` werkt toch bij. Zodra de nieuwe release draait, verwijdert het de images van eerdere releases die geen container gebruikt, zodat ze de schijf niet update na update vullen. Het verwijdert alleen images van OneUptime en die deze installatie heeft gedraaid, nooit een image die een container gebruikt, en nooit een volume. Om ze te houden, voert u `npm run update -- --keep-old-images` uit of zet u `ONEUPTIME_KEEP_OLD_IMAGES=true` in `config.env`. `npm run cleanup` verwijdert ze wanneer u het uitvoert.
 
-Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+Voordat het iets wijzigt, vraagt `npm run update` of het `npm run backup` moet uitvoeren. Met de back-ups van de Enterprise Edition ingesteld en geplande back-ups aan laat het in plaats daarvan de app die draait een back-up van PostgreSQL maken, wanneer de nieuwe release databasemigraties moet uitvoeren, en wacht het op die back-up: mislukt die, dan stopt de update met de fout ervan en verandert er niets. Met `npm run backup` elke nacht gepland en niemand aan de terminal om te antwoorden, zoals in een cronjob, voert het eerst `npm run backup` uit, tenzij de nieuwe release geen migratie hoeft uit te voeren. `ONEUPTIME_SKIP_BACKUP=true npm run update` maakt helemaal geen back-up, en `SKIP_PRE_UPGRADE_BACKUP=true npm run update` geen van de Enterprise Edition.
 
-`npm run upgrade` does all of this, and more: it stops before it changes anything when `npm run doctor` finds something to fix, applies the new release's migrations while the release that runs still serves, so status pages keep answering, and says afterwards what came and what went. See [Upgrade with one command](/docs/installation/upgrading#upgraden-met-één-opdracht).
+`npm run upgrade` doet dit allemaal, en meer: het stopt voordat het iets wijzigt wanneer `npm run doctor` iets te verhelpen vindt, past de migraties van de nieuwe release toe terwijl de release die draait nog serveert, zodat statuspagina's blijven antwoorden, en zegt daarna wat er bij kwam en wat er verdween. Zie [Upgraden met één opdracht](/docs/installation/upgrading#upgraden-met-één-opdracht).
 
 Overstappen op een nieuwe hoofdversie (van 13 naar 14, bijvoorbeeld) kan meer vergen: lees [OneUptime upgraden](/docs/installation/upgrading) voordat u begint.
 
@@ -1661,7 +1661,7 @@ Eerst repareert hij `config.env` zoals `npm start` dat zou doen: een sleutel of 
 - de meegeleverde sondes naar de ingress laten wijzen, als ze een poort aanroepen waarop die niet is gepubliceerd;
 - als een schijf bijna vol is, de images van eerdere OneUptime-versies verwijderen die geen container gebruikt.
 
-In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM profile. For those it says what to do.
+In een script past `npm run doctor -- --fix --yes` ze allemaal toe zonder te vragen. `--fix` wijzigt nooit `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` of `SERVER_PRODUCTS`, verwijdert nooit een volume of gegevens, voert nooit een migratie uit, slaat er nooit een over en draait er nooit een terug, zet OneUptime nooit terug naar een oudere versie, en schakelt nooit over naar of van het profiel voor weinig RAM. Daarvoor zegt hij wat u moet doen.
 
 Hij eindigt met code `1` als iets met ✗ moet worden opgelost, zodat een script hem kan uitvoeren. Het Admin Dashboard toont bovenaan **OneUptime-gezondheid** wat OneUptime van zichzelf ziet, en op Kubernetes drukt `HelmChart/Public/diagnose.sh` het af en controleert daarna het adres dat mensen openen en het certificaat ervan. Elke regel die OneUptime naar zijn logs schrijft, begint met het tijdstip waarop hij is geschreven, in UTC, en zijn niveau. Een regel die is geschreven tijdens het beantwoorden van een verzoek, draagt ook de referentie van dat verzoek, dezelfde die een foutmelding toont aan de persoon wiens verzoek mislukte: zoek er in de logs naar om elke regel van dat verzoek te vinden.
 
