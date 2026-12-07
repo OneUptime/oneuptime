@@ -2612,21 +2612,85 @@ describe("defaults a release changed on purpose (#12836)", () => {
     });
   });
 
-  test("a value no release shipped is left as it is, and named where OneUptime reads it as the old default", () => {
+  /*
+   * The merge adds each setting config.env lacks with the comment above it
+   * in config.example.env, so config.env holds nearly every comment of the
+   * template afterwards: one that starts with "npm run update" is no note of
+   * a changed default (#13071). The note is the comment npm run update
+   * writes, which it reads back as isChangedBefore does.
+   */
+  const TEMPLATE_WITH_UPDATE_COMMENT = TEMPLATE.replace(
+    /^ONEUPTIME_COMPOSE_OVERLAY=$/m,
+    "# npm run update and every other npm script add it to docker-compose.yml\nONEUPTIME_COMPOSE_OVERLAY=",
+  );
+
+  const changeNotesOf = (contents, key) => {
+    return contents.split("\n").filter((line) => {
+      return new RegExp(
+        `^\\s*#.*npm run update( to \\S+)? changed ${key} from `,
+      ).test(line);
+    });
+  };
+
+  test("a template comment that starts with npm run update is there to be merged", () => {
+    expect(TEMPLATE_WITH_UPDATE_COMMENT).not.toBe(TEMPLATE);
+  });
+
+  test.each([
+    ["config.example.env", TEMPLATE],
+    [
+      "a config.example.env with a comment that starts with npm run update",
+      TEMPLATE_WITH_UPDATE_COMMENT,
+    ],
+  ])(
+    "a value no release shipped is left as it is, and named where OneUptime reads it as the old default (%s)",
+    (_name, template) => {
+      return inWorkspace(
+        "18.4.0",
+        "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+        (directory) => {
+          const out = logger();
+
+          fs.writeFileSync(
+            path.join(directory, "config.example.env"),
+            template,
+          );
+          mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
+
+          // Its line, with nothing written above it: what the merge added comes after.
+          expect(
+            contentsIn(directory).startsWith(
+              "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+            ),
+          ).toBe(true);
+          expect(
+            changeNotesOf(
+              contentsIn(directory),
+              "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+            ),
+          ).toEqual([]);
+          expect(out.lines.slice(-1)).toEqual([
+            "  ! TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To take the new default, set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+          ]);
+        },
+      );
+    },
+  );
+
+  test("the note the check looks for is the one npm run update writes", () => {
     return inWorkspace(
       "18.4.0",
-      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
       (directory) => {
-        const out = logger();
+        mergeConfig({ cwd: directory, log: () => {}, release: "18.4.0" });
 
-        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
-
-        expect(contentsIn(directory)).toContain(
-          "\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
-        );
-        expect(contentsIn(directory)).not.toContain("# npm run update");
-        expect(out.lines.slice(-1)).toEqual([
-          "  ! TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To take the new default, set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+        expect(
+          changeNotesOf(
+            contentsIn(directory),
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          ),
+        ).toEqual([
+          "# npm run update to 18.4.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:",
         ]);
       },
     );
