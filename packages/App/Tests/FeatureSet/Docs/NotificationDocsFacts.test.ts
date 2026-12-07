@@ -2402,9 +2402,7 @@ describe("notification settings", () => {
       NOTIFICATION_SETTINGS_TAB_NAME_PROPERTY,
     ).map((member: string): string => {
       const key: NotificationSettingsTab =
-        NotificationSettingsTab[
-          member as keyof typeof NotificationSettingsTab
-        ];
+        NotificationSettingsTab[member as keyof typeof NotificationSettingsTab];
 
       return NOTIFICATION_SETTINGS_TAB_NAMES[key];
     });

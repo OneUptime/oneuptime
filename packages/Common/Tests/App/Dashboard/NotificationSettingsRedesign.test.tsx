@@ -38,6 +38,7 @@ import NotificationMatrix, {
   NOTIFICATION_MATRIX_EVENT_TEST_ID,
   NOTIFICATION_MATRIX_LIST_TEST_ID,
   NOTIFICATION_MATRIX_TEST_ID,
+  NotificationMatrixEvent,
   NotificationMatrixSection,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationSettings/NotificationMatrix";
 import {
@@ -57,7 +58,12 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationSettings/useNotificationSettingRows";
 import UserSettingsNotificationSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings";
 import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
-import { Blue500, Green500, Purple500, Sky500 } from "../../../Types/BrandColors";
+import {
+  Blue500,
+  Green500,
+  Purple500,
+  Sky500,
+} from "../../../Types/BrandColors";
 import IconProp from "../../../Types/Icon/IconProp";
 import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../Types/ObjectID";
@@ -784,7 +790,9 @@ describe("Notification Settings UX redesign (#13132)", () => {
             rowsByEvent={new Map()}
             setChannel={jest.fn(async (): Promise<void> => {})}
             highlightedEventTypes={highlighted}
-            renderEventDetail={(event) => {
+            renderEventDetail={(
+              event: NotificationMatrixEvent,
+            ): ReactElement | null => {
               if (
                 event.type ===
                 NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION
@@ -801,9 +809,9 @@ describe("Notification Settings UX redesign (#13132)", () => {
         .getByTestId(NOTIFICATION_MATRIX_TEST_ID)
         .querySelector('tr[data-highlighted="true"]')!;
       expect(desktopHighlighted).toBeTruthy();
-      expect(
-        desktopHighlighted.querySelector("th")?.className,
-      ).toContain("border-indigo-500");
+      expect(desktopHighlighted.querySelector("th")?.className).toContain(
+        "border-indigo-500",
+      );
       expect(
         within(desktopHighlighted).getByTestId("custom-event-detail"),
       ).toBeInTheDocument();
@@ -1037,7 +1045,13 @@ describe("Notification Settings UX redesign (#13132)", () => {
           ]}
         >
           <UserSettingsNotificationSettings
-            pageRoute={{ toString: () => "" } as never}
+            pageRoute={
+              {
+                toString: () => {
+                  return "";
+                },
+              } as never
+            }
           />
         </MemoryRouter>,
       );
