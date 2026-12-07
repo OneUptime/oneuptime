@@ -104,6 +104,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   // That a process waits for its turn at the schema migrations (#12890).
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts":
     SERVER_LOG,
+  // That a process waits for its turn at the data or startup migrations, or gave up waiting (#13032).
+  "packages/Common/Server/Utils/Database/PostgresAdvisoryLock.ts": SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
   // That a new pod waits for its release's ClickHouse schema sync, or gave up waiting (#12891).

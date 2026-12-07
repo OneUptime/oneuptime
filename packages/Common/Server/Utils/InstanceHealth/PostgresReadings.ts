@@ -1,4 +1,5 @@
 import { SCHEMA_MIGRATION_ADVISORY_LOCK_ID } from "../../Infrastructure/Postgres/SchemaMigrationRunnerLock";
+import { getAdvisoryLockParts } from "../Database/PostgresAdvisoryLock";
 import {
   InstallationHealthPostgresBloatedTable,
   InstallationHealthPostgresLockWaits,
@@ -173,25 +174,11 @@ export const MIGRATION_ADVISORY_LOCK_IDS: ReadonlyArray<string> = [
   SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 ];
 
-const TWO_TO_THE_32: bigint = BigInt(4294967296);
-
 /*
- * How pg_locks lists an advisory lock on a bigint key: its high 32 bits as
- * classid and its low 32 bits as objid (with objsubid 1), both unsigned.
+ * How pg_locks lists an advisory lock on a bigint key, as the locks
+ * themselves name it when they cannot be had (PostgresAdvisoryLock).
  */
-export const getAdvisoryLockParts: (lockId: string) => {
-  classId: number;
-  objId: number;
-} = (lockId: string): { classId: number; objId: number } => {
-  const signed: bigint = BigInt(lockId);
-  const key: bigint =
-    signed < BigInt(0) ? signed + TWO_TO_THE_32 * TWO_TO_THE_32 : signed;
-
-  return {
-    classId: Number(key / TWO_TO_THE_32),
-    objId: Number(key % TWO_TO_THE_32),
-  };
-};
+export { getAdvisoryLockParts };
 
 const MIGRATION_ADVISORY_LOCKS_SQL: string = MIGRATION_ADVISORY_LOCK_IDS.map(
   (lockId: string): string => {

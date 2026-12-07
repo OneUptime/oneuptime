@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import RumSessionChunkService from "Common/Server/Services/RumSessionChunkService";
 import RumSessionService from "Common/Server/Services/RumSessionService";
@@ -2940,8 +2941,14 @@ export async function discoverActiveProjectIds(
   return Array.from(new Set<string>([...indexed, ...discovered]));
 }
 
+/*
+ * A project whose activity set could not be read, and a session that could
+ * not be finalized, stay queued for the next run, and are told to the run's
+ * report: the run ends as failed once the rest is done (#13052).
+ */
 export async function finalizeExpiredSessions(
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<void> {
   const client: ClientType | null = Redis.getClient();
 
@@ -2960,6 +2967,9 @@ export async function finalizeExpiredSessions(
 
   let finalizedCount: number = 0;
   let failedCount: number = 0;
+  // Sessions this run tried to finalize, and the first error of one.
+  let attemptedCount: number = 0;
+  let firstFailure: unknown = undefined;
 
   for (const projectId of projectIds) {
     if (deadline.hasPassed()) {
@@ -3024,6 +3034,7 @@ export async function finalizeExpiredSessions(
       logger.error(
         `${JOB_NAME}: could not read the activity set for project ${projectId}: ${getErrorMessage(error)}`,
       );
+      report.failed(error);
       continue;
     }
 
@@ -3130,6 +3141,8 @@ export async function finalizeExpiredSessions(
         break;
       }
 
+      attemptedCount++;
+
       try {
         const outcome: FinalizeSessionOutcome = await finalizeSession({
           projectId: new ObjectID(projectId),
@@ -3184,6 +3197,10 @@ export async function finalizeExpiredSessions(
           removals,
         );
       } catch (error) {
+        if (failedCount === 0) {
+          firstFailure = error;
+        }
+
         failedCount++;
         logger.error(
           `${JOB_NAME}: failed to finalize session ${sessionId} in project ${projectId}: ${getErrorMessage(error)}`,
@@ -3197,6 +3214,13 @@ export async function finalizeExpiredSessions(
       `${JOB_NAME}: finalized ${finalizedCount} session(s) with ${failedCount} failure(s)`,
     );
   }
+
+  report.partial({
+    failed: failedCount,
+    done: attemptedCount - failedCount,
+    what: "sessions",
+    error: firstFailure,
+  });
 }
 
 /*
@@ -3341,8 +3365,14 @@ function createEndedSessionsSummary(): FinalizeEndedSessionsSummary {
   };
 }
 
+/*
+ * A project whose ended set could not be read, and a session that could not
+ * be finalized, stay queued for the next run, and are told to the run's
+ * report: the run ends as failed once the rest is done (#13052).
+ */
 export async function finalizeEndedSessions(
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<FinalizeEndedSessionsSummary> {
   const summary: FinalizeEndedSessionsSummary = createEndedSessionsSummary();
 
@@ -3364,7 +3394,7 @@ export async function finalizeEndedSessions(
    * its deadline - its time limit, or its lease lost - wherever it checks
    * its own budget.
    */
-  await runFinalizeEndedSessions(client, summary, deadline);
+  await runFinalizeEndedSessions(client, summary, deadline, report);
 
   if (summary.stoppedAtDeadline) {
     logger.warn(
@@ -3382,6 +3412,12 @@ export async function finalizeEndedSessions(
     );
   }
 
+  report.partial({
+    failed: summary.failed,
+    done: summary.checked - summary.failed,
+    what: "ended sessions",
+  });
+
   return summary;
 }
 
@@ -3389,6 +3425,7 @@ async function runFinalizeEndedSessions(
   client: ClientType,
   summary: FinalizeEndedSessionsSummary,
   deadline: JobDeadline,
+  report: CronRunReport,
 ): Promise<void> {
   const databaseName: string = getDatabaseName();
   const runStartedAt: number = Date.now();
@@ -3483,6 +3520,7 @@ async function runFinalizeEndedSessions(
     await finalizeEndedSessionsOfProject({
       client: client,
       summary: summary,
+      report: report,
       databaseName: databaseName,
       projectId: projectId,
       cutoffUnixMs: cutoffUnixMs,
@@ -3497,6 +3535,7 @@ async function runFinalizeEndedSessions(
 async function finalizeEndedSessionsOfProject(data: {
   client: ClientType;
   summary: FinalizeEndedSessionsSummary;
+  report: CronRunReport;
   databaseName: string;
   projectId: string;
   cutoffUnixMs: number;
@@ -3569,6 +3608,7 @@ async function finalizeEndedSessionsOfProject(data: {
     logger.error(
       `${ENDED_JOB_NAME}: could not read the ended set for project ${projectId}: ${getErrorMessage(error)}`,
     );
+    data.report.failed(error);
     return;
   }
 
@@ -4047,8 +4087,14 @@ async function sealLostSession(data: {
   return true;
 }
 
+/*
+ * A session that could not be recovered is tried again next hour, and is
+ * told to the run's report: the run ends as failed once the rest is done
+ * (#13052).
+ */
 export async function sweepNeverFinalizedSessions(
   deadline: JobDeadline = JobDeadline.none(),
+  report: CronRunReport = new CronRunReport(),
 ): Promise<{
   scanned: number;
   finalized: number;
@@ -4069,6 +4115,9 @@ export async function sweepNeverFinalizedSessions(
   let finalized: number = 0;
   let sealedLost: number = 0;
   let failed: number = 0;
+  // Sessions this run tried to recover, and the first error of one.
+  let attempted: number = 0;
+  let firstFailure: unknown = undefined;
 
   /*
    * Grouped by project so the correlation queries stay one-per-table
@@ -4172,6 +4221,8 @@ export async function sweepNeverFinalizedSessions(
         break;
       }
 
+      attempted++;
+
       try {
         /*
          * The same idempotent, tombstone-checked path the 5-minute job
@@ -4205,6 +4256,10 @@ export async function sweepNeverFinalizedSessions(
           }
         }
       } catch (error) {
+        if (failed === 0) {
+          firstFailure = error;
+        }
+
         failed++;
         logger.error(
           `${SWEEP_JOB_NAME}: failed to recover session ${ref.sessionId} in project ${ref.projectId}: ${getErrorMessage(error)}`,
@@ -4218,6 +4273,13 @@ export async function sweepNeverFinalizedSessions(
       `${SWEEP_JOB_NAME}: scanned ${rows.length} provisional session(s); finalized ${finalized}, sealed ${sealedLost} as lost, ${failed} failure(s).`,
     );
   }
+
+  report.partial({
+    failed: failed,
+    done: attempted - failed,
+    what: "provisional sessions",
+    error: firstFailure,
+  });
 
   return {
     scanned: rows.length,
@@ -4234,9 +4296,12 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(5),
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
-      await sweepNeverFinalizedSessions(deadline);
+      await sweepNeverFinalizedSessions(deadline, report);
     } catch (error) {
       logger.error(`${SWEEP_JOB_NAME}: ${getErrorMessage(error)}`);
       throw error;
@@ -4251,9 +4316,12 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(5),
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
-      await finalizeExpiredSessions(deadline);
+      await finalizeExpiredSessions(deadline, report);
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
       throw error;
@@ -4274,9 +4342,12 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(1),
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
-      await finalizeEndedSessions(deadline);
+      await finalizeEndedSessions(deadline, report);
     } catch (error) {
       logger.error(`${ENDED_JOB_NAME}: ${getErrorMessage(error)}`);
       throw error;
