@@ -76,6 +76,8 @@ const LANGUAGES: ReadonlyArray<string> = CONTEXT.locales.slice();
  * takes a key of its own instead.
  */
 const OPEN_IS_THE_VERB: Record<string, string> = {
+  "Components/AI/ClosedLoop/ClosedLoopOverviewCopy.ts":
+    "the link that opens the page of an approval the closed loop waits on",
   "Components/AIChat/Widgets/ResourceCardWidget.tsx":
     "the button that opens the resource a chat answer cites",
   "Components/AIChat/Widgets/WidgetRenderer.tsx":
