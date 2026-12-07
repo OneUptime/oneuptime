@@ -294,6 +294,7 @@ export const CLOSED_LOOP_LANE_LABELS_COPY: Readonly<
   [CodeFixTaskType.FixCostOptimization]: translationKey(
     "Cost Optimization Fixes",
   ),
+  [CodeFixTaskType.FixLlmQuality]: translationKey("LLM Quality & Eval Fixes"),
 };
 
 export const CLOSED_LOOP_ENGINE_LABELS_COPY: Readonly<

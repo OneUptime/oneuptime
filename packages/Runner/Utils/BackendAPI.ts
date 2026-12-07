@@ -135,8 +135,6 @@ interface SubjectTaskDetailsResponse {
   costOptimizationFix?: unknown;
   // Self-improving AI app golden-eval & prompt/tool/routing PR (FixLlmQuality) only.
   llmQualityFix?: unknown;
-  // Optional server-curated repository memory brief (redacted lessons).
-  memoryBrief?: string | null;
 }
 
 interface RepositoryTokenResponse {
@@ -324,11 +322,6 @@ export interface SubjectTaskDetails {
    * synthesis and prompt/tool/max-tokens/routing PRs. None for other recipes.
    */
   llmQualityFix?: LlmQualityFixTaskContext | null | undefined;
-  /*
-   * Optional redacted repository memory brief (past verified repository
-   * lessons) forwarded into the code agent's context when available.
-   */
-  memoryBrief?: string | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -950,16 +943,12 @@ export default class BackendAPI {
       rumUxFix: getRumUxFixTaskContext(data.rumUxFix),
       ...(typeof data.memoryBrief === "string" &&
       data.memoryBrief.trim().length > 0
-        ? { memoryBrief: data.memoryBrief }
+        ? { memoryBrief: data.memoryBrief.trim() }
         : {}),
       costOptimizationFix: getCostOptimizationFixTaskContext(
         data.costOptimizationFix,
       ),
       llmQualityFix: getLlmQualityFixTaskContext(data.llmQualityFix),
-      memoryBrief:
-        typeof data.memoryBrief === "string" && data.memoryBrief.trim()
-          ? data.memoryBrief.trim()
-          : null,
     };
   }
 

@@ -69716,5 +69716,6 @@
   "{{enabled}} of {{total}} repositories": "{{enabled}} of {{total}} repositories",
   "{{lane}} updated to {{level}}": "{{lane}} updated to {{level}}",
   "{{rate}}% verified": "{{rate}}% verified",
-  "{{received}}/{{required}} approvals": "{{received}}/{{required}} approvals"
+  "{{received}}/{{required}} approvals": "{{received}}/{{required}} approvals",
+  "LLM Quality & Eval Fixes": "LLM Quality & Eval Fixes"
 }
