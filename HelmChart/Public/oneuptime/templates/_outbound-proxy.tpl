@@ -43,25 +43,16 @@ tests/outbound-proxy_test.yaml holds them to it.
 {{- $httpsProxy := trim (toString ($proxy.httpsProxy | default "")) -}}
 {{- $httpProxy := trim (toString ($proxy.httpProxy | default "")) -}}
 {{- if or $httpsProxy $httpProxy -}}
-{{- $extraEnv := .ExtraEnv | default list -}}
-{{- if kindIs "string" $extraEnv -}}
-{{- $extraEnv = fromYamlArray $extraEnv -}}
-{{- end -}}
-{{- $setInExtraEnv := dict -}}
-{{- range $extraEnv -}}
-{{- if and (kindIs "map" .) .name -}}
-{{- $_ := set $setInExtraEnv (toString .name) true -}}
-{{- end -}}
-{{- end -}}
-{{- if and $httpsProxy (not (hasKey $setInExtraEnv "HTTPS_PROXY")) }}
+{{- $setInExtraEnv := (include "oneuptime.extraEnvNames" (dict "ExtraEnv" .ExtraEnv) | fromJson).names -}}
+{{- if and $httpsProxy (not (has "HTTPS_PROXY" $setInExtraEnv)) }}
 - name: HTTPS_PROXY
   value: {{ $httpsProxy | quote }}
 {{- end -}}
-{{- if and $httpProxy (not (hasKey $setInExtraEnv "HTTP_PROXY")) }}
+{{- if and $httpProxy (not (has "HTTP_PROXY" $setInExtraEnv)) }}
 - name: HTTP_PROXY
   value: {{ $httpProxy | quote }}
 {{- end -}}
-{{- if not (hasKey $setInExtraEnv "NO_PROXY") }}
+{{- if not (has "NO_PROXY" $setInExtraEnv) }}
 - name: NO_PROXY
   value: {{ include "oneuptime.outboundProxy.noProxy" . | quote }}
 {{- end -}}

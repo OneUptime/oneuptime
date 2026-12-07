@@ -25,7 +25,7 @@ up-to-date list see [`values.yaml`](../values.yaml).
 | `global.clusterDomain` | Kubernetes cluster domain.                                                                   | `cluster.local` |    |
 | `nodeEnvironment`  | Node environment. Leave as `production` unless doing local development.                          | `production`    |    |
 | `logLevel`         | One of `INFO`, `WARN`, `ERROR`, `DEBUG`.                                                         | `INFO`          |    |
-| `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. | `nil`           |    |
+| `app.logLevel`, `worker.logLevel`, `criticalWorker.logLevel`, `telemetryWriter.logLevel`, `ingest.logLevel`, `globalRunner.logLevel`, `probes.<name>.logLevel` | One service's own `LOG_LEVEL`, so DEBUG for the worker rolls the worker alone. Empty follows `logLevel`. To log more for a while without a rollout, raise one service's level in the Admin Dashboard instead: **OneUptime Health > Diagnostic Logs**. A `LOG_LEVEL` in `extraEnv` or the service's own `extraEnv` wins over it, and over `logLevel`: the notes and **OneUptime Health** name the pods where it does. | `nil`           |    |
 | `logFormat`        | `text`: each line starts with its time, level and request reference. `json`: one JSON object a line. | `text`          |    |
 
 ## Application secrets
@@ -1433,7 +1433,13 @@ clearing it, so a service cannot opt out of a chart-wide entry — scope the ent
 per-service instead of chart-wide when only some services should get it.
 
 `extraEnv` entries are appended after the variables the chart sets itself, so
-Kubernetes — which applies the last entry for a repeated name — uses yours. Two
+Kubernetes — which applies the last entry for a repeated name — uses yours. Of
+`LOG_LEVEL`, `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, `HTTPS_PROXY`, `HTTP_PROXY`
+and `NO_PROXY`, the chart then writes no entry of its own, so the pod has one.
+A `LOG_LEVEL` there, the way to give one service its own level before
+`<service>.logLevel`, still wins over `logLevel` and the service's own; the
+notes and **OneUptime Health** name the pods where it does, and moving the level
+to those values lets them set it again. Two
 names are worth not repeating: `DISABLE_QUEUE_WORKERS` is what makes a pod a
 `worker` rather than an API pod (and the reverse on `telemetryWriter`), so
 setting it chart-wide silently changes what those tiers do. `WORKER_QUEUES`

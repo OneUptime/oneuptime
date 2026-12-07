@@ -3668,10 +3668,13 @@ dnsConfig:
 
 # This can be one of the following: DEBUG, INFO, WARN, ERROR, OFF
 # Please do not set this to DEBUG in production. This is only for development / debugging purposes.
-# app.logLevel, worker.logLevel, telemetryWriter.logLevel, ingest.logLevel,
-# globalRunner.logLevel and each probe's logLevel set one service's own. To
-# log more for a while without a rollout, raise a service's level in the
-# Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+# app.logLevel, worker.logLevel, criticalWorker.logLevel,
+# telemetryWriter.logLevel, ingest.logLevel, globalRunner.logLevel and each
+# probe's logLevel set one service's own. To log more for a while without a
+# rollout, raise a service's level in the Admin Dashboard: OneUptime Health >
+# Diagnostic Logs (#12835). A LOG_LEVEL in extraEnv or in a service's
+# extraEnv wins over both, and the notes and OneUptime Health name the pods
+# where it does (#13019).
 logLevel: INFO
 
 # What each line a OneUptime pod prints looks like (#12829): text or json.

@@ -1182,6 +1182,31 @@ NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
 {{- end -}}
 {{- end -}}
 
+{{/*
+The names a container's merged extraEnv sets, as {"names": [...]}: ExtraEnv
+is a list, or the YAML oneuptime.mergeExtraEnv renders. The chart leaves its
+own entry of such a name out of the container, so it has one entry of that
+name and extraEnv's wins, as it always did: of two entries of one name the
+kubelet keeps the last, and Kubernetes warns that it "hides previous
+definition". GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (oneuptime.env.gracefulShutdown),
+HTTPS_PROXY, HTTP_PROXY and NO_PROXY (oneuptime.env.outboundProxy) and
+LOG_LEVEL (oneuptime.env.common, probe.yaml, global-runner.yaml; #13019) are
+left out so.
+*/}}
+{{- define "oneuptime.extraEnvNames" -}}
+{{- $extraEnv := .ExtraEnv | default list -}}
+{{- if kindIs "string" $extraEnv -}}
+{{- $extraEnv = fromYamlArray $extraEnv -}}
+{{- end -}}
+{{- $names := list -}}
+{{- range $extraEnv -}}
+{{- if and (kindIs "map" .) .name -}}
+{{- $names = append $names (toString .name) -}}
+{{- end -}}
+{{- end -}}
+{{- dict "names" (uniq $names) | toJson -}}
+{{- end -}}
+
 {{- define "oneuptime.mergeExtraVolumes" -}}
 {{- $global := .Global | default list -}}
 {{- $service := .Service | default list -}}
@@ -1263,7 +1288,8 @@ terminationGracePeriodSeconds less its preStop sleep - less 5 seconds, and
 at least 5 seconds. The process then finishes, or gives up and says what it
 gave up on, before Kubernetes kills it, and its queue workers use that time
 to finish their jobs. Takes the same values the two helpers above take, and
-the merged ExtraEnv: an extraEnv entry of the same name wins.
+the merged ExtraEnv: an extraEnv entry of the same name wins
+(oneuptime.extraEnvNames).
 */}}
 {{- define "oneuptime.env.gracefulShutdown" -}}
 {{- $grace := int (include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .TerminationGracePeriodSeconds "Default" .DefaultTerminationGracePeriodSeconds)) -}}
@@ -1271,17 +1297,8 @@ the merged ExtraEnv: an extraEnv entry of the same name wins.
 {{- if not (kindIs "invalid" .PreStopSleepSeconds) -}}
 {{- $preStop = int .PreStopSleepSeconds -}}
 {{- end -}}
-{{- $extraEnv := .ExtraEnv | default list -}}
-{{- if kindIs "string" $extraEnv -}}
-{{- $extraEnv = fromYamlArray $extraEnv -}}
-{{- end -}}
-{{- $setInExtraEnv := false -}}
-{{- range $extraEnv -}}
-{{- if and (kindIs "map" .) (eq (toString .name) "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS") -}}
-{{- $setInExtraEnv = true -}}
-{{- end -}}
-{{- end -}}
-{{- if not $setInExtraEnv }}
+{{- $setInExtraEnv := (include "oneuptime.extraEnvNames" (dict "ExtraEnv" .ExtraEnv) | fromJson).names -}}
+{{- if not (has "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS" $setInExtraEnv) }}
 - name: GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS
   value: {{ mul (max 5 (sub (sub $grace (max 0 $preStop)) 5)) 1000 | quote }}
 {{- end -}}
@@ -2125,12 +2142,17 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ $.Values.billing.watchedTables.stripePriceId | default "" | quote }}
 {{- /*
 The service's own LOG_LEVEL (app.logLevel, worker.logLevel and the like, which
-its template passes as LogLevel), or the chart-wide logLevel: one LOG_LEVEL
-entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
-(#12835).
+its template passes as LogLevel), or the chart-wide logLevel (#12835). One
+LOG_LEVEL entry either way: where the pod's merged extraEnv (ExtraEnv) sets
+LOG_LEVEL, the way to give one service its own level before those values,
+the chart writes none, and extraEnv's wins as it always did (#13019). The
+notes and OneUptime Health say so where it hides the level these values give
+(oneuptime.logLevel.inExtraEnv).
 */}}
+{{- if not (has "LOG_LEVEL" (include "oneuptime.extraEnvNames" (dict "ExtraEnv" .ExtraEnv) | fromJson).names) }}
 - name: LOG_LEVEL
   value: {{ include "oneuptime.envValue" (.LogLevel | default $.Values.logLevel) }}
+{{- end }}
 - name: LOG_FORMAT
   value: {{ include "oneuptime.envValue" $.Values.logFormat }}
 - name: HTTP_PROTOCOL

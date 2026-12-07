@@ -72,6 +72,10 @@ const NOTES_WARNINGS = [
     "unknown-extra-env",
   ],
   [
+    /^ACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel/m,
+    "log-level-in-extra-env",
+  ],
+  [
     /^ACTION REQUIRED -- \S+-nginx is a second way in/m,
     "gateway-second-way-in",
   ],
@@ -141,6 +145,17 @@ const CASES = [
     "a name in extraEnv OneUptime does not read (#12879)",
     { extraEnv: [{ name: "PROVISON_SSL", value: "true" }] },
     "unknown-extra-env",
+  ],
+  [
+    "a LOG_LEVEL in a service's extraEnv beside its own logLevel (#13019)",
+    {
+      worker: {
+        enabled: true,
+        logLevel: "WARN",
+        extraEnv: [{ name: "LOG_LEVEL", value: "DEBUG" }],
+      },
+    },
+    "log-level-in-extra-env",
   ],
   [
     "an ingress controller in front of a gateway that is a LoadBalancer too",
