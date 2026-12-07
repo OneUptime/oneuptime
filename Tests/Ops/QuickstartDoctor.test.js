@@ -1435,10 +1435,16 @@ describe("compose.quickstart.yml", () => {
 
   test("reads the key init-secrets writes, read-only, and is handed no Docker socket unless the command does", () => {
     const writes = compose.services["init-secrets"].volumes.find((volume) => {
-      return volume.indexOf("server-secrets:") === 0;
+      return (
+        typeof volume === "string" && volume.indexOf("server-secrets:") === 0
+      );
     });
 
-    expect(doctor.volumes).toEqual([`${writes}:ro`]);
+    // And the file of certificate authorities NODE_EXTRA_CA_CERTS names, as the app's (#13117).
+    expect(doctor.volumes).toEqual([
+      `${writes}:ro`,
+      compose["x-trusted-ca-certificates-file"],
+    ]);
     expect(raw.match(/^\s+- \/var\/run\/docker\.sock/gm)).toBe(null);
   });
 

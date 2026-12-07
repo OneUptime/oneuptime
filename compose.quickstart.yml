@@ -852,6 +852,44 @@ x-global-runner-env: &global-runner-env
   PORT: "${GLOBAL_RUNNER_PORT:-3877}"
 # <<< Written by Scripts/Install/GenerateQuickstart.js.
 
+# >>> Mounts, written by Scripts/Install/GenerateQuickstart.js: do not change by hand.
+#
+# What the full install mounts from the server in app, ingress, probe-1
+# and global-runner (docker-compose.base.yml), from the folder this file
+# is in. Each service lists the ones it takes.
+
+# The file TRUSTED_CA_CERTIFICATES_FILE in .env names, read-only, where
+# NODE_EXTRA_CA_CERTS points (#12974): your own certificate authorities,
+# which OneUptime then trusts besides the public ones. A path that does
+# not start with / is read from the folder this file is in, such as
+# ./certs/ca-certificates.pem. With none named, the probe's seccomp
+# profile beside this file stands in, as Docker mounts only a file that
+# is there, and nothing reads it. The doctor takes it too, and so does
+# init-secrets, which every other service waits for: a file that is not
+# there stops the start before any running container is replaced.
+x-trusted-ca-certificates-file: &trusted-ca-certificates-file
+  type: bind
+  source: "${TRUSTED_CA_CERTIFICATES_FILE:-./compose.quickstart.seccomp.json}"
+  target: /etc/oneuptime/trusted-ca-certificates.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+# The certs folder beside this file, read-only, where SSL_CERTIFICATE_FILE
+# and SSL_CERTIFICATE_KEY_FILE in .env name your own certificate for HOST
+# and its key (#12971): ./certs/oneuptime.crt is
+# /etc/oneuptime/certs/oneuptime.crt in the ingress, the one service that
+# takes the folder, with the key in it. Docker makes the folder when it
+# is not there.
+x-certs-folder: &certs-folder
+  type: bind
+  source: "./certs"
+  target: /etc/oneuptime/certs
+  read_only: true
+  bind:
+    create_host_path: true
+# <<< Mounts, written by Scripts/Install/GenerateQuickstart.js.
+
 services:
   # One-shot init container that generates random 256-bit secrets on first boot
   # into persisted Docker volumes (reused across restarts unless overridden in
@@ -877,6 +915,7 @@ services:
     volumes:
       - server-secrets:/run/oneuptime-secrets
       - agent-secrets:/run/oneuptime-agent-secrets
+      - *trusted-ca-certificates-file
     command:
       - /bin/sh
       - -c
@@ -917,6 +956,11 @@ services:
         chmod 644 /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
     logging: *default-logging
 
+  # >>> Services written by Scripts/Install/GenerateQuickstart.js from the full install's: do not change by hand.
+  # Valkey as the full install runs it (docker-compose.base.yml), with its
+  # password from the server-secrets volume. VALKEY_APPEND_ONLY=yes in .env
+  # keeps the jobs waiting to run and the telemetry already accepted across
+  # a restart of Valkey, in an append-only file in the valkey volume.
   valkey:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine
     restart: always
@@ -929,15 +973,19 @@ services:
       init-secrets:
         condition: service_completed_successfully
     environment:
-      VALKEY_MAX_MEMORY: ${VALKEY_MAX_MEMORY:-2gb}
+      VALKEY_APPEND_ONLY: "${VALKEY_APPEND_ONLY:-no}"
+      VALKEY_MAX_MEMORY: "${VALKEY_MAX_MEMORY:-2gb}"
     volumes:
+      - valkey:/data
       - server-secrets:/run/oneuptime-secrets:ro
     command: >-
       sh -c 'VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)";
       exec valkey-server
       --requirepass "$$VALKEY_PASSWORD"
       --save ""
-      --appendonly no
+      --appendonly "$${VALKEY_APPEND_ONLY:-no}"
+      --appendfsync everysec
+      --dir /data
       --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"
       --maxmemory-policy noeviction
       --lazyfree-lazy-eviction yes
@@ -953,12 +1001,33 @@ services:
       --active-defrag-cycle-max 25
       --tcp-keepalive 60'
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)\" valkey-cli ping | grep -qx PONG"]
+      test: ["CMD-SHELL", "VALKEY_PASSWORD=\"$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)\"; if [ -n \"$$VALKEY_PASSWORD\" ]; then REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping; else valkey-cli ping; fi | grep -qx PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
     logging: *default-logging
+
+  # ClamAV, for the malware scanning of the files people send OneUptime, as
+  # the full install runs it. Off unless .env asks for it:
+  # COMPOSE_PROFILES=clamav starts it, and CLAMAV_HOST=clamav points
+  # OneUptime at it. It downloads its signatures as it starts, into its own
+  # volume; until it answers, uploads are refused.
+  clamav:
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clamav/clamav:1.4
+    profiles:
+      - clamav
+    restart: always
+    stop_grace_period: 30s
+    networks:
+      - oneuptime
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
+    volumes:
+      - clamav:/var/lib/clamav
+    logging: *default-logging
+  # <<< Services written by Scripts/Install/GenerateQuickstart.js.
 
   clickhouse:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
@@ -1112,6 +1181,7 @@ services:
       INSTALLED_WITH: docker-compose-quickstart
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
+      - *trusted-ca-certificates-file
     command:
       - /bin/sh
       - -c
@@ -1179,6 +1249,8 @@ services:
       - "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317"
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
+      - *trusted-ca-certificates-file
+      - *certs-folder
     command:
       - /bin/sh
       - -c
@@ -1245,6 +1317,7 @@ services:
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
     volumes:
       - agent-secrets:/run/oneuptime-agent-secrets:ro
+      - *trusted-ca-certificates-file
     command:
       - /bin/sh
       - -c
@@ -1289,6 +1362,7 @@ services:
       <<: *global-runner-env
     volumes:
       - agent-secrets:/run/oneuptime-agent-secrets:ro
+      - *trusted-ca-certificates-file
     command:
       - /bin/sh
       - -c
@@ -1333,6 +1407,7 @@ services:
       <<: *common-env
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
+      - *trusted-ca-certificates-file
     entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]
     logging: *default-logging
 
@@ -1475,6 +1550,8 @@ volumes:
   clickhouse:
   server-secrets:
   agent-secrets:
+  valkey:
+  clamav:
 
 networks:
   oneuptime:
