@@ -979,6 +979,23 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       DECLARED_CODE_CHANGES_PATH: READ,
     },
   },
+  // Unified Approval Inbox (#13219): consolidates reads and engine-scoped decisions across all approval engines.
+  "packages/Common/Server/API/UnifiedApprovalAPI.ts": {
+    products: [
+      ProductKey.Incidents,
+      ProductKey.Alerts,
+      ProductKey.Runbooks,
+      ProductKey.SecurityEvents,
+      ProductKey.ScheduledMaintenance,
+      ProductKey.AIChat,
+      ProductKey.Workflows,
+    ],
+    leftAlone: {
+      UNIFIED_APPROVAL_LIST_PATH: READ,
+      UNIFIED_APPROVAL_DECIDE_PATH:
+        "Refused inside UnifiedApprovalService once the target engine and record are resolved (RemediationFixProducts for AutoRemediation, ServerProducts.assertProductIsOn for RunbookStep, SecurityPlaybook, PublicNote, AskAi, and Workflow).",
+    },
+  },
   "packages/Common/Server/API/IncidentAlertAiActivityAPI.ts": {
     products: [ProductKey.Incidents, ProductKey.Alerts],
     leftAlone: {
