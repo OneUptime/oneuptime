@@ -3546,6 +3546,20 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             icon: IconProp.LightBulb,
           },
           {
+            page: PageMap.AI_INSIGHTS_CLOSED_LOOP,
+            title: "Autonomy",
+            icon: IconProp.ShieldCheck,
+            keywords: [
+              "closed loop",
+              "command center",
+              "earned autonomy",
+              "auto merge",
+              "pending approvals",
+              "lessons learned",
+              "self improving",
+            ],
+          },
+          {
             page: PageMap.AI_INSIGHTS_SETTINGS,
             title: "Settings",
             icon: IconProp.Settings,
