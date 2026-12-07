@@ -16,6 +16,11 @@ import { PushedBranch } from "../Utils/PushedBranches";
 import BuildVerification, {
   VerificationOutcome,
 } from "../Utils/BuildVerification";
+import { runsProjectAuthoredCommands } from "../Config";
+import ReproductionVerification, {
+  ReproductionSubject,
+} from "../Utils/ReproductionVerification";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import WorkspaceManager, { WorkspaceInfo } from "../Utils/WorkspaceManager";
 import {
   CodeAgentFactory,
@@ -56,6 +61,17 @@ export default abstract class SubjectPullRequestTaskHandler extends BaseTaskHand
    * exception, a slow trace and an incident only.
    */
   protected readonly usesProductionTelemetry: boolean = false;
+
+  /*
+   * Whether this recipe runs the Reproduce-before-Fixing (Red-to-Green)
+   * workflow when command execution is available on this Runner (#13198).
+   * FixFromIncident and FixPerformance enable it; instrumentation, logging,
+   * tracing, infrastructure and telemetry-leak recipes leave it off.
+   */
+  protected readonly usesReproductionVerification: boolean = false;
+
+  // Tailors the Red-to-Green prompt wording when usesReproductionVerification is true.
+  protected readonly reproductionSubject: ReproductionSubject = "incident";
 
   /*
    * Failure message when the server resolved no repository AND sent no
@@ -137,7 +153,16 @@ Your final summary becomes the pull request's description, and everyone with acc
     details: SubjectTaskDetails,
     servicePathInRepository: string | null,
   ): string {
-    const prompt: string = this.buildPrompt(details, servicePathInRepository);
+    let prompt: string = this.buildPrompt(details, servicePathInRepository);
+
+    if (this.usesReproductionVerification && runsProjectAuthoredCommands()) {
+      prompt = `${prompt}\n\n${ReproductionVerification.buildPromptInstructions(
+        {
+          subject: this.reproductionSubject,
+          isPrivateSubject: details.subjectIsPrivate,
+        },
+      )}`;
+    }
 
     return details.subjectIsPrivate
       ? `${prompt}\n\n${SubjectPullRequestTaskHandler.getPrivateSubjectInstruction(details.subjectType)}`
@@ -405,6 +430,7 @@ ${this.privateSubjectReviewNote}
     await repoManager.createBranch(cloneResult.repositoryPath, branchName);
 
     // Build the prompt for the code agent
+    const canRunCommands: boolean = runsProjectAuthoredCommands();
     const prompt: string = this.getPrompt(
       details,
       repo.servicePathInRepository,
@@ -439,6 +465,10 @@ ${this.privateSubjectReviewNote}
 
     if (this.usesProductionTelemetry) {
       codeAgentTask.productionTelemetry = true;
+    }
+
+    if (this.usesReproductionVerification && canRunCommands) {
+      codeAgentTask.reproduceBeforeFixing = true;
     }
 
     const agentResult: CodeAgentResult = await agent.executeTask(codeAgentTask);
@@ -496,6 +526,50 @@ ${this.privateSubjectReviewNote}
       });
 
     /*
+     * Finalize Red-to-Green reproduction evidence AFTER BuildVerification so
+     * any test-weakening or failure introduced by a repair pass is caught
+     * before committing and opening the PR (issue #13198).
+     */
+    let reproductionEvidence: FixReproductionEvidence | undefined;
+
+    if (this.usesReproductionVerification) {
+      if (!canRunCommands) {
+        reproductionEvidence = ReproductionVerification.createSkippedEvidence();
+        await this.log(
+          context,
+          "Reproduction verification skipped: command execution is unavailable on this Runner.",
+        );
+      } else {
+        const initialEvidence: FixReproductionEvidence =
+          agentResult.reproductionEvidence ??
+          ReproductionVerification.createNotReproducedEvidence(
+            "No reproduction test evidence was captured during the code agent run.",
+          );
+
+        reproductionEvidence =
+          await ReproductionVerification.finalizeAfterVerification({
+            evidence: initialEvidence,
+            redSnapshots: agentResult.reproductionRedSnapshots,
+            allModifiedFiles: [
+              ...agentResult.filesModified,
+              ...verification.repairPaths,
+            ],
+            repairPaths: verification.repairPaths,
+            repositoryPath: cloneResult.repositoryPath,
+            buildCommand: repo.buildCommand,
+            log: async (message: string): Promise<void> => {
+              await this.log(context, message);
+            },
+          });
+
+        await this.log(
+          context,
+          `Reproduction verification status: ${reproductionEvidence.status}`,
+        );
+      }
+    }
+
+    /*
      * Stage an explicit pathspec, never `git add -A`: the repository's own
      * build/test commands just ran in this workspace, and whatever they
      * emitted (build output, caches, lockfile churn) must not be committed
@@ -527,6 +601,14 @@ ${this.privateSubjectReviewNote}
     const prTitle: string = this.getPullRequestTitle(details);
     const prBody: string =
       this.getPullRequestBody(details, agentResult.summary) +
+      (reproductionEvidence
+        ? ReproductionVerification.buildPullRequestBodySection(
+            reproductionEvidence,
+            {
+              isPrivateSubject: details.subjectIsPrivate,
+            },
+          )
+        : "") +
       BuildVerification.buildPullRequestBodySection(verification);
 
     const prUrl: string | null = await this.finishPushedChange(context, {
@@ -540,6 +622,7 @@ ${this.privateSubjectReviewNote}
       body: prBody,
       summary: agentResult.summary,
       verification,
+      ...(reproductionEvidence ? { reproductionEvidence } : {}),
       changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
     });
 

@@ -24,6 +24,9 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
+import FixReproductionStatus, {
+  FixReproductionEvidence,
+} from "Common/Types/AI/FixReproductionStatus";
 
 const postMock: jest.Mock = jest.fn();
 
@@ -105,6 +108,34 @@ describe("BackendAPI.openPullRequest", () => {
       ...OPEN,
     });
     expect(Object.keys(postCall().data)).not.toContain("token");
+  });
+
+  test("forwards reproductionEvidence when provided", async () => {
+    const reproductionEvidence: FixReproductionEvidence = {
+      status: FixReproductionStatus.VerifiedRedToGreen,
+      reproductionTestFile: "tests/cart.test.ts",
+      reproductionCommand: "npx jest tests/cart.test.ts",
+      redPhase: {
+        confirmed: true,
+        exitCode: 1,
+        summary: "TypeError",
+        ranOnBaseCode: true,
+      },
+      greenPhase: {
+        confirmed: true,
+        exitCode: 0,
+        summary: "1 passed",
+      },
+    };
+
+    await new BackendAPI().openPullRequest({
+      ...OPEN,
+      reproductionEvidence,
+    });
+
+    expect(postCall().data["reproductionEvidence"]).toEqual(
+      reproductionEvidence,
+    );
   });
 
   test("retries with backoff, and only on failures a retry can fix", async () => {
