@@ -35,7 +35,8 @@
     "Offline",
     "Single sign-on:",
     "Status",
-    "Status:"
+    "Status:",
+    "Valkey"
   ],
   "no": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:"],
   "sv": [
