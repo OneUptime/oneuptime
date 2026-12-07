@@ -1485,7 +1485,7 @@ const handlePreUpdateBackup = (options) => {
 
   log(
     warn(
-      "Reminder: back up PostgreSQL (npm run backup) and config.env (ENCRYPTION_SECRET) before upgrading. Set ONEUPTIME_RUN_BACKUP=true to back up automatically, or ONEUPTIME_SKIP_BACKUP=true to silence this reminder.",
+      "Reminder: back up PostgreSQL (npm run backup) and config.env (ENCRYPTION_SECRET) before upgrading. ONEUPTIME_RUN_BACKUP=true npm run update backs up first, and ONEUPTIME_SKIP_BACKUP=true npm run update updates without this reminder: both are read from the shell, not config.env.",
     ),
   );
   return { ok: true, action: "warned" };

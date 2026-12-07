@@ -1,6 +1,6 @@
 # Settings Reference
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it. On Docker Compose, a switch for one run of a command goes before that command instead: `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`.
 
 The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
 
@@ -24,6 +24,7 @@ It reads `config.env` as OneUptime reads it, and names:
 - a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
 - a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
 - settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
+- a switch for one run of a command, which does nothing in `config.env`: `ONEUPTIME_UPDATE_TO` goes before `npm run update`;
 - a password or key still at the placeholder `config.example.env` ships.
 
 It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
@@ -43,6 +44,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
 | applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
 | more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| set in the shell, for one run of … | A switch for one run of the command named. Put it before that command, as in `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: `config.env` does not give it, and `npm run config -- check` says so when it holds one. |
 
 ## See what your server runs with
 
@@ -143,7 +145,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `IS_ENTERPRISE_EDITION` | No longer read: the image APP_TAG picks decides the edition. | true or false | `false` | `image.type` | npm start / helm upgrade |
 | `IMAGE_REGISTRY` | The registry every image is pulled from instead of Docker Hub, each under its own name: for a server that cannot reach Docker Hub. | text |  | `global.imageRegistry` | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SERVER_URL` | Where the Enterprise Edition checks its license. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | set in the shell, for one run of npm run update |
 | `SKIP_PRE_UPGRADE_BACKUP` | Lets an upgrade migrate without the backup the Enterprise Edition's backups take before its migrations. | true or false | `false` | `migrate.preUpgradeBackup.skip` | npm start / helm upgrade |
 
 ## Backups
@@ -217,15 +219,15 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ONEUPTIME_CONFIG_FILE` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_DEFAULTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_KEEP_OLD_IMAGES` | true keeps the images of the release npm run update or npm run rollback left behind. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_RUN_BACKUP` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_SETUP_WAIT_SECONDS` | How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds. | a whole number of seconds, 0 or more | `300` |  | npm start / helm upgrade |
-| `ONEUPTIME_SKIP_BACKUP` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_RUN_BACKUP` | true has npm run update back up the database before it changes anything. | text |  |  | set in the shell, for one run of npm run update |
+| `ONEUPTIME_SETUP_WAIT_SECONDS` | How long npm run finish-setup waits for the certificate, a global probe and the admin account, in seconds. | a whole number of seconds, 0 or more | `300` |  | set in the shell, for one run of npm run finish-setup |
+| `ONEUPTIME_SKIP_BACKUP` | true has npm run update go on without the backup it takes first. | text |  |  | set in the shell, for one run of npm run update |
 | `ONEUPTIME_SKIP_DISK_CHECK` | true lets npm run update pull the new release's images when the disk has less room than they need. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | set in the shell, for one run of npm run upgrade |
 | `ONEUPTIME_SKIP_PREFLIGHT` | true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_UPDATE_TO` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_UPDATE_TO` | The release npm run update moves to, such as 18.3.0, instead of the newest one APP_TAG follows. | text |  |  | set in the shell, for one run of npm run update |
+| `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | set in the shell, for one run of npm run update |
 
 ## Memory limits
 

@@ -148,6 +148,100 @@ describe("npm run config -- check on Docker Compose", () => {
     ]);
   });
 
+  /*
+   * #13036: a switch for one run of a command is read from the shell that
+   * command runs in, never from config.env, where it did nothing and
+   * nothing said so. npm start and npm run doctor say the same
+   * (settingNameFindings, ConfigSettings.js).
+   */
+  test("a switch for one run of a command in config.env is said, with the command to give it to; an empty one, and ONEUPTIME_SKIP_PREFLIGHT, which npm start reads there, are not (#13036)", () => {
+    const file = path.join(folder, "one-run.env");
+    const changes = {
+      ONEUPTIME_UPDATE_TO: "18.3.0",
+      ONEUPTIME_UPDATE_BUNDLE: "/srv/air gap/oneuptime-18.3.0",
+      ONEUPTIME_UPGRADE_ACCEPT_FINDINGS: "true",
+      ONEUPTIME_SKIP_BACKUP: "",
+      ONEUPTIME_SKIP_PREFLIGHT: "true",
+    };
+
+    fs.writeFileSync(file, startedConfig(changes));
+
+    const result = spawnSync(
+      process.execPath,
+      [CONFIG_SCRIPT, "check", "--file", file],
+      {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        env: { PATH: path.dirname(process.execPath) },
+      },
+    );
+
+    expect(result.stderr).toBe("");
+    expect(findingLinesOf(result.stdout)).toEqual([
+      "  ! ONEUPTIME_UPDATE_TO in config.env does nothing: npm run update reads it only from the shell it runs in, for that one run, as in ONEUPTIME_UPDATE_TO=18.3.0 npm run update.",
+      "  ! ONEUPTIME_UPDATE_BUNDLE in config.env does nothing: npm run update reads it only from the shell it runs in, for that one run, as in ONEUPTIME_UPDATE_BUNDLE='/srv/air gap/oneuptime-18.3.0' npm run update.",
+      "  ! ONEUPTIME_UPGRADE_ACCEPT_FINDINGS in config.env does nothing: npm run upgrade reads it only from the shell it runs in, for that one run, as in ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade.",
+    ]);
+    expect(result.stdout).toContain(
+      "Fix: Delete ONEUPTIME_UPDATE_TO from config.env, and give it to the run that needs it: ONEUPTIME_UPDATE_TO=18.3.0 npm run update.",
+    );
+    expect(result.status).toBe(0);
+
+    const settings = readSettings(startedConfig(changes));
+
+    expect(
+      configCheckFindings(settings, {
+        known: knownSettingNames(REPO_ROOT, settings),
+      }).map((entry) => {
+        return [entry.id, entry.component];
+      }),
+    ).toEqual([
+      ["setting-for-one-run", "ONEUPTIME_UPDATE_TO"],
+      ["setting-for-one-run", "ONEUPTIME_UPDATE_BUNDLE"],
+      ["setting-for-one-run", "ONEUPTIME_UPGRADE_ACCEPT_FINDINGS"],
+    ]);
+  });
+
+  test("each switch for one run the list names is one a script reads from the shell alone, and its command is an npm script (#13036)", () => {
+    const registry = readSettingRegistry();
+    const oneRun = registry.settings.filter((setting) => {
+      return setting.forOneRunOf;
+    });
+    const scripts = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
+    ).scripts;
+
+    expect(
+      oneRun
+        .map((setting) => {
+          return setting.name;
+        })
+        .sort(),
+    ).toEqual([
+      "ONEUPTIME_ALLOW_MAJOR_SKIP",
+      "ONEUPTIME_RUN_BACKUP",
+      "ONEUPTIME_SETUP_WAIT_SECONDS",
+      "ONEUPTIME_SKIP_BACKUP",
+      "ONEUPTIME_UPDATE_BUNDLE",
+      "ONEUPTIME_UPDATE_TO",
+      "ONEUPTIME_UPGRADE_ACCEPT_FINDINGS",
+    ]);
+
+    for (const setting of oneRun) {
+      const script = setting.forOneRunOf.replace(/^npm run /, "");
+
+      expect({ name: setting.name, script, exists: script in scripts }).toEqual(
+        { name: setting.name, script, exists: true },
+      );
+      // ONEUPTIME_SKIP_PREFLIGHT is read from config.env too, so it is no switch for one run.
+      expect(setting.readBy).toContain("scripts");
+    }
+
+    expect(registry.byName.get("ONEUPTIME_SKIP_PREFLIGHT").forOneRunOf).toBe(
+      undefined,
+    );
+  });
+
   test("config.env as npm start leaves it says nothing", () => {
     const file = path.join(folder, "started.env");
     const said = [];

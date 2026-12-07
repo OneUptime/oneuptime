@@ -29,6 +29,7 @@ import {
 } from "../../../Server/Config/SettingFilesOnDisk";
 import {
   SettingGroupDefinition,
+  SettingReader,
   SettingRestart,
   SettingTemplatePart,
   SettingType,
@@ -466,6 +467,15 @@ describe("the settings reference in the docs", () => {
         guide: "/docs/x",
       }),
     ).toBe("more than a restart: see [its guide](/docs/x)");
+    // A switch for one run is given to that run, in the shell (#13036).
+    expect(
+      describeSettingRestart({
+        name: "ONEUPTIME_UPDATE_TO",
+        type: SettingType.String,
+        readBy: [SettingReader.Scripts],
+        forOneRunOf: "npm run update",
+      }),
+    ).toBe("set in the shell, for one run of npm run update");
   });
 
   test("says what each type takes, in words", () => {
@@ -628,6 +638,39 @@ describe("the registry the install scripts read, and the chart's names", () => {
       expect.objectContaining({ name: "ZED_PASSWORD", secret: true }),
     );
     expect(registry.settings[1]?.["templateValue"]).toBeUndefined();
+  });
+
+  test("a switch for one run names the command that reads it from the shell, for the scripts to say so of config.env (#13036)", () => {
+    const registry: {
+      settings: Array<Record<string, unknown>>;
+    } = JSON.parse(
+      renderSettingRegistry({
+        groups: [
+          {
+            id: "example",
+            title: "Example",
+            template: null,
+            settings: [
+              {
+                name: "ONEUPTIME_UPDATE_TO",
+                type: SettingType.String,
+                readBy: [SettingReader.Scripts],
+                forOneRunOf: "npm run update",
+              },
+              {
+                name: "DOCTOR_SCHEDULE",
+                type: SettingType.String,
+                readBy: [SettingReader.Scripts],
+              },
+            ],
+          },
+        ],
+        prefixes: [],
+      }),
+    );
+
+    expect(registry.settings[0]?.["forOneRunOf"]).toBe("npm run update");
+    expect(registry.settings[1]?.["forOneRunOf"]).toBeUndefined();
   });
 
   test("the chart's names are every setting's, in order, then each family's beginning with a *", () => {
