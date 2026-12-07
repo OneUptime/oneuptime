@@ -62,6 +62,7 @@ export const CLOSED_LOOP_LANE_LABELS: Readonly<
   [CodeFixTaskType.FixInfrastructureCode]: "Infrastructure Code Fixes",
   [CodeFixTaskType.FixRumUx]: "Frontend UX Fixes",
   [CodeFixTaskType.FixCostOptimization]: "Cost Optimization Fixes",
+  [CodeFixTaskType.FixLlmQuality]: "LLM Quality & Eval Fixes",
 };
 
 export type ClosedLoopSandboxMode =
