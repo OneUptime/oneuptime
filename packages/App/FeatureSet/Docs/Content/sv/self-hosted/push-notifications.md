@@ -39,7 +39,7 @@ Web Push-aviseringar använder fortfarande VAPID-nycklar och Web Push-protokolle
 
 ## Egeninstallerad konfiguration
 
-Med den officiella mobilappen och standardreläet behöver servern inga inloggningsuppgifter för Expo. För direkt leverans via Expo konfigurerar du `EXPO_ACCESS_TOKEN` med inloggningsuppgifter som passar din apps Expo-projekt. Web Push kräver `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` och `VAPID_SUBJECT`.
+Med den officiella mobilappen och standardreläet behöver servern inga inloggningsuppgifter för Expo. För direkt leverans via Expo konfigurerar du `EXPO_ACCESS_TOKEN` med inloggningsuppgifter som passar din apps Expo-projekt. Web Push kräver ett VAPID-nyckelpar, och OneUptime skapar ett eget.
 
 | Variabel | Helm-värde | Standard | Vad den gör |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Med den officiella mobilappen och standardreläet behöver servern inga inloggni
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Tom | Vidarebefordrar mobila pushar åt andra OneUptime-servrar, med den här serverns `EXPO_ACCESS_TOKEN`. Tom betyder av, om inte `BILLING_ENABLED` är `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Tom | Den publika halvan av nyckelparet som webbläsare prenumererar med. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Tom | Den privata halvan, som signerar varje Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | En kontaktadress där webbläsarnas push-tjänster kan nå dig. |
+| `VAPID_SUBJECT` | `vapid.subject` | Tom | En kontaktadress där webbläsarnas push-tjänster kan nå dig: en `https://`-adress, eller `mailto:` och en e-postadress. Tom betyder `https://` och din `HOST`. |
 
-Generera ett VAPID-nyckelpar en gång med `npx web-push generate-vapid-keys`, och behåll det: webbläsare som prenumererade med ett nyckelpar slutar ta emot pushar när det ändras.
+Så länge båda nycklarna är tomma skapar OneUptime nyckelparet själv: `npm start` skriver ett i `config.env`, och överallt annars, som på Kubernetes, skapar OneUptime ett vid sin första start och sparar det i sin databas, med den privata nyckeln krypterad. Vill du använda ett eget nyckelpar anger du båda nycklarna. Behåll nyckelparet: webbläsare som prenumererade med ett nyckelpar slutar ta emot pushar när det ändras.
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Att Expo tar emot en push betyder inte att den nådde enheten: Apple eller Googl
 - `DeviceNotRegistered`: mobilappen har tagits bort från enheten, eller dess push-token är inte längre giltig. Se nästa avsnitt.
 - `MessageRateExceeded`: för många aviseringar skickades till enheten på kort tid. Senare pushar till den skickas som vanligt.
 - `MessageTooBig`: aviseringen var större än push-tjänsterna accepterar. OneUptime kortar aviseringar så att de får plats, så detta bör inte hända; rapportera det om det gör det.
-- `InvalidCredentials` eller `MismatchSenderId`: push-inloggningsuppgifterna för det Expo-projekt som skickade pushen är inte giltiga. Med `EXPO_ACCESS_TOKEN` kontrollerar du ditt Expo-projekts push-inloggningsuppgifter; med standardreläet kontaktar du OneUptimes support.
+- `InvalidCredentials` eller `MismatchSenderId`: push-inloggningsuppgifterna för det Expo-projekt som skickade pushen är inte giltiga. Med `EXPO_ACCESS_TOKEN` kontrollerar du ditt Expo-projekts push-inloggningsuppgifter; med standardreläet kontaktar du OneUptimes support. Varje push till den sortens telefon misslyckas då, så Admin Dashboard säger också att push misslyckas.
 
 När Expo avvisar en push direkt anger push-loggen orsaken med en gång. Via push-reläet fungerar det också: reläet skickar vidare Expos felkod i stället för att svara med ett serverfel.
 
@@ -258,7 +258,7 @@ Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:
 
 ### Admin Dashboard säger att push misslyckas
 
-Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står sedan när, och vad som svarades. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande. Skicka en test-push för att kontrollera.
+Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står också där när ett leveranskvitto säger att Apple eller Google avvisade push-inloggningsuppgifterna, trots att Expo fortsätter att ta emot pusharna. Det står sedan när, och vad som svarades eller vad du ska göra. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande; efter avvisade inloggningsuppgifter först när ett kvitto säger att en push till den sortens telefon, iPhone eller Android, levererades, ungefär 15 minuter efter att den skickades. Skicka en test-push för att kontrollera.
 
 ## Nästa steg
 

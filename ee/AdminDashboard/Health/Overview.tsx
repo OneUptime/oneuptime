@@ -6,14 +6,17 @@ import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
-import { Green, Red } from "Common/Types/BrandColors";
+import { Green, Red, Yellow } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
+import {
+  InstallationHealthFinding,
+  InstallationHealthLevel,
+} from "Common/Types/InstallationHealth/InstallationHealth";
 import { JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
-import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import API from "Common/UI/Utils/API/API";
@@ -22,6 +25,13 @@ import HealthLicenseRequired, {
   HealthRequestError,
   toHealthRequestError,
 } from "./HealthLicenseRequired";
+import {
+  getFindingsAbout,
+  getWorstFindingLevel,
+  HealthTileSubject,
+  InstallationHealthFindingsState,
+  useInstallationHealthFindings,
+} from "@oneuptime/admin-dashboard/Utils/InstallationHealthFindings";
 import { formatInline, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -42,13 +52,6 @@ interface HealthTile {
   route: Route;
   status: HealthStatus;
   secondary: string;
-}
-
-interface Shortcut {
-  title: string;
-  description: string;
-  icon: IconProp;
-  route: Route;
 }
 
 const toNumberOrNull: (value: unknown) => number | null = (
@@ -92,13 +95,48 @@ const asObject: (value: unknown) => JSONObject = (
   return (value || {}) as JSONObject;
 };
 
-// A datastore is either reachable (green) or it is not (red) — nothing in between.
-const datastoreStatus: (connected: boolean) => HealthStatus = (
-  connected: boolean,
-): HealthStatus => {
-  return connected
-    ? { text: "Operational", color: Green }
-    : { text: "Unreachable", color: Red };
+// What a finding's level says on a tile; null with no finding.
+const findingStatus: (
+  level: InstallationHealthLevel | null,
+) => HealthStatus | null = (
+  level: InstallationHealthLevel | null,
+): HealthStatus | null => {
+  if (level === InstallationHealthLevel.Fix) {
+    return { text: "Needs fixing", color: Red };
+  }
+
+  if (level === InstallationHealthLevel.Warn) {
+    return { text: "Warning", color: Yellow };
+  }
+
+  return null;
+};
+
+/*
+ * A datastore's tile (#12795): Operational only while it answers and What
+ * needs attention, above the tiles, lists nothing about it. A finding gives
+ * the tile its level - never green under a finding that needs fixing - and
+ * that it answers moves to the line under it. One that does not answer is
+ * Unreachable. While the findings are not known, whether it answers is all
+ * the tile says.
+ */
+const datastoreStatus: (data: {
+  connected: boolean;
+  findings: Array<InstallationHealthFinding> | null;
+}) => HealthStatus = (data: {
+  connected: boolean;
+  findings: Array<InstallationHealthFinding> | null;
+}): HealthStatus => {
+  if (!data.connected) {
+    return { text: "Unreachable", color: Red };
+  }
+
+  return (
+    findingStatus(getWorstFindingLevel(data.findings)) || {
+      text: "Operational",
+      color: Green,
+    }
+  );
 };
 
 const route: (page: PageMap) => Route = (page: PageMap): Route => {
@@ -107,6 +145,9 @@ const route: (page: PageMap) => Route = (page: PageMap): Route => {
 
 const HealthOverview: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
+  // What needs attention, as the card above the tiles read it (#12795).
+  const findingsState: InstallationHealthFindingsState | null =
+    useInstallationHealthFindings();
   const [data, setData] = useState<JSONObject | null>(null);
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -161,6 +202,12 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
   const failingQueues: number = toNumberOrNull(queues["failingQueues"]) || 0;
   const unavailableQueues: number =
     toNumberOrNull(queues["unavailableQueues"]) || 0;
+  // Queues no server takes jobs from, or whose scheduled jobs are overdue (#12927).
+  const withoutWorkersQueues: number =
+    toNumberOrNull(queues["withoutWorkersQueues"]) || 0;
+  const overdueQueues: number = toNumberOrNull(queues["overdueQueues"]) || 0;
+  const workersUnknownQueues: number =
+    toNumberOrNull(queues["workersUnknownQueues"]) || 0;
   const failedJobs: number = toNumberOrNull(queues["failedJobs"]) || 0;
   /*
    * Only surface delayedJobs on the Overview tile when the API also reports
@@ -173,9 +220,73 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
     ? toNumberOrNull(queues["delayedJobs"]) || 0
     : 0;
 
+  const findingsAbout: (
+    subject: HealthTileSubject,
+  ) => Array<InstallationHealthFinding> | null = (
+    subject: HealthTileSubject,
+  ): Array<InstallationHealthFinding> | null => {
+    return getFindingsAbout({ state: findingsState, subject: subject });
+  };
+  const postgresFindings: Array<InstallationHealthFinding> | null =
+    findingsAbout(HealthTileSubject.Postgres);
+  const clickhouseFindings: Array<InstallationHealthFinding> | null =
+    findingsAbout(HealthTileSubject.Clickhouse);
+  const redisFindings: Array<InstallationHealthFinding> | null = findingsAbout(
+    HealthTileSubject.Valkey,
+  );
+
+  /*
+   * The line under a tile: with a finding about a datastore that answers,
+   * that it answers comes first, as its status says the finding's level.
+   */
+  const underStatus: (data: {
+    connected: boolean;
+    findings: Array<InstallationHealthFinding> | null;
+    secondary: string;
+  }) => string = (data: {
+    connected: boolean;
+    findings: Array<InstallationHealthFinding> | null;
+    secondary: string;
+  }): string => {
+    if (!data.connected || !getWorstFindingLevel(data.findings)) {
+      return data.secondary;
+    }
+
+    return formatInline(
+      [translator.translateText("Reachable") as string, data.secondary],
+      translator,
+    );
+  };
+
   let queueStatus: HealthStatus;
+  const queueFindingStatus: HealthStatus | null = findingStatus(
+    getWorstFindingLevel(findingsAbout(HealthTileSubject.Queues)),
+  );
+
   if (unavailableQueues > 0) {
     queueStatus = { text: "Degraded", color: Red };
+  } else if (withoutWorkersQueues > 0) {
+    queueStatus = {
+      text: translator.translatePlural(
+        {
+          one: "{{count}} without workers",
+          other: "{{count}} without workers",
+        },
+        withoutWorkersQueues,
+      ),
+      color: Red,
+    };
+  } else if (overdueQueues > 0) {
+    queueStatus = {
+      text: translator.translatePlural(
+        {
+          one: "{{count}} behind schedule",
+          other: "{{count}} behind schedule",
+        },
+        overdueQueues,
+      ),
+      color: Red,
+    };
   } else if (failingQueues > 0) {
     queueStatus = {
       text: translator.translatePlural(
@@ -184,6 +295,9 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
       ),
       color: Red,
     };
+  } else if (queueFindingStatus) {
+    // The queues answer, but What needs attention lists them (#12795).
+    queueStatus = queueFindingStatus;
   } else {
     queueStatus = { text: "Healthy", color: Green };
   }
@@ -195,40 +309,61 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
       key: "postgres",
       title: "PostgreSQL",
       route: route(PageMap.HEALTH_POSTGRES),
-      status: datastoreStatus(postgresConnected),
-      secondary: postgresConnected
-        ? translator.translateTemplate("Database {{size}}", {
-            size: bytesToReadable(postgres["databaseSizeInBytes"]),
-          })
-        : (translator.translateText(
-            "Not reachable from this instance",
-          ) as string),
+      status: datastoreStatus({
+        connected: postgresConnected,
+        findings: postgresFindings,
+      }),
+      secondary: underStatus({
+        connected: postgresConnected,
+        findings: postgresFindings,
+        secondary: postgresConnected
+          ? translator.translateTemplate("Database {{size}}", {
+              size: bytesToReadable(postgres["databaseSizeInBytes"]),
+            })
+          : (translator.translateText(
+              "Not reachable from this instance",
+            ) as string),
+      }),
     },
     {
       key: "clickhouse",
       title: "ClickHouse",
       route: route(PageMap.HEALTH_CLICKHOUSE),
-      status: datastoreStatus(clickhouseConnected),
-      secondary: clickhouseConnected
-        ? (translator.translateText("Capacity, tables & cluster") as string)
-        : (translator.translateText(
-            "Not reachable from this instance",
-          ) as string),
+      status: datastoreStatus({
+        connected: clickhouseConnected,
+        findings: clickhouseFindings,
+      }),
+      secondary: underStatus({
+        connected: clickhouseConnected,
+        findings: clickhouseFindings,
+        secondary: clickhouseConnected
+          ? (translator.translateText("Capacity, tables & cluster") as string)
+          : (translator.translateText(
+              "Not reachable from this instance",
+            ) as string),
+      }),
     },
     {
       key: "redis",
       title: "Valkey",
       route: route(PageMap.HEALTH_REDIS),
-      status: datastoreStatus(redisConnected),
-      secondary: redisConnected
-        ? translator.translateTemplate("Memory {{size}}", {
-            size: redisMax
-              ? `${bytesToReadable(redis["usedMemoryInBytes"])} / ${bytesToReadable(redisMax)}`
-              : bytesToReadable(redis["usedMemoryInBytes"]),
-          })
-        : (translator.translateText(
-            "Not reachable from this instance",
-          ) as string),
+      status: datastoreStatus({
+        connected: redisConnected,
+        findings: redisFindings,
+      }),
+      secondary: underStatus({
+        connected: redisConnected,
+        findings: redisFindings,
+        secondary: redisConnected
+          ? translator.translateTemplate("Memory {{size}}", {
+              size: redisMax
+                ? `${bytesToReadable(redis["usedMemoryInBytes"])} / ${bytesToReadable(redisMax)}`
+                : bytesToReadable(redis["usedMemoryInBytes"]),
+            })
+          : (translator.translateText(
+              "Not reachable from this instance",
+            ) as string),
+      }),
     },
     {
       key: "queues",
@@ -258,6 +393,10 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
                       ),
                     ]
                   : []),
+                // Where Valkey would not say who works the queues (#12927).
+                ...(workersUnknownQueues > 0
+                  ? [translator.translateText("Workers unknown") as string]
+                  : []),
                 ...(delayedJobs > 0
                   ? [
                       translator.translatePlural(
@@ -276,29 +415,6 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
     },
   ];
 
-  const shortcuts: Array<Shortcut> = [
-    {
-      title: "Query Console",
-      description:
-        "Run read-only queries against Postgres, ClickHouse and Valkey.",
-      icon: IconProp.Terminal,
-      route: route(PageMap.HEALTH_QUERY),
-    },
-    {
-      title: "Diagnostic Logs",
-      description: "Recent application and datastore diagnostic output.",
-      icon: IconProp.DocumentMagnifyingGlass,
-      route: route(PageMap.HEALTH_LOGS),
-    },
-    {
-      title: "Telemetry",
-      description:
-        "Log, metric and trace ingestion rate — per signal and per project.",
-      icon: IconProp.ChartBar,
-      route: route(PageMap.HEALTH_TELEMETRY),
-    },
-  ];
-
   // A 402 means the license, not the datastore: say so instead of the data.
   if (error?.isLicenseRequired) {
     return <HealthLicenseRequired />;
@@ -314,7 +430,7 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
 
       <Card
         title="Cluster health"
-        description="At-a-glance reachability of every datastore plus the background-queue workers. Select a subsystem to drill into its detail."
+        description="Each datastore and the background queues: Operational only while they answer and nothing about them needs attention. Select one for its detail."
         buttons={[
           {
             title: "Refresh",
@@ -339,8 +455,12 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
                 className="block rounded-lg border border-gray-200 bg-white p-4 transition-shadow hover:shadow-md"
               >
                 <div className="flex items-start justify-between gap-2">
+                  {/*
+                   * Its title in the reader's language (#12803): "Background
+                   * queues" is "Hintergrund-Warteschlangen" on a German page.
+                   */}
                   <div className="text-sm font-semibold text-gray-900">
-                    {tile.title}
+                    {translator.translateText(tile.title) || tile.title}
                   </div>
                   <Statusbubble
                     text={tile.status.text}
@@ -356,51 +476,14 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
           })}
         </div>
       </Card>
-
-      <Card
-        title="Explore"
-        description="Jump to the enterprise diagnostics and tooling for this instance. ClickHouse capacity, the instance log, probes, migrations and the support bundle are listed below."
-      >
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {shortcuts.map((shortcut: Shortcut): ReactElement => {
-            return (
-              <Link
-                key={shortcut.title}
-                to={shortcut.route}
-                className="group flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-4 transition-shadow hover:shadow-md"
-              >
-                <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-100">
-                  <Icon
-                    icon={shortcut.icon}
-                    size={SizeProp.Regular}
-                    className="h-5 w-5"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1 text-sm font-semibold text-gray-900">
-                    {shortcut.title}
-                    <Icon
-                      icon={IconProp.ChevronRight}
-                      size={SizeProp.Small}
-                      className="h-3.5 w-3.5 text-gray-400 transition-transform group-hover:translate-x-0.5"
-                    />
-                  </div>
-                  <div className="mt-1 text-xs text-gray-500">
-                    {shortcut.description}
-                  </div>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </Card>
     </div>
   );
 };
 
 /*
  * The Enterprise part of the Health landing page. The core page renders it
- * above the Community sections (ClickHouse capacity and the tools available on
- * every edition), inside the Health layout.
+ * under What needs attention, whose findings colour its tiles, and above
+ * ClickHouse capacity, inside the Health layout. It links no other page:
+ * the side menu does (#12795).
  */
 export default HealthOverview;

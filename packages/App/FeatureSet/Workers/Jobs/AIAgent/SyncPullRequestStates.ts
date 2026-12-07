@@ -38,6 +38,7 @@ import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import JobRotation, { JobRotationRun } from "Common/Server/Utils/JobRotation";
 import CiFailureAutoRepair from "Common/Server/Utils/AI/CodeFix/CiFailureAutoRepair";
+import CodeRepositoryLessonStore from "Common/Server/Utils/AI/CodeFix/CodeRepositoryLessonStore";
 
 /**
  * Syncs the state of AI-agent-created pull requests from their host - GitHub,
@@ -270,6 +271,21 @@ export async function syncPullRequestOnCodeHost(data: {
         taskTypeByRunId: data.taskTypeByRunId,
       });
     }
+
+    /*
+     * Capture repository-level PR learning lessons (#13190) when a tracked AI
+     * pull request transitions to Merged or Closed. Best-effort: never throws.
+     */
+    if (
+      read.state === PullRequestState.Merged ||
+      read.state === PullRequestState.Closed
+    ) {
+      await CodeRepositoryLessonStore.captureFromPullRequestTransition({
+        pullRequest,
+        newState: read.state,
+        mergeCommitSha: read.mergeCommitSha,
+      });
+    }
   } catch (error) {
     // One unreachable pull request must not stop the sweep.
     logger.error(
@@ -307,6 +323,10 @@ RunCron(
           _id: true,
           projectId: true,
           aiRunId: true,
+          title: true,
+          carriedIncidentIds: true,
+          carriedAlertIds: true,
+          securityCaseId: true,
           pullRequestNumber: true,
           pullRequestState: true,
           pullRequestUrl: true,
@@ -573,6 +593,27 @@ RunCron(
             organizationName,
             repositoryName,
             taskTypeByRunId,
+          });
+        }
+
+        /*
+         * Capture repository-level PR learning lessons (#13190) when a tracked
+         * AI pull request transitions to Merged or Closed. Best-effort: never
+         * throws.
+         */
+        if (
+          merge.state === PullRequestState.Merged ||
+          merge.state === PullRequestState.Closed
+        ) {
+          await CodeRepositoryLessonStore.captureFromPullRequestTransition({
+            pullRequest,
+            newState: merge.state,
+            mergeCommitSha: merge.mergeCommitSha,
+            gitHub: {
+              installationId,
+              organizationName,
+              repositoryName,
+            },
           });
         }
       } catch (error) {

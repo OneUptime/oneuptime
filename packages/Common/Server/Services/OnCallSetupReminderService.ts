@@ -5,6 +5,7 @@ import MailService from "./MailService";
 import OnCallReadinessService, {
   isInvitationNotAcceptedReadiness,
   ReadinessCoverageCell,
+  ReadinessMethod,
   ReadinessStatus,
   UserReadiness,
 } from "./OnCallReadinessService";
@@ -791,6 +792,17 @@ export class OnCallSetupReminderService extends BaseService {
           ? `You are on an on-call rotation in ${projectName}, and right now there is no way for us to page you. If an incident is routed to you, it reaches nobody and the escalation simply runs down.`
           : `You are a member of ${projectName} and can be added to an on-call rotation at any time. Right now there is no way for us to page you at all.`,
       );
+    } else if (this.isOnlyUndelivered(readiness)) {
+      /*
+       * Reachable, every severity has a rule, and the last pages sent to one
+       * of their methods were not delivered (#12946): a sentence about rules
+       * would be false. The reasons below name the method and the code.
+       */
+      lines.push(
+        isOnRotation
+          ? `You are on an on-call rotation in ${projectName}. We can reach you, but the last pages we sent to one of your methods were not delivered.`
+          : `You are a member of ${projectName} and can be added to an on-call rotation at any time. The last pages we sent to one of your methods were not delivered.`,
+      );
     } else {
       lines.push(
         isOnRotation
@@ -911,6 +923,22 @@ export class OnCallSetupReminderService extends BaseService {
     );
 
     return firstGap ? firstGap.ruleType : null;
+  }
+
+  /*
+   * Reachable with no gap, and only because the last pages sent to one of
+   * their methods were not delivered (#12946).
+   */
+  private isOnlyUndelivered(readiness: UserReadiness): boolean {
+    return (
+      readiness.status === ReadinessStatus.PartiallyReady &&
+      !readiness.coverage.some((cell: ReadinessCoverageCell): boolean => {
+        return !cell.hasRule && !cell.isOptOut;
+      }) &&
+      readiness.methods.some((method: ReadinessMethod): boolean => {
+        return method.isUndelivered === true;
+      })
+    );
   }
 
   private tally(

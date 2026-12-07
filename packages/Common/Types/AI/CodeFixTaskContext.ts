@@ -6,9 +6,11 @@ import { CodeHost, CodeHostCapability } from "../CodeRepository/CodeHost";
 import CodeRepositoryType from "../CodeRepository/CodeRepositoryType";
 import { ProductionReviewCaughtLeak } from "../CodeRepository/ProductionReviewSensitiveData";
 import { CodeTaskBranchName, CodeTaskRequest } from "./CodeTask";
+import { RumUxFixKind } from "./FixProductionBaseline";
 import FixProductionCheck, {
   FixProductionCheckHelper,
 } from "./FixProductionCheck";
+import { ResolvedStackFrame, SourceCodeSnippet } from "../Telemetry/SourceMap";
 import {
   ProductionReviewPosting,
   ProductionReviewTrigger,
@@ -341,6 +343,11 @@ export interface ProductionReviewTaskContext {
   suggestedLeakKeys?: Array<string> | undefined;
   // Attempts at the latest request that failed (a GitHub or database blip).
   failedAttempts?: number | undefined;
+  /*
+   * Optional per-PR opt-in for SLO error-budget deploy-freeze check escalation
+   * (P4.6). Unset / false leaves the check non-breaking (neutral).
+   */
+  enforceSloDeployFreeze?: boolean | "action_required" | "failure" | undefined;
 }
 
 /*
@@ -740,6 +747,11 @@ export interface CodeFixTaskContext {
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | undefined;
   /*
+   * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+   * (CodeFixTaskType.FixCostOptimization, #13211).
+   */
+  costOptimizationFix?: CostOptimizationFixTaskContext | undefined;
+  /*
    * GitHubPullRequestProductionReview: what the pull request's review was
    * asked to do, and what it keeps between reviews. `github` names a
    * GitHub pull request, `codeHostPullRequest` one on any other host.
@@ -798,6 +810,13 @@ export interface CodeFixTaskContext {
    * target branch) (Issue #13180).
    */
   gitRevert?: GitRevertTaskContext | undefined;
+  /*
+   * Frontend RUM UX regression fix (CodeFixTaskType.FixRumUx, #13208): route,
+   * failing selector/component hint, frustration breakdown, source-mapped
+   * browser JS errors, linked failing/slow network calls, Web Vitals (LCP/
+   * INP/CLS), and funnel evidence captured at trigger time.
+   */
+  rumUxFix?: RumUxFixTaskContext | undefined;
 }
 
 export enum CiFailureRepairTriggerSource {
@@ -1250,6 +1269,325 @@ export interface GitRevertTaskContext {
   baseBranchName: string;
 }
 
+// Which kind of resource a FixCostOptimization PR right-sizes (#13211).
+export enum CostOptimizationTargetKind {
+  KubernetesWorkload = "KubernetesWorkload",
+  CloudResource = "CloudResource",
+}
+
+// Current vs recommended sizing and safety headroom floors.
+export interface CostOptimizationResourceSizing {
+  // Kubernetes CPU requests (cores, e.g. 2.0 -> 0.5).
+  currentCpuCores?: number | undefined;
+  recommendedCpuCores?: number | undefined;
+  observedCpuP95Cores?: number | undefined;
+  // Non-negotiable minimum safe CPU floor (observed peak/P95 + headroom).
+  safetyFloorCpuCores?: number | undefined;
+  // Kubernetes memory requests (bytes, e.g. 4 GiB -> 1 GiB).
+  currentMemoryBytes?: number | undefined;
+  recommendedMemoryBytes?: number | undefined;
+  observedMemoryPeakBytes?: number | undefined;
+  // Non-negotiable minimum safe memory floor (observed peak + headroom).
+  safetyFloorMemoryBytes?: number | undefined;
+  // Cloud resource sizing (e.g. "m5.2xlarge" -> "m5.large").
+  currentInstanceType?: string | undefined;
+  recommendedInstanceType?: string | undefined;
+  // Safety headroom percentage applied over observed peak/P95 (default 25).
+  headroomPercent?: number | undefined;
+}
+
+/*
+ * FinOps-to-Code right-sizing task context (CodeFixTaskType.FixCostOptimization,
+ * #13211): carries DeclaredCodeOwner IaC/K8s hints, current vs recommended
+ * requests or cloud instance sizing, safety headroom floors, and expected
+ * savings for both the Runner PR handler and CostOptimizationFixWatch.
+ */
+export interface CostOptimizationFixTaskContext {
+  targetKind: CostOptimizationTargetKind;
+  // Pull request title subject, e.g. "Right-size checkout-api CPU and memory requests".
+  title: string;
+  // Structured request text for the coding agent.
+  request: string;
+  // Target workload/container or cloud resource display name.
+  resourceName: string;
+  resourceId?: string | undefined;
+  resourceType?: string | undefined;
+  // Kubernetes workload coordinates.
+  kubernetesClusterId?: string | undefined;
+  clusterName?: string | undefined;
+  namespace?: string | undefined;
+  controllerKind?: string | undefined;
+  controllerName?: string | undefined;
+  containerName?: string | undefined;
+  // Cloud resource coordinates.
+  cloudAccountId?: string | undefined;
+  cloudResourceId?: string | undefined;
+  cloudCostRecommendationId?: string | undefined;
+  provider?: string | undefined;
+  region?: string | undefined;
+  // Linked OneUptime service for p99 latency & side-effect verification.
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  // DeclaredCodeOwner hints (Terraform, Helm, Kustomize, K8s manifests).
+  codeKind?: string | undefined;
+  managedAs?: string | undefined;
+  paths?: Array<string> | undefined;
+  ownerReason?: string | undefined;
+  // Current vs recommended sizing and non-negotiable safety floors.
+  sizing: CostOptimizationResourceSizing;
+  // Cost projections for PR copy and post-deploy verification.
+  baselineMonthlyCostUsd?: number | undefined;
+  estimatedMonthlySavingsUsd?: number | undefined;
+  expectedSavingsPercent?: number | undefined;
+  currency?: string | undefined;
+  // Deep link to the originating recommendation or Kubernetes cost view.
+  recommendationUrl?: string | undefined;
+}
+
+const MAX_COST_OPT_PATHS: number = 10;
+const MAX_COST_OPT_TEXT: number = 20_000;
+const MAX_COST_OPT_NAME: number = 300;
+
+function isCostOptimizationTargetKind(
+  value: unknown,
+): value is CostOptimizationTargetKind {
+  return (
+    value === CostOptimizationTargetKind.KubernetesWorkload ||
+    value === CostOptimizationTargetKind.CloudResource
+  );
+}
+
+function readNonNegativeFinite(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+
+  return value;
+}
+
+function readPositiveFinite(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return undefined;
+  }
+
+  return value;
+}
+
+/*
+ * Defensive reader for AIRun.taskContext.costOptimizationFix: rejects missing,
+ * malformed, or incomplete contexts so claim guards, task details endpoints,
+ * and watches fail closed.
+ */
+export function getCostOptimizationFixTaskContext(
+  value: unknown,
+): CostOptimizationFixTaskContext | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const targetKind: unknown = raw["targetKind"];
+
+  if (!isCostOptimizationTargetKind(targetKind)) {
+    return null;
+  }
+
+  const resourceName: string = readFixText(
+    raw["resourceName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const request: string = readFixText(raw["request"], MAX_COST_OPT_TEXT);
+
+  if (!resourceName || !request.trim()) {
+    return null;
+  }
+
+  const rawSizing: unknown = raw["sizing"];
+
+  if (!rawSizing || typeof rawSizing !== "object" || Array.isArray(rawSizing)) {
+    return null;
+  }
+
+  const s: Record<string, unknown> = rawSizing as Record<string, unknown>;
+  const currentCpuCores: number | undefined = readPositiveFinite(
+    s["currentCpuCores"],
+  );
+  const recommendedCpuCores: number | undefined = readPositiveFinite(
+    s["recommendedCpuCores"],
+  );
+  const observedCpuP95Cores: number | undefined = readNonNegativeFinite(
+    s["observedCpuP95Cores"],
+  );
+  const safetyFloorCpuCores: number | undefined = readPositiveFinite(
+    s["safetyFloorCpuCores"],
+  );
+  const currentMemoryBytes: number | undefined = readPositiveFinite(
+    s["currentMemoryBytes"],
+  );
+  const recommendedMemoryBytes: number | undefined = readPositiveFinite(
+    s["recommendedMemoryBytes"],
+  );
+  const observedMemoryPeakBytes: number | undefined = readNonNegativeFinite(
+    s["observedMemoryPeakBytes"],
+  );
+  const safetyFloorMemoryBytes: number | undefined = readPositiveFinite(
+    s["safetyFloorMemoryBytes"],
+  );
+  const currentInstanceType: string = readFixText(
+    s["currentInstanceType"],
+    120,
+  ).trim();
+  const recommendedInstanceType: string = readFixText(
+    s["recommendedInstanceType"],
+    120,
+  ).trim();
+  const headroomPercent: number | undefined = readNonNegativeFinite(
+    s["headroomPercent"],
+  );
+
+  const hasSizingRecommendation: boolean = Boolean(
+    recommendedCpuCores !== undefined ||
+      recommendedMemoryBytes !== undefined ||
+      recommendedInstanceType,
+  );
+
+  if (!hasSizingRecommendation) {
+    return null;
+  }
+
+  const sizing: CostOptimizationResourceSizing = {
+    ...(currentCpuCores !== undefined ? { currentCpuCores } : {}),
+    ...(recommendedCpuCores !== undefined ? { recommendedCpuCores } : {}),
+    ...(observedCpuP95Cores !== undefined ? { observedCpuP95Cores } : {}),
+    ...(safetyFloorCpuCores !== undefined ? { safetyFloorCpuCores } : {}),
+    ...(currentMemoryBytes !== undefined ? { currentMemoryBytes } : {}),
+    ...(recommendedMemoryBytes !== undefined ? { recommendedMemoryBytes } : {}),
+    ...(observedMemoryPeakBytes !== undefined
+      ? { observedMemoryPeakBytes }
+      : {}),
+    ...(safetyFloorMemoryBytes !== undefined ? { safetyFloorMemoryBytes } : {}),
+    ...(currentInstanceType ? { currentInstanceType } : {}),
+    ...(recommendedInstanceType ? { recommendedInstanceType } : {}),
+    ...(headroomPercent !== undefined
+      ? { headroomPercent: Math.min(200, headroomPercent) }
+      : {}),
+  };
+
+  const paths: Array<string> = (
+    Array.isArray(raw["paths"]) ? (raw["paths"] as Array<unknown>) : []
+  )
+    .map((pathItem: unknown): string => {
+      return readFixText(pathItem, 500).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_COST_OPT_PATHS);
+
+  const resourceId: string = readFixText(raw["resourceId"], 500).trim();
+  const resourceType: string = readFixText(raw["resourceType"], 120).trim();
+  const kubernetesClusterId: string = readFixText(
+    raw["kubernetesClusterId"],
+    100,
+  ).trim();
+  const clusterName: string = readFixText(
+    raw["clusterName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const namespace: string = readFixText(
+    raw["namespace"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const controllerKind: string = readFixText(raw["controllerKind"], 100).trim();
+  const controllerName: string = readFixText(
+    raw["controllerName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const containerName: string = readFixText(
+    raw["containerName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const cloudAccountId: string = readFixText(raw["cloudAccountId"], 100).trim();
+  const cloudResourceId: string = readFixText(
+    raw["cloudResourceId"],
+    100,
+  ).trim();
+  const cloudCostRecommendationId: string = readFixText(
+    raw["cloudCostRecommendationId"],
+    100,
+  ).trim();
+  const provider: string = readFixText(raw["provider"], 60).trim();
+  const region: string = readFixText(raw["region"], 100).trim();
+  const serviceId: string = readFixText(raw["serviceId"], 100).trim();
+  const serviceName: string = readFixText(
+    raw["serviceName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const codeKind: string = readFixText(raw["codeKind"], 100).trim();
+  const managedAs: string = readFixText(raw["managedAs"], 200).trim();
+  const ownerReason: string = readFixText(raw["ownerReason"], 100).trim();
+  const currency: string = readFixText(raw["currency"], 16).trim();
+  const recommendationUrl: string = readFixText(
+    raw["recommendationUrl"],
+    2000,
+  ).trim();
+  const baselineMonthlyCostUsd: number | undefined = readNonNegativeFinite(
+    raw["baselineMonthlyCostUsd"],
+  );
+  const estimatedMonthlySavingsUsd: number | undefined = readNonNegativeFinite(
+    raw["estimatedMonthlySavingsUsd"],
+  );
+  const rawExpectedPct: number | undefined = readNonNegativeFinite(
+    raw["expectedSavingsPercent"],
+  );
+  const expectedSavingsPercent: number | undefined =
+    rawExpectedPct !== undefined ? Math.min(100, rawExpectedPct) : undefined;
+
+  return {
+    targetKind,
+    title:
+      readFixText(raw["title"], MAX_COST_OPT_NAME).trim() ||
+      `Right-size ${resourceName}`,
+    request,
+    resourceName,
+    sizing,
+    ...(resourceId ? { resourceId } : {}),
+    ...(resourceType ? { resourceType } : {}),
+    ...(kubernetesClusterId ? { kubernetesClusterId } : {}),
+    ...(clusterName ? { clusterName } : {}),
+    ...(namespace ? { namespace } : {}),
+    ...(controllerKind ? { controllerKind } : {}),
+    ...(controllerName ? { controllerName } : {}),
+    ...(containerName ? { containerName } : {}),
+    ...(cloudAccountId ? { cloudAccountId } : {}),
+    ...(cloudResourceId ? { cloudResourceId } : {}),
+    ...(cloudCostRecommendationId ? { cloudCostRecommendationId } : {}),
+    ...(provider ? { provider } : {}),
+    ...(region ? { region } : {}),
+    ...(serviceId ? { serviceId } : {}),
+    ...(serviceName ? { serviceName } : {}),
+    ...(codeKind ? { codeKind } : {}),
+    ...(managedAs ? { managedAs } : {}),
+    ...(paths.length > 0 ? { paths } : {}),
+    ...(ownerReason ? { ownerReason } : {}),
+    ...(baselineMonthlyCostUsd !== undefined ? { baselineMonthlyCostUsd } : {}),
+    ...(estimatedMonthlySavingsUsd !== undefined
+      ? { estimatedMonthlySavingsUsd }
+      : {}),
+    ...(expectedSavingsPercent !== undefined ? { expectedSavingsPercent } : {}),
+    ...(currency ? { currency } : {}),
+    ...(recommendationUrl.startsWith("https://") ||
+    recommendationUrl.startsWith("http://")
+      ? { recommendationUrl }
+      : {}),
+  };
+}
+
+// Deepest shared directory of matched IaC/K8s manifest paths, or null for repo root.
+export function getCostOptimizationFixFolder(
+  paths: ReadonlyArray<string> | undefined,
+): string | null {
+  return getInfrastructureFixFolder(paths);
+}
+
 const MAX_REGRESSION_FOLLOWUP_TEXT: number = 12_000;
 
 function isFixRegressionFollowUpTrigger(
@@ -1391,6 +1729,842 @@ export function getGitRevertTaskContext(
     revertBranchName,
     baseBranchName,
   };
+}
+
+/*
+ * Frontend RUM UX regression fix context (CodeFixTaskType.FixRumUx, #13208).
+ * Captured deterministically at trigger time and served to FixRumUxTaskHandler
+ * (with browser JS errors source-mapped server-side via
+ * ExceptionStackFrameEnricher).
+ */
+export interface RumUxFrustrationSignals {
+  rageClicks: number;
+  deadClicks: number;
+  errorClicks: number;
+  refreshRage: number;
+  customFrustrationSignals: number;
+}
+
+export interface RumUxLinkedBrowserError {
+  exceptionId?: string | undefined;
+  exceptionType?: string | undefined;
+  message: string;
+  occurrenceCount?: number | undefined;
+  release?: string | undefined;
+  // Sanitized raw stack trace (fallback when no uploaded source map matched).
+  stackTrace?: string | undefined;
+  // Source-map-resolved frames from ExceptionStackFrameEnricher.
+  resolvedFrames?: Array<ResolvedStackFrame> | undefined;
+  // Formatted source code snippets around resolved original frames.
+  sourceCodeContext?: string | undefined;
+}
+
+export interface RumUxLinkedNetworkError {
+  // Scrubbed operation / span name (never query strings or user secrets).
+  operationName: string;
+  httpMethod?: string | undefined;
+  urlPath?: string | undefined;
+  statusCode?: string | undefined;
+  p95Ms?: number | undefined;
+  errorRatePercent?: number | undefined;
+  sampleCount?: number | undefined;
+}
+
+export interface RumUxFrustrationEvidenceContext {
+  dominantSignal: string;
+  recentSessionCount: number;
+  recentFrustratedSessionCount: number;
+  recentFrustrationEventCount: number;
+  recentFrustrationRatePerSession: number;
+  baselineSessionCount?: number | undefined;
+  baselineFrustrationRatePerSession?: number | undefined;
+  spikeMultiplier?: number | undefined;
+  signals?: RumUxFrustrationSignals | undefined;
+  sampleSessionIds?: Array<string> | undefined;
+}
+
+export interface RumUxWebVitalsEvidenceContext {
+  vitalKey: "lcp" | "inp" | "cls";
+  vitalLabel?: string | undefined;
+  metricName?: string | undefined;
+  unit: "ms" | "score";
+  recentP75: number;
+  baselineP75: number;
+  recentSampleCount: number;
+  baselineSampleCount?: number | undefined;
+  recentRating?: string | undefined;
+  baselineRating?: string | undefined;
+  relativeChangePercent?: number | undefined;
+  reasons?: Array<string> | undefined;
+}
+
+export interface RumUxFunnelEvidenceContext {
+  savedViewId?: string | undefined;
+  funnelName: string;
+  funnelSource: "saved-funnel" | "inferred-transition";
+  stepIndex: number;
+  fromStepKind: string;
+  fromStepName: string;
+  toStepKind: string;
+  toStepName: string;
+  recentEnteredCount: number;
+  recentConvertedCount: number;
+  recentConversionRatePercent: number;
+  baselineEnteredCount?: number | undefined;
+  baselineConvertedCount?: number | undefined;
+  baselineConversionRatePercent: number;
+  percentagePointDrop?: number | undefined;
+  relativeDropPercent?: number | undefined;
+  correlationReasons?: Array<string> | undefined;
+}
+
+export interface RumUxFixTaskContext {
+  kind: RumUxFixKind;
+  rumApplicationId: string;
+  rumApplicationName?: string | undefined;
+  insightId?: string | undefined;
+  title: string;
+  // Scrubbed route path (e.g. "/checkout", "/products/:id").
+  route?: string | undefined;
+  // Failing CSS selector, DOM element target, or custom frustration signal.
+  failingSelector?: string | undefined;
+  componentHint?: string | undefined;
+  appVersion?: string | undefined;
+  previousAppVersion?: string | undefined;
+  suspectCommitSha?: string | undefined;
+  // Repository-relative candidate files (from source maps or route hints).
+  startFiles?: Array<string> | undefined;
+  // Monorepo frontend directory, when known.
+  folder?: string | undefined;
+  frustration?: RumUxFrustrationEvidenceContext | undefined;
+  webVitals?: RumUxWebVitalsEvidenceContext | undefined;
+  funnel?: RumUxFunnelEvidenceContext | undefined;
+  browserErrors?: Array<RumUxLinkedBrowserError> | undefined;
+  networkErrors?: Array<RumUxLinkedNetworkError> | undefined;
+  summary?: string | undefined;
+  insightUrl?: string | undefined;
+}
+
+export const MAX_RUM_UX_BROWSER_ERRORS: number = 5;
+export const MAX_RUM_UX_NETWORK_ERRORS: number = 10;
+export const MAX_RUM_UX_START_FILES: number = 20;
+const MAX_RUM_UX_RESOLVED_FRAMES: number = 25;
+const MAX_RUM_UX_TEXT_LENGTH: number = 16_000;
+const MAX_RUM_UX_SHORT_TEXT_LENGTH: number = 300;
+const MAX_RUM_UX_PATH_LENGTH: number = 500;
+const MAX_RUM_UX_STACK_TRACE_LENGTH: number = 8_000;
+
+function isRumUxFixKind(value: unknown): value is RumUxFixKind {
+  return (
+    value === RumUxFixKind.Frustration ||
+    value === RumUxFixKind.WebVitals ||
+    value === RumUxFixKind.Funnel
+  );
+}
+
+function readOptionalFinite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+function readNonNegativeNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+
+function readNonNegativeInt(value: unknown): number {
+  return Math.floor(readNonNegativeNumber(value));
+}
+
+function readRumUxStrings(
+  value: unknown,
+  maxItems: number,
+  maxLength: number,
+): Array<string> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const result: Array<string> = [];
+
+  for (const item of value) {
+    if (typeof item !== "string") {
+      continue;
+    }
+
+    const trimmed: string = item.trim().slice(0, maxLength);
+
+    if (trimmed && !result.includes(trimmed)) {
+      result.push(trimmed);
+      if (result.length >= maxItems) {
+        break;
+      }
+    }
+  }
+
+  return result;
+}
+
+function readRumUxResolvedFrames(
+  value: unknown,
+): Array<ResolvedStackFrame> | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+
+  const frames: Array<ResolvedStackFrame> = [];
+
+  for (const item of value.slice(0, MAX_RUM_UX_RESOLVED_FRAMES)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+
+    const raw: Record<string, unknown> = item as Record<string, unknown>;
+    const fileName: string = readFixText(
+      raw["fileName"],
+      MAX_RUM_UX_PATH_LENGTH,
+    ).trim();
+    const lineNumber: number | undefined = readOptionalFinite(
+      raw["lineNumber"],
+    );
+
+    if (!fileName || lineNumber === undefined) {
+      continue;
+    }
+
+    let snippet: SourceCodeSnippet | undefined;
+    const rawSnippet: unknown = raw["sourceCodeSnippet"];
+
+    if (
+      rawSnippet &&
+      typeof rawSnippet === "object" &&
+      !Array.isArray(rawSnippet)
+    ) {
+      const s: Record<string, unknown> = rawSnippet as Record<string, unknown>;
+      const startLine: number | undefined = readOptionalFinite(s["startLine"]);
+      const highlightLine: number | undefined = readOptionalFinite(
+        s["highlightLine"],
+      );
+
+      if (
+        startLine !== undefined &&
+        highlightLine !== undefined &&
+        Array.isArray(s["lines"]) &&
+        s["lines"].every((line: unknown): boolean => {
+          return typeof line === "string";
+        })
+      ) {
+        snippet = {
+          startLine,
+          highlightLine,
+          lines: (s["lines"] as Array<string>)
+            .slice(0, 15)
+            .map((line: string): string => {
+              return line.slice(0, 300);
+            }),
+        };
+      }
+    }
+
+    const columnNumber: number | undefined = readOptionalFinite(
+      raw["columnNumber"],
+    );
+    const originalFileName: string = readFixText(
+      raw["originalFileName"],
+      MAX_RUM_UX_PATH_LENGTH,
+    ).trim();
+    const originalLineNumber: number | undefined = readOptionalFinite(
+      raw["originalLineNumber"],
+    );
+    const originalColumnNumber: number | undefined = readOptionalFinite(
+      raw["originalColumnNumber"],
+    );
+    const originalFunctionName: string = readFixText(
+      raw["originalFunctionName"],
+      MAX_RUM_UX_SHORT_TEXT_LENGTH,
+    ).trim();
+
+    frames.push({
+      functionName: readFixText(
+        raw["functionName"],
+        MAX_RUM_UX_SHORT_TEXT_LENGTH,
+      ).trim(),
+      fileName,
+      lineNumber,
+      ...(columnNumber !== undefined ? { columnNumber } : {}),
+      inApp: raw["inApp"] === true,
+      resolved: raw["resolved"] === true,
+      ...(originalFileName ? { originalFileName } : {}),
+      ...(originalLineNumber !== undefined ? { originalLineNumber } : {}),
+      ...(originalColumnNumber !== undefined ? { originalColumnNumber } : {}),
+      ...(originalFunctionName ? { originalFunctionName } : {}),
+      ...(snippet ? { sourceCodeSnippet: snippet } : {}),
+    });
+  }
+
+  return frames.length > 0 ? frames : undefined;
+}
+
+function readRumUxFrustrationContext(
+  value: unknown,
+): RumUxFrustrationEvidenceContext | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const dominantSignal: string =
+    readFixText(raw["dominantSignal"], 80).trim() || "total";
+
+  let signals: RumUxFrustrationSignals | undefined;
+  const rawSignals: unknown = raw["signals"];
+
+  if (
+    rawSignals &&
+    typeof rawSignals === "object" &&
+    !Array.isArray(rawSignals)
+  ) {
+    const s: Record<string, unknown> = rawSignals as Record<string, unknown>;
+    signals = {
+      rageClicks: readNonNegativeInt(s["rageClicks"]),
+      deadClicks: readNonNegativeInt(s["deadClicks"]),
+      errorClicks: readNonNegativeInt(s["errorClicks"]),
+      refreshRage: readNonNegativeInt(s["refreshRage"]),
+      customFrustrationSignals: readNonNegativeInt(
+        s["customFrustrationSignals"],
+      ),
+    };
+  }
+
+  const sampleSessionIds: Array<string> = readRumUxStrings(
+    raw["sampleSessionIds"],
+    10,
+    120,
+  );
+  const baselineSessionCount: number | undefined = readOptionalFinite(
+    raw["baselineSessionCount"],
+  );
+  const baselineFrustrationRatePerSession: number | undefined =
+    readOptionalFinite(raw["baselineFrustrationRatePerSession"]);
+  const spikeMultiplier: number | undefined = readOptionalFinite(
+    raw["spikeMultiplier"],
+  );
+
+  return {
+    dominantSignal,
+    recentSessionCount: readNonNegativeInt(raw["recentSessionCount"]),
+    recentFrustratedSessionCount: readNonNegativeInt(
+      raw["recentFrustratedSessionCount"],
+    ),
+    recentFrustrationEventCount: readNonNegativeInt(
+      raw["recentFrustrationEventCount"],
+    ),
+    recentFrustrationRatePerSession: readNonNegativeNumber(
+      raw["recentFrustrationRatePerSession"],
+    ),
+    ...(baselineSessionCount !== undefined
+      ? { baselineSessionCount: Math.max(0, Math.floor(baselineSessionCount)) }
+      : {}),
+    ...(baselineFrustrationRatePerSession !== undefined
+      ? {
+          baselineFrustrationRatePerSession: Math.max(
+            0,
+            baselineFrustrationRatePerSession,
+          ),
+        }
+      : {}),
+    ...(spikeMultiplier !== undefined
+      ? { spikeMultiplier: Math.max(0, spikeMultiplier) }
+      : {}),
+    ...(signals ? { signals } : {}),
+    ...(sampleSessionIds.length > 0 ? { sampleSessionIds } : {}),
+  };
+}
+
+function readRumUxWebVitalsContext(
+  value: unknown,
+): RumUxWebVitalsEvidenceContext | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const vitalKey: unknown = raw["vitalKey"];
+
+  if (vitalKey !== "lcp" && vitalKey !== "inp" && vitalKey !== "cls") {
+    return undefined;
+  }
+
+  const recentP75: number | undefined = readOptionalFinite(raw["recentP75"]);
+  const baselineP75: number | undefined = readOptionalFinite(
+    raw["baselineP75"],
+  );
+
+  if (recentP75 === undefined || baselineP75 === undefined) {
+    return undefined;
+  }
+
+  const unit: "ms" | "score" =
+    raw["unit"] === "score" || vitalKey === "cls" ? "score" : "ms";
+  const vitalLabel: string = readFixText(raw["vitalLabel"], 80).trim();
+  const metricName: string = readFixText(raw["metricName"], 120).trim();
+  const baselineSampleCount: number | undefined = readOptionalFinite(
+    raw["baselineSampleCount"],
+  );
+  const recentRating: string = readFixText(raw["recentRating"], 40).trim();
+  const baselineRating: string = readFixText(raw["baselineRating"], 40).trim();
+  const relativeChangePercent: number | undefined = readOptionalFinite(
+    raw["relativeChangePercent"],
+  );
+  const reasons: Array<string> = readRumUxStrings(raw["reasons"], 10, 240);
+
+  return {
+    vitalKey,
+    ...(vitalLabel ? { vitalLabel } : {}),
+    ...(metricName ? { metricName } : {}),
+    unit,
+    recentP75: Math.max(0, recentP75),
+    baselineP75: Math.max(0, baselineP75),
+    recentSampleCount: readNonNegativeInt(raw["recentSampleCount"]),
+    ...(baselineSampleCount !== undefined
+      ? { baselineSampleCount: Math.max(0, Math.floor(baselineSampleCount)) }
+      : {}),
+    ...(recentRating ? { recentRating } : {}),
+    ...(baselineRating ? { baselineRating } : {}),
+    ...(relativeChangePercent !== undefined ? { relativeChangePercent } : {}),
+    ...(reasons.length > 0 ? { reasons } : {}),
+  };
+}
+
+function readRumUxFunnelContext(
+  value: unknown,
+): RumUxFunnelEvidenceContext | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const funnelName: string = readFixText(
+    raw["funnelName"],
+    MAX_RUM_UX_SHORT_TEXT_LENGTH,
+  ).trim();
+  const fromStepName: string = readFixText(
+    raw["fromStepName"],
+    MAX_RUM_UX_SHORT_TEXT_LENGTH,
+  ).trim();
+  const toStepName: string = readFixText(
+    raw["toStepName"],
+    MAX_RUM_UX_SHORT_TEXT_LENGTH,
+  ).trim();
+
+  if (!funnelName || !fromStepName || !toStepName) {
+    return undefined;
+  }
+
+  const recentConversionRatePercent: number | undefined = readOptionalFinite(
+    raw["recentConversionRatePercent"],
+  );
+  const baselineConversionRatePercent: number | undefined = readOptionalFinite(
+    raw["baselineConversionRatePercent"],
+  );
+
+  if (
+    recentConversionRatePercent === undefined ||
+    baselineConversionRatePercent === undefined
+  ) {
+    return undefined;
+  }
+
+  const funnelSource: "saved-funnel" | "inferred-transition" =
+    raw["funnelSource"] === "saved-funnel"
+      ? "saved-funnel"
+      : "inferred-transition";
+  const stepIndexRaw: number | undefined = readOptionalFinite(raw["stepIndex"]);
+  const stepIndex: number =
+    stepIndexRaw !== undefined && stepIndexRaw >= 1
+      ? Math.floor(stepIndexRaw)
+      : 1;
+  const savedViewId: string = readFixText(raw["savedViewId"], 100).trim();
+  const baselineEnteredCount: number | undefined = readOptionalFinite(
+    raw["baselineEnteredCount"],
+  );
+  const baselineConvertedCount: number | undefined = readOptionalFinite(
+    raw["baselineConvertedCount"],
+  );
+  const percentagePointDrop: number | undefined = readOptionalFinite(
+    raw["percentagePointDrop"],
+  );
+  const relativeDropPercent: number | undefined = readOptionalFinite(
+    raw["relativeDropPercent"],
+  );
+  const correlationReasons: Array<string> = readRumUxStrings(
+    raw["correlationReasons"],
+    10,
+    240,
+  );
+
+  return {
+    ...(savedViewId ? { savedViewId } : {}),
+    funnelName,
+    funnelSource,
+    stepIndex,
+    fromStepKind: readFixText(raw["fromStepKind"], 40).trim() || "page",
+    fromStepName,
+    toStepKind: readFixText(raw["toStepKind"], 40).trim() || "page",
+    toStepName,
+    recentEnteredCount: readNonNegativeInt(raw["recentEnteredCount"]),
+    recentConvertedCount: readNonNegativeInt(raw["recentConvertedCount"]),
+    recentConversionRatePercent: Math.max(
+      0,
+      Math.min(100, recentConversionRatePercent),
+    ),
+    ...(baselineEnteredCount !== undefined
+      ? { baselineEnteredCount: Math.max(0, Math.floor(baselineEnteredCount)) }
+      : {}),
+    ...(baselineConvertedCount !== undefined
+      ? {
+          baselineConvertedCount: Math.max(
+            0,
+            Math.floor(baselineConvertedCount),
+          ),
+        }
+      : {}),
+    baselineConversionRatePercent: Math.max(
+      0,
+      Math.min(100, baselineConversionRatePercent),
+    ),
+    ...(percentagePointDrop !== undefined ? { percentagePointDrop } : {}),
+    ...(relativeDropPercent !== undefined ? { relativeDropPercent } : {}),
+    ...(correlationReasons.length > 0 ? { correlationReasons } : {}),
+  };
+}
+
+function readRumUxBrowserErrors(
+  value: unknown,
+): Array<RumUxLinkedBrowserError> | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+
+  const errors: Array<RumUxLinkedBrowserError> = [];
+
+  for (const item of value.slice(0, MAX_RUM_UX_BROWSER_ERRORS)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+
+    const raw: Record<string, unknown> = item as Record<string, unknown>;
+    const message: string = readFixText(raw["message"], 1_000).trim();
+
+    if (!message) {
+      continue;
+    }
+
+    const exceptionId: string = readFixText(raw["exceptionId"], 100).trim();
+    const exceptionType: string = readFixText(raw["exceptionType"], 120).trim();
+    const occurrenceCount: number | undefined = readOptionalFinite(
+      raw["occurrenceCount"],
+    );
+    const release: string = readFixText(raw["release"], 120).trim();
+    const stackTrace: string = readFixText(
+      raw["stackTrace"],
+      MAX_RUM_UX_STACK_TRACE_LENGTH,
+    ).trim();
+    const resolvedFrames: Array<ResolvedStackFrame> | undefined =
+      readRumUxResolvedFrames(raw["resolvedFrames"]);
+    const sourceCodeContext: string = readFixText(
+      raw["sourceCodeContext"],
+      MAX_RUM_UX_STACK_TRACE_LENGTH,
+    ).trim();
+
+    errors.push({
+      ...(exceptionId ? { exceptionId } : {}),
+      ...(exceptionType ? { exceptionType } : {}),
+      message,
+      ...(occurrenceCount !== undefined
+        ? { occurrenceCount: Math.max(0, Math.floor(occurrenceCount)) }
+        : {}),
+      ...(release ? { release } : {}),
+      ...(stackTrace ? { stackTrace } : {}),
+      ...(resolvedFrames ? { resolvedFrames } : {}),
+      ...(sourceCodeContext ? { sourceCodeContext } : {}),
+    });
+  }
+
+  return errors.length > 0 ? errors : undefined;
+}
+
+function readRumUxNetworkErrors(
+  value: unknown,
+): Array<RumUxLinkedNetworkError> | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+
+  const errors: Array<RumUxLinkedNetworkError> = [];
+
+  for (const item of value.slice(0, MAX_RUM_UX_NETWORK_ERRORS)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+
+    const raw: Record<string, unknown> = item as Record<string, unknown>;
+    const operationName: string = readFixText(
+      raw["operationName"],
+      MAX_RUM_UX_SHORT_TEXT_LENGTH,
+    ).trim();
+
+    if (!operationName) {
+      continue;
+    }
+
+    const httpMethod: string = readFixText(raw["httpMethod"], 20).trim();
+    const urlPath: string = readFixText(
+      raw["urlPath"],
+      MAX_RUM_UX_PATH_LENGTH,
+    ).trim();
+    const statusCode: string = readFixText(raw["statusCode"], 40).trim();
+    const p95Ms: number | undefined = readOptionalFinite(raw["p95Ms"]);
+    const errorRatePercent: number | undefined = readOptionalFinite(
+      raw["errorRatePercent"],
+    );
+    const sampleCount: number | undefined = readOptionalFinite(
+      raw["sampleCount"],
+    );
+
+    errors.push({
+      operationName,
+      ...(httpMethod ? { httpMethod } : {}),
+      ...(urlPath ? { urlPath } : {}),
+      ...(statusCode ? { statusCode } : {}),
+      ...(p95Ms !== undefined ? { p95Ms: Math.max(0, p95Ms) } : {}),
+      ...(errorRatePercent !== undefined
+        ? { errorRatePercent: Math.max(0, Math.min(100, errorRatePercent)) }
+        : {}),
+      ...(sampleCount !== undefined
+        ? { sampleCount: Math.max(0, Math.floor(sampleCount)) }
+        : {}),
+    });
+  }
+
+  return errors.length > 0 ? errors : undefined;
+}
+
+/*
+ * Defensive reader for AIRun.taskContext.rumUxFix. Returns null for missing,
+ * partial, or malformed payloads so claim guards and task-details endpoints
+ * fail closed.
+ */
+export function getRumUxFixTaskContext(
+  value: unknown,
+): RumUxFixTaskContext | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const kind: unknown = raw["kind"];
+  const rumApplicationId: string = readFixText(
+    raw["rumApplicationId"],
+    100,
+  ).trim();
+
+  if (!isRumUxFixKind(kind) || !rumApplicationId) {
+    return null;
+  }
+
+  const frustration: RumUxFrustrationEvidenceContext | undefined =
+    readRumUxFrustrationContext(raw["frustration"]);
+  const webVitals: RumUxWebVitalsEvidenceContext | undefined =
+    readRumUxWebVitalsContext(raw["webVitals"]);
+  const funnel: RumUxFunnelEvidenceContext | undefined = readRumUxFunnelContext(
+    raw["funnel"],
+  );
+  const browserErrors: Array<RumUxLinkedBrowserError> | undefined =
+    readRumUxBrowserErrors(raw["browserErrors"]);
+  const networkErrors: Array<RumUxLinkedNetworkError> | undefined =
+    readRumUxNetworkErrors(raw["networkErrors"]);
+
+  const route: string = readFixText(
+    raw["route"],
+    MAX_RUM_UX_PATH_LENGTH,
+  ).trim();
+  const failingSelector: string = readFixText(
+    raw["failingSelector"],
+    MAX_RUM_UX_SHORT_TEXT_LENGTH,
+  ).trim();
+  const componentHint: string = readFixText(
+    raw["componentHint"],
+    MAX_RUM_UX_SHORT_TEXT_LENGTH,
+  ).trim();
+  const summary: string = readFixText(
+    raw["summary"],
+    MAX_RUM_UX_TEXT_LENGTH,
+  ).trim();
+
+  // Require at least one concrete UX evidence signal to work from.
+  if (
+    !frustration &&
+    !webVitals &&
+    !funnel &&
+    !route &&
+    !failingSelector &&
+    !browserErrors &&
+    !networkErrors &&
+    !summary
+  ) {
+    return null;
+  }
+
+  const rumApplicationName: string = readFixText(
+    raw["rumApplicationName"],
+    MAX_RUM_UX_SHORT_TEXT_LENGTH,
+  ).trim();
+  const insightId: string = readFixText(raw["insightId"], 100).trim();
+  const appVersion: string = readFixText(raw["appVersion"], 100).trim();
+  const previousAppVersion: string = readFixText(
+    raw["previousAppVersion"],
+    100,
+  ).trim();
+  const suspectCommitSha: string = readFixText(
+    raw["suspectCommitSha"],
+    100,
+  ).trim();
+  const startFiles: Array<string> = readRumUxStrings(
+    raw["startFiles"],
+    MAX_RUM_UX_START_FILES,
+    MAX_RUM_UX_PATH_LENGTH,
+  );
+  const folder: string = readFixText(
+    raw["folder"],
+    MAX_RUM_UX_PATH_LENGTH,
+  ).trim();
+  const insightUrl: string = readFixText(raw["insightUrl"], 2_000).trim();
+
+  const defaultTitle: string = route
+    ? `Fix UX regression on ${route}`
+    : "Fix frontend UX regression";
+
+  return {
+    kind,
+    rumApplicationId,
+    ...(rumApplicationName ? { rumApplicationName } : {}),
+    ...(insightId ? { insightId } : {}),
+    title:
+      readFixText(raw["title"], MAX_RUM_UX_SHORT_TEXT_LENGTH).trim() ||
+      defaultTitle,
+    ...(route ? { route } : {}),
+    ...(failingSelector ? { failingSelector } : {}),
+    ...(componentHint ? { componentHint } : {}),
+    ...(appVersion ? { appVersion } : {}),
+    ...(previousAppVersion ? { previousAppVersion } : {}),
+    ...(suspectCommitSha ? { suspectCommitSha } : {}),
+    ...(startFiles.length > 0 ? { startFiles } : {}),
+    ...(folder ? { folder } : {}),
+    ...(frustration ? { frustration } : {}),
+    ...(webVitals ? { webVitals } : {}),
+    ...(funnel ? { funnel } : {}),
+    ...(browserErrors ? { browserErrors } : {}),
+    ...(networkErrors ? { networkErrors } : {}),
+    ...(summary ? { summary } : {}),
+    ...(insightUrl.startsWith("https://") || insightUrl.startsWith("http://")
+      ? { insightUrl }
+      : {}),
+  };
+}
+
+// Collect unique candidate frontend file paths from startFiles and source-mapped in-app frames.
+export function getRumUxFixStartFiles(
+  fix: RumUxFixTaskContext | null | undefined,
+): Array<string> {
+  if (!fix) {
+    return [];
+  }
+
+  const files: Array<string> = [];
+  const seen: Set<string> = new Set<string>();
+
+  const addFile: (candidate: string | undefined) => void = (
+    candidate: string | undefined,
+  ): void => {
+    const trimmed: string = (candidate || "").trim();
+    if (
+      !trimmed ||
+      seen.has(trimmed) ||
+      files.length >= MAX_RUM_UX_START_FILES
+    ) {
+      return;
+    }
+    seen.add(trimmed);
+    files.push(trimmed);
+  };
+
+  for (const file of fix.startFiles || []) {
+    addFile(file);
+  }
+
+  for (const error of fix.browserErrors || []) {
+    for (const frame of error.resolvedFrames || []) {
+      if (frame.resolved && frame.inApp && frame.originalFileName) {
+        addFile(frame.originalFileName);
+      }
+    }
+  }
+
+  return files;
+}
+
+/*
+ * Build a synthetic stack trace from source-mapped in-app frames and startFiles
+ * so StackTraceRepoResolver can match the frontend repository by file paths
+ * before falling back to app-name or only-repository matching.
+ */
+export function getRumUxFixStackTrace(
+  fix: RumUxFixTaskContext | null | undefined,
+): string | null {
+  if (!fix) {
+    return null;
+  }
+
+  const lines: Array<string> = [];
+  const seen: Set<string> = new Set<string>();
+
+  for (const error of fix.browserErrors || []) {
+    for (const frame of error.resolvedFrames || []) {
+      if (!frame.resolved || !frame.inApp || !frame.originalFileName) {
+        continue;
+      }
+
+      const fn: string = frame.originalFunctionName || frame.functionName || "";
+      const line: number = frame.originalLineNumber ?? frame.lineNumber ?? 1;
+      const key: string = `${frame.originalFileName}:${line}`;
+
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      lines.push(
+        `    at ${fn ? `${fn} ` : ""}(${frame.originalFileName}:${line})`,
+      );
+    }
+  }
+
+  for (const file of fix.startFiles || []) {
+    const trimmed: string = file.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const key: string = `${trimmed}:1`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    lines.push(`    at (${trimmed}:1)`);
+  }
+
+  return lines.length > 0 ? lines.join("\n") : null;
 }
 
 export default CodeFixTaskContext;

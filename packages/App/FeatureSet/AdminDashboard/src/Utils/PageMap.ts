@@ -6,8 +6,21 @@ enum PageMap {
   // What people told this server about how things went (#6832).
   FEEDBACK = "FEEDBACK",
   HEALTH = "HEALTH",
+  HEALTH_HISTORY = "HEALTH_HISTORY",
   HEALTH_CAPACITY = "HEALTH_CAPACITY",
   HEALTH_QUEUES = "HEALTH_QUEUES",
+  // Every server process, its restarts and its failed boots (#12763).
+  HEALTH_PROCESSES = "HEALTH_PROCESSES",
+  // Every part of OneUptime and the release it runs (#12772).
+  HEALTH_VERSIONS = "HEALTH_VERSIONS",
+  // Every global probe and global Runner on one page (#12966).
+  HEALTH_FLEET = "HEALTH_FLEET",
+  // Your address, visitor addresses, custom domains and outbound (#12982).
+  HEALTH_NETWORK = "HEALTH_NETWORK",
+  // Every scheduled job and how its runs went, on every edition (#12929).
+  HEALTH_SCHEDULED_JOBS = "HEALTH_SCHEDULED_JOBS",
+  // How every project's notifications went, and why they failed (#12948).
+  HEALTH_DELIVERY = "HEALTH_DELIVERY",
   HEALTH_INSTANCE_LOGS = "HEALTH_INSTANCE_LOGS",
   HEALTH_POSTGRES = "HEALTH_POSTGRES",
   HEALTH_CLICKHOUSE = "HEALTH_CLICKHOUSE",
@@ -52,6 +65,8 @@ enum PageMap {
   SETTINGS_PUSH_NOTIFICATIONS = "SETTINGS_PUSH_NOTIFICATIONS",
   // The products every project on this server offers (#6815).
   SETTINGS_PRODUCTS = "SETTINGS_PRODUCTS",
+  // Every setting and the value it runs with (#12880).
+  SETTINGS_CONFIGURATION = "SETTINGS_CONFIGURATION",
   SETTINGS_PROBES = "SETTINGS_PROBES",
   SETTINGS_GLOBAL_RUNNERS = "SETTINGS_GLOBAL_RUNNERS",
   SETTINGS_LLM_PROVIDERS = "SETTINGS_LLM_PROVIDERS",
@@ -64,6 +79,8 @@ enum PageMap {
   SETTINGS_API_KEY = "SETTINGS_API_KEY",
   SETTINGS_DATA_RETENTION = "SETTINGS_DATA_RETENTION",
   SETTINGS_INGESTION_BUDGETS = "SETTINGS_INGESTION_BUDGETS",
+  // A project that watches this OneUptime, turned on in one click (#12833).
+  SETTINGS_SELF_MONITORING = "SETTINGS_SELF_MONITORING",
 
   SEND_EMAIL = "SEND_EMAIL",
 

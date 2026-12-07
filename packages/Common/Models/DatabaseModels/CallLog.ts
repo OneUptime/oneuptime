@@ -14,6 +14,10 @@ import UserOnCallLogTimeline from "./UserOnCallLogTimeline";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import CallStatus from "../../Types/Call/CallStatus";
+import {
+  CALL_AND_SMS_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import ColumnLength from "../../Types/Database/ColumnLength";
@@ -121,6 +125,9 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["userOnCallLogTimelineId"], {
   where: '"userOnCallLogTimelineId" IS NOT NULL',
 })
+@Index(["providerCallId"], {
+  where: '"providerCallId" IS NOT NULL',
+})
 export default class CallLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -221,7 +228,7 @@ export default class CallLog extends BaseModel {
     update: [],
   })
   @TableColumn({
-    required: true,
+    required: false,
     type: TableColumnType.Phone,
     title: "From Number",
     description: "Phone Number Call was sent from",
@@ -229,7 +236,7 @@ export default class CallLog extends BaseModel {
     example: "+1-555-999-8888",
   })
   @Column({
-    nullable: false,
+    nullable: true,
     type: ColumnType.Phone,
     length: ColumnLength.Phone,
     transformer: Phone.getDatabaseTransformer(),
@@ -326,6 +333,87 @@ export default class CallLog extends BaseModel {
     update: [],
   })
   @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Provider Error Code",
+    description:
+      "Error code returned by the voice call provider when the call could not be placed or completed",
+    canReadOnRelationQuery: false,
+    example: "21211",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public errorCode?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    title: "Provider Type",
+    description: "Voice call provider that placed this call",
+    canReadOnRelationQuery: false,
+    example: CallAndSmsProviderType.Twilio,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public providerType?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Provider Call ID",
+    description:
+      "Unique call identifier returned by the voice provider for outcome tracking",
+    canReadOnRelationQuery: false,
+    example: "CA1234567890abcdef",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public providerCallId?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
     required: true,
     type: TableColumnType.Number,
     title: "Call Cost",
@@ -341,6 +429,32 @@ export default class CallLog extends BaseModel {
     type: ColumnType.Number,
   })
   public callCostInUSDCents?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadCallLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Attempts",
+    description:
+      "How many times this call was sent to Twilio. One that never reached Twilio - its address did not resolve, or its connection was refused - is sent again, at most twice.",
+    canReadOnRelationQuery: false,
+    example: 1,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public attempts?: number = undefined;
 
   // Relations to resources that triggered this Call (nullable)
 

@@ -107,7 +107,10 @@ function reasonAt(data: {
       coversOnlyActiveHours: data.coversOnlyActiveHours,
       layers: data.layers,
       from: now,
-      until: OneUptimeDate.addRemoveDays(now, ON_CALL_HOURS_LOOKAHEAD_DAYS),
+      until: OneUptimeDate.addRemoveDurationInDays(
+        now,
+        ON_CALL_HOURS_LOOKAHEAD_DAYS,
+      ),
     }),
   });
 

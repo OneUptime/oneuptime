@@ -29,7 +29,7 @@ Elk bericht telt mee in `notification.send.count`, op elk kanaal, niet alleen op
 
 ## Inschakelen
 
-Er wordt niets vastgelegd totdat OneUptime een OpenTelemetry-exporter heeft: zonder exporter kosten de metrics niets en worden ze nergens bewaard. Richt hem op een OneUptime-project, met een Server-[ingestiesleutel](/docs/telemetry/ingestion-keys) van dat project, of op een willekeurige backend die OTLP via HTTP aanneemt.
+Er wordt niets vastgelegd totdat OneUptime een OpenTelemetry-exporter heeft: zonder exporter kosten de metrics niets en worden ze nergens bewaard. Richt hem op een OneUptime-project, met een Server-[ingestiesleutel](/docs/telemetry/ingestion-keys) van dat project, of op een willekeurige backend die OTLP via HTTP aanneemt. Met of zonder exporter telt de pagina Bezorging onder OneUptime-gezondheid in het Admin Dashboard de berichten van elk project van de afgelopen dag, en waarom ze mislukten.
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ Een bericht naar de eigen webhook van een abonnee van een statuspagina telt éé
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Tot het gesprek werd opgenomen, of anders tot het eindigde |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Niet getimed: een ontvangstbewijs zegt of Apple of Google de push heeft aangenomen, niet wanneer |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tot Meta de status meldt |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tot de maildienst het meldt |
 
-Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, en een gelezen WhatsApp-bericht telt als bezorgd. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via het eigen Twilio-account van een project.
+Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via het eigen Twilio-account van een project.
 
 Statussen komen alleen binnen waar de provider ze kan melden:
 
 - Sms-berichten en gesprekken: via Twilio, als Twilio uw server kan bereiken op de `HOST` ervan (zie [Twilio-integratie](/docs/self-hosted/twilio-integration#3-configureer-netwerktoegang)). De sms- en belgateway meldt er geen.
 - WhatsApp: als de webhook van Meta voor uw installatie is ingesteld.
 - Push: uit de ontvangstbewijzen van Expo, die OneUptime ongeveer 15 minuten na de push leest, ook via de push-relay. De installatie die de push verstuurde, telt hem.
-- E-mail, Telegram, webhooks, chat en aangepaste kanalen melden geen eindstatus.
+- E-mail: voor een e-mail die via de eigen instellingen van de server is verstuurd, wanneer de server de gebeurtenissen van zijn maildienst leest (zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen)).
+- Telegram, webhooks, chat en aangepaste kanalen melden geen eindstatus.
 
 ## Hoe een oproep wordt getimed
 

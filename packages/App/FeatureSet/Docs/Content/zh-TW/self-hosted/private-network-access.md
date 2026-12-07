@@ -136,7 +136,7 @@ outboundConnections:
 
 此設定不適用於全域 LLM 供應商，它由管理員而不是專案設定（透過 `GLOBAL_LLM_PROVIDER_*` 變數、Helm chart 的 `vllm.globalProvider`，或在管理員儀表板的 **設定** > **全域 LLM 供應商** 中設定）：這樣的供應商仍然可以存取私有位址，不過回送和連結本機對它同樣維持拒絕。
 
-只有確切的值 `true` 才會開啟它。在 `BILLING_ENABLED=true` 的執行個體上，無論你如何設定，它都一律開啟。它不會改變上方的 Webhook 設定或下方的探測器設定允許哪些目標；每道關卡都各自設定。但它會改變拒絕訊息的措辭，Webhook 和工作流程請求也一樣：開啟後，被拒絕的主機名稱在回報時不會說明它解析到什麼（請參閱[驗證是否生效](#驗證是否生效)）。
+值 `true`（不分大小寫）會開啟它；其他任何值都會讓它保持關閉，而且 OneUptime 會記錄一則指明該值的警告。在 `BILLING_ENABLED=true` 的執行個體上，無論你如何設定，它都一律開啟。它不會改變上方的 Webhook 設定或下方的探測器設定允許哪些目標；每道關卡都各自設定。但它會改變拒絕訊息的措辭，Webhook 和工作流程請求也一樣：開啟後，被拒絕的主機名稱在回報時不會說明它解析到什麼（請參閱[驗證是否生效](#驗證是否生效)）。
 
 在 Docker Compose 中，`config.env` 裡有一行 `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false`（如果你的 `config.env` 比它更早，請新增這一行）。把這一行改為 `true`，而不是再新增一行，然後執行 `npm run start`，以新值重新建立容器；`docker compose restart` 不會重新讀取 `config.env`。在 Kubernetes 中，在 values 檔案中設定它並升級發行版本；chart 會把它傳給 app 和 worker 的 Pod。
 
@@ -144,9 +144,59 @@ outboundConnections:
 
 在對外代理伺服器之後，透過 HTTP 進行的連線會像 Webhook 一樣經過代理伺服器：透過 HTTP 讀取的資料來源和安全性事件連線、威脅情報來源、LLM 供應商、OAuth 權杖 URL、OIDC 單一登入、外部行事曆、MCP 伺服器、備份、自訂網域驗證、Runbook HTTP 步驟以及 Grafana OnCall 匯入，都會使用 `HTTPS_PROXY`、`HTTP_PROXY` 或 `ALL_PROXY` 中設定的代理伺服器，無論它是以位址還是以主機名稱指定。使用者名稱或密碼中含有 URL 保留的字元（例如 `@`、`:` 或 `%`）時，要以百分比編碼書寫，例如密碼 `p@ss` 寫成 `http://user:p%40ss@proxy.internal:3128`，OneUptime 會以解碼後的值登入。OneUptime 仍會先檢查位址，也從不跟隨重新導向，但解析名稱並建立連線的是代理伺服器，因此請在代理伺服器本身拒絕鏈路本機目的地，尤其是 `169.254.169.254`。伺服器本身發給其合作服務的請求也會經過代理伺服器：透過 Amazon SES、Mailgun、Postmark、Resend、SendGrid 和 Microsoft Graph 寄送的電子郵件，透過 Twilio 傳送的簡訊和通話，傳到行動應用程式和瀏覽器的推播通知，使用 Google 和 Microsoft 登入，Zoom、Google Meet 和 Microsoft Teams 會議，Google SecOps，雲端市集，以及用於伺服器本身 AWS 角色的 AWS STS。Microsoft Teams 機器人也會經過代理伺服器：取得用來驗證 Teams 每則訊息的金鑰時、從 Microsoft 取得權杖時，以及傳送回覆時。代理伺服器拒絕請求時，錯誤會說明這一點，並附上代理伺服器的回應（未接受使用者名稱和密碼時為 `407`），但從不指出代理伺服器本身。`NO_PROXY` 中的主機會被直接連線；對於 OneUptime 會檢查位址的連線，會連到它檢查過的位址：請把你的內部主機列在那裡，可以寫名稱、`.corp.example` 這樣的尾碼，或 `10.0.0.0/8` 這樣的位址範圍。Twilio 自己的用戶端只讀取 `HTTP_PROXY`：只設定了它時，簡訊和通話仍會經過它，伺服器會記錄一次日誌，說明其他 HTTPS 請求是直接送出的。EC2 執行個體中繼資料服務以及 ECS 和 EKS Pod Identity 的憑證端點會提供伺服器本身的 AWS 憑證，它們只回應這台機器，因此一律直接存取。資料庫和 SMTP 連線以及 Git 伺服器一律直接連線，不經過代理伺服器。
 
+## 在對外代理伺服器之後
+
+在一個地方設定代理伺服器：
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+在 Docker Compose 上，app 和全域 Runner 會採用這些設定，擴展覆寫設定中的 worker、critical worker 和遙測寫入器也一樣。探測器採用 `GLOBAL_PROBE_1_HTTPS_PROXY_URL` 及其旁邊的設定，而 Docker 常駐程式則有自己的代理伺服器：請參閱 [在對外代理伺服器之後](/docs/installation/docker-compose#在對外代理伺服器之後)。變更後請執行 `npm start`。在 Kubernetes 上，chart 會在每個執行 OneUptime 程式碼的 Pod 上設定它們，包括全域 Runner 和探測器：請參閱 chart 參考文件中的 [在對外代理伺服器之後](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy)。
+
+無論 `NO_PROXY` 怎麼設定，OneUptime 自己的服務一律直接連線，因此你不需要把它們列在那裡。它們是 `SERVER_APP_HOSTNAME`、`SERVER_HOME_HOSTNAME`、`DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST` 和 `TELEMETRY_WRITER_URL` 指定的主機，以及每個 Kubernetes Service：名稱以 `.svc` 或 `.svc.cluster.local` 結尾者（叢集使用其他網域時，則是 `.svc.` 加上該網域）。這台機器（`localhost`、`127.0.0.1` 和 `::1`）也會直接連線，除非代理伺服器就在這台機器上執行。請把你其他的內部主機列在 `NO_PROXY` 中，例如 Webhook 或 Runbook HTTP 步驟所呼叫的 API。
+
+若要查看伺服器使用的設定，請在 Admin Dashboard 中開啟支援套件。其中的 `outboundProxy` 會以主機和連接埠指出代理伺服器，絕不包含其使用者名稱或密碼，並列出無論 `NO_PROXY` 怎麼設定都會直接連線的主機。
+
+若要查看哪些連線能通過，請在 Admin Dashboard 的 **OneUptime 健康狀態** 下開啟 **網路與網域**，然後選擇 **再次執行**。其中的 **對外連線** 卡片會像 OneUptime 自己的請求一樣，連線到你的設定所使用的每個服務，並針對每個服務說明它是直接連線還是經過代理伺服器，以及是什麼擋住了它：無法解析的名稱、拒絕或丟棄連線的防火牆、代理伺服器拒絕建立通道（未接受使用者名稱和密碼時為 `407`），或由伺服器不信任的憑證授權單位簽署的憑證。
+
+## 信任你自己的憑證授權單位
+
+在 OneUptime 信任你自己的憑證授權單位之前，它會拒絕憑證由該授權單位簽署的伺服器：內部 Webhook、SMTP 轉送伺服器、SSO 提供者、探測器監測的網站，或檢查 TLS 的代理伺服器。請用一項設定，以 PEM 格式提供該授權單位的憑證：
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+在 Docker Compose 上，檔案位於伺服器上，Docker Compose 會把它掛載到每個執行 OneUptime 程式碼的容器中：請參閱 [信任你自己的憑證授權單位](/docs/installation/docker-compose#信任你自己的憑證授權單位)。設定後請執行 `npm start`。在 Kubernetes 上，chart 會把 ConfigMap（或 `existingSecret` 指定的 Secret）掛載到每個執行 OneUptime 程式碼的 Pod 中，包括全域 Runner 和探測器。`pem` 則改為直接接受憑證本身：請參閱 chart 參考文件中的 [信任你自己的憑證授權單位](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority)。無論哪種方式，OneUptime 除了公開的憑證授權單位之外，也會信任你的憑證授權單位，合成監測器的瀏覽器也一樣。
+
+`config.env` 中的 `NODE_EXTRA_CA_CERTS` 不會傳到任何容器。以 `NODE_TLS_REJECT_UNAUTHORIZED=0` 或 chart 的 `ssl.skipVerification` 關閉憑證檢查，會讓網路上的任何人都能讀取並變更 OneUptime 傳送的內容。Admin Dashboard 中的 **OneUptime 健康狀態** 會標示這一點，並指出適用於你的安裝的上述設定。
+
 ## 探測器和監測器
 
-受影響的監測器類型有四種：**API**、**網站**、**外部狀態頁面** 和 **自訂 JavaScript 程式碼**。在預設的探測器上，它們可以存取公開的 HTTP(S) 目標，但會拒絕私有位址空間。API、Website 和 外部狀態頁面 監測器會為每個連線驗證並固定 DNS 結果，並重新驗證每一次重新導向；自訂 JavaScript 程式碼 則在其沙箱橋接中套用相同的位址政策。
+受影響的監測器類型有五種：**API**、**網站**、**外部狀態頁面**、**自訂 JavaScript 程式碼** 和 **合成監測器**。在預設的探測器上，它們可以存取公開的 HTTP(S) 目標，但會拒絕私有位址空間。API、網站和外部狀態頁面監測器會為每個連線驗證並固定 DNS 結果，並重新驗證每一次重新導向；自訂 JavaScript 程式碼則在其沙箱橋接中套用相同的位址政策；合成監測器的瀏覽器及其指令碼的 HTTP 請求，全都經由探測器上的一個代理伺服器送出，該代理伺服器會對每個頁面、請求、WebSocket 和重新導向套用此政策，並只連線到它檢查過的位址；被它拒絕的瀏覽會失敗，以原因作為指令碼的錯誤，並在該次執行的日誌中指出。
 
 這個開關由 **探測器處理程序從它自己的環境中** 讀取，而不是從 API 伺服器的環境中讀取，而且每個探測器都會讀取它：Docker Compose 隨附的探測器、Helm chart 部署的探測器，以及你自行執行的任何[自訂探測器](/docs/probe/custom-probe)。誰部署探測器，誰就控制它的環境，也是知道該探測器能看到哪個網路的一方：自訂探測器通常是另一台機器，往往由另一個人執行，而且它從不讀取 API 伺服器的設定。
 
@@ -173,12 +223,14 @@ probes:
 
 有一個例外。使用 `REGISTER_PROBE_KEY` 自行註冊、且自身環境中有 `BILLING_ENABLED=true` 的探測器（也就是開放註冊的託管產品中的全域探測器，任何人都能註冊，所有專案共用全域探測器）即使開啟了開關也只存取公開網路，並會在啟動時記錄一則警告，說明它忽略了該開關。Docker Compose 和 Helm chart 隨附的探測器會自動取得執行個體的 `BILLING_ENABLED`；請也把它提供給你為這類執行個體執行的其他任何 `REGISTER_PROBE_KEY` 探測器。探測器沒有其他方法得知自己是全域探測器，因此在管理員儀表板中建立、並以 `PROBE_ID` 和 `PROBE_KEY` 執行的全域探測器，會像私有探測器一樣遵循開關：如果專案之間不應共用該探測器的網路，就不要在那裡開啟它。私有探測器在任何執行個體上都遵循開關。
 
-每個探測器在啟動時都會記錄其生效的私有網路政策：私有網路監測是開啟還是關閉，以及原因。被忽略的值，以及開關向所有專案開放的全域探測器，會在任何 `LOG_LEVEL` 下以警告形式記錄。例行的開啟或關閉日誌行，以及在 `privateNetworkMonitors` 下記錄同一決定的 "Probe environment" JSON，會在 `LOG_LEVEL=INFO`（Helm chart 的預設值）下記錄；Docker Compose 預設使用 `LOG_LEVEL=ERROR`，因此要在那裡看到它們，請設定 `LOG_LEVEL=INFO`。如果你剛修改過的探測器上的監測器仍被拒絕，請先查看這份日誌。
+每個探測器在啟動時都會記錄其生效的私有網路政策：私有網路監測是開啟還是關閉，以及原因。被忽略的值，以及開關向所有專案開放的全域探測器，會在任何 `LOG_LEVEL` 下以警告形式記錄。例行的開啟或關閉日誌行，以及在 `privateNetworkMonitors` 下記錄同一決定的 "Probe environment" JSON，會在 `LOG_LEVEL=INFO`（Docker Compose 和 Helm chart 的預設值）下記錄。在這個預設值之前安裝的 Docker Compose 可能仍以 `LOG_LEVEL=ERROR` 執行，不會輸出它們：請設定 `LOG_LEVEL=INFO` 才能在那裡看到它們。如果你剛修改過的探測器上的監測器仍被拒絕，請先查看這份日誌。
 
 開啟開關**不會**開放回送、連結本機或雲端中繼資料端點。它們在每個探測器上都維持拒絕，這對執行於不屬於監測器作者之網路中的探測器最為重要。
 
 > [!WARNING]
 > 對於你代表其他人營運的探測器，請維持關閉。
+
+在對外代理伺服器（`HTTPS_PROXY_URL`、`HTTP_PROXY_URL`）之後，探測器會透過它傳送其監測器的 HTTP 請求，`NO_PROXY` 所列的主機除外，而位於你網路之外的代理伺服器通常無法連到私有位址。請像為伺服器列出這些主機一樣，在探測器的 `NO_PROXY` 中列出它們：依名稱、依 `.corp.example` 之類的後綴，或依 `10.0.0.0/8` 之類的位址範圍。範圍只會比對 URL 中含有該範圍內位址的監測器，而不會比對解析到該範圍內的主機名稱。探測器上的每個監測器都以相同方式讀取這份清單：請參閱 [透過 Proxy 連線](/docs/probe/custom-probe#透過-proxy-連線)。
 
 ## 驗證是否生效
 

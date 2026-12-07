@@ -97,6 +97,24 @@ jest.mock(
   },
 );
 
+/*
+ * The channel's status card reads the server, and has tests of its own
+ * (#12951): drawn here as which channel it is for.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Components/ServerSetup/ServerMessagingChannelStatusCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: { channel: string }): ReactElement => {
+        return (
+          <div data-testid="channel-status-card" data-channel={props.channel} />
+        );
+      },
+    };
+  },
+);
+
 interface MockMarkdownProps {
   text: string;
   readingDirection?: string | undefined;
@@ -387,6 +405,22 @@ describe.each(GUIDES)("Settings > $name's setup guide", (guide: Guide) => {
         }).toEqual({ language, key, has: "string" });
       }
     }
+  });
+
+  test("opens with the channel's status card, before its guide (#12951)", async () => {
+    await drawnGuide(guide, "en");
+
+    expect(screen.getByTestId("channel-status-card")).toHaveAttribute(
+      "data-channel",
+      guide.name.toLowerCase(),
+    );
+    expect(
+      screen
+        .getAllByTestId(/^(channel-status-card|setup-guide)$/)
+        .map((element: HTMLElement): string | null => {
+          return element.getAttribute("data-testid");
+        }),
+    ).toEqual(["channel-status-card", "setup-guide"]);
   });
 
   describe.each(LANGUAGES)("drawn in %s", (language: string) => {

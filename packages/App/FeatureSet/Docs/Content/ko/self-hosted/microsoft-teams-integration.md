@@ -102,6 +102,8 @@ Incoming Webhook이나 Teams 워크플로 URL은 이 봇의 메시징 엔드포�
 > [!IMPORTANT]
 > 비밀의 **Secret ID**가 아니라 **Value**를 복사하세요. 값이 더 긴 문자열입니다.
 
+비밀이 만료되는 날짜를 적어 두고 그 전에 다음 비밀을 만드세요. 만료된 비밀은 모든 프로젝트에서 봇의 게시를 멈춥니다. OneUptime 상태가 하루 안에 이를 알려 줍니다. [OneUptime 상태에 Microsoft Teams 앱이 작동하지 않는다고 표시되면](#oneuptime-상태에-microsoft-teams-앱이-작동하지-않는다고-표시되면)을 참고하세요.
+
 ### 4단계: Bot Service 만들기
 
 Azure 포털에서 **Azure Bot** 리소스를 만듭니다.
@@ -390,6 +392,22 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 `MICROSOFT_TEAMS_APP_CLIENT_ID`가 GUID가 아니면 **앱 매니페스트 Zip 다운로드**는 패키지 생성을 거부합니다. Teams는 앱과 봇 ID로 GUID를 요구하기 때문입니다. 앱 등록의 개요 페이지에서 **Application (client) ID**를 다시 복사해 설정하고 구성을 적용하세요.
+
+### OneUptime 상태에 Microsoft Teams 앱이 작동하지 않는다고 표시되면
+
+봇은 어떤 프로젝트에 게시하기 전에 `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET`, `MICROSOFT_TEAMS_APP_TENANT_ID`로 Microsoft Entra ID에 로그인합니다. Entra가 이 로그인을 거부하면 모든 프로젝트의 Teams 게시가 한꺼번에 실패합니다. OneUptime은 첫 게시가 실패할 때 이를 알아차리며, 하루에 한 번, 실패하는 동안에는 한 시간에 한 번 앱 자체를 확인하므로, 아무것도 게시되지 않더라도 Admin Dashboard의 **OneUptime 상태**와 **서버 설정**이 하루 안에 이를 알려 줍니다. `npm run doctor`도 Entra의 코드와 함께 같은 발견 사항을 출력합니다.
+
+| Entra의 코드 | 의미 | 할 일 |
+| --- | --- | --- |
+| `AADSTS7000222` | 클라이언트 비밀이 만료되었습니다. | 앱 등록에서 **Certificates & secrets**를 열고 [3단계](#3단계-클라이언트-비밀-만들기)처럼 새 클라이언트 비밀을 만드세요. `MICROSOFT_TEAMS_APP_CLIENT_SECRET`을 그 **Value**로 설정하고 [6단계](#6단계-oneuptime-환경-변수-구성)처럼 구성을 적용하세요. |
+| `AADSTS7000215` | 비밀이 앱의 것이 아닙니다. 흔히 **Value** 대신 **Secret ID**를 복사한 경우입니다. | `MICROSOFT_TEAMS_APP_CLIENT_SECRET`을 비밀의 **Value**로 설정하세요. |
+| `AADSTS700016` | 테넌트에 이 클라이언트 ID를 가진 앱이 없습니다. | 앱의 **Overview**에 있는 **Application (client) ID**를 `MICROSOFT_TEAMS_APP_CLIENT_ID`에, **Directory (tenant) ID**를 `MICROSOFT_TEAMS_APP_TENANT_ID`에 설정하세요. |
+| `AADSTS90002` 또는 `AADSTS900023` | Entra가 그 ID의 테넌트를 알지 못합니다. | `MICROSOFT_TEAMS_APP_TENANT_ID`를 앱의 **Overview**에 있는 **Directory (tenant) ID**로 설정하세요. |
+| `AADSTS7000112` | 앱이 비활성화되어 있습니다. | **Enterprise applications**에서 앱의 **Properties**를 열고 **Enabled for users to sign-in?** 항목을 Yes로 설정하세요. |
+
+그 밖의 코드는 Entra 자체 메시지의 첫 문장과 함께 표시됩니다. 다음 로그인이 성공하면, 즉 다음 게시나 다음 매시간 확인에서 이 발견 사항이 사라집니다.
+
+서버 설정에 OneUptime이 Microsoft Teams 앱을 확인할 수 없었다고 표시되면 Entra에서 응답이 오지 않은 것입니다. 아웃바운드 프록시나 네트워크가 요청을 거부했거나 Entra를 사용할 수 없었던 경우입니다. 이것은 자격 증명에 대해서는 아무것도 알려 주지 않습니다. 서버가 `login.microsoftonline.com`(US Government 클라우드에서는 `login.microsoftonline.us`)에 연결할 수 있는지, 아웃바운드 프록시가 있다면 프록시를 거쳐 연결할 수 있는지 확인하세요. 봇은 프록시 경로로 토큰을 요청합니다.
 
 ### 연결이 완료되지 않음
 

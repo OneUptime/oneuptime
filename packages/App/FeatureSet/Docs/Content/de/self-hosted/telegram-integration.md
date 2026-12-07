@@ -1,6 +1,6 @@
 # Telegram-Integration
 
-Verbinden Sie einen [Telegram](https://telegram.org)-Bot mit Ihrem selbst gehosteten OneUptime-Server, damit Bereitschaftskräfte Alarme, Vorfälle und Statusupdates direkt in Telegram erhalten. Die Einrichtung dauert etwa eine Minute mit [@BotFather](https://t.me/BotFather) und funktioniert sofort hinter einem VPN oder einer Firewall – ohne eingehenden Port und ohne `curl`-Befehl.
+Verbinden Sie einen [Telegram](https://telegram.org)-Bot mit Ihrem selbst gehosteten OneUptime-Server, damit Bereitschaftskräfte Warnungen, Vorfälle und Statusupdates direkt in Telegram erhalten. Die Einrichtung dauert etwa eine Minute mit [@BotFather](https://t.me/BotFather) und funktioniert sofort hinter einem VPN oder einer Firewall – ohne eingehenden Port und ohne `curl`-Befehl.
 
 :::cards
 - [Ihren Bot verbinden](#ihren-bot-verbinden): Erstellen Sie einen Bot mit `@BotFather` und verbinden Sie ihn in einem Schritt.
@@ -16,10 +16,10 @@ Verbinden Sie einen [Telegram](https://telegram.org)-Bot mit Ihrem selbst gehost
 flowchart TB
     responder["Bereitschaft sendet<br/>/start-Code"] --> telegram["Telegram Bot API"]
     telegram -->|"Polling oder Webhook"| oneuptime["OneUptime"]
-    oneuptime -->|"Ausgehendes HTTPS"| alert["Alarm im Chat der<br/>Bereitschaft"]
+    oneuptime -->|"Ausgehendes HTTPS"| alert["Warnung im Chat der<br/>Bereitschaft"]
 ```
 
-Das Senden von Alarmen nutzt immer ausgehendes HTTPS von OneUptime zu `api.telegram.org`. Um ein persönliches Telegram-Konto zu verknüpfen, sendet jede Person `/start <code>` an Ihren Bot, damit OneUptime die Chat-ID erfassen kann. Standardmäßig ruft OneUptime diese Nachrichten per ausgehendem HTTPS ab (**Poll Telegram for Messages**), sodass Ihr Server nicht aus dem Internet erreichbar sein muss.
+Das Senden von Warnungen nutzt immer ausgehendes HTTPS von OneUptime zu `api.telegram.org`. Um ein persönliches Telegram-Konto zu verknüpfen, sendet jede Person `/start <code>` an Ihren Bot, damit OneUptime die Chat-ID erfassen kann. Standardmäßig ruft OneUptime diese Nachrichten per ausgehendem HTTPS ab (**Poll Telegram for Messages**), sodass Ihr Server nicht aus dem Internet erreichbar sein muss.
 
 ## Ihren Bot verbinden
 
@@ -130,7 +130,7 @@ Telegram stellt Webhooks ausschließlich an öffentliche HTTPS-Endpunkte mit ver
 
 :::cards
 - [Benachrichtigungsmethoden](/docs/notifications/notification-methods): Wie Bereitschaftskräfte ihre Telegram-Konten verknüpfen und bestätigen.
-- [Hinter einem VPN oder einer Firewall](/docs/self-hosted/behind-a-firewall#telegram): OneUptime vom öffentlichen Internet getrennt halten und trotzdem Telegram-Alarme nutzen.
-- [Telegram-Workflow-Schritt](/docs/integrations/telegram): Alarm- und Vorfallupdates per Workflow in Telegram-Gruppen oder -Kanäle posten.
+- [Hinter einem VPN oder einer Firewall](/docs/self-hosted/behind-a-firewall#telegram): OneUptime vom öffentlichen Internet getrennt halten und trotzdem Telegram-Warnungen nutzen.
+- [Telegram-Workflow-Schritt](/docs/integrations/telegram): Warnungs- und Vorfallupdates per Workflow in Telegram-Gruppen oder -Kanäle posten.
 - [Metriken zur Benachrichtigungszustellung](/docs/self-hosted/notification-delivery-metrics): Zustellraten und Fehler bei Telegram messen.
 :::

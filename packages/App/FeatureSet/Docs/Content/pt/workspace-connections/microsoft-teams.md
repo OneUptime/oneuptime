@@ -314,6 +314,12 @@ Quando as notas públicas do seu projeto precisam de aprovação e você ativa o
 A Microsoft recusou a publicação porque o bot não está nessa equipe. Adicione o app à equipe (consulte [Conectar o Microsoft Teams](#conectar-o-microsoft-teams)) ou, para um canal privado, ao próprio canal. Adicioná-lo a uma equipe não vale para as outras.
 :::
 
+:::details O cartão do Microsoft Teams ou uma regra diz Não funciona
+O cartão do Microsoft Teams do projeto diz **Não funciona**, desde quando e o que o Microsoft Teams disse, quando ele recusa toda publicação que o OneUptime faz para o projeto: um administrador do Teams bloqueou o app (`403 BotDisabledByAdmin`), ou a conexão perdeu o acesso (`401`, `403`). O OneUptime descobre isso na primeira publicação que a Microsoft recusa. Os Proprietários do projeto e os Administradores do projeto recebem um e-mail cada vez que isso acontece, e a **Saúde da configuração** lista isso. Desbloqueie o app no centro de administração do Teams se ele foi bloqueado e depois pressione **Conectar de novo** no cartão, que pede de novo o consentimento de um administrador do Microsoft 365: as regras de notificação são mantidas.
+
+Uma regra cuja equipe ou canal recusa as publicações dela, porque o app não está na equipe ou o canal foi excluído, diz **Não funciona** no cartão dela e em **Regras de notificação**, com o que a Microsoft disse. Adicione o app à equipe ou escolha outro canal na regra. A próxima publicação que sair ali limpa isso, e editar a regra também. Quando a Microsoft está ocupada (`429`, `503`), nada é marcado.
+:::
+
 :::details O Microsoft Teams não foi conectado
 Quando a Microsoft devolve você sem uma conexão, a página de onde você começou diz **O Microsoft Teams não foi conectado**, e uma frase diz por quê: falta a você a permissão, o link já foi usado ou expirou, você entrou em outra organização do Microsoft 365, ou a sua organização ainda não tem equipes. Consulte [A conexão não foi concluída](/docs/self-hosted/microsoft-teams-integration#a-conexão-não-foi-concluída) para cada frase e o que fazer.
 :::

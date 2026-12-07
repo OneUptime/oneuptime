@@ -1,14 +1,21 @@
 import JobDictionary from "./JobDictionary";
 import CronLock, { CronLockTake, CronLockTakeResult } from "./CronLock";
+import CronRunReport from "./CronRunReport";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 import {
   AppVersion,
   DisableQueueWorkers,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import CronTab from "Common/Server/Utils/CronTab";
-import JobDeadline from "Common/Server/Utils/JobDeadline";
+import JobDeadline, {
+  JOB_DEADLINE_GRACE_MS,
+} from "Common/Server/Utils/JobDeadline";
 import QueueJobContext from "Common/Server/Utils/QueueJobContext";
+import ScheduledJobRuns from "Common/Server/Utils/InstanceHealth/ScheduledJobRuns";
+import { ScheduledJobOutcome } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import TimeoutException from "Common/Types/Exception/TimeoutException";
 import logger from "Common/Server/Utils/Logger";
 import Telemetry, {
@@ -43,6 +50,12 @@ export const CRITICAL_CRON_JOB_NAMES: ReadonlySet<string> = new Set<string>([
   "ScheduledMaintenance:ChangeStateToOngoing",
   "ScheduledMaintenance:ChangeStateToEnded",
   "TelemetryMonitor:MonitorTelemetryMonitor",
+  /*
+   * The capacity check that tells the master admins the background jobs
+   * are falling behind (#12931): on the Worker queue, its own warning
+   * waited in the backlog it was about.
+   */
+  "InstanceHealth:EvaluateInstanceCapacity",
 ]);
 
 /*
@@ -182,21 +195,17 @@ export function staggerCronSchedule(jobName: string, schedule: string): string {
 }
 
 export function isCronStaggeringEnabled(): boolean {
-  if (process.env["WORKER_CRON_STAGGER_ENABLED"] === "true") {
-    return true;
-  }
-
-  if (process.env["WORKER_CRON_STAGGER_ENABLED"] === "false") {
-    return false;
-  }
-
   /*
    * Enabled by default in all non-test runtimes. In Jest (NODE_ENV === "test"),
    * existing job-registration unit tests assert raw CronTime expressions on a
    * mocked Queue.addJob; staggering tests opt in via WORKER_CRON_STAGGER_ENABLED=true
-   * or exercise staggerCronSchedule() directly.
+   * or exercise staggerCronSchedule() directly. WORKER_CRON_STAGGER_ENABLED
+   * set to true or false, in any case, decides either way (#12876).
    */
-  return process.env["NODE_ENV"] !== "test";
+  return parseBooleanEnvVar(
+    "WORKER_CRON_STAGGER_ENABLED",
+    process.env["NODE_ENV"] !== "test",
+  );
 }
 
 export function resolveCronQueueName(
@@ -278,8 +287,17 @@ export function startupRunOptions(
  * deadline.hasPassed() between pages and items and stops there. RunCron
  * always hands it one; optional so a job can still be run, and typed, as a
  * function of no arguments - give it a default (JobDeadline.none()).
+ *
+ * And its report (CronRunReport, #12930): a run that goes on past a failure
+ * tells it, and ends as failed once it returns. A run that throws ends as
+ * failed too. One that catches its error and only logs it would end as
+ * completed, and look fine everywhere but its log line: a guard test refuses
+ * such a job (NoSwallowedCronErrorsGuard.test.ts).
  */
-export type CronRunFunction = (deadline?: JobDeadline) => Promise<void>;
+export type CronRunFunction = (
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+) => Promise<void>;
 
 /*
  * A job that runs jobs only when they have work, at their schedule, in place
@@ -331,8 +349,49 @@ type RunCronFunction = (
 ) => void;
 
 /*
+ * How a run ended, for its record (#12929): skipped while its previous run
+ * was still going; timed out when it threw for its time limit, or was still
+ * going past its time limit and grace - its queue job failed then
+ * (QueueWorker.runJobWithTimeout); failed when it threw; else succeeded. A
+ * run that stopped at its deadline and returned in time succeeded: a
+ * backlog worked through over several runs is not a failure (#11017).
+ */
+export function getScheduledJobOutcome(data: {
+  outcome: "success" | "error" | "skipped";
+  error: unknown;
+  deadline: JobDeadline;
+  finishedAt: Date;
+}): ScheduledJobOutcome {
+  if (data.outcome === "skipped") {
+    return ScheduledJobOutcome.Skipped;
+  }
+
+  const threwForItsTimeLimit: boolean =
+    data.deadline.hasPassed() &&
+    (data.error instanceof TimeoutException ||
+      (data.error as { name?: string } | undefined)?.name ===
+        "TimeoutException");
+
+  const endsAt: Date | null = data.deadline.endsAt;
+
+  const ranPastItsTimeLimit: boolean =
+    endsAt !== null &&
+    data.finishedAt.getTime() > endsAt.getTime() + JOB_DEADLINE_GRACE_MS;
+
+  if (threwForItsTimeLimit || ranPastItsTimeLimit) {
+    return ScheduledJobOutcome.TimedOut;
+  }
+
+  return data.outcome === "error"
+    ? ScheduledJobOutcome.Failed
+    : ScheduledJobOutcome.Success;
+}
+
+/*
  * The function the Worker queue runs for a scheduled job: one run at a time
- * (CronLock), each handed its deadline.
+ * (CronLock), each handed its deadline and its report. A run that reported a
+ * failure ends as failed, after its lock is released. Each run, and each
+ * run skipped, leaves its record (ScheduledJobRuns, #12929).
  */
 export function buildCronJobFunction(data: {
   jobName: string;
@@ -369,7 +428,54 @@ export function buildCronJobFunction(data: {
     }
 
     const startNs: bigint = process.hrtime.bigint();
+    const startedAt: Date = new Date();
     let outcome: "success" | "error" | "skipped" = "success";
+    let failure: unknown = undefined;
+    const report: CronRunReport = new CronRunReport();
+
+    /*
+     * The record of the run OneUptime Health reads (ScheduledJobRuns,
+     * #12929), with or without an OpenTelemetry exporter. The run never
+     * waits for it, and it never throws.
+     */
+    const recordRun: () => void = (): void => {
+      const finishedAt: Date = new Date();
+
+      const recorded: ScheduledJobOutcome = getScheduledJobOutcome({
+        outcome,
+        error: failure,
+        deadline: runDeadline,
+        finishedAt,
+      });
+
+      ScheduledJobRuns.record({
+        jobName: data.jobName,
+        outcome: recorded,
+        startedAt,
+        finishedAt,
+        error:
+          recorded === ScheduledJobOutcome.TimedOut && failure === undefined
+            ? new TimeoutException(
+                `${data.jobName} was still running past its time limit.`,
+              )
+            : failure,
+      }).catch(() => {
+        // A record never fails a run (ScheduledJobRuns.record never throws).
+      });
+    };
+
+    /*
+     * Ends the run as failed when it reported a failure: thrown once the run
+     * function has returned and its lock is released, so the queue job
+     * fails and the run counter records outcome=error.
+     */
+    const throwWhatTheRunReported: () => void = (): void => {
+      const failure: Error | null = report.getFailure();
+
+      if (failure) {
+        throw failure;
+      }
+    };
 
     const recordCronMetrics: () => void = (): void => {
       try {
@@ -403,7 +509,8 @@ export function buildCronJobFunction(data: {
     try {
       if (data.options.allowOverlap) {
         QueueJobContext.setPhase("Running cron handler", { log: false });
-        await data.runFunction(runDeadline);
+        await data.runFunction(runDeadline, report);
+        throwWhatTheRunReported();
         return;
       }
 
@@ -440,15 +547,19 @@ export function buildCronJobFunction(data: {
 
       try {
         QueueJobContext.setPhase("Running cron handler", { log: false });
-        await data.runFunction(runDeadline);
+        await data.runFunction(runDeadline, report);
       } finally {
         await lock.release();
       }
+
+      throwWhatTheRunReported();
     } catch (err) {
       outcome = "error";
+      failure = err;
       throw err;
     } finally {
       recordCronMetrics();
+      recordRun();
       if (ownTimeLimit) {
         clearTimeout(ownTimeLimit);
       }
@@ -526,8 +637,35 @@ const RunCron: RunCronFunction = (
           }),
         );
 
+        const isDispatched: boolean = Boolean(
+          options.dispatchedBy && dispatch(jobName, options),
+        );
+
+        const queueName: QueueName = resolveCronQueueName(
+          jobName,
+          options.queueName,
+        );
+
+        /*
+         * Listed by OneUptime Health's Scheduled Jobs, with the record of
+         * its runs (#12929): in every process that registers it, the API
+         * servers' too, so the server that answers can list it.
+         */
+        JobDictionary.setScheduled({
+          jobName: jobName,
+          schedule: options.schedule,
+          queueName: queueName,
+          isCritical:
+            queueName === QueueName.WorkerCritical ||
+            CRITICAL_CRON_JOB_NAMES.has(jobName),
+          dispatchedBy:
+            isDispatched && options.dispatchedBy
+              ? options.dispatchedBy.jobName
+              : null,
+        });
+
         // Run by its dispatcher when it has work, with no schedule of its own.
-        if (options.dispatchedBy && dispatch(jobName, options)) {
+        if (isDispatched) {
           return;
         }
 
@@ -546,14 +684,23 @@ const RunCron: RunCronFunction = (
           return;
         }
 
+        /*
+         * A queue this process leaves to others (WORKER_QUEUES, #12914):
+         * the processes that take its jobs register its schedules, claim
+         * them, and queue the runs at startup. JobDictionary is still
+         * populated above, and so is the Scheduled Jobs list (#12929).
+         */
+        if (!WorkerQueues.isWorkedHere(queueName)) {
+          logger.debug(
+            `WORKER_QUEUES leaves out the ${queueName} queue: skipping cron registration for ${jobName}`,
+            { service: "workers" },
+          );
+          return;
+        }
+
         logger.debug("Adding job to the queue: " + jobName, {
           service: "workers",
         });
-
-        const queueName: QueueName = resolveCronQueueName(
-          jobName,
-          options.queueName,
-        );
 
         const isCriticalJob: boolean =
           queueName === QueueName.WorkerCritical ||

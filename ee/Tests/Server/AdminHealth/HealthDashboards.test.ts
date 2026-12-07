@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import fs from "fs";
 import { createServer, Server } from "http";
 import { AddressInfo } from "net";
@@ -168,6 +169,9 @@ import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/Enterprise
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import QueueLiveness, {
+  QueueLivenessAnswer,
+} from "Common/Server/Infrastructure/QueueLiveness";
 import Redis from "Common/Server/Infrastructure/Redis";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
@@ -193,8 +197,17 @@ import {
   TelemetryProjectIngestionResult,
 } from "Common/Server/Utils/InstanceHealth/TelemetryIngestion";
 import logger from "Common/Server/Utils/Logger";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import {
+  FleetLogAnswer,
+  FleetLogLevelFilter,
+  FleetLogSource,
+} from "Common/Types/Fleet/FleetLog";
+import { FleetRole } from "Common/Types/Fleet/FleetRole";
+import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailures";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Exception from "Common/Types/Exception/Exception";
+import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import FakeEnterpriseModule, {
   createLicenseSnapshot,
@@ -211,7 +224,6 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/queues",
   "/queues/Worker/failed-jobs",
   "/redis",
-  "/logs",
   "/clickhouse-cluster",
   "/clickhouse-telemetry-ingestion",
   "/clickhouse-telemetry-ingestion-by-project",
@@ -219,11 +231,15 @@ const ENTERPRISE_ROUTES: Array<string> = [
   "/postgres-activity",
 ];
 
-// Served by core on every edition, behind this module's router.
+/*
+ * Served by core on every edition, behind this module's router: the
+ * diagnostic logs (/logs) among them since #12830.
+ */
 const COMMUNITY_ROUTES: Array<string> = [
   "/clickhouse-capacity",
   "/doctor",
   "/instance-health-logs",
+  "/logs",
   "/migrations",
   "/support-bundle",
 ];
@@ -1041,6 +1057,10 @@ describe("the overview roll-up", () => {
         healthyQueues: 1 + otherQueues.length,
         failingQueues: 1,
         unavailableQueues: 1,
+        // With no Valkey here, who works each queue is unknown (#12927).
+        withoutWorkersQueues: 0,
+        overdueQueues: 0,
+        workersUnknownQueues: SUPPORT_QUEUE_NAMES.length,
         failedJobs: 2,
         waitingJobs: 8,
         delayedJobs: 1 + 2 * otherQueues.length,
@@ -1048,6 +1068,127 @@ describe("the overview roll-up", () => {
       },
     });
     expect(queuesRead()).toEqual(SUPPORT_QUEUE_NAMES);
+  });
+
+  /*
+   * #12927: with no consumer, a scheduled-job queue shows nothing waiting
+   * and nothing failing: the overview counts it by its workers instead,
+   * and never as healthy.
+   */
+  test("a queue no server works, or whose scheduled jobs are overdue, is never healthy", async () => {
+    jest
+      .spyOn(QueueLiveness, "read")
+      .mockImplementation(
+        async (data: {
+          queueNames: Array<QueueName>;
+        }): Promise<Array<QueueLivenessAnswer>> => {
+          return data.queueNames.map(
+            (queueName: QueueName): QueueLivenessAnswer => {
+              if (queueName === QueueName.WorkerCritical) {
+                return { queueName, workers: 0, releases: [], overdue: 9 };
+              }
+
+              if (queueName === QueueName.Worker) {
+                return {
+                  queueName,
+                  workers: 2,
+                  releases: [{ release: "14.0.108", workers: 2 }],
+                  overdue: 4,
+                };
+              }
+
+              if (queueName === QueueName.Workflow) {
+                return { queueName, workers: null, releases: [], overdue: 0 };
+              }
+
+              return {
+                queueName,
+                workers: 1,
+                releases: [{ release: "14.0.108", workers: 1 }],
+                overdue: 0,
+              };
+            },
+          );
+        },
+      );
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockResolvedValue(queueStats({ delayed: 3 }));
+
+    const summary: JSONObject = await getHealthSummary();
+
+    expect(summary["queues"]).toEqual({
+      totalQueues: SUPPORT_QUEUE_NAMES.length,
+      healthyQueues: SUPPORT_QUEUE_NAMES.length - 2,
+      failingQueues: 0,
+      unavailableQueues: 0,
+      withoutWorkersQueues: 1,
+      overdueQueues: 1,
+      workersUnknownQueues: 1,
+      failedJobs: 0,
+      waitingJobs: 0,
+      delayedJobs: 3 * SUPPORT_QUEUE_NAMES.length,
+      // Main's #13270: recurring schedules, counted apart from delayed jobs.
+      scheduledJobs: 0,
+    });
+  });
+
+  /*
+   * #12932: a queue is failing by its failures now - ten or more in the
+   * last 15 minutes, counted by job name - not by the failed jobs BullMQ
+   * keeps of it, however old.
+   */
+  test("a queue whose only failed jobs are old is not failing; ten failures in the last 15 minutes make one failing", async () => {
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
+        // A week-old failed job is all the Worker queue keeps.
+        return queueName === QueueName.Worker
+          ? queueStats({ failed: 1 })
+          : queueStats({});
+      });
+
+    const quiet: InstallationHealthQueueFailures = {
+      lastFifteenMinutes: 0,
+      lastHour: 0,
+      lastAt: null,
+      job: null,
+      reason: null,
+    };
+    const readQueues: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(QueueJobFailures, "readQueues")
+      .mockResolvedValue(
+        new Map<string, InstallationHealthQueueFailures>(
+          SUPPORT_QUEUE_NAMES.map(
+            (
+              queueName: QueueName,
+            ): [string, InstallationHealthQueueFailures] => {
+              // Notification jobs that remove themselves when done: no failed job kept.
+              return queueName === QueueName.WorkerNotifications
+                ? [
+                    queueName,
+                    {
+                      lastFifteenMinutes: 10,
+                      lastHour: 25,
+                      lastAt: "2026-12-04T12:39:41.000Z",
+                      job: "Incident:SendNotificationToSubscribers",
+                      reason: "SMTP connection refused",
+                    },
+                  ]
+                : [queueName, quiet];
+            },
+          ),
+        ),
+      );
+
+    const summary: JSONObject = await getHealthSummary();
+
+    expect(readQueues).toHaveBeenCalledTimes(1);
+    expect(summary["queues"]).toMatchObject({
+      healthyQueues: SUPPORT_QUEUE_NAMES.length - 1,
+      failingQueues: 1,
+      failedJobs: 1,
+    });
   });
 
   test("one unreachable datastore never blanks the others", async () => {
@@ -1066,6 +1207,9 @@ describe("the overview roll-up", () => {
         healthyQueues: 0,
         failingQueues: 0,
         unavailableQueues: SUPPORT_QUEUE_NAMES.length,
+        withoutWorkersQueues: 0,
+        overdueQueues: 0,
+        workersUnknownQueues: SUPPORT_QUEUE_NAMES.length,
         failedJobs: 0,
         waitingJobs: 0,
         delayedJobs: 0,
@@ -1492,5 +1636,132 @@ describe("the enterprise admin-health code imports core's probes, never its rout
         'import { getRedisStats } from "App/API/AdminHealthProbes";',
       ),
     ).toBe(false);
+  });
+});
+
+/*
+ * OneUptime Health > Diagnostic Logs' filters (#12827): GET /logs reads the
+ * level, the process, the replica, the time and an error reference or
+ * words from its query, and with part=application answers every
+ * process's lines alone - what the page asks when a filter changes,
+ * without reading the datastores' logs again.
+ */
+describe("Diagnostic Logs read as the page's filters ask", () => {
+  const fleetAnswer: FleetLogAnswer = {
+    source: FleetLogSource.Fleet,
+    records: [
+      {
+        id: "worker-1764849598000-0",
+        time: "2026-12-04T11:59:58.000Z",
+        level: "ERROR",
+        role: FleetRole.Worker,
+        replica: "oneuptime-worker-7d9f8-abcde",
+        reference: "1a2b3c4d",
+        message: "Could not send the SMS for incident 42",
+        stack: "Error: Twilio answered 503\n    at send (Sms.ts:10:5)",
+      },
+    ],
+    isTruncated: false,
+    replicas: [
+      { role: FleetRole.Worker, replica: "oneuptime-worker-7d9f8-abcde" },
+    ],
+    answeredBy: { role: FleetRole.App, replica: "oneuptime-app-6f7-q2" },
+    unavailableReason: null,
+    keptForHours: 24,
+  };
+
+  test("part=application answers every process's lines alone, read as the filters ask", async () => {
+    enter(OPEN_STATES[0]!);
+
+    const read: SpyInstance<typeof FleetLogStream.read> = jest
+      .spyOn(FleetLogStream, "read")
+      .mockResolvedValue(fleetAnswer);
+
+    const result: HttpResult = await get(
+      "/logs?part=application&level=errors&role=worker%2Cprobe&replica=oneuptime-worker-7d9f8-abcde&minutes=60&search=1a2b3c4d&limit=50",
+    );
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body)).toEqual(["application"]);
+    expect(read).toHaveBeenCalledWith(
+      {
+        levelFilter: FleetLogLevelFilter.Errors,
+        roles: [FleetRole.Worker, FleetRole.Probe],
+        replica: "oneuptime-worker-7d9f8-abcde",
+        windowInMinutes: 60,
+        search: "1a2b3c4d",
+        limit: 50,
+      },
+      undefined,
+    );
+
+    const application: JSONObject = result.body["application"] as JSONObject;
+    const entries: JSONArray = application["entries"] as JSONArray;
+
+    expect(application["source"]).toBe(FleetLogSource.Fleet);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      role: "worker",
+      replica: "oneuptime-worker-7d9f8-abcde",
+      reference: "1a2b3c4d",
+      stack: "Error: Twilio answered 503\n    at send (Sms.ts:10:5)",
+    });
+  });
+
+  test("without part, every log surface, the filters applied to the processes' lines", async () => {
+    enter(OPEN_STATES[0]!);
+
+    const read: SpyInstance<typeof FleetLogStream.read> = jest
+      .spyOn(FleetLogStream, "read")
+      .mockResolvedValue(fleetAnswer);
+
+    const result: HttpResult = await get("/logs?level=all&minutes=15");
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body).sort()).toEqual([
+      "application",
+      "clickhouse",
+      "containerLogsNote",
+      "postgres",
+      "redis",
+    ]);
+    expect(read.mock.calls[0]![0]).toMatchObject({
+      levelFilter: FleetLogLevelFilter.Everything,
+      windowInMinutes: 15,
+    });
+  });
+
+  test("with Valkey not connected, the lines of the process that answered, said to be only those", async () => {
+    enter(OPEN_STATES[0]!);
+
+    const result: HttpResult = await get("/logs?part=application");
+    const application: JSONObject = result.body["application"] as JSONObject;
+
+    expect(result.status).toBe(200);
+    expect(application["source"]).toBe(FleetLogSource.ThisProcess);
+    expect(application["unavailableReason"]).toContain(
+      "Valkey is not connected",
+    );
+  });
+
+  /*
+   * Diagnostic Logs is every edition's since #12830, served by core behind
+   * this module's router (COMMUNITY_ROUTES): a locked install, which #12827
+   * first answered 402, reads the lines as the filters ask too.
+   */
+  test("a locked install reads them as the filters ask too", async () => {
+    enter(LOCKED_STATES[0]!);
+
+    const read: SpyInstance<typeof FleetLogStream.read> = jest
+      .spyOn(FleetLogStream, "read")
+      .mockResolvedValue(fleetAnswer);
+
+    const result: HttpResult = await get(
+      "/logs?part=application&search=1a2b3c4d",
+    );
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body)).toEqual(["application"]);
+    expect(read.mock.calls[0]![0]).toMatchObject({ search: "1a2b3c4d" });
   });
 });

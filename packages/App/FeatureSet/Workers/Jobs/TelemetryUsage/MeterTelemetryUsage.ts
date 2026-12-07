@@ -120,7 +120,7 @@ RunCron(
       );
     } catch (err) {
       logger.error(`${METER_TELEMETRY_USAGE_JOB_NAME}: the run failed.`);
-      logger.error(err);
+      throw err;
     } finally {
       try {
         await Semaphore.release(mutex);

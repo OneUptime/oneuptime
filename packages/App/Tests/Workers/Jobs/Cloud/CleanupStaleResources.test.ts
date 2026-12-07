@@ -25,7 +25,9 @@ import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
  *   4. a page of up to 10,000 environments is pruned in one statement
  *      (#12362), and a page's prune failure is logged and the next page
  *      is still pruned;
- *   5. the handler never throws, whatever fails underneath it;
+ *   5. a step that fails is logged and the other steps still run, and
+ *      the run then ends as failed, as one whose page read fails does
+ *      at once (#12930);
  *   6. the worker Index actually imports the job — a job file that is not
  *      imported never registers, which is the exact latent bug this fixes;
  *   7. on the first tick of each hour only, App Platforms' apps and their
@@ -52,7 +54,7 @@ import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
  * wiring is observable end to end.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: unknown, report?: unknown) => Promise<void>;
 
 interface CronOptions {
   schedule: string;
@@ -148,6 +150,7 @@ import OneUptimeDate from "Common/Types/Date";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import { isAppPruneTick } from "../../../../FeatureSet/Workers/Jobs/Cloud/CleanupStaleResources";
+import CronRunReport from "../../../../FeatureSet/Workers/Utils/CronRunReport";
 
 const JOB_NAME: string = "Cloud:CleanupStaleResources";
 const THRESHOLD_MS: number = 15 * 60 * 1000;
@@ -254,14 +257,14 @@ function environments(count: number): Array<CloudResource> {
   });
 }
 
-async function runTick(): Promise<void> {
+async function runTick(report?: CronRunReport): Promise<void> {
   const handler: CronHandler | undefined = mockCapturedJobs[JOB_NAME];
   if (!handler) {
     throw new Error(
       `Cron handler ${JOB_NAME} was not registered - the RunCron mock never saw it.`,
     );
   }
-  await handler();
+  await handler(undefined, report);
 }
 
 beforeEach(() => {
@@ -494,10 +497,10 @@ describe("resilience", () => {
     );
   });
 
-  test("a failing connected-environment scan is logged and never thrown", async () => {
+  test("a failing connected-environment scan is logged, and fails the run", async () => {
     resourceService.findBy.mockRejectedValue(new Error("postgres down"));
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("cron failed"),
@@ -508,7 +511,7 @@ describe("resilience", () => {
     expect(instanceService.deleteStaleForResources).not.toHaveBeenCalled();
   });
 
-  test("a failing disconnect sweep AND a failing prune together still never throw", async () => {
+  test("a failing disconnect sweep AND a failing prune together are both logged, and the run then fails (#12930)", async () => {
     resourceService.markDisconnectedResources.mockRejectedValue(
       new Error("redis exploded"),
     );
@@ -519,9 +522,15 @@ describe("resilience", () => {
       new Error("db connection reset"),
     );
 
-    await expect(runTick()).resolves.toBeUndefined();
+    const report: CronRunReport = new CronRunReport();
+
+    // Every step runs: the run's report fails it once it returns.
+    await expect(runTick(report)).resolves.toBeUndefined();
 
     expect(mockedLogger.error).toHaveBeenCalledTimes(2);
+    expect(report.getFailure()?.message).toBe(
+      "2 parts of the run failed, the first: redis exploded",
+    );
   });
 });
 

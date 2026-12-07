@@ -1,0 +1,306 @@
+# Argo CD renders the chart with `helm template`, where lookup returns nothing,
+# so what #12628 made safe under helm went wrong there (#12861): raising a
+# database's persistence size or changing its storage class failed the sync
+# with "updates to statefulset spec ... are forbidden", and the
+# database-layout guard never ran. With gitops: argocd, a pre-install /
+# pre-upgrade hook (templates/storage-sync-job.yaml), which Argo CD runs as a
+# PreSync hook, does it in the cluster. What its script does with a cluster is
+# run with a stand-in kubectl in Tests/Ops/HelmStorageSyncUnderArgoCd.test.js.
+#
+# The hook reads the data volume templates from the rendered StatefulSets, so
+# the suite loads their templates (and the ConfigMaps they take checksums of)
+# too, and each test asserts on the hook's alone.
+suite: under Argo CD, disks grow, storage classes change and the layout guard runs, in the cluster
+templates:
+  - templates/storage-sync-job.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/valkey-statefulset.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: renders no hook for helm install and helm upgrade, which decide it from the live cluster
+    template: templates/storage-sync-job.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: runs before the sync applies anything, after the hook that makes the keys
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
+      - documentSelector:
+          path: kind
+          value: ServiceAccount
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-10"
+      - documentSelector:
+          path: kind
+          value: Role
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-10"
+      - documentSelector:
+          path: kind
+          value: RoleBinding
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-10"
+      - documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-9"
+      - documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: spec.template.spec.serviceAccountName
+          value: ou-storage-sync
+      - documentSelector:
+          path: kind
+          value: RoleBinding
+        equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: ou-storage-sync
+              namespace: oneuptime
+
+  - it: lets the Job read, delete and grow only the release's own StatefulSets and claims, by name
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["apps"]
+              resources: ["statefulsets"]
+              resourceNames:
+                - ou-postgresql
+                - ou-clickhouse-shard0
+                - ou-valkey
+              verbs: ["get"]
+            - apiGroups: ["apps"]
+              resources: ["statefulsets"]
+              resourceNames:
+                - ou-postgresql
+                - ou-clickhouse-shard0
+                - ou-valkey
+              verbs: ["delete"]
+            - apiGroups: [""]
+              resources: ["persistentvolumeclaims"]
+              resourceNames:
+                - data-ou-postgresql-0
+                - data-ou-clickhouse-shard0-0
+              verbs: ["get", "patch"]
+            - apiGroups: ["postgresql.cnpg.io"]
+              resources: ["clusters"]
+              resourceNames:
+                - ou-postgresql-cnpg
+              verbs: ["get"]
+            - apiGroups: ["clickhouse.altinity.com"]
+              resources: ["clickhouseinstallations"]
+              resourceNames:
+                - ou-clickhouse-altinity
+              verbs: ["get"]
+
+  - it: with the operators on, reads the built-in StatefulSets for the layout guard, and deletes only Valkey's
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["apps"]
+              resources: ["statefulsets"]
+              resourceNames:
+                - ou-valkey
+                - ou-postgresql
+                - ou-clickhouse-shard0
+              verbs: ["get"]
+            - apiGroups: ["apps"]
+              resources: ["statefulsets"]
+              resourceNames:
+                - ou-valkey
+              verbs: ["delete"]
+            - apiGroups: ["postgresql.cnpg.io"]
+              resources: ["clusters"]
+              resourceNames:
+                - ou-postgresql-cnpg
+              verbs: ["get"]
+            - apiGroups: ["clickhouse.altinity.com"]
+              resources: ["clickhouseinstallations"]
+              resourceNames:
+                - ou-clickhouse-altinity
+              verbs: ["get"]
+
+  - it: with allowDatabaseLayoutChange, checks no layout and reads no operator resource
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      allowDatabaseLayoutChange: true
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Role
+        lengthEqual:
+          path: rules
+          count: 3
+      - documentSelector:
+          path: kind
+          value: Job
+        notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: allowDatabaseLayoutChange|api-resources
+
+  - it: grows a claim to an explicitly set size, and compares each StatefulSet with the template this render gives it
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      clickhouse.persistence.size: 50Gi
+      global.storageClass: fast
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^grow 'data-ou-clickhouse-shard0-0' '50Gi' 'clickhouse\.persistence\.size' true$
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^grow 'data-ou-postgresql-0' '25Gi' 'postgresql\.primary\.persistence\.size' false$
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^check_template 'ou-clickhouse-shard0' true '50Gi' true 'fast' '\{"app\.kubernetes\.io/component":"clickhouse",
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^check_template 'ou-valkey' false '' false '' '' ''$
+
+  - it: passes a scale profile's size as not set explicitly, so it grows no claim
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      scale: small
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^grow 'data-ou-clickhouse-shard0-0' '50Gi' 'clickhouse\.persistence\.size' false$
+
+  - it: under helm upgrade, where lookup reads the cluster, compares with the live size and storage class the template keeps, so it deletes nothing
+    template: templates/storage-sync-job.yaml
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  storageClassName: standard
+                  resources:
+                    requests:
+                      storage: 25Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-ou-clickhouse-shard0-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: standard
+            resources:
+              requests:
+                storage: 25Gi
+    set:
+      gitops: argocd
+      clickhouse.persistence.size: 50Gi
+      global.storageClass: fast
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^check_template 'ou-clickhouse-shard0' true '25Gi' true 'standard' '
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^grow 'data-ou-clickhouse-shard0-0' '50Gi' 'clickhouse\.persistence\.size' true$
+
+  - it: runs the chart's kubectl image, on the nodes and with the pull secrets of the chart's other pods
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      image.overrides.kubectl: registry.example.com/mirror/kubectl:1.31
+      nodeSelector.pool: system
+      imagePullSecrets:
+        - name: internal-registry
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/mirror/kubectl:1.31
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            kubernetes.io/os: linux
+            pool: system
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value:
+            - name: internal-registry
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never

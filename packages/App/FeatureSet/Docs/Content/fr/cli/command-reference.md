@@ -436,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Vérifie les identifiants CLI, l'accessibilité du serveur, l'alignement des versions CLI et serveur, l'authentification et `/api/admin/health/doctor` avec une clé administrateur.
+Vérifie les identifiants CLI, l'accessibilité du serveur, l'alignement des versions CLI et serveur, l'authentification et, avec une clé API principale, ce qu'ont trouvé les propres vérifications du serveur : les constats que Santé OneUptime liste dans l'Admin Dashboard, depuis `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+Le contrôle `server-health` échoue quand le serveur liste un constat à corriger, comme PostgreSQL qui ne répond pas, et la commande se termine alors avec le code 1. Il avertit quand un constat mérite seulement un coup d'œil, ou quand l'une des vérifications du serveur n'a pas pu s'exécuter, et il ne réussit que quand le serveur n'a rien trouvé d'anormal. Chaque constat est affiché sous le contrôle avec sa correction. Avec toute autre clé API, le contrôle est ignoré.
+
+Avec `--json`, le contrôle `server-health` a une liste `findings`, chacun avec l'`id` stable du serveur (comme `postgres` ou `setup-email`), `level` (`fix` ou `warn`), `title`, `sentence`, `fix` et `link` (la page de l'Admin Dashboard ou le guide où il se corrige), et une liste `unchecked` des vérifications qui n'ont pas pu s'exécuter, chacune avec `check`, `title` et `sentence`.
+
+Avec `--compose` ou `--kubernetes`, la commande vérifie elle-même une installation, sans clé API. `--compose` exécute les vérifications de `npm run doctor` dans le dossier où OneUptime a été installé avec Docker Compose, celui donné ou le dossier courant : les propres vérifications de ce dossier, donc toujours celles de la version qui y est installée. `--kubernetes` vérifie la release Helm que joint `kubectl`, sur tout ordinateur doté de `kubectl`, Windows compris, sans bash, jq ni curl : chaque pod et pourquoi l'un d'eux ne démarre pas ou redémarre sans cesse, les nœuds où ils tournent, le Job migrate d'une mise à niveau, les PersistentVolumeClaims, l'autoscaling, ce que le chart a trouvé dans vos valeurs, ce que OneUptime dit qui ne va pas chez lui, demandé à l'intérieur du pod app, et si l'adresse que l'on ouvre atteint ce OneUptime depuis votre ordinateur avec un certificat auquel celui-ci fait confiance. `--context` y nomme le contexte kubectl, comme le fait `--kube-context`. `diagnose.sh` vérifie toujours les bases de données depuis l'intérieur de leurs pods, l'utilisation des ressources et l'ingress, et écrit le paquet de support.
+
+Les deux modes affichent ce qu'ils ont trouvé, le plus grave d'abord, chaque constat avec sa correction, sous les identifiants que leur donnent `npm run doctor` et `diagnose.sh`, et ce que OneUptime dit qui ne va pas chez lui dans les mêmes mots. Avec `--json`, les deux affichent l'exécution sous la forme d'un seul document JSON d'une seule forme, celle que décrit `Scripts/Install/DoctorReport.schema.json`, dont le `tool` est `npm-run-doctor` pour `--compose` et `oneuptime-doctor` pour `--kubernetes`. Avec `-q`, ils n'affichent rien quand tout va bien, et sinon seulement ce qui demande votre attention. Les deux se terminent avec `0` quand rien n'est à corriger et `1` quand quelque chose l'est. `--compose` ne se termine avec `2` que lorsque le doctor lui-même n'a pas pu s'exécuter ou aller au bout, comme `npm run doctor` : une option qu'il n'accepte pas, un dossier où aucun OneUptime n'est installé, un paquet de support qu'il n'a pas pu écrire, ou une erreur qui lui est propre. Une vérification de OneUptime lui-même qui n'a pas pu s'exécuter y est listée, et ne change pas le code. `--kubernetes` se termine avec `2` quand rien n'est à corriger mais qu'une vérification n'a pas pu s'exécuter, ou qu'aucune n'a pu, comme `diagnose.sh` : il a reçu une option qu'il n'accepte pas, il n'y a pas de `kubectl`, le cluster est injoignable, il ne peut pas dire dans quel namespace OneUptime tourne, Kubernetes n'a pas donné une autorisation dont une vérification a besoin, `kubectl` n'a pas pu lire ce dont une vérification a besoin, `--component` nomme un composant que OneUptime ne fait pas tourner, ou une vérification de OneUptime lui-même n'a pas pu s'exécuter.
+
+| Option | Obligatoire | Ce que c'est | Par défaut |
+| --- | --- | --- | --- |
+| `--compose [folder]` | Non | Vérifie le OneUptime installé avec Docker Compose dans ce dossier, avec les vérifications de `npm run doctor` | Le dossier courant |
+| `--kubernetes` | Non | Vérifie la release Helm de OneUptime que joint `kubectl` | |
+| `-n, --namespace <namespace>` | Non | Avec `--kubernetes` : le namespace dans lequel OneUptime tourne | Le namespace des pods étiquetés `appname=oneuptime` |
+| `-r, --release <release>` | Non | Avec `--kubernetes` : la release Helm | Lue dans les labels du pod app |
+| `--kube-context <context>` | Non | Avec `--kubernetes` : le contexte kubectl à utiliser | Le contexte courant |
+| `--component <component>` | Non | Avec `--kubernetes` : ne lit que les journaux de ce composant, comme `app` ou `nginx` | Tous les composants |
+| `--all` | Non | Liste aussi les vérifications réussies | |
+| `--logs` | Non | Affiche les erreurs que chaque composant a journalisées | |
+| `--since <duration>` | Non | Avec `--logs` : jusqu'où remonter, comme `30m`, `6h` ou `2d` | `1h` |
+| `--reference <reference>` | Non | Avec `--compose` : affiche les lignes de journal qui nomment la référence donnée par un message d'erreur | |
+| `--fix` | Non | Avec `--compose` : propose chaque correction qu'elle peut faire, et la fait quand vous répondez oui | |
+| `--yes` | Non | Avec `--fix` : fait chaque correction proposée sans demander | |
+| `--bundle` | Non | Avec `--compose` : écrit aussi une archive à joindre à une demande d'assistance. Sur Kubernetes, c'est `diagnose.sh --bundle` qui l'écrit | |
 
 ### `oneuptime logs`
 

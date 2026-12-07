@@ -290,6 +290,50 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       };
     },
   ),
+  // How close the server was to each of its limits, an hour at a time (#12799).
+  {
+    table: "InstanceCapacitySample",
+    migration: "1809203010000-AddInstanceCapacitySamples.ts",
+  },
+  // OneUptime Health's record of what needed attention, and when (#12786).
+  ...["InstanceHealthFindingPeriod", "InstanceHealthCheckRun"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809210000000-AddInstanceHealthFindingHistory.ts",
+      };
+    },
+  ),
+  // And of what changed on the server beside it (#12800).
+  {
+    table: "InstanceChangeEvent",
+    migration: "1809210010000-AddInstanceChangeEvent.ts",
+  },
+  // The browser push keys an installation makes for itself (#12843).
+  {
+    table: "InstanceVapidKey",
+    migration: "1809244000000-AddInstanceVapidKey.ts",
+  },
+  // Which ENCRYPTION_SECRET the database was encrypted with (#12874).
+  {
+    table: "InstanceEncryptionKeyCheck",
+    migration: "1809260000000-AddInstanceEncryptionKeyCheck.ts",
+  },
+  // The credentials still to hash again since ENCRYPTION_SECRET was rotated (#12875).
+  {
+    table: "EncryptionSecretPendingRehash",
+    migration: "1809260010000-AddEncryptionSecretRotation.ts",
+  },
+  // The runs of the migrations, read during an upgrade (#12883).
+  {
+    table: "MigrationRun",
+    migration: "1809270000000-AddMigrationRun.ts",
+  },
+  // What each ClickHouse schema sync could not do (#12891).
+  {
+    table: "ClickhouseSchemaSync",
+    migration: "1809270010000-AddClickhouseSchemaSync.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

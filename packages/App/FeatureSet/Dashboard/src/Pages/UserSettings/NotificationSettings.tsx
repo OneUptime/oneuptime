@@ -504,6 +504,13 @@ const EVENT_LIBRARY: Record<
     description:
       "You are added as an owner of a Runner, which runs runbook steps and AI code fixes.",
   },
+  // Told once each time a Runner goes offline, and once when it is back (#12963).
+  [NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION]:
+    {
+      label: "Runner status changed",
+      description:
+        "A Runner you own goes offline, after five minutes without a heartbeat, and comes back. Sent once each time.",
+    },
   [NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES]:
     {
       label: "Probe status changed for your monitor",
@@ -1013,6 +1020,7 @@ const monitoring: Array<SectionDef> = [
       NotificationSettingEventType.SEND_WORKFLOW_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNBOOK_OWNER_ADDED_NOTIFICATION,
       NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+      NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
     ],
   ),
 ];

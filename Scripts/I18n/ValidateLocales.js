@@ -234,6 +234,18 @@ const SENTENCE_LETTERS = 20;
 const ENGLISH_COPY_SHARE = 0.5;
 const PARTIAL_ENGLISH_SHARE = 0.25;
 const PARTIAL_MIN_SENTENCES = 4;
+/*
+ * The line below which a generator writes a docs page. npm run
+ * generate-settings writes the settings reference's tables under it, group
+ * headings and all, from the list of settings and in English in every
+ * language, so a translation never drifts from the list (REFERENCE_MARKER
+ * and renderSettingsReference, packages/Common/Server/Config/SettingFiles.ts).
+ * Only the page above it is written by hand and translated, so only that is
+ * read for English left untranslated. A translation keeps the English page's
+ * line in its place, line for line, so it cannot hide English of its own
+ * below one.
+ */
+const GENERATED_REST_MARKER = /^<!-- Everything below is made by npm run \S+ /;
 const NOT_PROSE_PREFIXES = ["|", ":::", "@tab", "<!--"];
 const NOT_WORDS = [
   { holds: "`", pattern: /`[^`\n]*`/g },
@@ -342,6 +354,22 @@ function extractPlaceholders(text) {
 
 function placeholderSet(text) {
   return extractPlaceholders(text).valid;
+}
+
+/*
+ * The placeholders a value must keep. A one form may name its count or not:
+ * English says "Show 1 more", while Russian's one form also serves 21 and 31,
+ * so it says "Показать ещё {{count}}". Every other placeholder must be there.
+ */
+function placeholdersToKeep(key, placeholders) {
+  if (!String(key).endsWith("_one")) {
+    return placeholders;
+  }
+
+  const kept = new Set(placeholders);
+  kept.delete("{{count}}");
+
+  return kept;
 }
 
 function eqSet(a, b) {
@@ -489,7 +517,12 @@ function validateStringPair({
   ) {
     const enPh = extractPlaceholders(englishValue);
     const locPh = extractPlaceholders(localeValue);
-    if (!eqSet(enPh.valid, locPh.valid)) {
+    if (
+      !eqSet(
+        placeholdersToKeep(key, enPh.valid),
+        placeholdersToKeep(key, locPh.valid),
+      )
+    ) {
       issues.push({
         category: "placeholder-broken",
         key: displayKey,
@@ -1101,8 +1134,13 @@ function analyzeDocsMarkdown(markdown) {
   let containerDepth = 0;
   let unclosedContainer = false;
   let tabCount = 0;
+  // The generator's line and its number, once read: what follows is the generator's, not prose to translate.
+  let generatedRestMarker = "";
+  let generatedRestLine = 0;
+  let lineNumber = 0;
 
   for (const rawLine of lines) {
+    lineNumber++;
     const trimmed = rawLine.trim();
     const unquoted = trimmed.startsWith(">")
       ? trimmed.replace(BLOCKQUOTE_MARKERS, "")
@@ -1133,7 +1171,12 @@ function analyzeDocsMarkdown(markdown) {
 
     proseLines.push(rawLine);
 
-    if (isProseSentence(unquoted)) {
+    if (!generatedRestMarker && GENERATED_REST_MARKER.test(trimmed)) {
+      generatedRestMarker = trimmed;
+      generatedRestLine = lineNumber;
+    }
+
+    if (!generatedRestMarker && isProseSentence(unquoted)) {
       sentences.push(unquoted);
     }
 
@@ -1202,7 +1245,16 @@ function analyzeDocsMarkdown(markdown) {
     placeholders: placeholders.join("|"),
     docsLinks: [...docsLinks].sort().join("|"),
     screens: screens.join(","),
+    generatedRestMarker,
+    generatedRestLine,
   };
+}
+
+// Where a page's generated part starts, as a drift message names it.
+function describeGeneratedRest(info) {
+  return info.generatedRestMarker
+    ? `line ${info.generatedRestLine}: ${info.generatedRestMarker}`
+    : "none";
 }
 
 function listMarkdownFilesRelative(dir, prefix = "", out = []) {
@@ -1433,6 +1485,14 @@ function validateDocsTranslations(repoRoot, options = {}) {
       if (info.screens !== enEntry.info.screens) {
         pageProblems.push(
           `screen: images drifted (en=[${enEntry.info.screens}] vs ${lang}=[${info.screens}])`,
+        );
+      }
+      if (
+        info.generatedRestMarker !== enEntry.info.generatedRestMarker ||
+        info.generatedRestLine !== enEntry.info.generatedRestLine
+      ) {
+        pageProblems.push(
+          `generator's line drifted from English (en=[${describeGeneratedRest(enEntry.info)}] vs ${lang}=[${describeGeneratedRest(info)}])`,
         );
       }
       if (TRANSLITERATED_ONEUPTIME.test(info.prose)) {
@@ -1904,6 +1964,7 @@ module.exports = {
   DOCS_DIRS,
   DOCS_TRANSLATED_LOCALES,
   KNOWN_UNTRANSLATED_DOCS_PAGES,
+  GENERATED_REST_MARKER,
   PLACEHOLDER_OR_UNCLOSED,
   localesOf,
   flatten,

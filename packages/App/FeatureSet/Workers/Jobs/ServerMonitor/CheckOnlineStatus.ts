@@ -212,7 +212,7 @@ RunCron(
       });
     } catch (error) {
       logger.error("Error in ServerMonitor:CheckOnlineStatus");
-      logger.error(error);
+      throw error;
     }
   },
 );

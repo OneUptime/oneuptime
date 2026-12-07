@@ -1,7 +1,17 @@
 import StartupMigrations from "../StartupMigrations/Index";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { withPostgresAdvisoryLock } from "Common/Server/Utils/Database/PostgresAdvisoryLock";
+import MigrationProgressLog, {
+  boundedLockWaitDescriber,
+  MigrationKind,
+} from "Common/Server/Utils/Database/MigrationProgressLog";
+import { PostgresLockTimeoutMs } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import {
+  clearMigrationFailures,
+  MigrationFailureType,
+  recordMigrationFailure,
+} from "Common/Server/Utils/Database/MigrationFailureLog";
 import PostgresDatabase, {
   DatabaseSource,
 } from "Common/Server/Infrastructure/PostgresDatabase";
@@ -34,6 +44,16 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
     return;
   }
 
+  /*
+   * Each migration says when it starts, every 30 seconds while it runs
+   * longer, and when it is done, at every LOG_LEVEL but OFF (#12884).
+   */
+  const progress: MigrationProgressLog = new MigrationProgressLog({
+    kind: MigrationKind.Startup,
+    total: StartupMigrations.length,
+    describeWait: boundedLockWaitDescriber(PostgresLockTimeoutMs),
+  });
+
   try {
     await withPostgresAdvisoryLock(
       dataSource,
@@ -45,14 +65,20 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
       async (): Promise<void> => {
         for (const migration of StartupMigrations) {
           try {
-            logger.debug("Running Startup Migration: " + migration.name, {
-              service: "workers",
-            });
+            await progress.track(
+              {
+                name: migration.name,
+                index: StartupMigrations.indexOf(migration) + 1,
+              },
+              (): Promise<void> => {
+                return migration.migrate();
+              },
+            );
 
-            await migration.migrate();
-
-            logger.debug("Startup Migration Complete: " + migration.name, {
-              service: "workers",
+            // It ran: a failure an earlier start recorded is over (#12891).
+            await clearMigrationFailures(dataSource, {
+              migrationName: migration.name,
+              migrationType: MigrationFailureType.StartupMigration,
             });
           } catch (err) {
             /*
@@ -63,6 +89,16 @@ const RunStartupMigrations: PromiseVoidFunction = async (): Promise<void> => {
               service: "workers",
             });
             logger.error(err, { service: "workers" });
+
+            /*
+             * And kept, until a later start runs it, for the Migrations page
+             * and OneUptime Health: what it applies did not apply (#12891).
+             */
+            await recordMigrationFailure(dataSource, {
+              migrationName: migration.name,
+              migrationType: MigrationFailureType.StartupMigration,
+              error: err,
+            });
           }
         }
       },

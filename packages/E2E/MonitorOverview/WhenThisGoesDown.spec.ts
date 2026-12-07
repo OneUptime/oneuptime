@@ -119,6 +119,8 @@ const SERVER_NEXT_WITH_REFERENCE: string =
 // Where the server's master admin looks (#7539).
 const ADMIN_WHERE_TO_LOOK_WITH_REFERENCE: string =
   "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder and look for this reference.";
+// The command it draws, with the failure's reference filled in (#12824).
+const LOGS_COMMAND: string = "npm run doctor -- --logs --reference 1f0c9a2b";
 
 function localeOf(language: "de" | "fa"): Record<string, string> {
   return JSON.parse(
@@ -981,7 +983,7 @@ test.describe("When this goes down", () => {
       const box: Locator = line.getByTestId("error-where-to-look-command");
       const code: Locator = box.locator("code");
 
-      await expect(code).toHaveText("npm run doctor -- --logs");
+      await expect(code).toHaveText(LOGS_COMMAND);
       await expect(code).toHaveAttribute("dir", "ltr");
 
       const lines: number = await code.evaluate((element: Element): number => {
@@ -1017,7 +1019,7 @@ test.describe("When this goes down", () => {
     let line: Locator = card.getByTestId("error-where-to-look");
 
     await expect(line).toHaveText(
-      "To see what failed, run npm run doctor -- --logs in the server's oneuptime folder and look for this reference. Open OneUptime Health",
+      "To see what failed, run npm run doctor -- --logs --reference 1f0c9a2b in the server's oneuptime folder and look for this reference. Open OneUptime Health",
     );
     await expectOneLine(line, "English, 1440");
 
@@ -1032,7 +1034,7 @@ test.describe("When this goes down", () => {
       await page.evaluate(async (): Promise<string> => {
         return await navigator.clipboard.readText();
       }),
-    ).toBe("npm run doctor -- --logs");
+    ).toBe(LOGS_COMMAND);
     await shoot(card, "where-to-look-1440");
 
     // In Persian on a phone: the sentence in its words, the command one box.
@@ -1048,7 +1050,10 @@ test.describe("When this goes down", () => {
 
     await expect(line).toBeVisible();
     expect(await readText(line)).toContain(
-      words[ADMIN_WHERE_TO_LOOK_WITH_REFERENCE]!.replace(/\s+/g, " "),
+      words[ADMIN_WHERE_TO_LOOK_WITH_REFERENCE]!.replace(
+        "npm run doctor -- --logs",
+        LOGS_COMMAND,
+      ).replace(/\s+/g, " "),
     );
     await expectOneLine(line, "Persian, 390");
     await expect(

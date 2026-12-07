@@ -3,13 +3,13 @@
 Pianifica CPU, memoria e disco per un OneUptime self-hosted su Kubernetes con il [chart Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensiona separatamente i tre archivi di dati – **ClickHouse**, **PostgreSQL** e **Valkey** – e l'applicazione, parti da uno dei livelli qui sotto e correggi quando avrai numeri reali.
 
 > [!IMPORTANT]
-> I valori predefiniti del chart non sono un dimensionamento di produzione. Senza un profilo `scale`, i servizi che esegue richiedono **poca CPU e memoria**, circa 2 CPU e 4 GiB in tutto, e PostgreSQL e ClickHouse non ricevono alcun limite di memoria e piccoli volumi da **25 Gi**, perché il chart si installi su qualsiasi cluster. Per qualsiasi uso oltre una prova, imposta tu risorse e storage, con i numeri di questa pagina.
+> I valori predefiniti del chart non sono un dimensionamento di produzione. Senza un profilo `scale`, i servizi che esegue richiedono **poca CPU e memoria**, circa 2 CPU e 4 GiB in tutto, e PostgreSQL e ClickHouse non ricevono alcun limite di memoria e piccoli volumi da **25 Gi**, perché il chart si installi su qualsiasi cluster. Per qualsiasi uso oltre una prova, imposta il profilo `scale` e i volumi che i [livelli di partenza](#livelli-di-partenza) indicano per la tua telemetria.
 
 Usi invece l'installazione Docker Compose su un singolo server? Il suo dimensionamento è più semplice: consulta i [requisiti](/docs/installation/docker-compose#requisiti) (consigliati 16 GB di memoria, 8 core e 400 GB di disco).
 
 :::cards
 - [Cosa fa crescere ogni archivio](#cosa-fa-crescere-ogni-archivio): Tre archivi che crescono con tre cose diverse.
-- [Livelli di partenza](#livelli-di-partenza): Punti di partenza piccolo, medio e grande.
+- [Livelli di partenza](#livelli-di-partenza): Il profilo `scale` e i volumi per la tua telemetria.
 - [Alta disponibilità](#alta-disponibilità): Repliche e failover per ogni archivio.
 - [Conservazione](#la-conservazione-e-il-suo-effetto-sullo-storage): L'impostazione che moltiplica il tuo disco.
 :::
@@ -20,7 +20,7 @@ Usi invece l'installazione Docker Compose su un singolo server? Il suo dimension
 1. Scopri quanta telemetria invii: i GB di log, metriche e tracce al giorno. Misurala su una piccola installazione, se puoi.
 2. Decidi per quanti giorni conservarla. La conservazione moltiplica il disco di ClickHouse (vedi [Conservazione](#la-conservazione-e-il-suo-effetto-sullo-storage)).
 3. Calcola il disco di ClickHouse con la [formula di storage](#formula-di-storage), poi quello di PostgreSQL e di Valkey dalle loro sezioni.
-4. Scegli il [livello di partenza](#livelli-di-partenza) più vicino ai tuoi numeri e imposta CPU, memoria e storage nei tuoi valori Helm.
+4. Trova la tua telemetria e la tua conservazione nei [livelli di partenza](#livelli-di-partenza), e imposta nei tuoi valori Helm il profilo `scale` e i volumi che indicano.
 5. Attiva l'[alta disponibilità](#alta-disponibilità) per gli archivi che ne hanno bisogno, poi osserva l'uso reale e correggi.
 :::
 
@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | Configurazione e stato – monitor, incidenti, avvisi, utenti, team, progetti, flussi di lavoro, pagine di stato, dashboard | **Numero di entità e cronologia**, non il volume di telemetria. Cresce lentamente. |
 | **Valkey** | Cache, code di lavoro e sessioni | **Profondità delle code e sessioni attive**. Legato alla memoria e modesto. Non è una fonte di verità. |
 
-OneUptime non ha mai bisogno di un object storage (S3, MinIO) per funzionare, e non sposta la telemetria più vecchia su object storage. Ti serve un object storage solo se scegli backup su object storage: il plugin Barman Cloud per CloudNativePG, oppure [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) per ClickHouse. Il backup CloudNativePG del chart (`postgresOperator.cnpg.backup`) crea snapshot dei volumi e non richiede alcun object storage. CloudNativePG non elimina mai i vecchi snapshot: rimuovili tu, altrimenti continuano ad accumularsi.
+OneUptime non ha mai bisogno di un object storage (S3, MinIO) per funzionare. Con il chart Helm, ClickHouse può conservare la telemetria più vecchia in un tuo bucket S3, GCS o Azure, come suo livello freddo: vedi [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Anche i backup su object storage richiedono un bucket: il plugin Barman Cloud per CloudNativePG, oppure [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) per ClickHouse. Il backup CloudNativePG del chart (`postgresOperator.cnpg.backup`) crea snapshot dei volumi e non richiede alcun object storage. CloudNativePG non elimina mai i vecchi snapshot: rimuovili tu, altrimenti continuano ad accumularsi.
 
 ## ClickHouse – il fattore principale
 
@@ -50,10 +50,10 @@ Quasi tutto il tuo storage e gran parte della memoria vanno a ClickHouse, perch�
 ### Formula di storage
 
 ```text
-ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × retention days × replicas × 1.3 (headroom)
+ClickHouse disk ≈ (daily raw telemetry GB ÷ compression) × (retention days + 1) × replicas × 1.3 (headroom)
 ```
 
-La compressione dipende dal segnale:
+Il giorno in più è sul disco prima dell'eliminazione di ogni mezzanotte (vedi [Conservazione](#la-conservazione-e-il-suo-effetto-sullo-storage)). La compressione dipende dal segnale; i [livelli di partenza](#livelli-di-partenza) assumono 3, un mix di log e metriche:
 
 | Segnale | Compressione tipica | Cosa la cambia |
 | --- | --- | --- |
@@ -71,6 +71,8 @@ Una flotta di **10 cluster**, ognuno con circa 10 nodi e 100 pod che scrivono lo
 | 90 giorni | ~0,45–1,35 TB | **~1,2–3,5 TB** |
 
 Lo storage cresce **in modo lineare con la conservazione**: una finestra di 90 giorni costa circa il triplo di una di 30.
+
+Quando il server è in funzione, **Admin Dashboard → Integrità di OneUptime → Capacità** mostra quanto è pieno il disco di ClickHouse, i suoi ultimi 30 giorni e quando si riempirà, e gli amministratori principali ricevono un'email all'80%, o appena si prevede che si riempia entro 14 giorni, e di nuovo al 90%. Vedi [Disco di ClickHouse](/docs/self-hosted/clickhouse-disk).
 
 ### Memoria e tipo di disco
 
@@ -104,7 +106,7 @@ Oltre agli archivi di dati, dimensiona i carichi di lavoro senza stato. Finché 
 
 Ognuno esegue Node.js, che dimensiona il proprio heap sul limite di memoria del suo container (`resources.limits.memory`): il 75% del limite, almeno 256 MB e al massimo 8096 MB. Senza limite, l'heap può crescere fino a 8096 MB. Il resto del limite resta per la memoria che Node.js usa fuori dal suo heap. Per scegliere tu l'heap, imposta `NODE_OPTIONS` su `--max-old-space-size=` seguito da una dimensione in MB, nell'`extraEnv` del servizio (con Docker Compose, nell'`environment` del servizio, in un file di override). Ha la precedenza sulla dimensione che dà il limite.
 
-Il chart include **KEDA**, così app, worker, sonde e il Runner globale possono scalare in base alla coda arretrata. Attiva `keda.enabled` insieme al `keda.enabled` di ogni servizio (per esempio `app.keda.enabled`). Con un profilo `scale`, basta `keda.enabled` da solo per i worker, il telemetry writer e il livello di ingestione che il profilo esegue: il loro `keda.enabled` viene fornito non impostato, e `false` ne tiene uno fuori da KEDA. Su un cluster che non ha ancora KEDA, la stessa installazione lo porta con sé: vedi la [guida KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) del chart. I servizi che KEDA non gestisce possono usare invece un autoscaler basato su CPU o memoria (`autoscaling`).
+Il chart include **KEDA**, così app, worker, sonde e il Runner globale possono scalare in base alla coda arretrata. Attiva `keda.enabled` insieme al `keda.enabled` di ogni servizio (per esempio `app.keda.enabled`). Con un profilo `scale`, basta `keda.enabled` da solo per i worker, i worker critici, il telemetry writer e il livello di ingestione che il profilo esegue: il loro `keda.enabled` viene fornito non impostato, e `false` ne tiene uno fuori da KEDA. Su un cluster che non ha ancora KEDA, la stessa installazione lo porta con sé: vedi la [guida KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) del chart. I servizi che KEDA non gestisce possono usare invece un autoscaler basato su CPU o memoria (`autoscaling`).
 
 Non devi configurare sessioni persistenti (sticky sessions) per le repliche dell'app. Una pagina apre i suoi aggiornamenti in tempo reale come un unico WebSocket: una sola richiesta, dopo la quale la connessione resta sul pod dell'app che le ha risposto. Su una rete che blocca i WebSocket, il browser ripiega sull'HTTP long-polling, le cui richieste devono arrivare tutte allo stesso pod dell'app, e il gateway di ingresso le tiene su uno solo: la sua risposta alla prima imposta il cookie `oneuptime_realtime_route`, che indica il pod dell'app che ha risposto, e le richieste successive della pagina vanno a quel pod finché è in esecuzione. Lo fa tramite i suoi pool di connessioni verso l'app: con `nginx.upstreamKeepalive.enabled: false` invia ogni richiesta a un pod qualsiasi dell'app, e il long-polling funziona solo con una replica dell'app. Se è il tuo ingress controller a inviare le richieste all'app al posto del gateway (`nginx.enabled: false`), configura lì l'affinità tramite cookie per `/realtime`.
 
@@ -156,33 +158,39 @@ app:
 
 ## Livelli di partenza
 
-Scegli come punto di partenza il livello più vicino al tuo ambiente, poi osserva l'uso reale (`kubectl top pods`, la crescita del disco di ClickHouse e PostgreSQL) e correggi.
+Trova la telemetria che invii al giorno e per quanto tempo la conservi, poi imposta nei tuoi valori Helm il profilo `scale` e i volumi della riga. Un volume indicato come "del profilo" è quello che il profilo dà a una nuova installazione; imposta tu gli altri, come `clickhouse.persistence.size` e `postgresql.primary.persistence.size`. La [pagina sul dimensionamento](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) del chart Helm ha la stessa tabella, con tutto ciò che esegue ogni profilo.
 
-- **Piccolo / PoC** – 1–3 cluster, ≤30 nodi, ≤5 GB/giorno di telemetria grezza, 30 giorni di conservazione.
-- **Medio / Flotta di produzione** – ~10 cluster, ~100 nodi, 10–30 GB/giorno di telemetria grezza, 30–90 giorni di conservazione.
-- **Grande / Più flotte** – 50+ cluster, 500+ nodi, 100+ GB/giorno di telemetria grezza, 90 giorni di conservazione.
+| Telemetria al giorno, prima della compressione | Conservata per | `scale` | Volume di ClickHouse | Volume di PostgreSQL | Richieste dei pod, almeno | Docker Compose |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fino a 7 GB | 15 giorni | `small` | 50Gi, del profilo | 25Gi, del profilo | 1,9 CPU, 3,9 GiB | `docker-compose.yml` |
+| Fino a 7 GB | 30 giorni | `small` | 100Gi | 25Gi, del profilo | 1,9 CPU, 3,9 GiB | `docker-compose.yml` |
+| Fino a 30 GB | 15 giorni | `medium` | 200Gi, del profilo | 100Gi, del profilo | 10,2 CPU, 20,8 GiB | `docker-compose.yml` e `docker-compose.scale.yml` |
+| Fino a 30 GB | 30 giorni | `medium` | 400Gi | 100Gi, del profilo | 10,2 CPU, 20,8 GiB | `docker-compose.yml` e `docker-compose.scale.yml` |
+| Fino a 30 GB | 90 giorni | `medium` | 1200Gi | 100Gi, del profilo | 10,2 CPU, 20,8 GiB | `docker-compose.yml` e `docker-compose.scale.yml` |
+| Fino a 100 GB | 30 giorni | `large` | 1Ti su ciascuno dei 2 shard, del profilo | 500Gi, del profilo | 45,3 CPU, 147,3 GiB | Nessuno |
+| Fino a 100 GB | 90 giorni | `large` | 2Ti su ciascuno dei 2 shard | 500Gi, del profilo | 45,3 CPU, 147,3 GiB | Nessuno |
+| Fino a 400 GB | 90 giorni | `petabyte` | 4Ti su ciascuno dei 4 shard, del profilo | 2Ti, del profilo | 121,0 CPU, 380,0 GiB | Nessuno |
 
-| | Piccolo / PoC | Medio / Flotta di produzione | Grande / Più flotte |
-| --- | --- | --- | --- |
-| **ClickHouse** | 4 vCPU / 16 GB / 200 GB NVMe | 8 vCPU / 32 GB / 1–3 TB NVMe | 16+ vCPU / 64–128 GB / 5–15 TB NVMe, **con shard** |
-| **PostgreSQL** | 2 vCPU / 4 GB / 50 GB SSD | 4 vCPU / 8 GB / 100 GB SSD | 8 vCPU / 16–32 GB / 250 GB SSD (+ PgBouncer) |
-| **Valkey** | 1 vCPU / 2 GB | 2 vCPU / 4 GB | 4 vCPU / 8–16 GB |
-| **Conservazione ipotizzata** | 30 giorni | 30–90 giorni | 90 giorni |
+I volumi di ClickHouse vengono dalla [formula di storage](#formula-di-storage), non da un'installazione misurata: osserva il tuo disco e correggi, come dice [Misura prima di impegnarti](#misura-prima-di-impegnarti). Le righe `large` e `petabyte` richiedono `highAvailability: true` su una nuova installazione: esegue ClickHouse sull'operatore Altinity, con gli shard del profilo e due repliche di ciascuno. I loro volumi sono quelli di ogni replica, impostati come `clickhouseOperator.altinity.persistence.size`, e quelli di PostgreSQL come `postgresOperator.cnpg.persistence.size`.
+
+Le richieste sono ciò che richiedono i pod di OneUptime e i database integrati con il minor numero di pod, prima che l'autoscaling ne aggiunga. Con `highAvailability`, gli operatori eseguono i database in più pod, ciascuno con le proprie richieste: tre istanze PostgreSQL, due repliche di ogni shard di ClickHouse e tre nodi ClickHouse Keeper. Docker Compose esegue tutto su un solo server, quindi arriva fino a `medium`, con i file indicati dalla riga (vedi [Docker Compose](/docs/installation/docker-compose)).
+
+Un profilo dimensiona solo i volumi nuovi. Per un'installazione che ha già i suoi volumi, imposta la dimensione maggiore ed esegui `helm upgrade`: il chart fa crescere ogni volume sul posto, dove la sua storage class lo consente.
 
 Questi livelli dimensionano il backend di OneUptime. L'agent che installi su ogni cluster monitorato è trattato nella pagina [Agent Kubernetes](/docs/telemetry/kubernetes-agent), che mostra anche come ridurre il volume di dati che invia.
 
 ## Alta disponibilità
 
-Gli archivi di dati integrati nel chart girano per impostazione predefinita come **istanze singole**. Per l'alta disponibilità in produzione:
+Gli archivi di dati integrati nel chart girano per impostazione predefinita come **istanze singole**, con ogni profilo `scale`. Su una nuova installazione, `highAvailability: true` rende altamente disponibili PostgreSQL e ClickHouse con una sola impostazione:
 
 | Archivio | Per l'alta disponibilità |
 | --- | --- |
-| **PostgreSQL** | Attiva l'operatore [CloudNativePG](https://cloudnative-pg.io) incluso (`postgresOperator.cnpg.enabled`) con **3 istanze** (`postgresOperator.cnpg.instances`): un primario e due hot standby, con failover automatico. |
-| **ClickHouse** | Attiva l'operatore [Altinity](https://github.com/Altinity/clickhouse-operator) incluso (`clickhouseOperator.altinity.enabled`) con **2 o più repliche per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Il suo ClickHouse Keeper incluso gira su **3 nodi** per il quorum. Aggiungi shard (`shardsCount`) quando il disco o la memoria di un nodo diventano il limite. |
-| **Valkey** | Il chart non lo replica. Punta OneUptime a un Redis o Valkey esterno gestito con failover automatico (`externalValkey`). OneUptime si collega a un solo host e porta, quindi usa l'endpoint primario del servizio, non uno in modalità cluster. |
+| **PostgreSQL** | `highAvailability: true` lo esegue sull'operatore [CloudNativePG](https://cloudnative-pg.io) incluso (`postgresOperator.cnpg.enabled`) con **3 istanze** (`postgresOperator.cnpg.instances`): un primario e due hot standby, con failover automatico. |
+| **ClickHouse** | `highAvailability: true` lo esegue sull'operatore [Altinity](https://github.com/Altinity/clickhouse-operator) incluso (`clickhouseOperator.altinity.enabled`) con **2 o più repliche per shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Il suo ClickHouse Keeper incluso gira su **3 nodi** per il quorum. Aggiungi shard (`shardsCount`) quando il disco o la memoria di un nodo diventano il limite. |
+| **Valkey** | `highAvailability: true` dà alle code un Valkey tutto loro, su un volume, ma il chart non replica Valkey: la cache resta un **singolo pod**. Per una cache con failover, punta OneUptime a un tuo Redis o Valkey con Sentinel (`externalValkey.sentinel`), oppure all'endpoint primario di un servizio gestito (`externalValkey`), non a uno in modalità cluster. |
 
 > [!WARNING]
-> Attivare uno dei due operatori su un'installazione esistente avvia un database nuovo e vuoto: nessuno dei due copia i dati del database a istanza singola che sostituisce. Migra i tuoi dati come descrivono le guide del chart – per [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) e per [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md).
+> `highAvailability: true` non sposta alcun dato. Su un'installazione esistente, i database a istanza singola restano dove sono, e le note di installazione stampano l'aggiornamento che sposta ciascuno sul suo operatore, come descrivono le guide del chart – per [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) e per [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Attivare tu uno dei due operatori avvierebbe un database nuovo e vuoto, quindi il chart lo rifiuta finché i dati non sono stati spostati.
 
 ## La conservazione e il suo effetto sullo storage
 
@@ -190,11 +198,13 @@ La conservazione della telemetria è un **TTL di ClickHouse contato in giorni**.
 
 Log, metriche, tracce, eccezioni e profili vengono eliminati un giorno alla volta, alla prima mezzanotte (ora del server ClickHouse) dopo la fine della loro conservazione, il che evita a ClickHouse di riscrivere ogni giorno di dati a intervalli di poche ore mentre scade. Ogni conservazione fa il suo corso: le tracce con errori conservate per 90 giorni non tengono sul disco il resto delle tracce del loro giorno. Poco prima di mezzanotte, sul disco resta ancora fino a un giorno in più della finestra di conservazione: dimensiona log, metriche, tracce, eccezioni e profili per **giorni di conservazione + 1**.
 
-Poiché la conservazione moltiplica lo storage di ClickHouse, decidila prima di dimensionare il disco. OneUptime **non** archivia né sposta la vecchia telemetria su object storage. Per una conservazione pluriennale a fini di conformità, estendi la finestra di conservazione e dimensiona di conseguenza lo storage di ClickHouse, oppure esporta in un archivio esterno di tua scelta.
+Poiché la conservazione moltiplica lo storage di ClickHouse, decidila prima di dimensionare il disco. Per conservare la telemetria più vecchia su uno storage più economico, il chart Helm può spostarla in un tuo bucket S3, GCS o Azure man mano che ClickHouse riempie il suo volume: vedi [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Per una conservazione pluriennale a fini di conformità, estendi la finestra di conservazione e dimensiona di conseguenza lo storage di ClickHouse, o il suo bucket, oppure esporta in un archivio esterno di tua scelta.
 
 ## Misura prima di impegnarti
 
 Il volume di telemetria varia enormemente con la verbosità dei log delle applicazioni, il numero di namespace, l'intervallo di scrape e il fatto che il logging DEBUG sia attivo da qualche parte. Considera i livelli qui sopra come punti di partenza: **raccogli dati dal tuo ambiente per almeno quattro settimane**, misura i GB reali al giorno per ogni segnale, poi dimensiona conservazione e storage su dati reali.
+
+Quando OneUptime è in esecuzione, **Admin Dashboard → Integrità di OneUptime → Capacità** lo misura per te, in **Piano di capacità**. Somma la telemetria occupata in ciascuno degli ultimi 30 giorni, calcola dove si assesta il disco di ClickHouse e confronta entrambi, insieme ai controlli di capacità, con i livelli di partenza indicati sopra. Indica il profilo `scale` adatto, dice che cosa ha misurato e su quali giorni, e stampa la modifica: su Kubernetes, un `helm upgrade` che imposta `scale` e, quando il volume di ClickHouse non ha spazio per una volta e mezza la dimensione a cui si assestano i suoi dati, la dimensione del volume; su Docker Compose, le righe di `config.env` da aggiungere prima di `npm start`.
 
 ## Passaggi successivi
 

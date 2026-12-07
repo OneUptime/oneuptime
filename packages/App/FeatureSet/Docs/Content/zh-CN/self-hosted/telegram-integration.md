@@ -1,6 +1,6 @@
 # Telegram 集成
 
-将 [Telegram](https://telegram.org) 机器人连接到自托管 OneUptime 服务器，让值班人员直接在 Telegram 中接收告警、事件和状态更新。使用 [@BotFather](https://t.me/BotFather) 约一分钟即可完成配置，无需开放入站端口，也无需手动运行 `curl` 命令，在 VPN 或防火墙之后开箱即用。
+将 [Telegram](https://telegram.org) 机器人连接到自托管 OneUptime 服务器，让值班人员直接在 Telegram 中接收警报、事件和状态更新。使用 [@BotFather](https://t.me/BotFather) 约一分钟即可完成配置，无需开放入站端口，也无需手动运行 `curl` 命令，在 VPN 或防火墙之后开箱即用。
 
 :::cards
 - [连接你的机器人](#连接你的机器人): 使用 `@BotFather` 创建机器人并一步连接。
@@ -12,14 +12,14 @@
 
 ## 工作原理
 
-```mermaid title="通过 Telegram 机器人绑定账户与发送告警"
+```mermaid title="通过 Telegram 机器人绑定账户与发送警报"
 flowchart TB
     responder["值班人员发送<br/>/start 验证码"] --> telegram["Telegram Bot API"]
     telegram -->|"轮询或 Webhook"| oneuptime["OneUptime"]
-    oneuptime -->|"出站 HTTPS"| alert["告警送达<br/>值班人员聊天"]
+    oneuptime -->|"出站 HTTPS"| alert["警报送达<br/>值班人员聊天"]
 ```
 
-发送告警始终通过 OneUptime 到 `api.telegram.org` 的出站 HTTPS 完成。要绑定个人 Telegram 账户，每位值班人员向机器人发送 `/start <code>`，由 OneUptime 捕获其聊天 ID。默认情况下，OneUptime 通过出站 HTTPS 轮询这些消息（**Poll Telegram for Messages**），无需从互联网访问你的服务器。
+发送警报始终通过 OneUptime 到 `api.telegram.org` 的出站 HTTPS 完成。要绑定个人 Telegram 账户，每位值班人员向机器人发送 `/start <code>`，由 OneUptime 捕获其聊天 ID。默认情况下，OneUptime 通过出站 HTTPS 轮询这些消息（**Poll Telegram for Messages**），无需从互联网访问你的服务器。
 
 ## 连接你的机器人
 
@@ -130,7 +130,7 @@ Telegram 仅向具有受信任 TLS 证书的公网 HTTPS 端点发送 Webhook。
 
 :::cards
 - [通知方式](/docs/notifications/notification-methods): 了解值班人员如何绑定和验证 Telegram 账户。
-- [位于 VPN 或防火墙之后](/docs/self-hosted/behind-a-firewall#telegram): 在不暴露 OneUptime 到公网的情况下使用 Telegram 告警。
-- [Telegram 工作流步骤](/docs/integrations/telegram): 通过工作流向 Telegram 群组或频道发送告警和事件更新。
+- [位于 VPN 或防火墙之后](/docs/self-hosted/behind-a-firewall#telegram): 在不暴露 OneUptime 到公网的情况下使用 Telegram 警报。
+- [Telegram 工作流步骤](/docs/integrations/telegram): 通过工作流向 Telegram 群组或频道发送警报和事件更新。
 - [通知投递指标](/docs/self-hosted/notification-delivery-metrics): 监控 Telegram 投递成功率与失败情况。
 :::

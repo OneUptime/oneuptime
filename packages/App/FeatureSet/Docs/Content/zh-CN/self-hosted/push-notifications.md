@@ -39,7 +39,7 @@ Web 推送通知仍然使用 VAPID 密钥和 Web Push 协议。
 
 ## 自托管设置
 
-使用官方移动应用和默认中继时，服务器不需要 Expo 凭据。若要通过 Expo 直接投递，请用适合你应用的 Expo 项目的凭据配置 `EXPO_ACCESS_TOKEN`。Web Push 需要 `VAPID_PUBLIC_KEY`、`VAPID_PRIVATE_KEY` 和 `VAPID_SUBJECT`。
+使用官方移动应用和默认中继时，服务器不需要 Expo 凭据。若要通过 Expo 直接投递，请用适合你应用的 Expo 项目的凭据配置 `EXPO_ACCESS_TOKEN`。Web Push 需要 VAPID 密钥对，OneUptime 会自己生成一个。
 
 | 变量 | Helm 值 | 默认值 | 作用 |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Web 推送通知仍然使用 VAPID 密钥和 Web Push 协议。
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | 空 | 用本服务器的 `EXPO_ACCESS_TOKEN`，为其他 OneUptime 服务器中继移动推送。为空时，仅在 `BILLING_ENABLED` 为 `true` 时开启。 |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | 空 | 浏览器订阅时使用的密钥对的公钥部分。 |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | 空 | 私钥部分，用于为每条 Web 推送签名。 |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | 浏览器推送服务可以联系到你的联系地址。 |
+| `VAPID_SUBJECT` | `vapid.subject` | 空 | 浏览器推送服务可以联系到你的联系地址：一个 `https://` 地址，或 `mailto:` 加一个电子邮件地址。为空表示 `https://` 加你的 `HOST`。 |
 
-用 `npx web-push generate-vapid-keys` 生成一次 VAPID 密钥对并妥善保存：用某个密钥对订阅的浏览器，会在密钥对更改后收不到推送。
+只要两个密钥都为空，OneUptime 就会自己生成密钥对：`npm start` 会把一个密钥对写入 `config.env`；在其他任何地方，例如 Kubernetes 上，OneUptime 会在首次启动时生成一个，并把它保存在自己的数据库中，私钥经过加密。若要使用你自己的密钥对，请同时设置两个密钥。请妥善保存密钥对：用某个密钥对订阅的浏览器，会在密钥对更改后收不到推送。
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Expo 接受了推送，并不意味着推送已到达设备：Apple 或 Google �
 - `DeviceNotRegistered`：移动应用已从设备上删除，或其推送令牌已失效。请参阅下一节。
 - `MessageRateExceeded`：短时间内向设备发送了太多通知。之后发往它的推送会照常发送。
 - `MessageTooBig`：通知超出了推送服务接受的大小。OneUptime 会缩短通知以适应大小，所以这种情况不应发生；如果发生了，请告诉我们。
-- `InvalidCredentials` 或 `MismatchSenderId`：发送该推送的 Expo 项目的推送凭据无效。使用 `EXPO_ACCESS_TOKEN` 时，请检查你的 Expo 项目的推送凭据；使用默认中继时，请联系 OneUptime 支持。
+- `InvalidCredentials` 或 `MismatchSenderId`：发送该推送的 Expo 项目的推送凭据无效。使用 `EXPO_ACCESS_TOKEN` 时，请检查你的 Expo 项目的推送凭据；使用默认中继时，请联系 OneUptime 支持。此后发往这类手机的每条推送都会失败，因此 Admin Dashboard 也会显示推送失败。
 
 当 Expo 当场拒绝推送时，推送日志会立即给出原因。通过推送中继也一样：中继会传回 Expo 的错误代码，而不是以服务器错误作答。
 
@@ -258,7 +258,7 @@ Expo 接受了推送，并不意味着推送已到达设备：Apple 或 Google �
 
 ### Admin Dashboard 显示推送失败
 
-当服务器自身的推送通知不再发出时，Admin Dashboard 会显示推送失败：推送中继、Expo Push 或 Web Push 拒绝了它们，或者无法连接。它会显示从何时开始，以及得到了什么回复。只有一台设备拒绝的推送，例如发往已卸载应用的推送，不计在内。一旦推送再次发出，推送就显示为正常。发送一条测试推送来确认。
+当服务器自身的推送通知不再发出时，Admin Dashboard 会显示推送失败：推送中继、Expo Push 或 Web Push 拒绝了它们，或者无法连接。当投递回执表明 Apple 或 Google 拒绝了推送凭据时，即使 Expo 仍在接受推送，它也会这样显示。它会显示从何时开始，以及得到了什么回复或该怎么做。只有一台设备拒绝的推送，例如发往已卸载应用的推送，不计在内。一旦推送再次发出，推送就显示为正常；如果是凭据被拒绝，则要等回执表明发往那类手机（iPhone 或 Android）的推送已送达才会显示为正常，大约在推送发出 15 分钟之后。发送一条测试推送来确认。
 
 ## 后续步骤
 

@@ -247,12 +247,18 @@ describe("ProbeMajorReleaseBehind.hbs", () => {
     ).toBe(true);
   });
 
-  test("names no release a feature first shipped in: it says to update to the latest release", () => {
+  /*
+   * The release OneUptime runs, from that release's image, or with the
+   * update.sh install.sh wrote (#12960): the newest image can be newer than
+   * a self-hosted OneUptime.
+   */
+  test("names no release a feature first shipped in: it says to update to OneUptime's release", () => {
     const text: string = visibleText(render(build()));
 
     expect(text).toContain(
-      "Update the probe to the latest OneUptime release: start it again from the newest image, with the same probe ID and key.",
+      "Update the probe to OneUptime 18.1.0: start it again from oneuptime/probe:18.1.0, with the same probe ID and key. If install.sh installed it, run update.sh in the folder install.sh made.",
     );
+    expect(text).not.toContain("newest image");
     // The only versions named are the probe's and OneUptime's own.
     const named: Array<string> = Array.from(
       new Set(
@@ -362,9 +368,7 @@ describe("ProbeMajorReleaseBehind.hbs, on an installation that goes by another n
       "Probe office-probe runs 16.4.0, 2 major releases behind Acme Monitor 18.1.0, which it reports to.",
     );
     expect(detailFields(html)["Acme Monitor Version:"]).toBe("18.1.0");
-    expect(text).toContain(
-      "Update the probe to the latest Acme Monitor release:",
-    );
+    expect(text).toContain("Update the probe to Acme Monitor 18.1.0:");
     expect(text).toContain(
       "You are told once for each major release of Acme Monitor this probe falls behind.",
     );

@@ -362,10 +362,10 @@ describe("metering", () => {
     expect(releaseMock).toHaveBeenCalledWith(mutex);
   });
 
-  test("never throws: a failed run is logged, and the lock still released", async () => {
+  test("a failed run is logged, fails the job, and the lock is still released", async () => {
     meterMock.mockRejectedValue(new Error("unexpected"));
 
-    await expect(run(METER_JOB)).resolves.toBeUndefined();
+    await expect(run(METER_JOB)).rejects.toThrow("unexpected");
 
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("the run failed"),

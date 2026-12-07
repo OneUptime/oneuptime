@@ -1,9 +1,11 @@
 import DocsPlaceholders, {
   CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
   IP_WHITELIST_PLACEHOLDER,
+  PROBE_IMAGE_TAG_PLACEHOLDER,
   TERRAFORM_PROVIDER_MAJOR_PLACEHOLDER,
   TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
   TERRAFORM_PROVIDER_VERSION_PLACEHOLDER,
+  getProbeImageTag,
 } from "../../../FeatureSet/Docs/Utils/Placeholders";
 import {
   PermissionPlaceholder,
@@ -303,6 +305,38 @@ describe("DocsPlaceholders", () => {
     });
   });
 
+  /*
+   * The docs' commands start a custom probe from the image of the release
+   * the OneUptime serving them runs, as the command on a probe's page and
+   * install.sh do (#12960).
+   */
+  describe("the custom probe's image tag", () => {
+    it("is the release OneUptime runs", () => {
+      expect(getProbeImageTag("18.3.0")).toBe("18.3.0");
+      expect(getProbeImageTag("v18.3.0")).toBe("18.3.0");
+    });
+
+    it("is the newest release when OneUptime runs none", () => {
+      for (const version of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+        expect({ version, tag: getProbeImageTag(version) }).toEqual({
+          version,
+          tag: "release",
+        });
+      }
+    });
+
+    it("is what the token renders, in code and in prose alike", () => {
+      expect(
+        DocsPlaceholders.render(
+          "Run `oneuptime/probe:{{PROBE_IMAGE_TAG}}`.\n\n```bash\ndocker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}\n```",
+          "en",
+        ),
+      ).toBe(
+        `Run \`oneuptime/probe:${getProbeImageTag()}\`.\n\n\`\`\`bash\ndocker pull oneuptime/probe:${getProbeImageTag()}\n\`\`\``,
+      );
+    });
+  });
+
   describe("tokens that must be left alone", () => {
     it("does not touch documented request placeholders", () => {
       const markdown: string =
@@ -380,6 +414,7 @@ describe("DocsPlaceholders", () => {
       TERRAFORM_PROVIDER_MAJOR_PLACEHOLDER,
       TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
       CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
+      PROBE_IMAGE_TAG_PLACEHOLDER,
       CLI_RESOURCE_COMMANDS_PLACEHOLDER,
       AZURE_STREAM_KEPT_METRICS_PLACEHOLDER,
       ...Object.values(PermissionPlaceholder),

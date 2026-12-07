@@ -329,6 +329,70 @@ describe("GreenlockUtil.isDueForRenewal", () => {
       GreenlockUtil.isDueForRenewal({ domain: "status.aleyant.com" }, now),
     ).toBe(false);
   });
+
+  /*
+   * An ACME server of your own may issue for a day (step-ca's default,
+   * #12984): such a certificate is due after the same share of its life as
+   * a 90-day one, not on every run.
+   */
+  test("a certificate that lives a day is due after the same share of its life", () => {
+    const domain: string = "status.aleyant.com";
+    const hourInMs: number = 60 * 60 * 1000;
+    // The share of its life a 90-day certificate of this domain has left when it is due.
+    const leadInHours: number =
+      (GreenlockUtil.getRenewalLeadTimeInDays(domain) / 90) * 24;
+    const dayLong: (hoursLeft: number) => {
+      domain: string;
+      issuedAt: Date;
+      expiresAt: Date;
+    } = (hoursLeft: number) => {
+      const expiresAt: Date = new Date(now.getTime() + hoursLeft * hourInMs);
+
+      return {
+        domain: domain,
+        issuedAt: new Date(expiresAt.getTime() - 24 * hourInMs),
+        expiresAt: expiresAt,
+      };
+    };
+
+    expect(GreenlockUtil.isDueForRenewal(dayLong(23), now)).toBe(false);
+    expect(GreenlockUtil.isDueForRenewal(dayLong(leadInHours + 0.5), now)).toBe(
+      false,
+    );
+    expect(GreenlockUtil.isDueForRenewal(dayLong(leadInHours - 0.5), now)).toBe(
+      true,
+    );
+  });
+
+  test("a certificate that lives 90 days or more keeps the domain's lead time", () => {
+    const domain: string = "status.aleyant.com";
+    const leadTime: number = GreenlockUtil.getRenewalLeadTimeInDays(domain);
+    const yearLong: Date = OneUptimeDate.addRemoveDurationInDays(
+      now,
+      leadTime + 1,
+    );
+
+    expect(
+      GreenlockUtil.isDueForRenewal(
+        {
+          domain: domain,
+          issuedAt: OneUptimeDate.addRemoveDurationInDays(yearLong, -365),
+          expiresAt: yearLong,
+        },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      GreenlockUtil.isDueForRenewal(
+        {
+          domain: domain,
+          issuedAt: OneUptimeDate.addRemoveDurationInDays(yearLong, -365),
+          expiresAt: OneUptimeDate.addRemoveDurationInDays(now, leadTime - 1),
+        },
+        now,
+      ),
+    ).toBe(true);
+  });
 });
 
 /*

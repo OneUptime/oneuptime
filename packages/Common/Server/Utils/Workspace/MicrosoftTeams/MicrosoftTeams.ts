@@ -152,6 +152,10 @@ import MicrosoftTeamsProjectChoice, {
 import { WorkspaceProjectChoiceTaken } from "../WorkspaceProjectChoiceStore";
 import WorkspaceInlineImages from "../WorkspaceInlineImages";
 import WorkspaceChannelNotFound from "../WorkspaceChannelNotFound";
+import WorkspacePostRefusalUtil, {
+  WorkspacePostRefusal,
+  WorkspacePostRefusalScope,
+} from "../WorkspacePostRefusal";
 import MicrosoftTeamsRefusal from "./MicrosoftTeamsRefusal";
 import ChatInlineImages from "../../../../Utils/Markdown/ChatInlineImages";
 import { replacePipeTables } from "../../../../Utils/Markdown/PipeTables";
@@ -2008,6 +2012,11 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             workspaceType: WorkspaceType.MicrosoftTeams,
             channelName: channelName,
           }),
+          // The rule's channel takes none of its posts (#12939).
+          refusal: {
+            scope: WorkspacePostRefusalScope.Channel,
+            code: "ChannelNotFound",
+          },
         });
       }
     }
@@ -2135,9 +2144,14 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           channelId: channel.id,
         });
         logger.error(e);
+
+        const refusal: WorkspacePostRefusal | null =
+          WorkspacePostRefusalUtil.ofMicrosoftTeams(e);
+
         workspaceMessageResponse.errors!.push({
           channel: channel,
           error: this.describeError(e),
+          ...(refusal ? { refusal: refusal } : {}),
         });
       }
     }
@@ -2196,9 +2210,14 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
             chatId: chatId,
           });
           logger.error(e);
+
+          const refusal: WorkspacePostRefusal | null =
+            WorkspacePostRefusalUtil.ofMicrosoftTeams(e);
+
           workspaceMessageResponse.errors!.push({
             channel: chatAsChannel,
             error: this.describeError(e),
+            ...(refusal ? { refusal: refusal } : {}),
           });
         }
       }

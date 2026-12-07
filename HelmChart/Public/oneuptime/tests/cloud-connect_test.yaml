@@ -29,6 +29,7 @@ tests:
   - it: passes the AWS identity to the app
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -41,15 +42,28 @@ tests:
           content:
             name: CLOUD_CONNECT_AWS_ACCESS_KEY_ID
             value: AKIAIOSFODNN7EXAMPLE
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY
-            value: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY
+        template: templates/app.yaml
+      - equal:
+          path: stringData.CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY
+          value: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: passes it to the worker, which reads every connection
     templates:
       - templates/worker.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -63,11 +77,23 @@ tests:
           content:
             name: CLOUD_CONNECT_AWS_ACCESS_KEY_ID
             value: AKIAIOSFODNN7EXAMPLE
+        template: templates/worker.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY
-            value: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY
+        template: templates/worker.yaml
+      - equal:
+          path: stringData.CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY
+          value: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: reads the AWS identity from an existing secret when one is named
     templates:

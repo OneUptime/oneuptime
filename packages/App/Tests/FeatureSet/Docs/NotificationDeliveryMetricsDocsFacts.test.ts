@@ -1050,7 +1050,7 @@ describe("what reached the phone", () => {
     return row as Array<string>;
   };
 
-  it("finds the four places a final status is recorded", () => {
+  it("finds the five places a final status is recorded", () => {
     expect(
       calls
         .map((call: DeliveryCall): string => {
@@ -1062,6 +1062,8 @@ describe("what reached the phone", () => {
         "App/FeatureSet/Notification/API/Call.ts",
         "App/FeatureSet/Notification/API/SMS.ts",
         "App/FeatureSet/Notification/API/WhatsApp.ts",
+        // What the server's mail service says of its emails later (#12950).
+        "App/FeatureSet/Notification/Services/EmailEvents/EmailEventRecorder.ts",
         "Common/Server/Services/ExpoPushReceiptService.ts",
       ].sort(),
     );
@@ -1101,7 +1103,6 @@ describe("what reached the phone", () => {
     expect(silent.sort()).toEqual(
       [
         "custom_channel",
-        "email",
         "mattermost",
         "microsoft_teams",
         "slack",
@@ -1110,7 +1111,7 @@ describe("what reached the phone", () => {
       ].sort(),
     );
     expect(section(heading)).toContain(
-      "- Email, Telegram, webhooks, chat and custom channels report no final status.",
+      "- Telegram, webhooks, chat and custom channels report no final status.",
     );
     // The gateway has no status callback: it is never a provider of one.
     expect(
@@ -1575,7 +1576,7 @@ describe("turning them on", () => {
 
     for (const signal of ["Traces", "Metrics", "Logs"]) {
       expect(telemetry).toContain(
-        `if (this.getOltp${signal}Endpoint() && hasHeadersFor(OtlpSignal.${signal})) {`,
+        `if (this.getOltp${signal}Endpoint() && exportsSignal(OtlpSignal.${signal})) {`,
       );
     }
 
@@ -1622,7 +1623,12 @@ describe("turning them on", () => {
       METRICS: false,
       LOGS: false,
     });
-    expect(telemetry).toContain("return hasOtlpHeadersFor({");
+    expect(telemetry).toContain("return exportsOtlpSignal({");
+    expect(
+      readCommonSource("Server/Utils/Telemetry/OtlpExporterHeaders.ts"),
+    ).toContain(
+      "data.read.withoutHeaders === true ||\n    hasOtlpHeadersFor({",
+    );
   });
 
   it("writes each header as name=value, several separated by ';' or ',', a value holding '=' as the exporter reads them", () => {
@@ -1762,8 +1768,17 @@ describe("turning them on", () => {
     expect(common).toContain(
       '- name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT\n  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}',
     );
+    // The headers carry a token, so the pods read them from the Secret <release>-integrations (#12865).
     expect(common).toContain(
-      '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}',
+      '{{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}\n',
+    );
+    expect(common).toContain(
+      '- name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS\n  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "Optional" $.IntegrationsOptional) }}\n',
+    );
+    expect(
+      readRepoFile("HelmChart/Public/oneuptime/templates/_integrations.tpl"),
+    ).toContain(
+      '{{- $exporter := $values.openTelemetryExporter | default dict -}}\n{{- $credentials = append $credentials (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" $exporter.headers ',
     );
 
     for (const service of ["app", "worker"]) {
@@ -1817,7 +1832,12 @@ describe("turning them on", () => {
 
     const app: string = nestedYamlBlock(yamlBlock(base, "services"), "app");
 
-    expect(app).toContain("<<: *common-runtime-variables");
+    /*
+     * Since #12878 the app also takes every setting by its own name
+     * (*settings-by-name), after the common runtime variables, which still
+     * hand it the exporter's endpoint and headers.
+     */
+    expect(app).toContain("<<: [*common-runtime-variables, *settings-by-name]");
     expect(app).toContain("DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_APP}");
   });
 
@@ -1925,9 +1945,12 @@ describe("turning them on", () => {
 
     const services: string = yamlBlock(base, "services");
 
-    // The app service runs the workers too, and has the common variables.
+    /*
+     * The app service runs the workers too, and has the common variables
+     * (and, since #12878, every setting by its own name after them).
+     */
     expect(nestedYamlBlock(services, "app")).toContain(
-      "<<: *common-runtime-variables",
+      "<<: [*common-runtime-variables, *settings-by-name]",
     );
 
     for (const service of ["probe-1", "probe-2", "global-runner"]) {
@@ -2417,7 +2440,7 @@ describe("the page's words", () => {
     // ...and says so when an endpoint is set but nothing is sent.
     expect(init).toContain("if (this.getOtlpEndpoint()) {");
     expect(init).toContain("describeSignalsExportedWithoutAHeader(");
-    expect(init).toContain("return !hasHeadersFor(signal);");
+    expect(init).toContain("return !exportsSignal(signal);");
     expect(init).toContain("logger.error(notExported, EXTERNAL_FAULT);");
     expect(describeSignalsExportedWithoutAHeader(OTLP_SIGNALS)).toBe(
       NOTHING_EXPORTED_WITHOUT_A_HEADER,

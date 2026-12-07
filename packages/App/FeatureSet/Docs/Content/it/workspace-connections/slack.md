@@ -346,6 +346,7 @@ Quando le note pubbliche del progetto richiedono approvazione e attivi Slack per
 
 - **Disconnetti** scollega solo il tuo account Slack, e rimuove con esso il tuo metodo di notifica Slack.
 - **Disinstalla OneUptime da Slack**, in **Impostazioni del progetto** > **Area di lavoro** > **Slack**, scollega il progetto. OneUptime smette di pubblicare in Slack, e i menu **Area di lavoro** smettono di elencarlo. Le regole di notifica e i riepiloghi vengono conservati per quando lo ricolleghi.
+- Quando un amministratore di Slack disinstalla OneUptime dall'area di lavoro o ne revoca l'accesso, in OneUptime non viene scollegato nulla. La scheda Slack del progetto dice subito **Non funziona**, e i Proprietari del progetto e gli Amministratori del progetto ricevono un'email. Premi **Collega di nuovo** sulla scheda per installarlo di nuovo: le regole di notifica e i riepiloghi vengono conservati.
 
 > [!WARNING]
 > Disinstallare scollega anche l'account Slack di ogni membro del progetto, e rimuove i metodi di notifica Slack e le regole di reperibilità che li usavano. Chi veniva chiamato in Slack viene chiamato sugli altri suoi metodi di notifica finché non aggiunge di nuovo Slack.
@@ -366,6 +367,12 @@ Ciò che OneUptime ne conserva — il nome dell'area di lavoro, i suoi canali, g
 
 :::details Una regola non pubblica nulla
 Controlla le condizioni della regola con **Testa la regola**: se la prova arriva, le condizioni della regola non corrispondevano all'evento. Se non arriva, **Test non riuscito** dice perché. Per un canale privato, invita prima l'app di OneUptime in Slack. Ogni messaggio che OneUptime pubblica, e ognuno che Slack ha rifiutato, è elencato in **Impostazioni del progetto** > **Notifiche** > **Log di notifica**, nella scheda **Area di lavoro**. Per un messaggio che Slack ha rifiutato, **Motivo** dice perché e cosa fare.
+:::
+
+:::details La scheda Slack o una regola dice Non funziona
+La scheda Slack del progetto dice **Non funziona**, da quando e cosa ha risposto Slack, quando Slack rifiuta ogni messaggio che OneUptime pubblica per il progetto: l'app è stata disinstallata (`app_uninstalled`), il suo token è stato revocato (`token_revoked`) o l'area di lavoro è stata disattivata (`account_inactive`). I Proprietari del progetto e gli Amministratori del progetto ricevono un'email ogni volta che succede, e **Stato della configurazione** lo elenca. Premi **Collega di nuovo** sulla scheda: le regole di notifica vengono conservate e tornano a pubblicare non appena Slack è collegato.
+
+Una regola il cui canale rifiuta i suoi messaggi dice **Non funziona** sulla sua scheda e in **Regole di notifica**, con il canale e cosa ha risposto Slack: `is_archived`, `channel_not_found` o `not_in_channel`, oppure `team_access_not_granted` per un'area di lavoro della tua organizzazione da cui OneUptime è stato rimosso. Ripristina il canale dall'archivio, invita di nuovo l'app OneUptime nel canale, oppure scegli un altro canale nella regola. Il prossimo messaggio pubblicato lì lo cancella, e lo stesso fa la modifica della regola. Se Slack è occupato (`ratelimited`, `service_unavailable`), non viene segnato nulla.
 :::
 
 :::details Manca qualcuno nel canale di una regola

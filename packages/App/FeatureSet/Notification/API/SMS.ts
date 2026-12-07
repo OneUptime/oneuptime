@@ -2,11 +2,15 @@ import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/
 import SmsService from "../Services/SmsService";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import {
   findTwilioAccountThatSigned,
-  getTwilioCallbackRefusedMessage,
   TwilioSignatureCheck,
 } from "Common/Server/Utils/TwilioWebhookSignature";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { WebhookRequest } from "Common/Types/Call/CallProvider";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import Select from "Common/Server/Types/Database/Select";
@@ -14,9 +18,18 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
+import CallAndSmsConfigJSON from "Common/Types/CallAndSMS/CallAndSmsConfigJSON";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioPhoneNumbers, {
   TEST_SEND_FROM_PHONE_NUMBER_FIELD,
 } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
@@ -74,6 +87,9 @@ export const sendSmsOfRequestBody: (
       (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
     // Read back with its numbers as lists (TwilioConfigJSON).
     customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    customProviderConfig: CallAndSmsConfigJSON.fromJSON(
+      body["customProviderConfig"],
+    ),
     incidentId: (body["incidentId"] as ObjectID) || undefined,
     alertId: (body["alertId"] as ObjectID) || undefined,
     scheduledMaintenanceId:
@@ -218,15 +234,17 @@ router.post(
       });
 
       if (!signed.account) {
-        logger.warn(
-          getTwilioCallbackRefusedMessage({
-            callback: `the SMS status callback for log ${smsLogId}`,
-            reason: signed.refusalReason,
-          }),
-        );
+        TwilioCallbackRefusalLog.record({
+          kind: TwilioCallbackKind.SmsStatus,
+          callback: `the SMS status callback for log ${smsLogId}`,
+          reason: signed.refusalReason,
+        });
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.SmsStatus);
 
       const providerStatus: string =
         (req.body["MessageStatus"] as string) ||
@@ -341,7 +359,30 @@ router.post(
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             current.createdAt,
           ),
+          // Twilio's error code, for OneUptime Health > Delivery.
+          reason: NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Twilio,
+            errorCode,
+          ),
+          projectId: current.projectId,
         });
+
+        /*
+         * Whether the server's own SMS arrive (#12936): only an SMS of its
+         * own Twilio account says so - a project's own account's are the
+         * project's - and once, here, as the metric is counted.
+         */
+        if (
+          getProviderConfigOfCallback(req.query) ===
+          NotificationProviderConfig.Global
+        ) {
+          await ServerDeliveryReports.recordSms({
+            status: mappedStatus,
+            errorCode: errorCode,
+            from: req.body["From"],
+            to: req.body["To"],
+          });
+        }
       }
 
       /*
@@ -357,8 +398,10 @@ router.post(
        * that could not be written the first time, the database failing, is
        * written now, and one written already is not written again (issue #6874).
        *
-       * A failed/undelivered on-call SMS could trigger escalation to the next rule
-       * here in the future. Intentionally not implemented yet.
+       * A failed/undelivered on-call SMS written so may leave its escalation rule
+       * with no page that can reach anybody: the timeline entry's update hook
+       * looks at the rule again, and moves the policy on to its next rule at
+       * once if so (OnCallUndeliveredLevel, #12945).
        */
       if (
         smsLog.userOnCallLogTimelineId &&
@@ -465,6 +508,45 @@ router.post(
           res,
           new BadDataException("toPhone is required"),
         );
+      }
+
+      const providerType: CallAndSmsProviderType =
+        CallAndSmsProviderTypes.toProviderType(config.providerType);
+
+      if (providerType !== CallAndSmsProviderType.Twilio) {
+        const resolvedProvider: ResolvedCallAndSmsProviderConfig | undefined =
+          ProjectCallSMSConfigService.toResolvedProviderConfig(
+            config,
+            TwilioMessageKind.SMS,
+          );
+
+        if (!resolvedProvider) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              `This ${CallAndSmsProviderTypes.getCapabilities(providerType).label} configuration cannot send SMS.`,
+            ),
+          );
+        }
+
+        await SmsService.sendSms(
+          toPhone,
+          "This is a test SMS from OneUptime.",
+          {
+            projectId: config.projectId,
+            customTwilioConfig: undefined,
+            customProviderConfig: resolvedProvider,
+            failIfNotSent: true,
+          },
+        );
+
+        return Response.sendJsonObjectResponse(req, res, {
+          [TEST_SEND_FROM_PHONE_NUMBER_FIELD]:
+            typeof resolvedProvider.providerConfig?.["fromNumber"] === "string"
+              ? resolvedProvider.providerConfig["fromNumber"]
+              : null,
+        });
       }
 
       // if any of the twilio config is missing, we will not send make the call

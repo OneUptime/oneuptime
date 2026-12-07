@@ -58,10 +58,12 @@ const SESSION_READER: FunctionAt = {
 
 /*
  * The places that decode a session's token for nothing but whose session it
- * is: the audit records of two master-admin actions.
+ * is: the audit records of master-admin actions.
  */
 const USER_ID_ONLY_READERS: Array<string> = [
   "packages/Common/Server/API/ProjectAPI.ts",
+  // Who raised or ended a service's log level, for its audit line (#12835).
+  "packages/Common/Server/Middleware/MasterAdminUser.ts",
 ];
 
 /*

@@ -6,6 +6,7 @@ import WhatsAppService, {
   WhatsAppPhoneNumberIdentity,
   WhatsAppTemplatesStatusResult,
 } from "../Services/WhatsAppService";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import { getMetaWhatsAppConfig } from "../Config";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
@@ -14,6 +15,10 @@ import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import { isValidMetaWhatsAppNumericId } from "Common/Types/WhatsApp/WhatsAppConfigValidation";
 import WhatsAppMessage from "Common/Types/WhatsApp/WhatsAppMessage";
+import { readWhatsAppCode } from "Common/Types/WhatsApp/WhatsAppSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import { AppApiClientUrl } from "Common/Server/EnvironmentConfig";
 import {
   WhatsAppTemplateId,
@@ -204,7 +209,20 @@ export const WHATSAPP_LOG_STATUS_WEBHOOK_SELECT: Select<WhatsAppLog> = {
   status: true,
   userOnCallLogTimelineId: true,
   createdAt: true,
+  // For the projects OneUptime Health > Delivery counts.
+  projectId: true,
 };
+
+// Meta's code for why a message was not delivered: its first error's.
+function readFirstWhatsAppErrorCode(statusPayload: JSONObject): string | null {
+  const errors: unknown = statusPayload["errors"];
+
+  if (!Array.isArray(errors) || !errors[0] || typeof errors[0] !== "object") {
+    return null;
+  }
+
+  return readWhatsAppCode((errors[0] as JSONObject)["code"]);
+}
 
 /*
  * How many times a webhook writes its status when the log keeps changing
@@ -666,6 +684,22 @@ export const updateWhatsAppLogStatus: (
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         whatsAppLog.createdAt,
       ),
+      // Meta's error code, for OneUptime Health > Delivery.
+      reason: NotificationDeliveryReason.of(
+        NotificationDeliveryReasonSource.Meta,
+        readFirstWhatsAppErrorCode(statusPayload),
+      ),
+      projectId: whatsAppLog.projectId,
+    });
+
+    /*
+     * Whether the server's WhatsApp messages arrive (#12936) - every one
+     * goes out through the server's own WhatsApp Business account - once,
+     * as the metric is counted.
+     */
+    await ServerDeliveryReports.recordWhatsApp({
+      status: derivedStatus,
+      statusPayload: statusPayload,
     });
   }
 

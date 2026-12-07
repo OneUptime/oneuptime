@@ -1,0 +1,43 @@
+# Who the browsers' push services are told runs this server (#12843).
+#
+# vapid.subject shipped as mailto:support@oneuptime.com, so every install told
+# the push services that OneUptime's support desk ran it. It ships empty now,
+# which the app reads as https:// and the release's host; a subject that is
+# set is rendered as set. (The key pair needs no value either: with both keys
+# empty, the app makes a pair of its own on its first start.)
+suite: VAPID subject
+release:
+  name: oneuptime
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+tests:
+  - it: renders VAPID_SUBJECT empty by default, never OneUptime's support address
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VAPID_SUBJECT
+            value: ""
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VAPID_SUBJECT
+            value: mailto:support@oneuptime.com
+
+  - it: renders a subject that is set, as set
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      vapid:
+        subject: mailto:oncall@example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VAPID_SUBJECT
+            value: mailto:oncall@example.com
