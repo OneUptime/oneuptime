@@ -516,6 +516,14 @@ const TOOL_DESCRIPTIONS: Map<string, EvidenceToolDescription> = new Map<
     },
   ],
   [
+    "query_feature_flag_impact",
+    {
+      description: "Checked feature flag impact",
+      icon: IconProp.Flag,
+      category: "Traces",
+    },
+  ],
+  [
     "query_metrics",
     {
       description: "Queried a metric",

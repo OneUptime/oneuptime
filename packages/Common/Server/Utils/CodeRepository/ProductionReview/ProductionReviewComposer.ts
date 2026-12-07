@@ -12,6 +12,7 @@ import {
   ProductionReviewDataStagingJSON,
   ProductionReviewDeployJSON,
   ProductionReviewExceptionJSON,
+  ProductionReviewFrozenSloJSON,
   ProductionReviewHotFunctionJSON,
   ProductionReviewIncidentJSON,
   ProductionReviewOperationJSON,
@@ -21,6 +22,7 @@ import {
   ProductionReviewReport,
   ProductionReviewSection,
   ProductionReviewServiceJSON,
+  ProductionReviewSloBudgetJSON,
   ProductionReviewSuspectCommitJSON,
   ProductionReviewUtil,
   ProductionReviewWhere,
@@ -40,7 +42,11 @@ import {
 } from "../../../../Types/CodeRepository/ProductionReviewSensitiveData";
 import { DataStoreExposure } from "../../../../Types/DataSecurity/DataStorePosture";
 import { PullRequestTerm } from "../../../../Types/CodeRepository/CodeHost";
-import { GitHubCheckConclusion } from "../GitHub/GitHubCheckRuns";
+import {
+  GITHUB_CHECK_CONCLUSION_ACTION_REQUIRED,
+  GitHubCheckConclusion,
+  GitHubCheckRunConclusion,
+} from "../GitHub/GitHubCheckRuns";
 import { withArticle } from "./SensitiveData/SensitiveDataWords";
 
 /*
@@ -122,7 +128,7 @@ export interface ProductionReviewCommentInput {
  * what the comment holds: the review, or only a link to it.
  */
 export interface ProductionReviewCheckRunText {
-  conclusion: GitHubCheckConclusion;
+  conclusion: GitHubCheckRunConclusion;
   title: string;
   summary: string;
 }
@@ -167,6 +173,10 @@ export const PRODUCTION_REVIEW_CHECK_TITLES: {
   sensitiveData: string;
   sensitiveDataAndProduction: string;
   noLeakFails: string;
+  sloDeployFreezeActionRequired: string;
+  sloDeployFreezeFails: string;
+  sloDeployFreezeWarning: string;
+  sloDeployFreezeExempt: string;
 } = {
   worthALook: "Something in production is worth a look",
   nothingFound: "Nothing in production runs through these changes",
@@ -176,6 +186,13 @@ export const PRODUCTION_REVIEW_CHECK_TITLES: {
     "Sensitive data in these changes, and production, are worth a look",
   // A commit status's description on GitLab, Forgejo and Gitea.
   noLeakFails: "No leak of sensitive data in these changes fails this check",
+  sloDeployFreezeActionRequired:
+    "SLO error-budget deploy freeze active — review required before merging",
+  sloDeployFreezeFails: "SLO error-budget deploy freeze blocks non-fix changes",
+  sloDeployFreezeWarning:
+    "SLO error-budget deploy freeze active for linked services",
+  sloDeployFreezeExempt:
+    "SLO error-budget deploy freeze active (reliability/fix change exempted)",
 };
 
 /*
@@ -553,10 +570,42 @@ export default class ProductionReviewComposer {
     };
   }
 
+  private static getSloFreezeCheckEscalation(
+    report: ProductionReviewReport,
+  ): Omit<ProductionReviewCheckRunText, "summary"> | null {
+    const sloBudget: ProductionReviewSloBudgetJSON | undefined =
+      report.sloErrorBudget;
+
+    if (!sloBudget?.escalatesCheck || !sloBudget.flaggedAsFeatureDuringFreeze) {
+      return null;
+    }
+
+    if (sloBudget.checkEnforcement === "failure") {
+      const conclusion: GitHubCheckRunConclusion =
+        GitHubCheckConclusion.Failure;
+
+      return {
+        conclusion,
+        title: PRODUCTION_REVIEW_CHECK_TITLES.sloDeployFreezeFails,
+      };
+    }
+
+    if (sloBudget.checkEnforcement === "action_required") {
+      return {
+        conclusion: GITHUB_CHECK_CONCLUSION_ACTION_REQUIRED,
+        title: PRODUCTION_REVIEW_CHECK_TITLES.sloDeployFreezeActionRequired,
+      };
+    }
+
+    return null;
+  }
+
   /*
    * What a review's check concludes, and its title: failure only when a
    * point of the Sensitive data section fails it - the repository asked -
-   * neutral when the review says something, success when it says nothing.
+   * or when a repo/PR opted into SLO deploy-freeze check enforcement on a
+   * non-fix change; neutral when the review says something, success when
+   * it says nothing.
    */
   public static checkOutcome(
     report: ProductionReviewReport,
@@ -566,6 +615,8 @@ export default class ProductionReviewComposer {
     const hasSensitiveData: boolean =
       ProductionReviewSensitiveDataUtil.getPoints(report.sensitiveData).length >
       0;
+    const hasSloBudget: boolean =
+      ProductionReviewUtil.hasSloBudgetSignal(report);
 
     if (ProductionReviewSensitiveDataUtil.failsCheck(report.sensitiveData)) {
       return {
@@ -574,16 +625,35 @@ export default class ProductionReviewComposer {
       };
     }
 
+    const sloFreezeEscalation: Omit<
+      ProductionReviewCheckRunText,
+      "summary"
+    > | null = ProductionReviewComposer.getSloFreezeCheckEscalation(report);
+
+    if (sloFreezeEscalation) {
+      return sloFreezeEscalation;
+    }
+
     if (hasSensitiveData) {
       return {
         conclusion: GitHubCheckConclusion.Neutral,
-        title: hasProduction
-          ? PRODUCTION_REVIEW_CHECK_TITLES.sensitiveDataAndProduction
-          : PRODUCTION_REVIEW_CHECK_TITLES.sensitiveData,
+        title:
+          hasProduction || hasSloBudget
+            ? PRODUCTION_REVIEW_CHECK_TITLES.sensitiveDataAndProduction
+            : PRODUCTION_REVIEW_CHECK_TITLES.sensitiveData,
       };
     }
 
-    if (hasProduction) {
+    if (report.sloErrorBudget?.isFrozen) {
+      return {
+        conclusion: GitHubCheckConclusion.Neutral,
+        title: report.sloErrorBudget.flaggedAsFeatureDuringFreeze
+          ? PRODUCTION_REVIEW_CHECK_TITLES.sloDeployFreezeWarning
+          : PRODUCTION_REVIEW_CHECK_TITLES.sloDeployFreezeExempt,
+      };
+    }
+
+    if (hasProduction || hasSloBudget) {
       return {
         conclusion: GitHubCheckConclusion.Neutral,
         title: PRODUCTION_REVIEW_CHECK_TITLES.worthALook,
@@ -628,8 +698,18 @@ export default class ProductionReviewComposer {
           ? `Sensitive data: ${plural(leaks.length, "point", "points")}, ${plural(failing, "of which fails", "of which fail")} the check.`
           : `Sensitive data: ${plural(leaks.length, "point", "points")} to look at.`;
 
+    const sloBudget: ProductionReviewSloBudgetJSON | undefined =
+      report.sloErrorBudget;
+    const sloSentence: string = !ProductionReviewUtil.hasSloBudgetSignal(report)
+      ? ""
+      : sloBudget?.flaggedAsFeatureDuringFreeze
+        ? "SLO error budget: deployments are frozen for linked services (non-fix change flagged)."
+        : sloBudget?.isFrozen
+          ? "SLO error budget: deployments are frozen for linked services (exempted as reliability/fix change)."
+          : "SLO error budget: elevated burn rate on linked services.";
+
     if (!ProductionReviewUtil.hasProductionSignal(report)) {
-      return leakSentence;
+      return [sloSentence, leakSentence].filter(Boolean).join(" ");
     }
 
     const found: Array<string> = [];
@@ -679,9 +759,9 @@ export default class ProductionReviewComposer {
       found.length > 0 ? `${found.join(", ")} and ${last}` : last
     } in or around the changed code.`;
 
-    return leakSentence
-      ? `${productionSentence} ${leakSentence}`
-      : productionSentence;
+    return [productionSentence, sloSentence, leakSentence]
+      .filter(Boolean)
+      .join(" ");
   }
 
   private static heading(input: ProductionReviewCommentInput): MarkdownText {
@@ -1062,18 +1142,29 @@ export default class ProductionReviewComposer {
    * The link-only comment: no fact of production in it. Where the comment
    * shows the Sensitive data section above it, the sentence is about
    * production alone; where it does not, sensitive data is something worth
-   * a look too.
+   * a look too. When an SLO deploy freeze is active, only a safe aggregate
+   * status (no internal SLO names, service names, burn rates, or budget
+   * numbers) is included so public repositories never leak internal telemetry.
    */
   private static linkBody(input: ProductionReviewCommentInput): MarkdownText {
     const isSensitiveDataShown: boolean =
       getSensitiveDataPostingOf(input) !== SensitiveDataPosting.None;
     const hasSignal: boolean = isSensitiveDataShown
-      ? ProductionReviewUtil.hasProductionSignal(input.report)
+      ? ProductionReviewUtil.hasProductionSignal(input.report) ||
+        ProductionReviewUtil.hasSloBudgetSignal(input.report)
       : ProductionReviewUtil.hasSignal(input.report);
 
     const finding: MarkdownText = hasSignal
       ? mdText`${githubSafeText(input.productName, 60)} reviewed this ${termOf(input)} against production and found something worth a look in the code it changes.`
       : mdText`${githubSafeText(input.productName, 60)} reviewed this ${termOf(input)} against production and found nothing that runs through its changes.`;
+
+    const sloBudget: ProductionReviewSloBudgetJSON | undefined =
+      input.report.sloErrorBudget;
+    const sloNotice: MarkdownText = sloBudget?.isFrozen
+      ? sloBudget.flaggedAsFeatureDuringFreeze
+        ? mdText`An SLO error-budget deploy freeze is currently active for linked services; non-fix changes are flagged for review.`
+        : mdText`An SLO error-budget deploy freeze is currently active, and this ${termOf(input)} is marked exempt as a reliability/fix change.`
+      : FeedMarkdown.empty();
 
     const where: MarkdownText = input.isPublicRepository
       ? mdText`This repository is public, so the review is in ${githubSafeText(
@@ -1091,14 +1182,29 @@ export default class ProductionReviewComposer {
           input.reviewUrl,
         )}**.`;
 
-    return mdText`${finding} ${where}`;
+    return sloNotice.isEmpty()
+      ? mdText`${finding} ${where}`
+      : mdText`${finding} ${sloNotice} ${where}`;
   }
 
   private static reviewBody(input: ProductionReviewCommentInput): MarkdownText {
     const report: ProductionReviewReport = input.report;
+    const sloSection: MarkdownText =
+      ProductionReviewComposer.sloErrorBudgetSection(input);
 
     // Production's part: the Sensitive data section above it is the diff's.
     if (!ProductionReviewUtil.hasProductionSignal(report)) {
+      if (!sloSection.isEmpty()) {
+        const lead: MarkdownText = ProductionReviewComposer.lead(input);
+
+        return FeedMarkdown.join(
+          [lead, sloSection].filter((part: MarkdownText): boolean => {
+            return !part.isEmpty();
+          }),
+          "\n\n",
+        );
+      }
+
       return ProductionReviewComposer.nothingFound(input);
     }
 
@@ -1119,9 +1225,11 @@ export default class ProductionReviewComposer {
 
     if (report.points.length === 0) {
       return FeedMarkdown.join(
-        [lead, factsMarkdown].filter((part: MarkdownText): boolean => {
-          return !part.isEmpty();
-        }),
+        [lead, sloSection, factsMarkdown].filter(
+          (part: MarkdownText): boolean => {
+            return !part.isEmpty();
+          },
+        ),
         "\n\n",
       );
     }
@@ -1129,6 +1237,8 @@ export default class ProductionReviewComposer {
     /*
      * With OneUptime AI's read on top, the facts it read from are folded
      * under it: the comment stays short, and every number is one click away.
+     * Any active SLO deploy freeze stays above the fold so reviewers never
+     * miss a frozen error budget.
      */
     /*
      * Its words as text, with the names of code it puts in backticks kept
@@ -1143,12 +1253,137 @@ export default class ProductionReviewComposer {
     return FeedMarkdown.join(
       [
         lead,
+        sloSection,
         mdText`**What to watch**`,
         points,
         mdText`<details><summary>What production shows</summary>`,
         factsMarkdown,
         mdText`</details>`,
       ].filter((part: MarkdownText): boolean => {
+        return !part.isEmpty();
+      }),
+      "\n\n",
+    );
+  }
+
+  /*
+   * Active SLO error-budget deploy freeze or elevated burn-rate callout for
+   * private repository reviews (P4.6). Never called for link-only / public
+   * repository comments.
+   */
+  private static sloErrorBudgetSection(
+    input: ProductionReviewCommentInput,
+  ): MarkdownText {
+    const sloBudget: ProductionReviewSloBudgetJSON | undefined =
+      input.report.sloErrorBudget;
+
+    if (!sloBudget || !ProductionReviewUtil.hasSloBudgetSignal(input.report)) {
+      return FeedMarkdown.empty();
+    }
+
+    const formatSloBullet: (
+      slo: ProductionReviewFrozenSloJSON,
+    ) => MarkdownText = (slo: ProductionReviewFrozenSloJSON): MarkdownText => {
+      const sloLink: MarkdownText = FeedMarkdown.link(
+        githubSafeText(slo.sloName, 80),
+        ProductionReviewComposer.linkTo(
+          input,
+          `service-level-objectives/${slo.sloId}`,
+        ),
+      );
+      const servicePart: MarkdownText = slo.serviceName
+        ? mdText` (${githubSafeText(slo.serviceName, 80)})`
+        : FeedMarkdown.empty();
+
+      const facts: Array<MarkdownText> = [];
+      if (slo.policyTierName) {
+        facts.push(mdText`tier **${githubSafeText(slo.policyTierName, 80)}**`);
+      }
+      if (
+        slo.errorBudgetRemainingPercentage !== undefined &&
+        Number.isFinite(slo.errorBudgetRemainingPercentage)
+      ) {
+        const roundedBudget: number =
+          Math.round(slo.errorBudgetRemainingPercentage * 100) / 100;
+        facts.push(mdText`${String(roundedBudget)}% error budget remaining`);
+      }
+      if (
+        slo.currentBurnRate !== undefined &&
+        Number.isFinite(slo.currentBurnRate)
+      ) {
+        const roundedBurn: number = Math.round(slo.currentBurnRate * 100) / 100;
+        facts.push(mdText`burn rate ${String(roundedBurn)}x`);
+      }
+
+      return facts.length > 0
+        ? mdText`${sloLink}${servicePart} — ${FeedMarkdown.join(facts, ", ")}`
+        : mdText`${sloLink}${servicePart}`;
+    };
+
+    const itemsToList: Array<ProductionReviewFrozenSloJSON> = sloBudget.isFrozen
+      ? sloBudget.frozenSlos.slice(0, MAX_LISTED_IN_COMMENT)
+      : (sloBudget.burningSlos || []).slice(0, MAX_LISTED_IN_COMMENT);
+    const bullets: MarkdownText =
+      itemsToList.length > 0
+        ? FeedMarkdown.bulletList(itemsToList.map(formatSloBullet))
+        : FeedMarkdown.empty();
+
+    if (sloBudget.flaggedAsFeatureDuringFreeze) {
+      const enforcementBadge: string =
+        sloBudget.escalatesCheck && sloBudget.checkEnforcement === "failure"
+          ? " · fails this check"
+          : sloBudget.escalatesCheck &&
+              sloBudget.checkEnforcement === "action_required"
+            ? " · check requires action"
+            : "";
+
+      const header: MarkdownText = mdText`**SLO error-budget deploy freeze** · deployments frozen${enforcementBadge}`;
+      const explanation: MarkdownText = mdText`Deployments are frozen for linked services because an SLO error-budget policy tier prohibits non-critical releases. Hold non-fix feature changes until the error budget recovers, or label this ${termOf(input)} as a reliability fix or revert if it resolves the degradation.`;
+
+      return FeedMarkdown.join(
+        [header, explanation, bullets].filter((part: MarkdownText): boolean => {
+          return !part.isEmpty();
+        }),
+        "\n\n",
+      );
+    }
+
+    if (sloBudget.isFrozen && sloBudget.isExemptPullRequest) {
+      const classificationLabel: string =
+        sloBudget.exemptionClassification === "revert"
+          ? "revert/rollback"
+          : sloBudget.exemptionClassification === "security_fix"
+            ? "security fix"
+            : "reliability/fix";
+      const reasonSuffix: MarkdownText = sloBudget.exemptionReason
+        ? mdText` (${githubSafeText(sloBudget.exemptionReason, 120)})`
+        : FeedMarkdown.empty();
+      const header: MarkdownText = mdText`**SLO error-budget deploy freeze** · exempted (${classificationLabel})`;
+      const explanation: MarkdownText = mdText`Deployments are currently frozen for linked services, and this ${termOf(input)} is **exempted** as a ${classificationLabel} change${reasonSuffix}.`;
+
+      return FeedMarkdown.join(
+        [header, explanation, bullets].filter((part: MarkdownText): boolean => {
+          return !part.isEmpty();
+        }),
+        "\n\n",
+      );
+    }
+
+    const burnKind: string = sloBudget.isBurnRateCritical
+      ? "critical burn spike"
+      : "elevated burn";
+    const burnRatePart: string =
+      sloBudget.highestBurnRate !== undefined &&
+      Number.isFinite(sloBudget.highestBurnRate)
+        ? ` (up to ${String(Math.round(sloBudget.highestBurnRate * 100) / 100)}x)`
+        : "";
+    const header: MarkdownText = mdText`**SLO error-budget burn rate** · ${burnKind}`;
+    const explanation: MarkdownText = sloBudget.isExemptPullRequest
+      ? mdText`Linked SLO error budgets are burning rapidly${burnRatePart}. This ${termOf(input)} is classified as a reliability/fix change.`
+      : mdText`Linked SLO error budgets are burning rapidly${burnRatePart}. Review risky feature changes carefully before merging.`;
+
+    return FeedMarkdown.join(
+      [header, explanation, bullets].filter((part: MarkdownText): boolean => {
         return !part.isEmpty();
       }),
       "\n\n",

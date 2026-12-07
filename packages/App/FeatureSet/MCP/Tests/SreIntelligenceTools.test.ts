@@ -312,6 +312,7 @@ describe("SRE & Analytics Intelligence MCP Tools", () => {
         "lookup_context",
         "get_trace",
         "query_traces",
+        "query_feature_flag_impact",
         "baseline_anomaly",
         "query_metrics",
         "top_exceptions",

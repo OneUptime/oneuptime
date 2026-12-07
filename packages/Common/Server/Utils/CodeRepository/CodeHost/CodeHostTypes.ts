@@ -179,6 +179,9 @@ export interface CodeHostPullRequestDetails {
    * GitLab does not say.
    */
   diffRefs?: CodeHostDiffRefs | undefined;
+  // Optional pull/merge request labels and body, when the host provides them.
+  labels?: Array<string> | undefined;
+  body?: string | undefined;
 }
 
 // A GitLab merge request diff's three commits: what a position on its lines names.

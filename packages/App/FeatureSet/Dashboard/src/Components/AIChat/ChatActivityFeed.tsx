@@ -448,6 +448,7 @@ export const friendlyToolNames: { [key: string]: string } = {
   get_alert_timeline: translationKey("Reading the alert timeline"),
   query_traces: translationKey("Analyzing traces"),
   get_trace: translationKey("Reading trace"),
+  query_feature_flag_impact: translationKey("Checking feature flag impact"),
   lookup_context: translationKey("Resolving names"),
   create_incident: translationKey("Creating incident"),
   create_workflow: translationKey("Creating workflow"),
