@@ -757,6 +757,8 @@ describe("the Twilio Config table", () => {
      */
     expect(lastTableProps()["selectMoreFields"]).toEqual({
       usedFor: true,
+      providerType: true,
+      providerConfig: true,
       twilioSmsPhoneNumbers: true,
       twilioSecondaryPhoneNumbers: true,
       isProjectDefaultForSms: true,
@@ -1192,6 +1194,7 @@ describe("the Twilio Config table's columns", () => {
       }),
     ).toEqual([
       "Name",
+      "Provider",
       "Used For",
       "Phone Numbers",
       "Project Default",

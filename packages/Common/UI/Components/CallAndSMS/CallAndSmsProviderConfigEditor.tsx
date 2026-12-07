@@ -1,0 +1,289 @@
+import React, { FunctionComponent, ReactElement, useState } from "react";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderCapabilities,
+  CallAndSmsProviderType,
+} from "../../../Types/CallAndSMS/CallAndSmsProviderType";
+import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
+import {
+  CallAndSmsProviderFieldSpec,
+  ProviderFieldSelectOption,
+  getProviderChannelLabel,
+  getProviderFieldSpecs,
+  getProvidersByCategory,
+  isProviderTitleProductName,
+} from "./CallAndSmsProviderFormFields";
+import useTranslator from "../../Utils/UseTranslator";
+import { Translator } from "../../Utils/TranslateTemplate";
+
+export interface CallAndSmsProviderConfigEditorProps {
+  channel?: TwilioMessageKind | undefined;
+  excludeTwilio?: boolean | undefined;
+  disableProviderSelection?: boolean | undefined;
+  isEditing?: boolean | undefined;
+  providerType: CallAndSmsProviderType;
+  values: Record<string, string | number | boolean | undefined>;
+  onProviderTypeChange: (providerType: CallAndSmsProviderType) => void;
+  onChange: (
+    values: Record<string, string | number | boolean | undefined>,
+  ) => void;
+}
+
+const CallAndSmsProviderConfigEditor: FunctionComponent<
+  CallAndSmsProviderConfigEditorProps
+> = (props: CallAndSmsProviderConfigEditorProps): ReactElement => {
+  const translator: Translator = useTranslator();
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
+
+  const grouped: {
+    cloud: Array<CallAndSmsProviderType>;
+    selfHosted: Array<CallAndSmsProviderType>;
+  } = getProvidersByCategory(props.channel, {
+    excludeTwilio: props.excludeTwilio,
+  });
+
+  const allFields: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
+    props.providerType,
+    props.channel,
+  );
+  const basicFields: Array<CallAndSmsProviderFieldSpec> = allFields.filter(
+    (f: CallAndSmsProviderFieldSpec): boolean => {
+      return !f.advanced;
+    },
+  );
+  const advancedFields: Array<CallAndSmsProviderFieldSpec> = allFields.filter(
+    (f: CallAndSmsProviderFieldSpec): boolean => {
+      return Boolean(f.advanced);
+    },
+  );
+
+  const updateField: (
+    key: string,
+    value: string | number | boolean | undefined,
+  ) => void = (
+    key: string,
+    value: string | number | boolean | undefined,
+  ): void => {
+    props.onChange({
+      ...props.values,
+      [key]: value,
+    });
+  };
+
+  const renderProviderButton: (
+    providerType: CallAndSmsProviderType,
+  ) => ReactElement = (providerType: CallAndSmsProviderType): ReactElement => {
+    const cap: CallAndSmsProviderCapabilities =
+      CallAndSmsProviderTypes.getCapabilities(providerType);
+    const isSelected: boolean = props.providerType === providerType;
+    const title: string = isProviderTitleProductName(providerType)
+      ? cap.label
+      : translator.translateText(cap.label) || cap.label;
+
+    return (
+      <button
+        key={providerType}
+        type="button"
+        disabled={props.disableProviderSelection}
+        data-testid={`provider-option-${providerType}`}
+        onClick={() => {
+          props.onProviderTypeChange(providerType);
+        }}
+        className={`rounded-lg border p-3 text-left transition ${
+          isSelected
+            ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600"
+            : "border-gray-200 bg-white hover:border-gray-300"
+        } ${props.disableProviderSelection ? "cursor-not-allowed opacity-70" : ""}`}
+      >
+        <div className="text-sm font-semibold text-gray-900">{title}</div>
+        <div className="mt-0.5 text-xs text-gray-500">
+          {translator.translateText(getProviderChannelLabel(cap)) ||
+            getProviderChannelLabel(cap)}
+        </div>
+      </button>
+    );
+  };
+
+  const renderField: (spec: CallAndSmsProviderFieldSpec) => ReactElement = (
+    spec: CallAndSmsProviderFieldSpec,
+  ): ReactElement => {
+    const rawValue: string | number | boolean | undefined =
+      props.values[spec.key];
+    const labelText: string =
+      translator.translateText(spec.title) || spec.title;
+    const placeholderText: string =
+      spec.isSecret && props.isEditing
+        ? translator.translateText("Leave blank to keep current value") ||
+          "Leave blank to keep current value"
+        : spec.exampleValue || "";
+
+    if (spec.inputType === "toggle") {
+      return (
+        <label
+          key={spec.key}
+          className="flex items-center justify-between rounded-md border border-gray-200 px-3 py-2"
+        >
+          <span className="text-sm font-medium text-gray-700">{labelText}</span>
+          <input
+            type="checkbox"
+            checked={Boolean(rawValue)}
+            data-testid={`provider-field-${spec.key}`}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+              updateField(spec.key, e.target.checked);
+            }}
+            className="h-4 w-4 rounded border-gray-300 text-indigo-600"
+          />
+        </label>
+      );
+    }
+
+    if (spec.inputType === "select") {
+      const options: ReadonlyArray<ProviderFieldSelectOption> =
+        spec.options || [];
+
+      return (
+        <div key={spec.key}>
+          <label className="block text-sm font-medium text-gray-700">
+            {labelText}
+          </label>
+          <select
+            value={typeof rawValue === "string" ? rawValue : ""}
+            data-testid={`provider-field-${spec.key}`}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+              updateField(spec.key, e.target.value);
+            }}
+            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
+          >
+            {options.map((opt: ProviderFieldSelectOption): ReactElement => {
+              return (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      );
+    }
+
+    if (spec.inputType === "textarea") {
+      return (
+        <div key={spec.key}>
+          <label className="block text-sm font-medium text-gray-700">
+            {labelText}
+          </label>
+          <textarea
+            rows={3}
+            value={typeof rawValue === "string" ? rawValue : ""}
+            placeholder={placeholderText}
+            data-testid={`provider-field-${spec.key}`}
+            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
+              updateField(spec.key, e.target.value);
+            }}
+            className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div key={spec.key}>
+        <label className="block text-sm font-medium text-gray-700">
+          {labelText}
+        </label>
+        <input
+          type={
+            spec.inputType === "password"
+              ? "password"
+              : spec.inputType === "number"
+                ? "number"
+                : spec.inputType === "url"
+                  ? "url"
+                  : "text"
+          }
+          value={
+            rawValue !== undefined && rawValue !== null ? String(rawValue) : ""
+          }
+          placeholder={placeholderText}
+          data-testid={`provider-field-${spec.key}`}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+            updateField(spec.key, e.target.value);
+          }}
+          className="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
+        />
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {!props.disableProviderSelection ? (
+        <div className="space-y-3">
+          {grouped.cloud.length > 0 ? (
+            <div>
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                {translator.translateText("Cloud Providers") ||
+                  "Cloud Providers"}
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {grouped.cloud.map(renderProviderButton)}
+              </div>
+            </div>
+          ) : (
+            <></>
+          )}
+          {grouped.selfHosted.length > 0 ? (
+            <div>
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                {translator.translateText("Self-Hosted and Air-Gapped") ||
+                  "Self-Hosted and Air-Gapped"}
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {grouped.selfHosted.map(renderProviderButton)}
+              </div>
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
+
+      {basicFields.length > 0 ? (
+        <div className="space-y-3 pt-2">{basicFields.map(renderField)}</div>
+      ) : (
+        <></>
+      )}
+
+      {advancedFields.length > 0 ? (
+        <div className="border-t border-gray-200 pt-3">
+          <button
+            type="button"
+            data-testid="provider-toggle-advanced"
+            onClick={() => {
+              setShowAdvanced((prev: boolean): boolean => {
+                return !prev;
+              });
+            }}
+            className="text-sm font-medium text-indigo-600 hover:text-indigo-500"
+          >
+            {showAdvanced
+              ? translator.translateText("Hide Advanced") || "Hide Advanced"
+              : translator.translateText("Advanced") || "Advanced"}
+          </button>
+          {showAdvanced ? (
+            <div className="mt-3 space-y-3">
+              {advancedFields.map(renderField)}
+            </div>
+          ) : (
+            <></>
+          )}
+        </div>
+      ) : (
+        <></>
+      )}
+    </div>
+  );
+};
+
+export default CallAndSmsProviderConfigEditor;
