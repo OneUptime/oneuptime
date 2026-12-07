@@ -226,8 +226,7 @@ function makeCommitReader(
       },
     ],
     files: [],
-    commitsTruncated: false,
-    filesTruncated: false,
+    isTruncated: false,
   };
 
   return {
@@ -382,8 +381,7 @@ describe("DeployRegressionResponder pure helpers", () => {
           totalCommits: 12,
           commits,
           files: [],
-          commitsTruncated: false,
-          filesTruncated: false,
+          isTruncated: false,
         },
         pullRequestsByCommit: byCommit,
         maxPullRequests: 5,
@@ -413,8 +411,7 @@ describe("DeployRegressionResponder pure helpers", () => {
             totalCommits: 0,
             commits: [],
             files: [],
-            commitsTruncated: false,
-            filesTruncated: false,
+            isTruncated: false,
           },
           explicitPullRequestNumber: 99,
           fallbackCommitSha: CURRENT_SHA,
@@ -1082,8 +1079,7 @@ describe("DeployRegressionResponder.respond", () => {
             totalCommits: 8,
             commits,
             files: [],
-            commitsTruncated: false,
-            filesTruncated: false,
+            isTruncated: false,
           };
         }),
         listPullRequestsForCommit: jest.fn(async () => {
@@ -1375,8 +1371,7 @@ describe("DeployRegressionResponder.respond", () => {
             totalCommits: 0,
             commits: [],
             files: [],
-            commitsTruncated: false,
-            filesTruncated: false,
+            isTruncated: false,
           };
         }),
       }),
