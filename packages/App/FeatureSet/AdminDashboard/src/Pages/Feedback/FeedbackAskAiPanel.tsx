@@ -54,10 +54,7 @@ const FeedbackAskAiPanel: FunctionComponent<FeedbackAskAiPanelProps> = (
 
     if (props.error) {
       return (
-        <ErrorMessage
-          message={props.error}
-          onRefreshClick={props.onRefresh}
-        />
+        <ErrorMessage message={props.error} onRefreshClick={props.onRefresh} />
       );
     }
 

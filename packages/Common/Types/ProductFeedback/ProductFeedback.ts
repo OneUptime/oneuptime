@@ -1450,9 +1450,9 @@ export const isProductFeedbackNeedsAttention: (item: {
 
   if (
     item.kind === ProductFeedbackKind.General &&
-    (NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES as ReadonlyArray<string>).includes(
-      item.topic,
-    )
+    (
+      NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES as ReadonlyArray<string>
+    ).includes(item.topic)
   ) {
     return true;
   }

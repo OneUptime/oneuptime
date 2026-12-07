@@ -276,8 +276,7 @@ const FeedbackDocsPanel: FunctionComponent<FeedbackDocsPanelProps> = (
               {
                 value: totalNotHelpful,
                 color: "bg-amber-400",
-                label:
-                  translator.translateText("Not helpful") || "Not helpful",
+                label: translator.translateText("Not helpful") || "Not helpful",
               },
             ]}
           />
