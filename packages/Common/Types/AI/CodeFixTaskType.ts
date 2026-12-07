@@ -161,6 +161,16 @@ enum CodeFixTaskType {
    * of production while it works (CodeAgentTelemetryScope).
    */
   FixSensitiveDataInTelemetry = "FixSensitiveDataInTelemetry",
+  /*
+   * Fix a frontend UX regression detected in RUM telemetry (#13208): user
+   * frustration spikes (rage/dead/error clicks), Core Web Vitals regressions
+   * (LCP/INP/CLS), or product funnel conversion drops. Its whole context -
+   * route, failing selector/component hint, frustration breakdown, source-
+   * mapped browser JS errors, linked network errors, Web Vitals evidence, and
+   * funnel evidence - is captured into AIRun.taskContext.rumUxFix at trigger
+   * time. Post-deploy verification is handled by FixProductionCheck.RumUx.
+   */
+  FixRumUx = "FixRumUx",
 }
 
 export default CodeFixTaskType;
@@ -231,6 +241,7 @@ export class CodeFixTaskTypeHelper {
       case CodeFixTaskType.CodeRequest:
       case CodeFixTaskType.FixInfrastructureCode:
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
+      case CodeFixTaskType.FixRumUx:
         return CodeFixContextKind.TaskContext;
       default:
         return CodeFixContextKind.TelemetryException;
@@ -360,6 +371,7 @@ export class CodeFixTaskTypeHelper {
       CodeFixTaskType.FixFromIncident,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixRumUx,
     ];
   }
 
@@ -407,7 +419,8 @@ export class CodeFixTaskTypeHelper {
         return (
           taskType !== CodeFixTaskType.CodeRequest &&
           taskType !== CodeFixTaskType.FixInfrastructureCode &&
-          taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry
+          taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry &&
+          taskType !== CodeFixTaskType.FixRumUx
         );
       },
     );

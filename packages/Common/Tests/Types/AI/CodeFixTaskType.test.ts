@@ -51,6 +51,7 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixContextKind.IncidentOrAlertSubject,
       ],
       [CodeFixTaskType.FixPerformance, CodeFixContextKind.TaskContext],
+      [CodeFixTaskType.FixRumUx, CodeFixContextKind.TaskContext],
     ])(
       "maps %s to %s",
       (taskType: CodeFixTaskType, expected: CodeFixContextKind) => {
@@ -283,6 +284,8 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixTaskType.FixInfrastructureCode,
         // A service's telemetry leaks, fixed in its code in one pull request (#10367).
         CodeFixTaskType.FixSensitiveDataInTelemetry,
+        // A frontend RUM UX regression fix (#13208).
+        CodeFixTaskType.FixRumUx,
       ]);
     });
 

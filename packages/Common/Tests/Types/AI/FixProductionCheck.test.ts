@@ -52,6 +52,12 @@ describe("FixProductionCheckHelper.forTaskType", () => {
     ).toBe(FixProductionCheck.TelemetryLeak);
   });
 
+  test("a frontend RUM UX fix is watched as RumUx (#13208)", () => {
+    expect(FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixRumUx)).toBe(
+      FixProductionCheck.RumUx,
+    );
+  });
+
   test("the rest are not watched", () => {
     const watched: Array<CodeFixTaskType> = [
       CodeFixTaskType.FixException,
@@ -62,6 +68,7 @@ describe("FixProductionCheckHelper.forTaskType", () => {
       CodeFixTaskType.ImproveTracing,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixRumUx,
     ];
 
     for (const taskType of Object.values(CodeFixTaskType)) {
@@ -118,6 +125,7 @@ describe("FixProductionCheckHelper.fromDatabaseValue", () => {
       "Profile",
       "LogPattern",
       "MetricHealth",
+      "RumUx",
     ]);
   });
 });
@@ -180,6 +188,16 @@ describe("FixProductionCheckHelper.forInsightType", () => {
     ]) {
       expect(FixProductionCheckHelper.forInsightType(metricType)).toBe(
         FixProductionCheck.MetricHealth,
+      );
+    }
+
+    for (const rumUxType of [
+      AIInsightType.RumFrustrationSpike,
+      AIInsightType.RumWebVitalsRegression,
+      AIInsightType.ProductFunnelDrop,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(rumUxType)).toBe(
+        FixProductionCheck.RumUx,
       );
     }
   });

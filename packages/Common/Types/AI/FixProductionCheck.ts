@@ -42,6 +42,10 @@ import CodeFixTaskType from "./CodeFixTaskType";
  *     MetricMissingRequestMetrics, MetricDrift). Cardinality falls,
  *     histogram buckets fit, missing metrics arrive, or drift recovers in
  *     the deployed fix.
+ *   - RumUx: a fix of a frontend UX regression (FixRumUx,
+ *     RumFrustrationSpike, RumWebVitalsRegression, ProductFunnelDrop).
+ *     Post-deploy frustration rate falls, p75 LCP/INP/CLS improves, or
+ *     funnel step conversion recovers in the deployed release.
  *
  * Which check a CodeRequest pull request is watched with is read from its
  * task, not its recipe alone: a request in Code is watched when it names a
@@ -64,6 +68,7 @@ enum FixProductionCheck {
   Profile = "Profile",
   LogPattern = "LogPattern",
   MetricHealth = "MetricHealth",
+  RumUx = "RumUx",
 }
 
 export class FixProductionCheckHelper {
@@ -93,6 +98,9 @@ export class FixProductionCheckHelper {
       // A service's telemetry leaks, fixed in its code (#10367).
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
         return FixProductionCheck.TelemetryLeak;
+      // A frontend RUM UX regression fix (#13208).
+      case CodeFixTaskType.FixRumUx:
+        return FixProductionCheck.RumUx;
       default:
         return null;
     }
@@ -130,6 +138,10 @@ export class FixProductionCheckHelper {
       case AIInsightType.MetricMissingRequestMetrics:
       case AIInsightType.MetricDrift:
         return FixProductionCheck.MetricHealth;
+      case AIInsightType.RumFrustrationSpike:
+      case AIInsightType.RumWebVitalsRegression:
+      case AIInsightType.ProductFunnelDrop:
+        return FixProductionCheck.RumUx;
       default:
         return null;
     }
