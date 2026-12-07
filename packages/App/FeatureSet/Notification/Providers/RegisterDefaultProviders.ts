@@ -1,5 +1,7 @@
 import GatewaySmsProvider from "./GatewaySmsProvider";
 import GatewayOutboundCallProvider from "./GatewayOutboundCallProvider";
+import HttpTemplateSmsProvider from "./HttpTemplate/HttpTemplateSmsProvider";
+import HttpTemplateCallProvider from "./HttpTemplate/HttpTemplateCallProvider";
 import SmsProviderRegistry from "./SmsProviderRegistry";
 import OutboundCallProviderRegistry from "./OutboundCallProviderRegistry";
 
@@ -13,5 +15,8 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registered = true;
 
   SmsProviderRegistry.register(GatewaySmsProvider);
+  SmsProviderRegistry.register(HttpTemplateSmsProvider);
+
   OutboundCallProviderRegistry.register(GatewayOutboundCallProvider);
+  OutboundCallProviderRegistry.register(HttpTemplateCallProvider);
 }

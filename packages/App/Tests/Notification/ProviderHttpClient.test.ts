@@ -274,6 +274,31 @@ describe("ProviderHttpClient", () => {
     expect(active).toBe(0);
   });
 
+  test("mode=private unwraps plain-text HTTPResponse bodies instead of double-wrapping in JSON", async () => {
+    const target: WebhookTarget = {
+      url: new globalThis.URL("http://192.168.1.1/cgi-bin/sms_send"),
+      addresses: [{ address: "192.168.1.1", family: 4 }],
+    } as unknown as WebhookTarget;
+
+    resolveTargetSpy.mockResolvedValue(target);
+    safeSendSpy.mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, "OK: queued" as unknown as JSONObject, {
+        "Content-Type": "text/plain",
+      }),
+    );
+
+    const response: ProviderHttpResponse = await ProviderHttpClient.request({
+      providerName: "Teltonika",
+      mode: "private",
+      url: "http://192.168.1.1/cgi-bin/sms_send",
+      method: "GET",
+      maxAttempts: 1,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.bodyText).toBe("OK: queued");
+  });
+
   test("scrub truncates very long bodies and collapses whitespace", () => {
     const longText: string = `  secret-token-1234   ${"x".repeat(700)}  `;
     const scrubbed: string = ProviderHttpClient.scrub(longText, [
