@@ -19,6 +19,7 @@ import {
 import type { CardSelectOption } from "Common/UI/Components/CardSelect/CardSelect";
 import {
   PluralTemplate,
+  Translator,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 
@@ -66,6 +67,7 @@ export const EXTERNAL_MCP_SERVER_FIELD_COPY: {
   urlHint: string;
   descriptionPlaceholder: string;
   descriptionHint: string;
+  toolCallTimeoutHint: string;
   tokenHint: string;
   headersHint: string;
   tokenUrlPlaceholder: string;
@@ -84,6 +86,9 @@ export const EXTERNAL_MCP_SERVER_FIELD_COPY: {
   ),
   descriptionHint: translationKey(
     "OneUptime AI reads it to pick the right server.",
+  ),
+  toolCallTimeoutHint: translationKey(
+    "How long to wait for one tool call (1 to 3600). Leave empty for the server default.",
   ),
   tokenHint: translationKey(
     "Sent as a bearer token. Stored encrypted and never shown again.",
@@ -149,6 +154,24 @@ export function getExternalMcpServerAuthTitle(value: unknown): string {
       },
     )?.title || EXTERNAL_MCP_SERVER_AUTH_OPTIONS[0]!.title
   );
+}
+
+/*
+ * A server's Tool Call Timeout (Seconds) as its page shows it: the seconds
+ * set (in the reader's digits), or "Default" when unset (which uses the
+ * deployment's EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS, 5 minutes out of the box).
+ */
+export function getExternalMcpServerShownToolCallTimeout(data: {
+  toolCallTimeoutInSeconds: number | undefined | null;
+  translator: Translator;
+}): string {
+  const seconds: number | undefined | null = data.toolCallTimeoutInSeconds;
+
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+    return data.translator.formatNumber(seconds);
+  }
+
+  return data.translator.translateText("Default");
 }
 
 // How a server is doing, as its list and its page say it.

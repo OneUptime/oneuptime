@@ -332,14 +332,27 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
   }) => {
     await openCreate(page);
 
-    // What the server is for is optional, folded under More fields.
+    // What the server is for and its tool call timeout are optional, folded under More fields.
     await expect(
       dialog(page).getByPlaceholder("Production AWS account, read-only role"),
     ).toBeHidden();
     await expect(
+      dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
+    ).toBeHidden();
+    await expect(
       dialog(page).getByRole("button", { name: /More fields/ }),
     ).toContainText("Description");
+    await expect(
+      dialog(page).getByRole("button", { name: /More fields/ }),
+    ).toContainText("Tool Call Timeout (Seconds)");
     await shoot(page, "create-server-step");
+
+    await dialog(page).getByRole("button", { name: /More fields/ }).click();
+    await expect(
+      dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
+    ).toBeVisible();
+    await shoot(page, "create-server-step-more-fields");
+    await dialog(page).getByRole("button", { name: /More fields/ }).click();
 
     await fillServer(page, "AWS production", "https://mcp.aws.example.com/mcp");
 
