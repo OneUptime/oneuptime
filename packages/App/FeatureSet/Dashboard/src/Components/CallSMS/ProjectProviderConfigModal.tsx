@@ -260,7 +260,7 @@ const ProjectProviderConfigModal: FunctionComponent<
       <div className="space-y-4">
         <div>
           <label className="block text-sm font-medium text-gray-700">
-            {translator.translateText("Name") || "Name"}
+            {translator.translateText("Name")}
           </label>
           <input
             type="text"
@@ -275,7 +275,7 @@ const ProjectProviderConfigModal: FunctionComponent<
 
         <div>
           <label className="block text-sm font-medium text-gray-700">
-            {translator.translateText("Description") || "Description"}
+            {translator.translateText("Description")}
           </label>
           <input
             type="text"

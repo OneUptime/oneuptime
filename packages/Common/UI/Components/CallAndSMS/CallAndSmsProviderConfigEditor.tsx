@@ -241,8 +241,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
           {grouped.cloud.length > 0 ? (
             <div>
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                {translator.translateText("Cloud Providers") ||
-                  "Cloud Providers"}
+                {translator.translateText("Cloud Providers")}
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {grouped.cloud.map(renderProviderButton)}
@@ -254,8 +253,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
           {grouped.selfHosted.length > 0 ? (
             <div>
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                {translator.translateText("Self-Hosted and Air-Gapped") ||
-                  "Self-Hosted and Air-Gapped"}
+                {translator.translateText("Self-Hosted and Air-Gapped")}
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {grouped.selfHosted.map(renderProviderButton)}
@@ -288,8 +286,8 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
             className="text-sm font-medium text-indigo-600 hover:text-indigo-500"
           >
             {showAdvanced
-              ? translator.translateText("Hide Advanced") || "Hide Advanced"
-              : translator.translateText("Advanced") || "Advanced"}
+              ? translator.translateText("Hide Advanced")
+              : translator.translateText("Advanced")}
           </button>
           {showAdvanced ? (
             <div className="mt-3 space-y-3">
