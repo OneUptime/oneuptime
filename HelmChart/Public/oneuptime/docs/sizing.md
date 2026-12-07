@@ -151,6 +151,12 @@ PostgreSQL instances, two replicas of each ClickHouse shard, and three
 ClickHouse Keeper nodes. Docker Compose runs everything on one server, so it
 goes up to `medium`, with the files the row names.
 
+These are a new install's requests, with the queue Valkey (`valkey.queue`)
+from `medium` up. `helm upgrade` to a profile adds none to an install that
+runs without one, unless `valkey.queue.enabled` says so, and such an install
+requests 9.9 CPUs, 19.8 GiB on `medium`, 44.3 CPUs, 131.3 GiB on `large` and
+119.0 CPUs, 348.0 GiB on `petabyte`.
+
 A profile sizes new volumes only. For an install that has its volumes, set
 the bigger size and run `helm upgrade`: the chart grows each volume in place,
 where its storage class allows.

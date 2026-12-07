@@ -624,6 +624,125 @@ tests:
             mountPath: /etc/pgbouncer/tls
             readOnly: true
 
+  # The app's pods reach PostgreSQL through PgBouncer, so a server that asks
+  # for a client certificate turned PgBouncer away while the migrate Job,
+  # which connects directly with it, passed (#13106).
+  - it: PgBouncer presents the client certificate and key, for a server that asks for one
+    templates:
+      - templates/pgbouncer.yaml
+    set:
+      <<: *external
+      pgbouncer:
+        enabled: true
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          verify: true
+          ca: a-ca
+          cert: a-cert
+          key: a-key
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_cert_file = /etc/pgbouncer/tls/client\.crt\nserver_tls_key_file = /etc/pgbouncer/tls/client\.key$'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_ca_file = /etc/pgbouncer/tls/server-ca\.crt$'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: server-tls
+            secret:
+              secretName: ou-external-postgres
+              items:
+                - key: ssl-ca
+                  path: server-ca.crt
+                - key: ssl-cert
+                  path: client.crt
+                - key: ssl-key
+                  path: client.key
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: server-tls
+            mountPath: /etc/pgbouncer/tls
+            readOnly: true
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: PgBouncer reads the client certificate and key from existingSecret, with no CA of its own
+    templates:
+      - templates/pgbouncer.yaml
+    set:
+      <<: *external
+      pgbouncer:
+        enabled: true
+      externalPostgres:
+        host: db.example.com
+        password: pg-password
+        ssl:
+          enabled: true
+          verify: true
+          existingSecret:
+            name: postgres-client
+            caKey: ""
+            certKey: tls.crt
+            keyKey: tls.key
+    asserts:
+      - matchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: '(?m)^server_tls_cert_file = /etc/pgbouncer/tls/client\.crt\nserver_tls_key_file = /etc/pgbouncer/tls/client\.key$'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - notMatchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: 'server_tls_ca_file'
+        documentSelector:
+          path: kind
+          value: ConfigMap
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: server-tls
+            secret:
+              secretName: postgres-client
+              items:
+                - key: tls.crt
+                  path: client.crt
+                - key: tls.key
+                  path: client.key
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: PgBouncer presents no client certificate when none is given
+    templates:
+      - templates/pgbouncer.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    set:
+      <<: *ca-verified
+      pgbouncer:
+        enabled: true
+    asserts:
+      - notMatchRegex:
+          path: data["pgbouncer.ini"]
+          pattern: 'server_tls_(cert|key)_file'
+
   - it: the chart's own Secret holds no TLS material taken from existingSecret
     templates:
       - templates/secrets.yaml

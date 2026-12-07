@@ -118,11 +118,18 @@ export interface LlmQualityWatchTarget {
 
 const TABLE_NAME: string = AnalyticsTableName.Span;
 
-const READ_SETTINGS: string = getQuerySettings({
-  maxExecutionTimeInSeconds: FIX_TELEMETRY_READ_SECONDS,
-  timeoutOverflowMode: "throw",
-  boundScanMemory: true,
-});
+/*
+ * The settings of every read here, made when a read is built: the time
+ * limit is FixProductionTelemetry's, a module of this one's import cycle, so
+ * it is read on first use rather than as this module loads (#11566).
+ */
+function getReadSettings(): string {
+  return getQuerySettings({
+    maxExecutionTimeInSeconds: FIX_TELEMETRY_READ_SECONDS,
+    timeoutOverflowMode: "throw",
+    boundScanMemory: true,
+  });
+}
 
 const IS_BAD_ANSWER_SQL: string = `(statusCode = ${SpanStatus.Error} OR notEmpty(llmIssues))`;
 const MODEL_EXPR_SQL: string =
@@ -870,7 +877,7 @@ export default class LlmQualityFixWatch {
     }
 
     appendVersionFilter(statement, data.version);
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -936,7 +943,7 @@ export default class LlmQualityFixWatch {
 
     appendVersionFilter(statement, data.version);
     statement.append(` GROUP BY conversationKey)`);
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -1003,7 +1010,7 @@ export default class LlmQualityFixWatch {
         ` ORDER BY count() DESC, conversationKey ASC` +
         ` LIMIT ${LLM_TOOL_LOOP_MAX_CONVERSATION_ROWS}`,
     );
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -1094,7 +1101,7 @@ export default class LlmQualityFixWatch {
 
     appendVersionFilter(statement, data.version);
     statement.append("))");
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }

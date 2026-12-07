@@ -406,9 +406,12 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_SSL_REJECT_UNAUTHORIZED",
       type: SettingType.Boolean,
-      // Unset: worked out from the others (#12856).
+      /*
+       * A new install checks it (#13107). Unset: worked out from the others
+       * (#12856), as a deployment from before reads it.
+       */
       description:
-        "Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one.",
+        "Whether PostgreSQL's certificate is checked. config.example.env sets it to true, and the Helm chart checks it on a new install. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one, as before.",
       isSecret: false,
       // The chart sets it from verify, or rejectUnauthorized, its other name (#12856).
       helm: [
@@ -416,7 +419,7 @@ const DatastoresSettings: SettingGroupDefinition = {
         "externalPostgres.ssl.rejectUnauthorized",
       ],
       template: {
-        value: "false",
+        value: "true",
         isNewBlock: true,
         comment: [
           "Used to connect to managed postgres providers.",
@@ -424,8 +427,8 @@ const DatastoresSettings: SettingGroupDefinition = {
           "DATABASE_SSL_ENABLED=true connects over TLS even with no CA, certificate or",
           "key. DATABASE_SSL_REJECT_UNAUTHORIZED=true checks the server's certificate:",
           "signed by the CA in DATABASE_SSL_CA (or, without one, a public CA) for",
-          "DATABASE_HOST. false encrypts, but accepts any certificate, so set it to",
-          "true, with the CA unless a public CA signed it.",
+          "DATABASE_HOST. false encrypts, but accepts any certificate: whoever can get",
+          "between OneUptime and the database can pose as it.",
         ],
       },
     },

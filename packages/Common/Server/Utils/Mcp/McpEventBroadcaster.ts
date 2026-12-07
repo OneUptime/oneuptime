@@ -708,7 +708,9 @@ export default class McpEventBroadcaster {
     const projectId: string = (data.projectId || "").trim();
 
     if (!projectId) {
-      throw new BadDataException("projectId is required.");
+      throw new BadDataException(
+        "The webhook subscription names no project. Register it with the ID of the project whose events it receives.",
+      );
     }
 
     const validation: ReturnType<typeof validateWebhookSubscriptionInput> =

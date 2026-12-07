@@ -76,7 +76,7 @@ export class AzureAcsSmsProvider implements ISmsProvider {
         [cfg.accessKey],
       );
       throw new BadDataException(
-        `Azure Communication Services SMS rejected: ${errMsg}`,
+        `Azure Communication Services did not send the SMS (${errMsg}). Check the provider's From Number and the number the SMS was sent to.`,
       ).asUserError();
     }
 

@@ -95,8 +95,10 @@ helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-
 This takes the new cluster into the release and stops the standalone. Helm
 takes the cluster over as it runs, without changing it, and records the values
 of this upgrade as what it has; so keep `postgresOperator.cnpg` as it was in
-step 2 here, and change it (`instances`, ...) in a later upgrade. The
-standalone's volume stays until you delete it, which the chart never does:
+step 2 here, and change it (`instances`, ...) in a later upgrade. An upgrade
+that changes `instances`, `imageName` or the volume's size here is refused,
+naming each value, and changes nothing. The standalone's volume stays until you
+delete it, which the chart never does:
 
 ```bash
 kubectl delete pvc --namespace <namespace> data-<release>-postgresql-0
@@ -142,9 +144,12 @@ give the `HelmRelease` a `timeout` as long as step 2's `--timeout`.
 ### What does not come along
 
 - Settings made with `ALTER DATABASE ... SET` or `ALTER ROLE ... IN DATABASE ...
-  SET`: `pg_dump` copies the database's objects, not those. Set
-  `statement_timeout` again if you set it
-  ([Postgres.md](./Postgres.md#statement-timeout-behind-the-pooler)).
+  SET` for a role the new cluster does not have, or that the new cluster
+  refuses. `pg_dump` copies none of these settings, so the Job sets the others
+  on the new cluster after the copy, such as the app role's
+  `statement_timeout` ([Postgres.md](./Postgres.md#statement-timeout-behind-the-pooler)),
+  and its log names what it copied and what it left out. A setting the new
+  cluster refuses does not stop the move.
 - Roles other than `postgres`, which is the only one OneUptime uses. In the new
   cluster the copied objects belong to `postgresOperator.cnpg.owner`
   (`oneuptime`); OneUptime connects as `postgres`, a superuser, either way.

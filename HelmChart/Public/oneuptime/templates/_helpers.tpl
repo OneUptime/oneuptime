@@ -3142,6 +3142,73 @@ before its migrations is not counted against them, so its whole wait
 {{- add (int .Values.migrate.activeDeadlineSeconds) $backupSeconds -}}
 {{- end }}
 
+{{/*
+The Helm hook the migrate Job runs as with migrate.hook (#13023), or nothing
+without it:
+
+  post-install   on an install, once the release's objects are applied;
+  pre-upgrade    on an upgrade, so the migrations are in before a pod rolls;
+  post-upgrade   on an upgrade that brings the database the Job connects to
+                 (oneuptime.migrate.databaseComesLater). Helm runs every
+                 pre-upgrade hook before it applies the release, so a
+                 pre-upgrade Job would wait for that database until Helm's
+                 timeout: the second run of a one-pass CloudNativePG install
+                 that timed out, or a switch to the Altinity operator.
+
+The pods do not wait for a Job that runs after them (oneuptime.env.runtime),
+as on an install. The context may lack Capabilities (oneuptime.env.runtime has
+none), so only values and core objects are read.
+*/}}
+{{- define "oneuptime.migrate.hook" -}}
+{{- if .Values.migrate.hook -}}
+{{- if .Release.IsInstall -}}
+post-install
+{{- else if include "oneuptime.migrate.databaseComesLater" . -}}
+post-upgrade
+{{- else -}}
+pre-upgrade
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the migrate Job runs after the release's objects are applied
+(post-install or post-upgrade), so the pods must not wait for it.
+*/}}
+{{- define "oneuptime.migrate.runsAfterRelease" -}}
+{{- if hasPrefix "post-" (include "oneuptime.migrate.hook" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" on an upgrade, against a real cluster, whose database the migrate Job
+waits for comes with this upgrade: OneUptime runs on CloudNativePG (or the
+Altinity operator's ClickHouse), not in the middle of a move onto it (whose
+cutover hook creates the cluster before the Job runs), and the Service the
+Job's init container waits for (<release>-postgresql-cnpg-rw, or
+<release>-clickhouse-altinity) is not there yet: the operator makes it once
+the Cluster or ClickHouseInstallation exists, and this upgrade applies that
+in the release, or in the hook that applies it once its API is served.
+Under `helm template` nothing is looked at, and every render is an install.
+*/}}
+{{- define "oneuptime.migrate.databaseComesLater" -}}
+{{- if and (not .Release.IsInstall) (include "oneuptime.databaseMove.liveCluster" .) -}}
+{{- if and (include "oneuptime.postgres.onCnpg" .) (not (include "oneuptime.cnpg.moving" .)) (not (lookup "v1" "Service" .Release.Namespace (printf "%s-postgresql-cnpg-rw" .Release.Name))) -}}
+true
+{{- else if and (include "oneuptime.clickhouse.onAltinity" .) (not (include "oneuptime.altinity.moving" .)) (not (lookup "v1" "Service" .Release.Namespace (printf "%s-clickhouse-altinity" .Release.Name))) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The migrate Job's helm.sh/hook-weight, as a number: migrate.annotations'
+when it sets one, else -5. The hooks that apply a database's custom resource
+once its API is served (oneuptime.applyWhenServedJob) run just before it.
+*/}}
+{{- define "oneuptime.migrate.hookWeight" -}}
+{{- atoi (toString (index (.Values.migrate.annotations | default dict) "helm.sh/hook-weight" | default "-5")) -}}
+{{- end -}}
+
 {{- define "oneuptime.env.runtime" }}
 {{- $vapidPrivateKeySecret := include "oneuptime.vapid.existingSecretName" $ }}
 {{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
@@ -4195,10 +4262,12 @@ project's owners about its custom domains' certificates (#12983).
   value: "false"
 # Nor do they start on a schema older than their code: each waits at boot for
 # the migrate Job to apply the schema migrations it needs
-# (migrate.runtimeWaitTimeoutSeconds). Except on an install with migrate.hook:
-# that post-install hook runs only after these pods exist (after they are ready,
-# under `helm install --wait` and Argo CD), so they must not wait for it.
-{{- if and $.Values.migrate.hook $.Release.IsInstall }}
+# (migrate.runtimeWaitTimeoutSeconds). Except when migrate.hook makes the Job
+# a post-install hook, or a post-upgrade one in an upgrade that brings the
+# database (oneuptime.migrate.hook): it runs only after these pods exist (after
+# they are ready, under `helm install --wait` and Argo CD), so they must not
+# wait for it.
+{{- if include "oneuptime.migrate.runsAfterRelease" $ }}
 - name: DATABASE_MIGRATION_WAIT_TIMEOUT_MS
   value: "0"
 {{- else if not (kindIs "invalid" $.Values.migrate.runtimeWaitTimeoutSeconds) }}
@@ -5785,6 +5854,13 @@ every other image of the install on a new node (it pulls one at a time by
 default) - minutes on a slow network. So --timeout is the clock, and the Job's
 own deadline only stops one Helm has given up on.
 
+Weight is the Job's helm.sh/hook-weight (0 unless given); the objects it
+needs come 5 before it. A database's objects (CloudNativePG's Cluster, the
+Altinity operator's ClickHouseInstallation) are applied just before the
+migrate Job (oneuptime.migrate.hookWeight), which waits for that database
+when migrate.hook makes it a post-install or post-upgrade hook too: Helm runs
+hooks one at a time, in weight order, and waits for each Job (#13023).
+
 Usage: include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "keda"
   "Manifest" $manifest "ApiGroup" "keda.sh" "Resources" (list "scaledobjects")
   "What" "KEDA's ScaledObjects" "Crd" "scaledobjects.keda.sh")
@@ -5793,6 +5869,8 @@ Usage: include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "keda"
 {{- $root := .Root }}
 {{- $key := .Key }}
 {{- $name := printf "%s-%s-apply" $root.Release.Name $key }}
+{{- $weight := int (.Weight | default 0) }}
+{{- $objectsWeight := sub $weight 5 | toString | quote }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -5805,7 +5883,7 @@ metadata:
     appname: oneuptime
   annotations:
     "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-weight": {{ $objectsWeight }}
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -5819,7 +5897,7 @@ metadata:
     appname: oneuptime
   annotations:
     "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-weight": {{ $objectsWeight }}
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 rules:
   - apiGroups: [{{ .ApiGroup | quote }}]
@@ -5837,7 +5915,7 @@ metadata:
     appname: oneuptime
   annotations:
     "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-weight": {{ $objectsWeight }}
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -5859,7 +5937,7 @@ metadata:
     appname: oneuptime
   annotations:
     "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-weight": {{ $objectsWeight }}
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 data:
   {{ $key }}.yaml: |
@@ -5876,7 +5954,7 @@ metadata:
     appname: oneuptime
   annotations:
     "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-weight": {{ $weight | toString | quote }}
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   backoffLimit: 0
@@ -5947,6 +6025,21 @@ CRDs to be applied by hand first. See postgresql-cnpg-cluster.yaml.
 */}}
 {{- define "oneuptime.cnpg.applyAfterInstall" -}}
 {{- if and (include "oneuptime.cnpg.on" .) (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) -}}
+{{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The same for the Altinity operator's ClickHouseInstallation (#13023): "true"
+when the release renders it (oneuptime.altinity.installationRendered), the API
+server does not serve clickhouse.altinity.com/v1 yet, and the chart is
+rendered against a real cluster. A new install has the operator's CRDs from
+its subchart's crds/ directory, which Helm applies before it renders, so this
+is an upgrade that turns the operator on and the built-in ClickHouse off at
+once. See clickhouse-altinity-chi.yaml.
+*/}}
+{{- define "oneuptime.altinity.applyAfterInstall" -}}
+{{- if and (include "oneuptime.altinity.installationRendered" .) (not (.Capabilities.APIVersions.Has "clickhouse.altinity.com/v1")) -}}
 {{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
 {{- end -}}
 {{- end -}}

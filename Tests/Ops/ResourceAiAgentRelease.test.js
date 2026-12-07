@@ -120,24 +120,27 @@ function readJson(relativePath) {
 
 /*
  * A reference to the image with a tag: the repository (Docker Hub, or GHCR's
- * ghcr.io/oneuptime/...), a colon, then a `${...}` expansion or a run of
- * characters up to the next space, quote, backtick or closing bracket.
- * Built from REPOSITORY so this file never spells out a reference itself.
+ * ghcr.io/oneuptime/...), a colon, then a `${...}` expansion, a `<...>`
+ * placeholder, or a tag as Docker reads one: a word character, then up to 127
+ * word characters, dots and dashes. So what follows a tag is never read as
+ * part of it: the `#` that ends a sed replacement, or a `\n` in a string. A
+ * sed pattern for any tag (`:[A-Za-z0-9._-]*`) names no tag. Built from
+ * REPOSITORY so this file never spells out a reference itself.
  */
 const IMAGE_REFERENCE = new RegExp(
-  `${REPOSITORY.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}:(\\$\\{[^}]*\\}|[^\\s"'\`)\\]},;|]*)`,
+  `${REPOSITORY.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")}:(\\$\\{[^}]*\\}|<[^>\\s]+>|\\w[\\w.-]{0,127})?`,
   "g",
 );
 
 /**
  * Every tag a line of text names for the image, trailing sentence
- * punctuation removed.
+ * punctuation removed: an empty one when the reference names none.
  * @param {string} text
  * @returns {Array<string>}
  */
 function tagsReferencedIn(text) {
   return [...text.matchAll(IMAGE_REFERENCE)].map((match) => {
-    return match[1].replace(/[.:]+$/, "");
+    return (match[1] || "").replace(/[.:]+$/, "");
   });
 }
 
@@ -326,6 +329,18 @@ describe("the release checks' own machinery", () => {
     ]);
     expect(tagsReferencedIn(`image: ${REPOSITORY}`)).toEqual([]);
     expect(tagsReferencedIn(`image: ${ref("latest")}`)).toEqual(["latest"]);
+    // An upgrade command pins the release in a compose file with sed (#13276):
+    // the pattern for any tag names none, and the `#` that ends the
+    // replacement is not part of its tag. Nor is a string's `\n`.
+    expect(
+      tagsReferencedIn(
+        `sed -i.bak 's#${ref("[A-Za-z0-9._-]*")}#${ref("18.3.0")}#' docker-compose.yml`,
+      ),
+    ).toEqual(["", "18.3.0"]);
+    expect(tagsReferencedIn(`"podman pull ${ref("18.3.0")}\\n"`)).toEqual([
+      "18.3.0",
+    ]);
+    expect(tagsReferencedIn(`s#x#${ref("latest")}#`)).toEqual(["latest"]);
 
     for (const tag of [
       "release",

@@ -56,6 +56,16 @@ const CUSTOM_DEFAULT_TEXT_BODY: string = "{{message}}";
 
 const HEADER_NAME_PATTERN: RegExp = /^[!#$%&'*+\-.^_`|~0-9a-zA-Z]+$/;
 
+/*
+ * A {{placeholder}} of the endpoint URL a project typed, or a "{{" that
+ * starts none, which is left as it is: tried alone, the placeholder read on
+ * to the next "}" from every "{{" before it, each try reading the same
+ * characters again - on a run of "{" with no "}", a time that grew with the
+ * square of its length (as GroupingRuleEpisodeTemplate's clearPlaceholders
+ * reads them).
+ */
+const PLACEHOLDER_OR_UNCLOSED: RegExp = /\{\{([^}]+)\}\}|\{\{[^}]*/g;
+
 function readString(
   obj: JSONObject | undefined,
   ...keys: Array<string>
@@ -235,7 +245,12 @@ function resolveEndpointUrl(data: {
   }
 
   // If template placeholders appear in the query string, validate using the portion before placeholders.
-  const urlForValidation: string = baseInput.replace(/\{\{[^}]+\}\}/g, "val");
+  const urlForValidation: string = baseInput.replace(
+    PLACEHOLDER_OR_UNCLOSED,
+    (whole: string, inner: string | undefined): string => {
+      return inner === undefined ? whole : "val";
+    },
+  );
 
   if (!isValidHttpUrl(urlForValidation)) {
     throw new BadDataException(

@@ -289,6 +289,17 @@ describe("LlmQualityFixSummary", () => {
     expect(summary!.title).toContain("(+2 related clusters)");
   });
 
+  test("redacts a JWT where a run of its characters starts, or just after a dash in it, keeping the text before it", () => {
+    const shortJwt: string = ["eyJabcdefgh", "ijklmnop", "qrstuvwx"].join(".");
+
+    expect(LlmQualityFixSummary.redactText(`token ${shortJwt} sent`)).toBe(
+      "token [redacted-secret] sent",
+    );
+    expect(LlmQualityFixSummary.redactText(`trace-id-${shortJwt}.`)).toBe(
+      "trace-id-[redacted-secret].",
+    );
+  });
+
   test("strips secrets, emails, phones, SSNs, IPs, JWTs, and embedded prompt/completion transcripts", () => {
     const fakeApiKey: string = ["sk", "live", "abcdef1234567890abcd"].join("_");
     const fakeGhToken: string = ["ghp", "9876543210fedcba9876"].join("_");

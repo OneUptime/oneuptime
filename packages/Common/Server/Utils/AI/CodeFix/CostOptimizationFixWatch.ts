@@ -98,10 +98,17 @@ export interface CpuThrottlingReading {
   sampleCount: number;
 }
 
-const READ_SETTINGS: string = getQuerySettings({
-  maxExecutionTimeInSeconds: FIX_TELEMETRY_READ_SECONDS,
-  timeoutOverflowMode: "throw",
-});
+/*
+ * The settings of every read here, made when a read is built: the time
+ * limit is FixProductionTelemetry's, a module of this one's import cycle, so
+ * it is read on first use rather than as this module loads (#11566).
+ */
+function getReadSettings(): string {
+  return getQuerySettings({
+    maxExecutionTimeInSeconds: FIX_TELEMETRY_READ_SECONDS,
+    timeoutOverflowMode: "throw",
+  });
+}
 
 function readFiniteNumber(value: unknown): number {
   const parsed: number = typeof value === "number" ? value : Number(value);
@@ -708,7 +715,7 @@ export default class CostOptimizationFixWatch {
       );
     }
 
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -791,7 +798,7 @@ export default class CostOptimizationFixWatch {
       );
     }
 
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -850,7 +857,7 @@ export default class CostOptimizationFixWatch {
       statement,
       data.target,
     );
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -906,7 +913,7 @@ export default class CostOptimizationFixWatch {
       );
     }
 
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
@@ -976,7 +983,7 @@ export default class CostOptimizationFixWatch {
       statement,
       data.target,
     );
-    statement.append(READ_SETTINGS);
+    statement.append(getReadSettings());
 
     return statement;
   }
