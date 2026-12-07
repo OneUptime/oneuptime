@@ -68,6 +68,7 @@ import {
   writeSecurityEventAttributeColumnKeys,
 } from "./SecurityEventAttributeColumns";
 import SecurityEventDetailPanel from "./SecurityEventDetailPanel";
+import SecurityEventListHeader from "./SecurityEventListHeader";
 import SecurityEventListRow from "./SecurityEventListRow";
 import SecurityEventsEmptyState from "./SecurityEventsEmptyState";
 import SecurityEventsNoResults from "./SecurityEventsNoResults";
@@ -202,6 +203,7 @@ interface InitialUrlState {
   search: string;
   page: number;
   pageSize: number;
+  sortOrder: SortOrder;
   // The events that arrived in a range: a hunt's run, opened on what it counted.
   arrival: SecurityEventArrivalRange | null;
 }
@@ -221,6 +223,14 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
   const parsed: number = Number(raw);
 
   return parsed > 0 ? parsed : fallback;
+}
+
+function parseSortOrder(raw: string | null): SortOrder {
+  if (raw && raw.trim().toUpperCase() === SortOrder.Ascending) {
+    return SortOrder.Ascending;
+  }
+
+  return SortOrder.Descending;
 }
 
 /*
@@ -338,6 +348,7 @@ function readInitialUrlState(
       startsFromHunt && hunt ? hunt.searchQuery : params.get("search") || "",
     page: parsePositiveInt(params.get("page"), 1),
     pageSize: parsePositiveInt(params.get("pageSize"), DEFAULT_PAGE_SIZE),
+    sortOrder: parseSortOrder(params.get("sortOrder")),
     arrival: readSecurityEventArrivalRangeFromSearch(search),
   };
 }
@@ -435,6 +446,9 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   const [page, setPage] = useState<number>(initialUrlState.page);
   const [pageSize, setPageSize] = useState<number>(initialUrlState.pageSize);
+  const [sortOrder, setSortOrder] = useState<SortOrder>(
+    initialUrlState.sortOrder,
+  );
 
   const [events, setEvents] = useState<Array<SecurityEvent>>([]);
   /*
@@ -593,8 +607,17 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
       search: submittedSearch ? submittedSearch : null,
       page: page > 1 ? page.toString() : null,
       pageSize: pageSize !== DEFAULT_PAGE_SIZE ? pageSize.toString() : null,
+      sortOrder: sortOrder === SortOrder.Ascending ? sortOrder : null,
     });
-  }, [timeRange, facetFilters, submittedSearch, page, pageSize, arrivalKey]);
+  }, [
+    timeRange,
+    facetFilters,
+    submittedSearch,
+    page,
+    pageSize,
+    sortOrder,
+    arrivalKey,
+  ]);
 
   // --- List ---
 
@@ -618,7 +641,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
             limit: pageSize,
             skip: (page - 1) * pageSize,
             select: LIST_SELECT,
-            sort: { time: SortOrder.Descending },
+            sort: { time: sortOrder },
           });
 
         if (requestId !== listRequestId.current) {
@@ -644,7 +667,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         }
       }
     },
-    [listQuery, page, pageSize],
+    [listQuery, page, pageSize, sortOrder],
   );
 
   useEffect(() => {
@@ -1056,6 +1079,35 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
 
   // --- Live ---
 
+  const handleToggleTimeSort: () => void = useCallback((): void => {
+    setSortOrder((current: SortOrder): SortOrder => {
+      const next: SortOrder =
+        current === SortOrder.Descending
+          ? SortOrder.Ascending
+          : SortOrder.Descending;
+      if (next !== SortOrder.Descending) {
+        setIsLive(false);
+      }
+      return next;
+    });
+    setPage(1);
+  }, []);
+
+  const handleLiveToggle: (nextLive: boolean) => void = useCallback(
+    (nextLive: boolean): void => {
+      if (nextLive) {
+        if (page !== 1) {
+          setPage(1);
+        }
+        if (sortOrder !== SortOrder.Descending) {
+          setSortOrder(SortOrder.Descending);
+        }
+      }
+      setIsLive(nextLive);
+    },
+    [page, sortOrder],
+  );
+
   useVisibilityAwareInterval(
     (): void => {
       /*
@@ -1073,7 +1125,9 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         return version + 1;
       });
     },
-    isLive ? LIVE_POLL_INTERVAL_MS : null,
+    isLive && page === 1 && sortOrder === SortOrder.Descending
+      ? LIVE_POLL_INTERVAL_MS
+      : null,
   );
 
   // --- Attribute columns ---
@@ -1367,6 +1421,13 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         onRefresh={refresh}
         emptyContent={emptyContent}
         itemLabel="security events"
+        listHeader={
+          <SecurityEventListHeader
+            sortOrder={sortOrder}
+            onToggleTimeSort={handleToggleTimeSort}
+            hasBulkSelection={true}
+          />
+        }
         bulk={{
           buttons: addToCase.bulkActions,
           singularLabel: EVENT_SINGULAR,
@@ -1438,7 +1499,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         // Live
         live={{
           isLive: isLive,
-          onToggle: setIsLive,
+          onToggle: handleLiveToggle,
           pollIntervalMs: LIVE_POLL_INTERVAL_MS,
         }}
         toolbarLeadingActions={

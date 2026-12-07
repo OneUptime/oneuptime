@@ -10,7 +10,7 @@ O OneUptime verifica a si mesmo a cada 5 minutos: os bancos de dados, os trabalh
 - [Integridade do ClickHouse](#integridade-do-clickhouse): Inserções recusadas, mutações, partes, o disco e o esquema.
 - [Telemetria e relógios](#telemetria-e-relógios): Telemetria recusada e relógios que não concordam.
 - [Sondas](#sondas): Agrupamento, pings, o navegador sintético e as réplicas.
-- [Endereço e certificados](#endereço-e-certificados): Endereços dos visitantes, atualizações ao vivo, o proxy na frente do OneUptime, TLS, a sua própria autoridade certificadora e os certificados dos domínios personalizados.
+- [Endereço e certificados](#endereço-e-certificados): Endereços dos visitantes, atualizações ao vivo, o proxy na frente do OneUptime, TLS e a sua própria autoridade certificadora.
 - [Configurações, licença e mensagens](#configurações-licença-e-mensagens): Variáveis de ambiente, migrações de inicialização, a autenticação de dois fatores dos administradores mestres, a licença Enterprise, os canais de mensagens e os personalizados, e o Slack e o Microsoft Teams.
 - [Visto do host e do cluster](#visto-do-host-e-do-cluster): O que o doctor agendado encontrou no servidor ou no cluster, e quando os relatórios dele param.
 - [Verificações que não puderam ser executadas](#verificações-que-não-puderam-ser-executadas): Quando o OneUptime não conseguiu ler o que verifica.
@@ -941,7 +941,7 @@ Depois inicie-a de novo com `kubectl rollout restart deploy/my-oneuptime-probe-o
 
 ## Endereço e certificados
 
-**Rede e domínios**, em **Integridade do OneUptime** no Admin Dashboard, mostra numa só página o que esta seção verifica, com a correção de cada coisa que falha: o seu endereço aberto do jeito que os visitantes o abrem (o nome dele, o nome de host e o HTTPS com que ele chega ao OneUptime, WebSockets, requisições de 50 MB, OTLP sobre gRPC, HSTS e o certificado que as pessoas recebem), como o OneUptime distingue os endereços dos visitantes, os domínios personalizados de cada projeto e por que os certificados deles não renovam, e cada serviço fora do servidor que as configurações dele usam, alcançado diretamente ou pelo seu proxy de saída. Ela só consulta os hosts que as suas configurações indicam. Abrir a página mostra o que as verificações encontraram por último, e as executa quando nenhuma rodou no último dia; **Executar novamente** as executa agora. **Copiar para o suporte** copia tudo, e o Pacote de suporte traz o mesmo em `networkAndDomains`.
+**Rede e domínios**, em **Integridade do OneUptime** no Admin Dashboard, mostra numa só página o que esta seção verifica, com a correção de cada coisa que falha: o seu endereço aberto do jeito que os visitantes o abrem (o nome dele, o nome de host e o HTTPS com que ele chega ao OneUptime, WebSockets, requisições de 50 MB, OTLP sobre gRPC, HSTS e o certificado que as pessoas recebem), como o OneUptime distingue os endereços dos visitantes, quantos domínios personalizados os projetos têm, quantos dos certificados deles não renovam ou expiram, e por quê, e cada serviço fora do servidor que as configurações dele usam, alcançado diretamente ou pelo seu proxy de saída. Ela só consulta os hosts que as suas configurações indicam. Ela conta os domínios personalizados sem nomear nenhum: cada um é do seu projeto, cuja **Saúde da configuração** diz o que há de errado. Abrir a página mostra o que as verificações encontraram por último, e as executa quando nenhuma rodou no último dia; **Executar novamente** as executa agora. **Copiar para o suporte** copia tudo, e o Pacote de suporte traz o mesmo em `networkAndDomains`.
 
 ### Endereço de visitante compartilhado
 
@@ -1069,32 +1069,6 @@ O último comando lista os certificados do pacote: a validade de cada um, depois
 :::
 
 [Confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora) tem cada passo.
-
-### Certificados de domínios personalizados
-
-O OneUptime pede ao Let's Encrypt um certificado para cada domínio personalizado que os projetos acrescentam, e o renova sozinho. Quando os pedidos de um domínio continuam falhando, a descoberta o indica, conforme o lado em que está a causa:
-
-- Uma causa que só o projeto do domínio pode corrigir, como o registro DNS ou CAA dele: nada muda neste servidor. O **Status** do domínio, na página **Domínios personalizados** do projeto dele, diz por quê, e o OneUptime continua tentando.
-- Uma causa do lado deste servidor, como a porta 80, que o Let's Encrypt não consegue alcançar, ou o Let's Encrypt fora de alcance daqui: cada pedido registra o motivo do Let's Encrypt ao lado do domínio. Corrija-a, e o OneUptime os renova sozinho.
-
-Um certificado que um projeto enviou só é renovado pelo próprio projeto: ele envia o renovado na página **Domínios personalizados** dele.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Leia também `npm run logs --services=worker` quando os contêineres `worker` estiverem rodando. Abra a porta 80 deste servidor para a internet, e deixe-o alcançar o Let's Encrypt.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Leia também `kubectl logs deploy/my-oneuptime-worker` com `worker.enabled`. Deixe o Let's Encrypt alcançar a porta 80 pelo seu balanceador de carga ou ingress, e os pods alcançarem o Let's Encrypt.
-:::
 
 ## Configurações, licença e mensagens
 

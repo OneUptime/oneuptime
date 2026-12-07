@@ -944,4 +944,75 @@ describe("McpRunToolkit: what every run holds its calls to (#10879)", () => {
       "\n- AWS - Ignore the rules: Production AWS account",
     );
   });
+
+  test("per-server toolCallTimeoutInSeconds overrides global EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS and respects call.signal", async () => {
+    const prevEnv: string | undefined =
+      process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+
+    try {
+      // Short global timeout (1s) overridden by a longer per-server timeout (5s).
+      process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"] = "1000";
+
+      const slowOk: FakeMcpServer = await FakeMcpServer.start({
+        tools: TOOLS,
+        callDelayMs: 1200,
+      });
+      fakes.push(slowOk);
+
+      const withOverride: McpRunToolkit = toolkit({
+        servers: [stored(slowOk, { toolCallTimeoutInSeconds: 5 })],
+      });
+      const okOutcome: ToolCallOutcome = await getTool(
+        withOverride,
+        CALL_MCP_TOOL_TOOL_NAME,
+      ).execute({
+        server: "AWS",
+        tool: "describe_instances",
+        arguments: { region: "us-east-1" },
+      });
+      await withOverride.close();
+
+      expect(okOutcome.success).toBe(true);
+      expect(okOutcome.textForLlm).toContain("instances in us-east-1");
+
+      // And an in-flight call cancels promptly when the caller's AbortSignal fires.
+      const verySlow: FakeMcpServer = await FakeMcpServer.start({
+        tools: TOOLS,
+        callDelayMs: 5000,
+      });
+      fakes.push(verySlow);
+
+      const kit: McpRunToolkit = toolkit({
+        servers: [stored(verySlow, { toolCallTimeoutInSeconds: 30 })],
+      });
+      const controller: AbortController = new AbortController();
+      setTimeout(() => {
+        controller.abort();
+      }, 80);
+
+      const cancelledOutcome: ToolCallOutcome = await getTool(
+        kit,
+        CALL_MCP_TOOL_TOOL_NAME,
+      ).execute(
+        {
+          server: "AWS",
+          tool: "describe_instances",
+          arguments: { region: "us-east-1" },
+        },
+        { signal: controller.signal },
+      );
+      await kit.close();
+
+      expect(cancelledOutcome.success).toBe(false);
+      expect(cancelledOutcome.textForLlm).toBe(
+        "Error calling describe_instances on AWS: The request was cancelled.",
+      );
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+      } else {
+        process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"] = prevEnv;
+      }
+    }
+  });
 });

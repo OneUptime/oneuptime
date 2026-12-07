@@ -375,6 +375,8 @@
     "Notification Delivery Metrics": "Metrikker for notifikationslevering",
     "Monitor OneUptime": "Overvåg OneUptime",
     "SMS and Call Gateway": "SMS- og opkaldsgateway",
+    "Telegram Integration": "Telegram-integration",
+    "WhatsApp Integration": "WhatsApp-integration",
     "SendGrid Inbound Email": "SendGrid indgående e-mail",
     "Private Network Access": "Adgang til privat netværk",
     "Behind a VPN or Firewall": "Bag en VPN eller firewall",

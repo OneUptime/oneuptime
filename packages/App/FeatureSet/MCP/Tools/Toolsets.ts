@@ -15,9 +15,20 @@
 
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import { McpToolInfo } from "../Types/McpTypes";
+import {
+  CLOSED_LOOP_TOOLSET_TOOL_NAMES,
+  getClosedLoopToolsForDomainToolset,
+} from "./ClosedLoopTools";
+import {
+  CORE_SRE_INTELLIGENCE_TOOL_NAMES,
+  getSreIntelligenceToolsForDomainToolset,
+  SRE_INTELLIGENCE_TOOL_NAMES,
+} from "./SreIntelligenceTools";
 
 export type McpToolsetName =
   | "core"
+  | "sre"
+  | "closed-loop"
   | "incidents"
   | "alerts"
   | "monitors"
@@ -43,7 +54,17 @@ export const MCP_TOOLSET_DEFINITIONS: ReadonlyArray<McpToolsetDefinition> = [
   {
     name: "core",
     description:
-      "Curated default SRE profile (<= 60 tools): incidents, alerts, monitors, on-call, status pages, telemetry, SLOs, services, hosts, workflows, runbooks, setup health, docs, and cross-domain read access via oneuptime_call_read_tool.",
+      "Curated default SRE profile (<= 60 tools): incidents, alerts, monitors, on-call, status pages, telemetry, SRE intelligence (trace waterfall, anomaly detection, top exceptions, log histogram, profile hotspots, recent changes), SLOs, services, hosts, workflows, runbooks, setup health, docs, and cross-domain read access via oneuptime_call_read_tool.",
+  },
+  {
+    name: "sre",
+    description:
+      "Curated read-only AI SRE & Analytics intelligence tools (also aliased as 'intelligence'): trace waterfalls, metric anomaly detection, top exceptions, log histograms, continuous profiling, recent deploys/changes, code correlation, SLOs, timelines, AI investigations, insights, code tasks, PR production verdicts, auto-remediation suggestions, and AI outcomes.",
+  },
+  {
+    name: "closed-loop",
+    description:
+      "Curated Closed-Loop AI SRE & Automation tools (also aliased as 'ai'): read AI investigations, AI Insights, Code Tasks, Auto-Remediation suggestions, PR production verdicts, and AI outcomes, plus record deployments, confirm/dismiss insights, start Code Tasks, watch PRs in production, and trigger Runbooks or Workflows.",
   },
   {
     name: "incidents",
@@ -128,6 +149,28 @@ const VALID_TOOLSET_SET: ReadonlySet<string> = new Set<string>(
 );
 
 /**
+ * Aliases accepted in `?toolsets=` and `oneuptime_list_resources({ toolset })`.
+ */
+export const TOOLSET_ALIASES: Readonly<Record<string, McpToolsetName>> = {
+  intelligence: "sre",
+  ai: "closed-loop",
+};
+
+/**
+ * Normalize a raw toolset name (resolving aliases such as `intelligence` -> `sre`).
+ */
+export function normalizeToolsetName(raw: string): McpToolsetName | undefined {
+  const normalized: string = raw.trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  if (VALID_TOOLSET_SET.has(normalized)) {
+    return normalized as McpToolsetName;
+  }
+  return TOOLSET_ALIASES[normalized];
+}
+
+/**
  * Maximum number of tools in the curated default `core` toolset.
  */
 export const CORE_TOOLSET_MAX_TOOLS: number = 60;
@@ -167,11 +210,10 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "search_docs",
   "read_docs",
 
-  // Incidents (10)
+  // Incidents (9)
   "list_incidents",
   "get_incident",
   "create_incident",
-  "count_incidents",
   "list_incident_states",
   "list_incident_severities",
   "list_incident_internal_notes",
@@ -179,18 +221,15 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "resolve_incident",
   "add_incident_note",
 
-  // Alerts (6)
+  // Alerts (4)
   "list_alerts",
-  "get_alert",
-  "count_alerts",
   "acknowledge_alert",
   "resolve_alert",
   "add_alert_note",
 
-  // Monitors (9)
+  // Monitors (8)
   "list_monitors",
   "get_monitor",
-  "count_monitors",
   "list_monitor_statuses",
   "list_monitor_status_events",
   "list_monitor_logs",
@@ -208,10 +247,8 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "set_how_to_reach_me",
   "invite_people",
 
-  // Status Pages, Maintenance & Public Status Pages (9)
+  // Status Pages & Public Status Pages (7)
   "list_status_pages",
-  "get_status_page",
-  "list_scheduled_maintenance_events",
   "publish_status_page",
   "add_monitors_to_status_page",
   "get_public_status_page_overview",
@@ -225,6 +262,9 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   "list_metrics",
   "list_exception_instances",
   "list_change_events",
+
+  // Flagship SRE Intelligence tools (6)
+  ...CORE_SRE_INTELLIGENCE_TOOL_NAMES,
 
   // SLOs, Services, Hosts, Workflows, Runbooks (5)
   "list_service_level_objectives",
@@ -243,6 +283,17 @@ const DOMAIN_TOOLSET_RULES: Record<
   Exclude<McpToolsetName, "core" | "all">,
   DomainToolsetRule
 > = {
+  sre: {
+    tables: new Set(),
+    tools: new Set([
+      ...SRE_INTELLIGENCE_TOOL_NAMES,
+      ...getClosedLoopToolsForDomainToolset("sre"),
+    ]),
+  },
+  "closed-loop": {
+    tables: new Set(),
+    tools: new Set(CLOSED_LOOP_TOOLSET_TOOL_NAMES),
+  },
   incidents: {
     tables: new Set([
       "Incident",
@@ -263,6 +314,8 @@ const DOMAIN_TOOLSET_RULES: Record<
       "resolve_incident",
       "add_incident_note",
       "oneuptime_move_in_list",
+      ...getSreIntelligenceToolsForDomainToolset("incidents"),
+      ...getClosedLoopToolsForDomainToolset("incidents"),
     ]),
   },
   alerts: {
@@ -280,6 +333,8 @@ const DOMAIN_TOOLSET_RULES: Record<
       "resolve_alert",
       "add_alert_note",
       "oneuptime_move_in_list",
+      ...getSreIntelligenceToolsForDomainToolset("alerts"),
+      ...getClosedLoopToolsForDomainToolset("alerts"),
     ]),
   },
   monitors: {
@@ -296,6 +351,7 @@ const DOMAIN_TOOLSET_RULES: Record<
       "set_up_service_monitor",
       "who_is_told",
       "oneuptime_move_in_list",
+      ...getSreIntelligenceToolsForDomainToolset("monitors"),
     ]),
   },
   telemetry: {
@@ -310,7 +366,11 @@ const DOMAIN_TOOLSET_RULES: Record<
       "Host",
       "ServiceLevelObjective",
     ]),
-    tools: new Set(["set_up_service_monitor"]),
+    tools: new Set([
+      "set_up_service_monitor",
+      ...getSreIntelligenceToolsForDomainToolset("telemetry"),
+      ...getClosedLoopToolsForDomainToolset("telemetry"),
+    ]),
   },
   "on-call": {
     tables: new Set(["OnCallDutyPolicy", "OnCallDutyPolicySchedule", "Team"]),
@@ -320,6 +380,7 @@ const DOMAIN_TOOLSET_RULES: Record<
       "invite_people",
       "set_how_to_reach_me",
       "who_is_told",
+      ...getSreIntelligenceToolsForDomainToolset("on-call"),
     ]),
   },
   "status-pages": {
@@ -343,11 +404,17 @@ const DOMAIN_TOOLSET_RULES: Record<
   },
   slos: {
     tables: new Set(["ServiceLevelObjective", "Service", "Monitor", "Label"]),
-    tools: new Set(["set_up_slo"]),
+    tools: new Set([
+      "set_up_slo",
+      ...getSreIntelligenceToolsForDomainToolset("slos"),
+    ]),
   },
   workflows: {
     tables: new Set(["Workflow", "Runbook", "Label"]),
-    tools: new Set(),
+    tools: new Set([
+      ...getSreIntelligenceToolsForDomainToolset("workflows"),
+      ...getClosedLoopToolsForDomainToolset("workflows"),
+    ]),
   },
   infrastructure: {
     tables: new Set([
@@ -359,7 +426,9 @@ const DOMAIN_TOOLSET_RULES: Record<
       AnalyticsTableName.MonitorLog,
       "Label",
     ]),
-    tools: new Set(),
+    tools: new Set([
+      ...getSreIntelligenceToolsForDomainToolset("infrastructure"),
+    ]),
   },
   security: {
     tables: new Set([
@@ -375,7 +444,10 @@ const DOMAIN_TOOLSET_RULES: Record<
       AnalyticsTableName.ThreatIntelIndicator,
       "Label",
     ]),
-    tools: new Set(["oneuptime_move_in_list"]),
+    tools: new Set([
+      "oneuptime_move_in_list",
+      ...getSreIntelligenceToolsForDomainToolset("security"),
+    ]),
   },
   "data-security": {
     tables: new Set([
@@ -495,17 +567,19 @@ export function parseToolsetsQuery(raw: unknown): ParsedToolsets {
 
   const toolsets: McpToolsetName[] = [];
   const invalid: string[] = [];
-  const seen: Set<string> = new Set();
+  const seenResolved: Set<string> = new Set();
+  const seenInvalid: Set<string> = new Set();
 
   for (const name of cleaned) {
-    if (seen.has(name)) {
-      continue;
-    }
-    seen.add(name);
+    const resolved: McpToolsetName | undefined = normalizeToolsetName(name);
 
-    if (VALID_TOOLSET_SET.has(name)) {
-      toolsets.push(name as McpToolsetName);
-    } else {
+    if (resolved) {
+      if (!seenResolved.has(resolved)) {
+        seenResolved.add(resolved);
+        toolsets.push(resolved);
+      }
+    } else if (!seenInvalid.has(name)) {
+      seenInvalid.add(name);
       invalid.push(name);
     }
   }

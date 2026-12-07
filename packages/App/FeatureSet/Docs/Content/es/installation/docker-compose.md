@@ -171,6 +171,55 @@ Comprueba que PostgreSQL, Valkey y ClickHouse responden y que la aplicación est
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Ejecutar el inicio rápido independiente en Unraid con Compose Manager
+Instala Compose Manager (o Compose Manager Plus) desde la pestaña Apps de Unraid y crea carpetas persistentes en un recurso compartido `appdata` respaldado por SSD o caché para que PostgreSQL, ClickHouse y los secretos generados queden fuera de `docker.img`:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+En Unraid, abre Docker y haz clic en Add Stack. Pega `https://oneuptime.com/compose.quickstart.yml` en la pestaña Compose y reemplaza el bloque `volumes:` al final para que cada volumen se vincule a esas carpetas:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+La WebGUI de Unraid ocupa los puertos 80 y 443, así que mueve OneUptime a otros puertos en la pestaña ENV y configura `HOST` con la dirección y el puerto de tu Unraid (o coloca tu proxy inverso delante con `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` y `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+En `compose.quickstart.yml`, `probe-1` se conecta a `ingress` a través de la red puente interna `oneuptime`, por lo que cambiar los puertos del host no desconecta la sonda incluida. Haz clic en Compose Up y abre `http://192.168.1.50:8080`.
+:::
+
 ### Instalación completa desde el repositorio
 
 :::steps

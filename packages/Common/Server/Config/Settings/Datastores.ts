@@ -616,6 +616,7 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "CLICKHOUSE_IS_HOST_HTTPS",
       type: SettingType.Boolean,
       defaultValue: "false",
+      helm: "externalClickhouse.isHostHttps",
     },
     {
       name: "CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS",
@@ -676,11 +677,13 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "CLICKHOUSE_TLS_CA",
       type: SettingType.String,
       isSecret: true,
+      helm: "externalClickhouse.tls.ca",
     },
     {
       name: "CLICKHOUSE_TLS_CERT",
       type: SettingType.String,
       isSecret: true,
+      helm: "externalClickhouse.tls.cert",
     },
     // TLS (HTTPS) with no CA, certificate or key (#12856).
     {
@@ -692,6 +695,7 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_TLS_KEY",
       type: SettingType.Secret,
+      helm: "externalClickhouse.tls.key",
     },
     {
       name: "DATABASE_CONNECTION_MAX_LIFETIME_MS",
@@ -1050,10 +1054,12 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "VALKEY_TLS_CERT",
       type: SettingType.String,
       isSecret: true,
+      helm: "externalValkey.tls.cert",
     },
     {
       name: "VALKEY_TLS_KEY",
       type: SettingType.Secret,
+      helm: "externalValkey.tls.key",
     },
   ] as Array<SettingDefinition>,
 };

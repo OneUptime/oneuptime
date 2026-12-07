@@ -1,3 +1,4 @@
+import { JSONObject } from "../JSON";
 import RunbookStepType from "./RunbookStepType";
 
 // Manual steps have no config beyond the step-level title/description.
@@ -101,6 +102,26 @@ export interface AIStepConfig {
    * see. (Interactive chat, which has a human watching, does fall back.)
    */
   llmProviderId?: string;
+  /*
+   * When true, grants the AI step bounded, strictly read-only access to
+   * OneUptime's internal observability toolbox (logs, metrics, traces,
+   * exceptions, incidents, alerts, monitors, SLOs, recent changes) scoped to
+   * this project. Off by default for backwards compatibility.
+   */
+  enableObservabilityToolbox?: boolean;
+  /*
+   * Maximum LLM turns in the bounded agentic loop when tools are enabled
+   * (clamped server-side to 1..20; defaults to 8 when observability toolbox is
+   * enabled).
+   */
+  maxSteps?: number;
+  /*
+   * Optional JSON Schema (object or JSON string) enforcing structured JSON
+   * output. When set, the model's final answer is parsed, validated against
+   * this schema (with bounded repair), stored as formatted JSON in step output
+   * and as parsed JSON in stepExec.structuredOutput.
+   */
+  outputSchema?: JSONObject | string;
 }
 
 /*

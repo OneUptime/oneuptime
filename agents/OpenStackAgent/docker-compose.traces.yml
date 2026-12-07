@@ -9,7 +9,7 @@ services:
     # config reports the agent's version: this pin, its last number raised each time the
     # agent's files change on it, as docker-compose.yml's does.
     # Tests/Ops/validate-collector-configs.sh validates the config against this version.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # Its name, from .env: another one on the same machine, in a directory of its own, has a
     # name of its own, which install-traces.sh writes there and an upgrade keeps.
     container_name: ${OPENSTACK_TRACES_CONTAINER_NAME:-oneuptime-openstack-traces}

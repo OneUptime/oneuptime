@@ -171,6 +171,55 @@ PostgreSQL、Valkey、ClickHouse が応答することとアプリの準備が�
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Unraid の Compose Manager でスタンドアロン・クイックスタートを実行する
+Unraid の Apps タブから Compose Manager（または Compose Manager Plus）をインストールし、PostgreSQL・ClickHouse・生成されたシークレットが `docker.img` の外に保存されるよう、SSD またはキャッシュ上の `appdata` 共有に永続フォルダーを作成します。
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Unraid で Docker を開き、Add Stack をクリックします。Compose タブに `https://oneuptime.com/compose.quickstart.yml` を貼り付け、末尾の `volumes:` ブロックを各ボリュームが作成したフォルダーへバインドされるように置き換えます。
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid の WebGUI がポート 80 と 443 を使用しているため、ENV タブで OneUptime を別のポートへ移し、`HOST` に Unraid のアドレスとポートを設定します（リバースプロキシの背後に置く場合は `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false`、`TRUSTED_PROXY_HOPS=2` を設定します）。
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+`compose.quickstart.yml` では `probe-1` が内部の `oneuptime` ブリッジネットワーク経由で `ingress` に接続するため、ホストポートを変更しても同梱のプローブは切断されません。Compose Up をクリックして `http://192.168.1.50:8080` を開きます。
+:::
+
 ### リポジトリ全体からのインストール
 
 :::steps

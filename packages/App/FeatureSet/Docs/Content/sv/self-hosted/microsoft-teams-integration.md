@@ -407,6 +407,8 @@ Innan boten postar för något projekt loggar den in i Microsoft Entra ID med `M
 
 Alla andra koder visas med Entras egen första mening. Fyndet försvinner vid nästa inloggning som fungerar: nästa inlägg, eller nästa kontroll varje timme.
 
+När OneUptime-hälsa säger att Bot Framework har avvisat Microsoft Teams-botten har Entra loggat in botten, men Bot Framework har avvisat dess inlägg med `401` eller `BotNotRegistered`: Azure Bot-resursen tar inte emot appen som de här inställningarna anger. Öppna Azure Bot-resursen i Azure Portal: dess **Configuration** måste visa `MICROSOFT_TEAMS_APP_CLIENT_ID` som **Microsoft App ID** och `MICROSOFT_TEAMS_APP_TENANT_ID` som **App Tenant ID**, och dess apptyp måste vara **Single Tenant**, som i [Steg 4](#steg-4-skapa-en-bot-service); dess **Channels** måste innehålla **Microsoft Teams**, som i [Steg 5](#steg-5-lägg-till-microsoft-teams-kanalen-i-boten). Alla projekt postar som den här enda botten, så inget projekts Microsoft Teams-kort markeras för det: att ansluta igen skulle inte hjälpa. Fyndet försvinner vid nästa inlägg som går fram.
+
 När Serverkonfiguration säger att OneUptime inte kunde kontrollera Microsoft Teams-appen kom inget svar från Entra: den utgående proxyn eller nätverket avvisade begäran, eller så var Entra otillgängligt. Det säger ingenting om inloggningsuppgifterna. Kontrollera att servern når `login.microsoftonline.com` (`login.microsoftonline.us` i ett moln för amerikanska myndigheter), via den utgående proxyn när den har en: boten begär sina token på proxyns väg.
 
 ### Anslutningen slutfördes inte

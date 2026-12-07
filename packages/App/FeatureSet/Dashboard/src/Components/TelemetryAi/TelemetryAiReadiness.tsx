@@ -112,7 +112,8 @@ export function useTelemetryAiReadiness(
 
     const unsubscribers: Array<() => void> = [
       ENABLE_AI_COLUMN,
-      TELEMETRY_AI_LANES[lane].switchColumn,
+      TELEMETRY_AI_LANES[lane].insightsSwitchColumn,
+      TELEMETRY_AI_LANES[lane].fixSwitchColumn,
     ].map((column: string): (() => void) => {
       return subscribeToModelSwitchSaved({
         modelType: Project,
@@ -135,20 +136,26 @@ export function useTelemetryAiReadiness(
 }
 
 /*
- * Whether there is anything to say under the switch: nothing while Enable
- * AI or the lane's switch is off, and - before any answer - only that a
- * read failed. `isLaneOn` is where the lane's switch is on the screen, when
- * the page knows it: a flip hides or shows the lines at once, not after the
- * readiness is read again.
+ * Whether there is anything to say under the switches: nothing while Enable
+ * AI, finding insights, or automatic pull requests is off, and - before any
+ * answer - only that a read failed. `isInsightsOn` and `isFixOn` are where
+ * the switches sit on screen, when the page knows them: a flip hides or
+ * shows the pull-request readiness lines at once, not after readiness is
+ * read again.
  */
 export function isTelemetryAiReadinessShown(
   state: TelemetryAiReadinessState,
-  isLaneOn?: boolean | null | undefined,
+  isInsightsOn?: boolean | null | undefined,
+  isFixOn?: boolean | null | undefined,
 ): boolean {
-  const isLaneOnNow: boolean | undefined =
-    typeof isLaneOn === "boolean" ? isLaneOn : state.readiness?.isLaneOn;
+  const isInsightsOnNow: boolean | undefined =
+    typeof isInsightsOn === "boolean"
+      ? isInsightsOn
+      : state.readiness?.isInsightsOn;
+  const isFixOnNow: boolean | undefined =
+    typeof isFixOn === "boolean" ? isFixOn : state.readiness?.isFixOn;
 
-  if (isLaneOnNow === false) {
+  if (isInsightsOnNow === false || isFixOnNow === false) {
     return false;
   }
 

@@ -21,6 +21,8 @@ export const TelemetryViewerUrlParamNames: Array<string> = [
   "end",
   "page",
   "pageSize",
+  "sortBy",
+  "sortOrder",
   "view",
   /*
    * The traces explorer's Span Type (entry / root / all spans). "rootOnly"

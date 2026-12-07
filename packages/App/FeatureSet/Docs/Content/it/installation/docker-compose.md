@@ -171,6 +171,55 @@ Controlla che PostgreSQL, Valkey e ClickHouse rispondano e che l'app sia pronta,
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Eseguire l'avvio rapido autonomo su Unraid con Compose Manager
+Installa Compose Manager (o Compose Manager Plus) dalla scheda Apps di Unraid, quindi crea cartelle persistenti su una condivisione `appdata` su SSD o cache in modo che PostgreSQL, ClickHouse e i segreti generati restino fuori da `docker.img`:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+In Unraid apri Docker e fai clic su Add Stack. Incolla `https://oneuptime.com/compose.quickstart.yml` nella scheda Compose e sostituisci il blocco `volumes:` in fondo affinché ogni volume si colleghi a quelle cartelle:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+La WebGUI di Unraid occupa le porte 80 e 443, quindi sposta OneUptime su altre porte nella scheda ENV e imposta `HOST` sull'indirizzo e la porta del tuo Unraid (oppure metti il tuo reverse proxy davanti con `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` e `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+In `compose.quickstart.yml`, `probe-1` raggiunge `ingress` tramite la rete bridge interna `oneuptime`, quindi spostare le porte dell'host non disconnette la sonda inclusa. Fai clic su Compose Up e apri `http://192.168.1.50:8080`.
+:::
+
 ### Installazione completa dal repository
 
 :::steps

@@ -47,6 +47,11 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
   return mocked;
 });
 
+import {
+  createLicenseSnapshotWithStatus,
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "../Enterprise/FakeEnterpriseModule";
 import ProductFeedbackService from "../../../Server/Services/ProductFeedbackService";
 import AIConversationMessageService from "../../../Server/Services/AIConversationMessageService";
 import AlertService from "../../../Server/Services/AlertService";
@@ -174,6 +179,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  uninstallEnterpriseModule();
   jest.restoreAllMocks();
 });
 
@@ -300,6 +306,38 @@ describe("where Give feedback goes, chosen on Help and Support (#10865)", () => 
       .spyOn(ServerSendingStatus, "canSendEmailPubliclyFrom")
       .mockReturnValue(answer);
   };
+
+  beforeEach(() => {
+    installFakeEnterpriseModule();
+  });
+
+  test("on Community Edition or with a lapsed Enterprise license, stored Help and Support feedback settings revert to OneUptime's default", async () => {
+    canSendEmail(true);
+    config!.adminNotificationEmail = new Email("ops@acme.test");
+    config!.helpAndSupport = {
+      giveFeedback: { choice: "email", value: "support-team@acme.test" },
+    };
+
+    // Community Edition (no enterprise module loaded)
+    uninstallEnterpriseModule();
+    expect(await ProductFeedbackService.getSettings(USER_ID)).toEqual({
+      isOn: true,
+      isAskingMe: true,
+      giveFeedbackGoesTo: GiveFeedbackDestination.ServerAdminsByEmail,
+      isGiveFeedbackOffered: true,
+    });
+
+    // Enterprise Edition with an expired license (past grace period)
+    installFakeEnterpriseModule({
+      snapshot: createLicenseSnapshotWithStatus("expired"),
+    });
+    expect(await ProductFeedbackService.getSettings(USER_ID)).toEqual({
+      isOn: true,
+      isAskingMe: true,
+      giveFeedbackGoesTo: GiveFeedbackDestination.ServerAdminsByEmail,
+      isGiveFeedbackOffered: true,
+    });
+  });
 
   test("to an address of the server's own while it can send email: offered, and named", async () => {
     canSendEmail(true);
@@ -984,5 +1022,85 @@ describe("Was this page helpful?, kept on the server (#7209)", () => {
         reasons: [{ reason: DocsFeedbackReason.Unclear, answers: 2 }],
       },
     ]);
+  });
+});
+
+describe("getAdminList optional filters (#13005)", () => {
+  test("applies topic, onlyWithDetails, onlyNeedsAttention, and search filters to both findBy and countBy", async () => {
+    const findSpy: SpyInstance<typeof ProductFeedbackService.findBy> = jest
+      .spyOn(ProductFeedbackService, "findBy")
+      .mockResolvedValue([] as never);
+    const countSpy: SpyInstance<typeof ProductFeedbackService.countBy> = jest
+      .spyOn(ProductFeedbackService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+
+    await ProductFeedbackService.getAdminList({
+      kind: ProductFeedbackKind.SetupFlow,
+      topic: "website_down",
+      onlyWithDetails: true,
+      onlyNeedsAttention: true,
+      search: "spam",
+      skip: 0,
+      limit: 25,
+    });
+
+    const query: JSONObject = (
+      findSpy.mock.calls[0]![0] as { query: JSONObject }
+    ).query;
+    const countQuery: JSONObject = (
+      countSpy.mock.calls[0]![0] as { query: JSONObject }
+    ).query;
+
+    expect(query["kind"]).toBe(ProductFeedbackKind.SetupFlow);
+    expect(query["topic"]).toBe("website_down");
+    expect(query["details"]).toBeDefined();
+    expect(query["_id"]).toBeDefined();
+    expect(countQuery).toEqual(query);
+
+    // Inspect generated SQL for the compound filter condition.
+    const rawId: { getSql: (alias: string) => string } = query[
+      "_id"
+    ] as unknown as { getSql: (alias: string) => string };
+    const sql: string = rawId.getSql('"pf"."_id"');
+
+    expect(sql).toContain('"score" <=');
+    expect(sql).toContain('"isPositive" = FALSE');
+    expect(sql).toContain('"kind" =');
+    expect(sql).toContain('"details" AS TEXT) ILIKE');
+    expect(sql).toContain('"page" AS TEXT) ILIKE');
+    expect(sql).toContain('"productVersion" AS TEXT) ILIKE');
+  });
+
+  test("applies only a single compound condition cleanly without wrapping when only search is set", async () => {
+    const findSpy: SpyInstance<typeof ProductFeedbackService.findBy> = jest
+      .spyOn(ProductFeedbackService, "findBy")
+      .mockResolvedValue([] as never);
+    jest
+      .spyOn(ProductFeedbackService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+
+    await ProductFeedbackService.getAdminList({
+      kind: null,
+      search: "firefox",
+      skip: 0,
+      limit: 25,
+    });
+
+    const query: JSONObject = (
+      findSpy.mock.calls[0]![0] as { query: JSONObject }
+    ).query;
+
+    expect(query["kind"]).toBeUndefined();
+    expect(query["topic"]).toBeUndefined();
+    expect(query["details"]).toBeUndefined();
+    expect(query["_id"]).toBeDefined();
+
+    const rawId: { getSql: (alias: string) => string } = query[
+      "_id"
+    ] as unknown as { getSql: (alias: string) => string };
+    const sql: string = rawId.getSql('"pf"."_id"');
+
+    expect(sql).toContain('"details" AS TEXT) ILIKE');
+    expect(sql).not.toContain('"isPositive" = FALSE');
   });
 });

@@ -9,6 +9,7 @@ import {
   FIX_PRODUCTION_CHECK_LABELS,
   getFixProductionLabel,
   getFixProductionVerdictTone,
+  getRegressedFixActionsState,
 } from "../../FeatureSet/Dashboard/src/Utils/FixProduction";
 
 /*
@@ -114,6 +115,40 @@ describe("FIX_PRODUCTION_CHECK_LABELS", () => {
         "Applied: the check passes",
         "The check failed again after the fix",
       ],
+      // Telemetry AI lanes (#13177).
+      [
+        FixProductionCheck.Profile,
+        "Faster in production",
+        "Still slow after the fix",
+      ],
+      [
+        FixProductionCheck.LogPattern,
+        "Fixed in production",
+        "Still happening after the fix",
+      ],
+      [
+        FixProductionCheck.MetricHealth,
+        "Improved in production",
+        "No improvement after the fix",
+      ],
+      // Frontend RUM UX regressions (#13208).
+      [
+        FixProductionCheck.RumUx,
+        "Improved in production",
+        "No improvement after the fix",
+      ],
+      // FinOps-to-Code right-sizing verification (#13211).
+      [
+        FixProductionCheck.CostOptimization,
+        "Savings verified in production",
+        "Cost or reliability regressed",
+      ],
+      // Self-improving AI app verification (#13210).
+      [
+        FixProductionCheck.LlmQuality,
+        "AI quality improved in production",
+        "AI quality or latency regressed",
+      ],
     ]);
   });
 });
@@ -151,5 +186,87 @@ describe("getFixProductionVerdictTone", () => {
       "neutral",
     );
     expect(getFixProductionTone(FixProductionStatus.Watching)).toBe("info");
+  });
+});
+
+describe("getRegressedFixActionsState", () => {
+  const PR_ID: string = "33333333-3333-4333-8333-333333333333";
+
+  test("hides actions on non-regressed verdicts, compact pills, or fixes without pullRequestId", () => {
+    expect(
+      getRegressedFixActionsState({
+        status: FixProductionStatus.Verified,
+        pullRequestId: PR_ID,
+        canRevert: true,
+      }),
+    ).toEqual({
+      showActions: false,
+      showRevertAction: false,
+      showRound2Action: false,
+    });
+
+    expect(
+      getRegressedFixActionsState({
+        status: FixProductionStatus.Regressed,
+        pullRequestId: PR_ID,
+        canRevert: true,
+        isCompact: true,
+      }),
+    ).toEqual({
+      showActions: false,
+      showRevertAction: false,
+      showRound2Action: false,
+    });
+
+    expect(
+      getRegressedFixActionsState({
+        status: FixProductionStatus.Regressed,
+        canRevert: true,
+      }),
+    ).toEqual({
+      showActions: false,
+      showRevertAction: false,
+      showRound2Action: false,
+    });
+  });
+
+  test("shows both actions on full regressed cards when revert is available, and hides revert when unavailable", () => {
+    expect(
+      getRegressedFixActionsState({
+        status: FixProductionStatus.Regressed,
+        pullRequestId: PR_ID,
+        canRevert: true,
+      }),
+    ).toEqual({
+      showActions: true,
+      showRevertAction: true,
+      showRound2Action: true,
+    });
+
+    expect(
+      getRegressedFixActionsState({
+        status: FixProductionStatus.Regressed,
+        pullRequestId: PR_ID,
+        canRevert: false,
+      }),
+    ).toEqual({
+      showActions: true,
+      showRevertAction: false,
+      showRound2Action: true,
+    });
+
+    // Already-opened revert PR or queued revert task still renders its link even if canRevert is omitted.
+    expect(
+      getRegressedFixActionsState({
+        status: FixProductionStatus.Regressed,
+        pullRequestId: PR_ID,
+        canRevert: false,
+        revertPullRequestUrl: "https://github.com/acme/app/pull/99",
+      }),
+    ).toEqual({
+      showActions: true,
+      showRevertAction: true,
+      showRound2Action: true,
+    });
   });
 });

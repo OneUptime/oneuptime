@@ -264,7 +264,7 @@ När serverns e-post slutar fungera, ingen global sond rapporterar längre, en g
 - **Admin-notifierings-e-post** får veta om allt utom e-posten själv.
 - När ingen av dessa tar emot ett meddelande, till exempel på en ny server vars push inte når någon enhet än, får varje huvudadministratörs egen e-postadress det, om det inte gäller e-post.
 
-Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. En ändring meddelas högst en gång i timmen för var och en, och något som förblir trasigt en gång om dagen, med hur länge. Projektmedlemmar meddelas aldrig.
+Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. Att något fungerar igen meddelas vid OneUptimes nästa kontroll, inom 5 minuter. Varje annan ändring väntar tills en timme har gått sedan det senaste meddelandet om samma sak, och något som förblir trasigt meddelas en gång om dagen, med hur länge. Projektmedlemmar meddelas aldrig.
 
 Ett meddelande om App-replikerna nämner dem, säger hur länge de har avvisat sondernas arbete, och hur många sonder. Att de delar ut arbetet igen meddelas först när ingen har avvisat på en halvtimme, så en replik som om och om igen stannar och startar meddelas bara en gång. OneUptime-hälsa i Administratörspanelen visar dem under **Arbetsfördelning till sonder**, med när det började, i din tidszon och i ditt tidsformat.
 
@@ -276,7 +276,7 @@ OneUptime meddelar dem också, på samma sätt, när en global sond slutar rappo
 
 Serverns egna sms, telefonsamtal, push-aviseringar, WhatsApp och Telegram meddelas också när de slutar skickas, aldrig via den som slutade fungera. Ett meddelande om sms eller samtal anger Twilios felkod och vad den betyder.
 
-En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, meddelas också, så som **Serverkonfiguration** i administratörspanelen säger det, och det gör även allt annat som OneUptime-hälsa hittar att åtgärda: när två kontroller har sett det, en gång om dagen medan det består, och när det är åtgärdat, med hur länge det varade. Det som ett e-postmeddelande om kapacitet redan har berättat för varje huvudadministratör skickas inte till dem igen med e-post.
+En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, meddelas också, så som **Serverkonfiguration** i administratörspanelen säger det, och det gör även allt annat som OneUptime-hälsa hittar att åtgärda: när två kontroller har sett det, en gång om dagen medan det består, och när det är åtgärdat, med hur länge det varade. När Enterprise Editions schemalagda säkerhetskopior upphör säger meddelandet varför, och när en huvudadministratör har stängt av dem skickas det en gång, inte varje dag. Det som ett e-postmeddelande om kapacitet redan har berättat för varje huvudadministratör skickas inte till dem igen med e-post.
 
 Under sina val listar kortet allt som det meddelar, när det senast gjorde det och vart dess nästa meddelande går. Det säger hur många enheter push når, och varnar när ingen skulle få veta att e-posten slutade fungera. **Skicka test** skickar ett test via varje valt sätt och säger vad vart och ett gjorde.
 

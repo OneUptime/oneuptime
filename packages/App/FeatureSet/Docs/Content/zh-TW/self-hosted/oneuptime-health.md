@@ -10,7 +10,7 @@ OneUptime 每 5 分鐘檢查一次自己：它的資料庫、它的背景工作�
 - [ClickHouse 健康狀態](#clickhouse-健康狀態): 被拒絕的寫入、mutation、parts、它的磁碟和它的結構描述。
 - [遙測與時鐘](#遙測與時鐘): 被拒絕的遙測資料，以及不一致的時鐘。
 - [探測器](#探測器): 批次處理、Ping、合成瀏覽器和副本。
-- [位址與憑證](#位址與憑證): 訪客位址、即時更新、OneUptime 前方的代理、TLS、你自己的憑證授權單位，以及自訂網域的憑證。
+- [位址與憑證](#位址與憑證): 訪客位址、即時更新、OneUptime 前方的代理、TLS，以及你自己的憑證授權單位。
 - [設定、授權與訊息傳遞](#設定授權與訊息傳遞): 環境變數、啟動遷移、主要管理員的雙重驗證、Enterprise 授權、訊息傳遞與自訂管道，以及 Slack 和 Microsoft Teams。
 - [從主機和叢集看到的](#從主機和叢集看到的): 排程的 doctor 在伺服器或叢集中發現的問題，以及它的報告何時停止。
 - [無法執行的檢查](#無法執行的檢查): OneUptime 無法讀取它要檢查的內容時。
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## 位址與憑證
 
-Admin Dashboard 中 **OneUptime 健康狀態** 下的 **網路與網域** 會在一個頁面上顯示本節檢查的內容，以及每個失敗項目的修正方法：以訪客開啟的方式開啟你的位址（它的名稱、它連到 OneUptime 時使用的主機名稱和 HTTPS、WebSocket、50 MB 的請求、透過 gRPC 的 OTLP、HSTS 以及大家拿到的憑證）、OneUptime 如何區分訪客的位址、每個專案的自訂網域及其憑證無法續約的原因，以及其設定所使用的、伺服器外部的每個服務（直接連線或透過你的對外代理伺服器）。它只會詢問你的設定所指定的主機。開啟頁面會顯示檢查上次的發現，並在過去一天內沒有執行過時執行它們；**再次執行** 會立即執行它們。**複製以提供給支援** 會複製全部內容，而支援套件在 `networkAndDomains` 中也包含相同的內容。
+Admin Dashboard 中 **OneUptime 健康狀態** 下的 **網路與網域** 會在一個頁面上顯示本節檢查的內容，以及每個失敗項目的修正方法：以訪客開啟的方式開啟你的位址（它的名稱、它連到 OneUptime 時使用的主機名稱和 HTTPS、WebSocket、50 MB 的請求、透過 gRPC 的 OTLP、HSTS 以及大家拿到的憑證）、OneUptime 如何區分訪客的位址、各專案自訂網域的數量、其中憑證無法續約或即將到期的數量及原因，以及其設定所使用的、伺服器外部的每個服務（直接連線或透過你的對外代理伺服器）。它只會詢問你的設定所指定的主機。它只統計自訂網域的數量，不列出任何一個：每個網域都屬於其專案，該專案的 **設定健康狀況** 會說明它出了什麼問題。開啟頁面會顯示檢查上次的發現，並在過去一天內沒有執行過時執行它們；**再次執行** 會立即執行它們。**複製以提供給支援** 會複製全部內容，而支援套件在 `networkAndDomains` 中也包含相同的內容。
 
 ### 共用訪客位址
 
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 [信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位) 有每個步驟。
-
-### 自訂網域憑證
-
-OneUptime 會為專案新增的每個自訂網域向 Let's Encrypt 訂購憑證，並自行更新。當某個網域的訂購持續失敗時，發現會指出它，並依原因在哪一方分開列出：
-
-- 只有該網域的專案才能修正的原因，例如它的 DNS 或 CAA 記錄：這台伺服器上不需要變更任何東西。在其專案的 **自訂網域** 頁面上，該網域的 **狀態** 會說明原因，而 OneUptime 會持續嘗試。
-- 這台伺服器這一方的原因，例如 Let's Encrypt 無法連到的連接埠 80，或從這裡無法連到 Let's Encrypt：每次訂購都會在網域旁記錄 Let's Encrypt 的原因。修正它之後，OneUptime 會自行更新這些憑證。
-
-專案上傳的憑證只能由專案自己更新：它會在其 **自訂網域** 頁面上傳更新後的憑證。
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-當 `worker` 容器在執行時，也請閱讀 `npm run logs --services=worker`。對網際網路開放這台伺服器的連接埠 80，並讓它能連到 Let's Encrypt。
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-使用 `worker.enabled` 時，也請閱讀 `kubectl logs deploy/my-oneuptime-worker`。讓 Let's Encrypt 能透過你的負載平衡器或 ingress 連到連接埠 80，並讓 Pod 能連到 Let's Encrypt。
-:::
 
 ## 設定、授權與訊息傳遞
 

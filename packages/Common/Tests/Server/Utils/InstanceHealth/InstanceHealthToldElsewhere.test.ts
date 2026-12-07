@@ -4,11 +4,12 @@ import type { Mock } from "jest-mock";
 /*
  * ONE EMAIL FOR ONE CONDITION (#12788).
  *
- * Valkey's memory and PostgreSQL's connections are emailed by the always-on
- * capacity notifications and, where a master admin turned them on, by the
- * Enterprise Edition's own: whichever told the master admins first speaks
- * for both, until it clears. One that was itself told elsewhere speaks for
- * nothing, and anything that cannot be read tells nothing elsewhere.
+ * Valkey's memory, PostgreSQL's connections and PostgreSQL's disk (#13091)
+ * are emailed by the always-on capacity notifications and, where a master
+ * admin turned them on, by the Enterprise Edition's own: whichever told the
+ * master admins first speaks for both, until it clears. One that was itself
+ * told elsewhere speaks for nothing, and anything that cannot be read tells
+ * nothing elsewhere.
  */
 
 const latestLog: Mock<(eventType: string) => Promise<unknown>> = jest.fn();
@@ -86,6 +87,38 @@ describe("InstanceHealthToldElsewhere", () => {
         InstanceHealthLogEventType.QueueBacklogNotification,
       ),
     ).toBeNull();
+  });
+
+  /*
+   * #13091: PostgreSQL's disk, watched by the capacity check since #12766
+   * against the volume the install names, and by the Enterprise Edition's
+   * storage notification against the limit typed on the PostgreSQL page.
+   * One disk filling up is one email.
+   */
+  test("pairs PostgreSQL's disk capacity email with the Enterprise Edition's storage notification", async () => {
+    expect(
+      InstanceHealthToldElsewhere.getPartner(
+        InstanceHealthLogEventType.PostgresDiskCapacityNotification,
+      ),
+    ).toBe(InstanceHealthLogEventType.PostgresStorageNotification);
+    expect(
+      InstanceHealthToldElsewhere.getPartner(
+        InstanceHealthLogEventType.PostgresStorageNotification,
+      ),
+    ).toBe(InstanceHealthLogEventType.PostgresDiskCapacityNotification);
+
+    latestLog.mockResolvedValue(
+      log(InstanceHealthLogStatus.NotificationActive),
+    );
+
+    expect(
+      await InstanceHealthToldElsewhere.isToldElsewhere(
+        InstanceHealthLogEventType.PostgresStorageNotification,
+      ),
+    ).toBe(true);
+    expect(latestLog).toHaveBeenCalledWith(
+      InstanceHealthLogEventType.PostgresDiskCapacityNotification,
+    );
   });
 
   test("is told elsewhere while the other one's email is out", async () => {

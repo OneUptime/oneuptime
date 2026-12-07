@@ -1,12 +1,10 @@
 import DashboardDomainService from "../../Services/DashboardDomainService";
 import FormDomainService from "../../Services/FormDomainService";
-import ProjectService from "../../Services/ProjectService";
 import StatusPageDomainService from "../../Services/StatusPageDomainService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import { CustomDomainPageKind } from "./CustomDomainPages";
 import DashboardDomain from "../../../Models/DatabaseModels/DashboardDomain";
 import FormDomain from "../../../Models/DatabaseModels/FormDomain";
-import Project from "../../../Models/DatabaseModels/Project";
 import StatusPageDomain from "../../../Models/DatabaseModels/StatusPageDomain";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
@@ -17,9 +15,10 @@ import ObjectID from "../../../Types/ObjectID";
  *
  * A status page's, a dashboard's or a form's custom domain served with a
  * certificate its owner uploaded keeps when that certificate expires
- * (customCertificateExpiresAt). Nobody renews it but its owner, so Admin
- * Health counts the ones that expire within two weeks, by project, and the
- * project's owners are emailed (#12983). One query per kind of page.
+ * (customCertificateExpiresAt). Nobody renews it but its owner, whose
+ * project's Setup health says so and whose owners are emailed (#12983).
+ * Admin > Health > Network & domains counts the ones that expire within two
+ * weeks, never naming them (#13012). One query per kind of page.
  */
 
 // A custom domain served with an uploaded certificate, and when it expires.
@@ -32,14 +31,6 @@ export interface UploadedCertificateOfDomain {
   // The status page, dashboard or form it serves.
   pageId: string;
   expiresAt: Date;
-}
-
-// A project's uploaded certificates, soonest to expire first.
-export interface UploadedCertificatesOfProject {
-  projectId: string;
-  // Empty when the project could not be read.
-  projectName: string;
-  certificates: Array<UploadedCertificateOfDomain>;
 }
 
 export default class UploadedCertificateExpiry {
@@ -184,63 +175,5 @@ export default class UploadedCertificateExpiry {
         return a.expiresAt.getTime() - b.expiresAt.getTime();
       },
     );
-  }
-
-  // The same, by project, each with its name: the project soonest to lose a domain first.
-  public static async findExpiringByProject(
-    before: Date,
-  ): Promise<Array<UploadedCertificatesOfProject>> {
-    const byProject: Map<string, UploadedCertificatesOfProject> = new Map<
-      string,
-      UploadedCertificatesOfProject
-    >();
-
-    for (const certificate of await UploadedCertificateExpiry.findExpiringBy(
-      before,
-    )) {
-      const project: UploadedCertificatesOfProject = byProject.get(
-        certificate.projectId,
-      ) || {
-        projectId: certificate.projectId,
-        projectName: "",
-        certificates: [],
-      };
-
-      project.certificates.push(certificate);
-      byProject.set(certificate.projectId, project);
-    }
-
-    if (byProject.size === 0) {
-      return [];
-    }
-
-    // A project whose name cannot be read is still listed, by its id.
-    const projects: Array<Project> = await ProjectService.findBy({
-      query: {
-        _id: QueryHelper.any(
-          Array.from(byProject.keys()).map((id: string): ObjectID => {
-            return new ObjectID(id);
-          }),
-        ),
-      },
-      select: { _id: true, name: true },
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: { isRoot: true },
-    }).catch((): Array<Project> => {
-      return [];
-    });
-
-    for (const project of projects) {
-      const entry: UploadedCertificatesOfProject | undefined = byProject.get(
-        project.id?.toString() || "",
-      );
-
-      if (entry) {
-        entry.projectName = project.name || "";
-      }
-    }
-
-    return Array.from(byProject.values());
   }
 }

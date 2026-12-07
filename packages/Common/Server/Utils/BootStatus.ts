@@ -2,10 +2,15 @@ import DatastoreWait, {
   Datastore,
   DatastoreWaitStatus,
 } from "../Infrastructure/DatastoreWait";
+import SchemaMigrationWait from "../Infrastructure/Postgres/SchemaMigrationWait";
 import MigrationProgressLog, {
   formatMigrationDuration,
   MigrationInProgress,
 } from "./Database/MigrationProgressLog";
+import MigrationWaitStatus, {
+  MigrationWait,
+  MigrationWaitPhase,
+} from "./Database/MigrationWaitStatus";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -35,7 +40,9 @@ import Port from "../../Types/Port";
  *   - /status/ready answers 503 with what it waits for:
  *     {"waitingFor":"clickhouse","reason":"connection refused","since":...},
  *     or the migration it applies and since when (#12924):
- *     {"phase":"migrating","migration":"AddFooIndex1809230000000",...};
+ *     {"phase":"migrating","migration":"AddFooIndex1809230000000",...},
+ *     or, where the migrate Job applies them, those it waits for (#13078):
+ *     {"phase":"waitingForMigrations","pending":[...],"since":...};
  *   - every other route answers "starting", 503 with Retry-After, as
  *     StartupGate does until every route is mounted.
  *
@@ -46,6 +53,25 @@ import Port from "../../Types/Port";
 const LIVE_PATH: string = "/status/live";
 const READY_PATH: string = "/status/ready";
 const STATUS_PATH: string = "/status";
+
+// How many of the pending schema migrations /status/ready lists by name.
+const PENDING_MIGRATIONS_LISTED: number = 20;
+
+// What /status/ready answers while the App starts: 503, with this body.
+export interface NotReadyAnswer {
+  error: string;
+  // The datastore a connect waits for; null when it waits for none.
+  waitingFor: string | null;
+  reason?: string;
+  since?: string;
+  // "migrating", or what a migration wait waits for (MigrationWaitPhase).
+  phase?: string;
+  // The migration this process applies now.
+  migration?: string;
+  // The schema migrations waited for, the first of them; null when unread.
+  pending?: Array<string> | null;
+  pendingCount?: number;
+}
 
 export default class BootStatus {
   private static isAnsweringNow: boolean = false;
@@ -136,14 +162,7 @@ export default class BootStatus {
   }
 
   // What /status/ready answers while the App starts.
-  public static getNotReadyAnswer(): {
-    error: string;
-    waitingFor: string | null;
-    reason?: string;
-    since?: string;
-    phase?: string;
-    migration?: string;
-  } {
+  public static getNotReadyAnswer(): NotReadyAnswer {
     if (GracefulShutdown.isInProgress()) {
       return { error: "Server is shutting down.", waitingFor: null };
     }
@@ -165,6 +184,17 @@ export default class BootStatus {
       };
     }
 
+    /*
+     * Then what a process that leaves the migrations to the migrate Job
+     * waits for, inside the PostgreSQL connect too, while PostgreSQL
+     * answers (#13078).
+     */
+    const migrationWait: MigrationWait | null = MigrationWaitStatus.get();
+
+    if (migrationWait) {
+      return BootStatus.getMigrationWaitAnswer(migrationWait);
+    }
+
     const waiting: DatastoreWaitStatus | null = DatastoreWait.getWaitingFor();
 
     if (!waiting) {
@@ -176,6 +206,48 @@ export default class BootStatus {
       waitingFor: waiting.datastore,
       reason: waiting.reason,
       since: waiting.since.toISOString(),
+    };
+  }
+
+  /*
+   * What a process that does not apply the migrations itself waits for:
+   * the schema migrations its code needs (SchemaMigrationWait), then the
+   * migrate Job's sync of ClickHouse's schema (ClickhouseSchemaSyncWait).
+   */
+  private static getMigrationWaitAnswer(wait: MigrationWait): NotReadyAnswer {
+    const waited: string = formatMigrationDuration(
+      Date.now() - wait.since.getTime(),
+    );
+
+    if (wait.phase === MigrationWaitPhase.ClickhouseSchema) {
+      return {
+        error: `Waiting for the migrate Job to sync ClickHouse's schema for ${wait.appVersion}, ${waited} so far: what this release adds to ClickHouse fails until then. The Job's log says how it goes.`,
+        waitingFor: null,
+        phase: wait.phase,
+        since: wait.since.toISOString(),
+      };
+    }
+
+    const pending: Array<string> | null = wait.pending || null;
+    const lastReadFailed: string = wait.readError
+      ? ` The last read of which ones are applied failed: ${wait.readError}.`
+      : "";
+    const what: string = pending
+      ? `Waiting for ${pending.length} schema migration${
+          pending.length === 1 ? "" : "s"
+        } to be applied, ${waited} so far: ${SchemaMigrationWait.describeMigrations(
+          pending,
+        )}.${lastReadFailed}`
+      : `Waiting for the schema migrations to be applied, ${waited} so far: which ones are applied could not be read (${wait.readError}).`;
+
+    return {
+      error: `${what} This process does not apply them itself (RUN_DATABASE_MIGRATIONS_ON_BOOT=false): in the Helm chart the migrate Job does, and its log says how they go.`,
+      waitingFor: null,
+      phase: wait.phase,
+      // On a new database, every migration this code has: the first of them.
+      pending: pending ? pending.slice(0, PENDING_MIGRATIONS_LISTED) : null,
+      ...(pending ? { pendingCount: pending.length } : {}),
+      since: wait.since.toISOString(),
     };
   }
 

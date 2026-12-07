@@ -161,6 +161,8 @@ const AskAiHistory: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const searchInputRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   // The conversation whose row asks whether to delete it.
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   // The conversation whose title is being renamed inline.
@@ -323,12 +325,15 @@ const AskAiHistory: FunctionComponent<ComponentProps> = (
   return (
     <div className="mx-auto w-full max-w-2xl px-3 pb-4 pt-2 sm:px-4">
       <div className="sticky top-0 z-10 bg-white pb-3 pt-1">
-        <div className="relative">
-          <Icon
-            icon={IconProp.Search}
-            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-          />
+        <div className="group relative">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+          >
+            <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+          </span>
           <input
+            ref={searchInputRef}
             type="search"
             data-testid="ai-chat-history-search"
             value={searchQuery}
@@ -347,17 +352,23 @@ const AskAiHistory: FunctionComponent<ComponentProps> = (
             aria-label={
               translator.translateText("Search conversations") as string
             }
-            className="w-full rounded-lg border border-gray-200 bg-gray-50 py-1.5 pl-8 pr-8 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            className={`w-full rounded-lg border border-gray-200 bg-gray-50 py-1.5 ps-9 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 [&::-webkit-search-cancel-button]:hidden ${
+              searchQuery ? "pe-8" : "pe-3"
+            }`}
           />
           {searchQuery ? (
             <button
               type="button"
               data-testid="ai-chat-history-search-clear"
+              onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                event.preventDefault();
+              }}
               onClick={() => {
                 setSearchQuery("");
+                searchInputRef.current?.focus();
               }}
               aria-label={translator.translateText("Clear search") as string}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
             </button>

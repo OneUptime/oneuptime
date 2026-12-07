@@ -28,15 +28,15 @@ import {
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 /*
- * THE PROBES ONEUPTIME HEALTH READS THE REPLICAS OF (#12956).
+ * THE PROBES ONEUPTIME HEALTH READS THE REPLICAS OF (#12956, #13012).
  *
  * Its findings about a probe's replicas, and the support bundle, read what
  * the replicas of at most 200 connected probes report. They read the
  * first 200 PostgreSQL returned, custom probes included and in no order,
  * so on an install with more connected custom probes than that, the
  * global probes - the ones the master admin runs and can fix - could be
- * left out, and their findings with them. Now every connected global probe
- * is read first, then the custom probes that reported last.
+ * left out, and their findings with them. Now only the connected global
+ * probes are read: a custom probe belongs to its project.
  */
 
 function probeId(index: number): string {
@@ -133,7 +133,7 @@ afterEach(() => {
 });
 
 describe("the probes OneUptime Health reads the replicas of", () => {
-  test("with 250 connected custom probes and 2 global probes, the global probes are read, first, and 198 custom probes after them", async () => {
+  test("with 250 connected custom probes and 2 global probes, only the global probes are read", async () => {
     await readProbeFleetDiagnostics();
 
     expect(readReplicas).toHaveBeenCalledTimes(1);
@@ -144,9 +144,7 @@ describe("the probes OneUptime Health reads the replicas of", () => {
       },
     );
 
-    expect(asked.length).toBe(200);
-    expect(asked.slice(0, 2)).toEqual([probeId(1), probeId(2)]);
-    expect(asked.slice(2, 4)).toEqual([probeId(100), probeId(101)]);
+    expect(asked).toEqual(GLOBAL_PROBES);
     expect(readReplicas.mock.calls[0]![0][0]!.name).toBe("Global 1");
   });
 

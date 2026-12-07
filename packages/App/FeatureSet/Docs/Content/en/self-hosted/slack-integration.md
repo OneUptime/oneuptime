@@ -263,7 +263,7 @@ The Slack app's settings are the server's, so when they stop working, Slack stop
 | Slack has refused the Slack app's client ID or secret | Slack answered a connection with `invalid_client_id` or `bad_client_secret`, so no project can connect Slack and nobody can sign in with it. Copy the **Client ID** and **Client Secret** again (the new one, if you regenerated it), set `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET`, and apply the configuration. The finding clears at the next connection that finishes. |
 | The Slack app is only partly set up | Some of the three settings are set and some are not. Set all three, as in [Environment variables](#environment-variables). |
 
-Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted.
+Until Slack sends the server a request, such as a button press, Server Setup says the app is not checked yet, and changing its settings starts the check again. A request with a missing, malformed or stale signature is refused as before and never counted. A request whose signature does not match counts only when it is for a Slack workspace or organization that a project on this server is connected to: anyone can send the server such a request.
 
 ### Other problems
 

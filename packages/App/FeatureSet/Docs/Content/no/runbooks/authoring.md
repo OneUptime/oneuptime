@@ -221,6 +221,8 @@ Be AI om å analysere, oppsummere eller bestemme noe midt i kjøringen. Svaret b
 
 For å holde et menneske i løkken slår du på **Krev godkjenning** på trinnet etter et AI-trinn: AI-en analyserer, en person leser svaret, og det utbedrende trinnet kjører først når personen godkjenner det.
 
+Når prosjektet har aktivert [Eksterne MCP-servere](/docs/ai/external-mcp-servers), kan et AI-trinn liste opp og kalle de skrivebeskyttede verktøyene deres – både verktøy serveren merker som skrivebeskyttede og verktøy en Prosjektadministrator har merket som skrivebeskyttede – under kjøringen. Verktøy som kan endre noe, kalles aldri i et AI-trinn fordi det ikke finnes noe godkjenningskort per kall; legg endringer i et senere trinn med **Krev godkjenning** på, eller godkjenn dem i Spør AI.
+
 **Hva AI-en aldri ser.** Svaret fra et AI-trinn lagres som trinnoutput på kjøringen, og kjøringer kan leses av alle med lesetilgang til runbooks, et bredere publikum enn hendelsens. Derfor utelater utløserkonteksten **private interne notater** og **kanalmeldinger fra Slack og Microsoft Teams**. Outputen fra tidligere trinn skannes etter hemmeligheter (tokens, nøkler, påloggingsinformasjon), som maskeres før den sendes til modellen. Innebygde bilder og lange kodede data, for eksempel et skjermbilde limt inn i beskrivelsen av en hendelse, utelates også, med et kort notat i stedet.
 
 AI-trinn måles og faktureres som enhver annen AI-funksjon. Trinnet feiler med en melding som sier hvorfor, når det ikke har noen prompt, når AI-funksjoner er slått av for prosjektet, når ingen LLM-leverandør er tilgjengelig, eller når den festede leverandøren ikke lenger er tilgjengelig for prosjektet. Slå på **Fortsett ved feil** hvis resten av runbooket fortsatt skal kjøre.

@@ -202,7 +202,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | En jourpolicy når ingen just nu. | **Öppna jourpolicy** |
 | En jourpolicy når ingen just nu på en senare eskaleringsnivå. | **Öppna jourpolicy** |
 | En jourpolicy har upprepning aktiverad med 0 upprepningar, så den stannar efter en omgång. | **Öppna jourpolicy** |
-| Någon som en policy larmar kan inte nås: personen har avböjt, har ingen verifierad metod eller har ingen regel för allvarlighetsgraden i ett projekt utan reservlösning. | **Öppna beredskap** |
+| Någon som en policy larmar kan inte nås: personen har avböjt, har ingen verifierad metod, larmas bara på nummer vars senaste larm inte levererades eller har ingen regel för allvarlighetsgraden i ett projekt utan reservlösning. | **Öppna beredskap** |
 | SMS, samtal, WhatsApp eller Telegram är avstängda i projektet. | **Öppna aviseringskanaler** |
 | Projektet har inget saldo kvar för SMS och samtal (OneUptime Cloud). | **Öppna fakturering** |
 | Servern kan inte skicka e-post eller SMS eller ringa samtal än. | **Öppna administratörspanelen**, för serverns administratörer |

@@ -31,7 +31,10 @@ const UserSettingsPageIntro: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   return (
-    <div className="mb-4 text-sm text-gray-500" data-testid={props.dataTestId}>
+    <div
+      className="text-sm leading-relaxed text-gray-500"
+      data-testid={props.dataTestId}
+    >
       {props.children}{" "}
       <LearnMoreLink
         docsPath={props.docsPath}

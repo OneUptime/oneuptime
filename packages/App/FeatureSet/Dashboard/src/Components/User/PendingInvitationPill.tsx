@@ -33,6 +33,10 @@ import {
  *     resend the invitation from the row once email works (#9519) or ask
  *     the server's admin for the link, and on OneUptime Cloud to check the
  *     address first;
+ *   - Email Bounced, when the mail service took it and the person's own
+ *     mail server then refused it for good (#13093): their mail server's
+ *     answer, and - email working - to check the address, then use Resend
+ *     Invitation, whoever reads it;
  *   - Invitation Sent, otherwise.
  */
 
@@ -46,7 +50,22 @@ export type { InvitationEmailNotSentExplanation };
 export const getInvitationEmailNotSentAdvice: (data: {
   isMasterAdmin: boolean;
   isCloud: boolean;
-}) => string = (data: { isMasterAdmin: boolean; isCloud: boolean }): string => {
+  // Their own mail server refused it (#13093).
+  isBounced?: boolean | undefined;
+}) => string = (data: {
+  isMasterAdmin: boolean;
+  isCloud: boolean;
+  isBounced?: boolean | undefined;
+}): string => {
+  /*
+   * A bounce: email works, and the address is the likely cause - a
+   * mistyped one is the usual reason an invitation never arrives. A link
+   * handed over would be for the same address.
+   */
+  if (data.isBounced) {
+    return SERVER_EMAIL_COPY.emailNotSentCheckAddress;
+  }
+
   if (data.isMasterAdmin) {
     return SERVER_EMAIL_COPY.emailNotSentForAdmin;
   }
@@ -70,9 +89,11 @@ export const getInvitationEmailNotSentExplanation: (data: {
 }): InvitationEmailNotSentExplanation => {
   return getExplanationForAdvice({
     statusMessage: data.notSent.statusMessage,
+    isBounced: data.notSent.isBounced,
     advice: getInvitationEmailNotSentAdvice({
       isMasterAdmin: data.isMasterAdmin,
       isCloud: data.isCloud,
+      isBounced: data.notSent.isBounced,
     }),
     translator: data.translator,
   });
@@ -111,9 +132,11 @@ const PendingInvitationPill: FunctionComponent<ComponentProps> = (
   return (
     <InvitationEmailNotSentPill
       statusMessage={props.notSent.statusMessage}
+      isBounced={props.notSent.isBounced}
       advice={getInvitationEmailNotSentAdvice({
         isMasterAdmin: props.serverEmail.isMasterAdmin,
         isCloud: BILLING_ENABLED,
+        isBounced: props.notSent.isBounced,
       })}
     />
   );

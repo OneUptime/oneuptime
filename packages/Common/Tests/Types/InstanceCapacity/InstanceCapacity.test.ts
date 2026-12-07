@@ -803,13 +803,15 @@ describe("background jobs", () => {
     ).toBe(InstanceCapacitySetting.Workers);
   });
 
-  test("reads the telemetry, monitor ingest and worker queues", () => {
+  test("reads the telemetry, monitor ingest and worker queues, and every queue the critical workers take (#13072)", () => {
     expect([...INSTANCE_CAPACITY_QUEUES]).toEqual([
       "Telemetry",
       "MonitorIngest",
       "Worker",
       "WorkerCritical",
       "WorkerNotifications",
+      "TelemetryMonitorEvaluation",
+      "RecordCreatedFollowUp",
     ]);
   });
 });

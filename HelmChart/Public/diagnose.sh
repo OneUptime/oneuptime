@@ -68,12 +68,16 @@
 # your users' data, so the report names each query's kind alone (SELECT,
 # INSERT) unless --include-queries is given.
 #
-# Exit codes, the same as npm run doctor's on Docker Compose:
+# Exit codes, the same as oneuptime doctor --kubernetes's:
 #   0  every check ran, and none found anything CRITICAL
 #   1  something needs fixing: at least one CRITICAL finding
 #   2  it could not run its checks, or some of them (the summary lists
-#      those under COULD NOT CHECK): no kubectl, no cluster, or a
-#      permission Kubernetes did not give
+#      those under COULD NOT CHECK): no kubectl, no cluster, a permission
+#      Kubernetes did not give, or a check of OneUptime's own that could
+#      not run
+# npm run doctor on Docker Compose exits 0 and 1 the same way, and 2 only
+# when it could not finish: OneUptime's checks that could not run are
+# notes there.
 # With --exit-zero it exits 0 in each case. An option it does not know
 # still exits 2.
 #
@@ -470,12 +474,13 @@ could_not_read() {
 
 # The first pod of a label selector whose Ready condition is True, else the
 # first Running one, or empty. A pod in CrashLoopBackOff stays Running: the
-# checks that run in a pod run in a healthy replica when there is one.
+# checks that run in a pod run in a healthy replica when there is one. A pod
+# being deleted is not one, Running or not (#13099).
 first_ready_pod() {
   local selector="$1" pods
   pods=$(kc get pod -l "$selector" \
-    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{range .status.conditions[?(@.type=="Ready")]}|{.status}{end}{"\n"}{end}' \
-    2>/dev/null)
+    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}|{.metadata.deletionTimestamp}|{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' \
+    2>/dev/null | awk -F'|' '$1 != "" && $2 == "" { print $1 "|" $3 }')
   {
     printf '%s\n' "$pods" | grep '|True$'
     printf '%s\n' "$pods"
@@ -897,12 +902,49 @@ check_encryption_secret_logs() {
     fi
   done <<< "$pods"
 
-  if [ -n "$stopped" ]; then
-    crit "ENCRYPTION_SECRET is not the key this database was encrypted with: $stopped"
-    add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
-      "ENCRYPTION_SECRET is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
-      "Set ENCRYPTION_SECRET back to the value it had when the data was written: the chart's encryptionSecret, the encryption-secret key of the ${RELEASE}-secrets Secret, or your secret store (externalSecrets.encryptionSecret). Then run helm upgrade. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database"
+  if [ -z "$stopped" ]; then
+    return
   fi
+
+  # A pod reads the key from a file when ENCRYPTION_SECRET_FILE is set
+  # (#12881), and the file wins over the chart's Secret: helm upgrade then
+  # changes nothing, and the file is read only as a pod starts (#13102). The
+  # app Deployment's environment says, as the top-level extraEnv the chart's
+  # docs set it in reaches every pod that reads the key. The last entry is
+  # the one Kubernetes takes; a blank path is one OneUptime ignores.
+  local key_source="" key_file_known="yes" entries last key_path from
+  if entries=$(kc get deployment "${RELEASE}-app" \
+    -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=="ENCRYPTION_SECRET_FILE")]}{.value}|{.valueFrom}{"\n"}{end}' \
+    2>/dev/null); then
+    last=$(printf '%s\n' "$entries" | grep -v '^$' | tail -n 1)
+    key_path=$(printf '%s\n' "${last%%|*}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    from="${last#*|}"
+    if [ -n "$key_path" ]; then
+      key_source="read from ${key_path} (ENCRYPTION_SECRET_FILE)"
+    elif [ -n "$from" ]; then
+      key_source="read from the file ENCRYPTION_SECRET_FILE names"
+    fi
+  else
+    key_file_known="no"
+  fi
+
+  local restart="kubectl -n $NAMESPACE rollout restart deployment"
+  local guide="https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database"
+  crit "ENCRYPTION_SECRET${key_source:+, $key_source,} is not the key this database was encrypted with: $stopped"
+  if [ -n "$key_source" ]; then
+    add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
+      "ENCRYPTION_SECRET, ${key_source}, is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
+      "Put the value ENCRYPTION_SECRET had when the data was written back in that file's source, such as your secret store: the file wins over the chart's encryptionSecret, and helm upgrade does not change it. Then restart OneUptime's pods, which read the file only as they start: ${restart}. ${guide}"
+    return
+  fi
+
+  local file_too=""
+  if [ "$key_file_known" = "no" ]; then
+    file_too=" If extraEnv sets ENCRYPTION_SECRET_FILE, the pods read the key from that file instead: put the value back in the file's source, then restart them: ${restart}."
+  fi
+  add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
+    "ENCRYPTION_SECRET is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
+    "Set ENCRYPTION_SECRET back to the value it had when the data was written: the chart's encryptionSecret, the encryption-secret key of the ${RELEASE}-secrets Secret, or your secret store (externalSecrets.encryptionSecret). Then run helm upgrade.${file_too} ${guide}"
 }
 
 # Seconds since 1970 of a time as the API server writes it, in UTC
@@ -1530,7 +1572,9 @@ check_migrate_job() {
       reason=$(printf '%s\n' ";$conditions" | sed -n -e 's/.*;Failed=\([^;]*\);.*/\1/p' -e 's/.*;FailureTarget=\([^;]*\);.*/\1/p' | head -n 1)
       crit "The migrate Job $job failed${reason:+ ($reason)}: the upgrade stopped at its migrations"
       migrate_job_log "$job"
-      local fix="Fix what the migration's error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job."
+      # A refusal to skip a major version is kept as well (#13116); an
+      # error the Job could not write to PostgreSQL is in its log alone.
+      local fix="Fix what the error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job, unless the Job could not reach PostgreSQL."
       if [ "$reason" = "DeadlineExceeded" ]; then
         fix="It ran longer than migrate.activeDeadlineSeconds lets it: raise that, or take it out of your values."
       fi
@@ -3168,20 +3212,27 @@ judge_visitor_hops() {
   local backend="$1" entries="$2" front="$3" yours="$4" the_proxy="$5" \
     described="$6" sets_from="$7" area="$8"
 
-  local hops
-  hops=$(kc get deployment "${RELEASE}-app" \
-    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")].value}' \
-    2>/dev/null)
-  case "$hops" in
-    ""|*[!0-9]*) hops="" ;;
-  esac
+  # Each read keeps kubectl's error (#13100): what does not exist is said,
+  # and what could not be read is a check that could not run.
+  local why
 
   # The gateway's own Service, when the proxy forwards to it.
   local through_gateway="" exposed="" gateway_type="" gateway_ips=""
   if [ "$backend" = "${RELEASE}-nginx" ]; then
     through_gateway=1
     local gateway
-    gateway=$(kc get service "${RELEASE}-nginx" -o jsonpath='{.spec.type}|{.spec.externalIPs}' 2>/dev/null)
+    if ! gateway=$(kc get service "${RELEASE}-nginx" -o jsonpath='{.spec.type}|{.spec.externalIPs}' 2>"$KUBE_ERR_FILE"); then
+      why=$(kube_error)
+      case "$why" in
+        *NotFound*|*"not found"*)
+          info "No Service ${RELEASE}-nginx, which ${front} forwards to, so this does not check TRUSTED_PROXY_HOPS"
+          ;;
+        *)
+          could_not_read "trusted-proxy-hops-unchecked" "$area" "the Service ${RELEASE}-nginx ${front} forwards to, so TRUSTED_PROXY_HOPS was not checked" "$why"
+          ;;
+      esac
+      return
+    fi
     gateway_type="${gateway%%|*}"
     gateway_ips="${gateway#*|}"
     case "$gateway_type" in
@@ -3192,11 +3243,50 @@ judge_visitor_hops() {
     fi
   fi
 
+  # TRUSTED_PROXY_HOPS as the app runs with it, a line an entry, VALUE|VALUE
+  # FROM: the last entry, which Kubernetes takes when it is set twice.
+  # Unset, blank or no whole number, OneUptime uses 1 (EnvironmentConfig's
+  # TrustedProxyHops). Empty when it is not known: then no value is stated.
+  local hops="" entries_read last value from
+  if ! entries_read=$(kc get deployment "${RELEASE}-app" \
+    -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=="TRUSTED_PROXY_HOPS")]}{.value}|{.valueFrom}{"\n"}{end}' \
+    2>"$KUBE_ERR_FILE"); then
+    why=$(kube_error)
+    case "$why" in
+      *NotFound*|*"not found"*)
+        info "No Deployment ${RELEASE}-app, so TRUSTED_PROXY_HOPS is not known"
+        ;;
+      *)
+        could_not_read "trusted-proxy-hops-unchecked" "$area" "TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app, so it was not checked" "$why"
+        ;;
+    esac
+  else
+    last=$(printf '%s\n' "$entries_read" | grep -v '^$' | tail -n 1)
+    value="${last%%|*}"
+    from="${last#*|}"
+    if [ -z "$value" ] && [ -n "$from" ]; then
+      info "TRUSTED_PROXY_HOPS comes from a Secret or ConfigMap (valueFrom), which this does not read, so it is not known"
+    elif [ -z "$value" ]; then
+      hops=1
+      info "The Deployment ${RELEASE}-app sets no TRUSTED_PROXY_HOPS, so OneUptime uses its default, 1"
+    else
+      hops=$(printf '%s\n' "$value" | awk '/^[[:space:]]*[0-9]+(\.0*)?[[:space:]]*$/ { printf "%d\n", $0 + 0 }')
+      if [ -z "$hops" ]; then
+        hops=1
+        info "TRUSTED_PROXY_HOPS is \"${value}\", not a whole number, so OneUptime uses its default, 1"
+      fi
+    fi
+  fi
+
   local close_it="Point DNS records, the CNAME records of status pages and dashboards on custom domains, probes and OpenTelemetry exporters at ${yours}. Then run helm upgrade with nginx.service.type=ClusterIP and without nginx.service.externalIPs: the chart then sets trustedProxyHops ${sets_from}."
-  if [ -n "$through_gateway" ] && [ -z "$gateway_type" ]; then
-    info "Could not read the Service ${RELEASE}-nginx ${front} forwards to, so this does not check TRUSTED_PROXY_HOPS"
-  elif [ -n "$exposed" ]; then
-    if [ -n "$hops" ] && [ "$hops" -ge 2 ]; then
+  if [ -n "$exposed" ]; then
+    if [ -z "$hops" ]; then
+      # Past 1 hop it would be critical, at 1 a warning: said without either.
+      warn "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}"
+      add_finding "WARN" "gateway-exposed-around-proxy" "$area" \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}. With TRUSTED_PROXY_HOPS above 1, whoever connects to it directly chooses the address OneUptime sees; at 1, OneUptime sees everyone who comes through ${the_proxy} at one address." \
+        "$close_it"
+    elif [ "$hops" -ge 2 ]; then
       crit "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}, and TRUSTED_PROXY_HOPS is ${hops}"
       add_finding "CRIT" "trusted-proxy-hops-spoofable" "$area" \
         "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, and with TRUSTED_PROXY_HOPS at ${hops} whoever connects to it directly chooses the address OneUptime sees: IP allowlists and sign-in limits stop meaning anything." \
@@ -3204,7 +3294,7 @@ judge_visitor_hops() {
     else
       warn "${RELEASE}-nginx (${gateway_type}) takes visitors around ${front}"
       add_finding "WARN" "gateway-exposed-around-proxy" "$area" \
-        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, so TRUSTED_PROXY_HOPS stays at ${hops:-1} and OneUptime sees everyone who comes through ${the_proxy} at one address." \
+        "The gateway's own Service, ${RELEASE}-nginx (${gateway_type}), takes visitors from outside the cluster around ${yours}, so TRUSTED_PROXY_HOPS stays at ${hops} and OneUptime sees everyone who comes through ${the_proxy} at one address." \
         "$close_it"
     fi
   else
@@ -3215,7 +3305,8 @@ judge_visitor_hops() {
     fi
     needed=$((entries + ${through_gateway:-0}))
     if [ -z "$hops" ]; then
-      info "Could not read TRUSTED_PROXY_HOPS from the Deployment ${RELEASE}-app"
+      # Said above: not known, or could not be read.
+      :
     elif [ "$hops" -lt "$needed" ]; then
       warn "TRUSTED_PROXY_HOPS is ${hops}, below the ${at_least}${needed} ${front} needs"
       add_finding "WARN" "trusted-proxy-hops-too-low" "$area" \
@@ -3504,7 +3595,9 @@ check_ingress() {
 # that does not answer, or not within 20 seconds (#12760) - it answers
 # within about 10, every read it makes under a deadline, so one that takes
 # longer is stuck - one too old to answer, one that refuses the key or
-# whose answer cannot be read; SKIP|WHY|FIX when the pod's key is one the
+# whose answer cannot be read, and a key's file the pod could not read
+# (ONEUPTIME_SECRET_FILE, which the script reads the key from when it is
+# set, as the app does, #13114); SKIP|WHY|FIX when the pod's key is one the
 # app refuses, so nothing is asked. Then UNCHECKED_CHECK|CHECK|TITLE|WHY
 # for each check that could not run and is no finding of its own, for
 # --json, UNCHECKED|CHECKS|WHY|FIX for each reason, and
@@ -3717,14 +3810,22 @@ const PRODUCTS_ADMIN_PATH = "/admin/settings/products";
 const PRODUCTS_NAMED = 6;
 const composeWordsOf = (given) => {
     const configFile = (given && given.configFile) || "config.env";
+    const keyFile = String((given && given.keyFile) || "").trim();
+    const restartApp = "restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app";
     return {
         answerSeconds: (given && given.answerSeconds) || 10,
         notAnsweringFix: "Read the app\x27s log with npm run logs --services=app, then run npm run doctor again.",
         tooOldFix: "Update OneUptime with npm run update, then run npm run doctor again.",
-        keyRefused: `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so it runs with another one and the doctor cannot ask it how it is.`,
-        keyRefusedFix: `Run npm start, so OneUptime runs with the settings in ${configFile}.`,
+        keyRefused: keyFile
+            ? `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so the doctor cannot ask it how it is: OneUptime reads its key from ${keyFile}, the file ONEUPTIME_SECRET_FILE in ${configFile} names, which holds another.`
+            : `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so it runs with another one and the doctor cannot ask it how it is.`,
+        keyRefusedFix: keyFile
+            ? `Set ONEUPTIME_SECRET in ${configFile} to the key in that file, as npm run doctor and the ingress present it. Then run npm start, and ${restartApp}.`
+            : `Run npm start, so OneUptime runs with the settings in ${configFile}.`,
         keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
         keyPlaceholderFix: `Set ONEUPTIME_SECRET in ${configFile} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
+        keyFileRefusedFix: "Restart the app, so that it reads the file again: sh Scripts/Install/WithConfig.sh docker compose restart app. Then run npm run doctor again.",
+        keyFileFix: `Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as (UID 1000), and the same in ONEUPTIME_SECRET in ${configFile}, as npm run doctor presents it. Then run npm start, and ${restartApp}.`,
         unreadableFix: "Read the app\x27s log with npm run logs --services=app.",
         uncheckedFix: null,
         productsSetBy: `set by SERVER_PRODUCTS in ${configFile}`,
@@ -3746,6 +3847,8 @@ const quickstartWordsOf = (given) => {
         keyRefusedFix: `Run ${withTheKey}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,
         keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
         keyPlaceholderFix: `Set ONEUPTIME_SECRET in .env to a long random value (openssl rand -hex 32) and run ${withTheKey}, so OneUptime runs with it.`,
+        keyFileRefusedFix: `Run ${withTheKey}, so OneUptime reads the file again.`,
+        keyFileFix: `Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as, then run ${withTheKey}.`,
         unreadableFix: `Read the app\x27s log: ${appLog}`,
         uncheckedFix: null,
         productsSetBy: "set by SERVER_PRODUCTS in .env",
@@ -3768,6 +3871,8 @@ const kubernetesWordsOf = (given) => {
         keyRefusedFix: `Restart the app so every pod runs with the same key: ${kubectl} -n ${namespace} rollout restart deploy/${release}-app. Then run ${doctor} again.`,
         keyPlaceholder: "Could not ask OneUptime how it is: oneuptimeSecret (ONEUPTIME_SECRET in the app pod) is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.",
         keyPlaceholderFix: `Set oneuptimeSecret in your Helm values to a long random value, such as the output of openssl rand -hex 32, or put one in the Secret that externalSecrets.oneuptimeSecret names. Then run helm upgrade, and ${doctor} again.`,
+        keyFileRefusedFix: `Restart OneUptime\x27s pods, so that each reads the file again: ${kubectl} -n ${namespace} rollout restart deployment. Then run ${doctor} again.`,
+        keyFileFix: `Put a long random value, such as the output of openssl rand -hex 32, in the secret store that file comes from, and make it readable by the user OneUptime runs as. Then restart OneUptime\x27s pods, which read the file only as they start: ${kubectl} -n ${namespace} rollout restart deployment.`,
         unreadableFix: `Read the app pod\x27s log: ${appLog}.`,
         uncheckedFix: `See Admin > OneUptime Health, and read the app pod\x27s log: ${appLog}`,
         productsSetBy: "set by products.onThisServer in your Helm values (SERVER_PRODUCTS)",
@@ -3824,6 +3929,9 @@ const serverGuideOf = (entry, fix) => {
 };
 const serverFindings = (response, publicUrl, words) => {
     const said = words || composeWordsOf();
+    const keyFile = response && typeof response.keyFile === "string"
+        ? response.keyFile.trim()
+        : "";
     if (!response || response.error) {
         return [
             finding("server-not-answering", "fix", response && response.error === "ETIMEDOUT"
@@ -3838,12 +3946,21 @@ const serverFindings = (response, publicUrl, words) => {
     }
     if (response.status === 400 || response.status === 401) {
         return [
-            finding("server-key-refused", "warn", said.keyRefused, said.keyRefusedFix),
+            keyFile
+                ? finding("server-key-refused", "warn", `OneUptime did not accept ONEUPTIME_SECRET, read from ${keyFile} (ONEUPTIME_SECRET_FILE) where it runs, so the doctor cannot ask it how it is: OneUptime reads that file only as it starts, and it held another key then.`, said.keyFileRefusedFix)
+                : finding("server-key-refused", "warn", said.keyRefused, said.keyRefusedFix),
+        ];
+    }
+    if (response.skipped && keyFile && response.keyFileError) {
+        return [
+            finding("server-key-file-unreadable", "warn", `Could not ask OneUptime how it is: ONEUPTIME_SECRET_FILE names ${keyFile}, which could not be read where OneUptime runs (${response.keyFileError}).`, said.keyFileFix),
         ];
     }
     if (response.skipped) {
         return [
-            finding("server-key-placeholder", "warn", said.keyPlaceholder, said.keyPlaceholderFix),
+            keyFile
+                ? finding("server-key-placeholder", "warn", `Could not ask OneUptime how it is: ONEUPTIME_SECRET, read from ${keyFile} (ONEUPTIME_SECRET_FILE), is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.`, said.keyFileFix)
+                : finding("server-key-placeholder", "warn", said.keyPlaceholder, said.keyPlaceholderFix),
         ];
     }
     if (response.status !== 200 || !response.json) {
@@ -3970,12 +4087,29 @@ return modules;
 })();
 /* END doctorRenderer */
 /*
+ * The key, as the app reads it (#12881, #13114): from the file
+ * ONEUPTIME_SECRET_FILE names when it is set, without the spaces and line
+ * breaks around it, else ONEUPTIME_SECRET. readKey keeps why it could not.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+const readKey = (file) => {
+  try {
+    return require("fs").readFileSync(file, "utf8").trim();
+  } catch (error) {
+    keyFileError = String((error && (error.code || error.message)) || error);
+    return "";
+  }
+};
+/*
  * Prints what the app answered, as every doctor says it
  * (ServerFindings.serverFindings): response is { status, json }, { error }
- * (an error code) or { skipped: true }. The kubectl commands of its fixes
- * name the namespace and release diagnose.sh checks.
+ * (an error code) or { skipped: true }, with the file the key was read from
+ * and why it could not be, when there is one. The kubectl commands of its
+ * fixes name the namespace and release diagnose.sh checks.
  */
-const printAnswer = (response) => {
+const printAnswer = (answered) => {
+  const response = keyFile ? Object.assign({ keyFile: keyFile }, keyFileError ? { keyFileError: keyFileError } : {}, answered) : answered;
   const renderer = doctorModules["./ServerFindings"];
   const unchecked = doctorModules["./UncheckedChecks"];
   const words = renderer.kubernetesWordsOf({
@@ -4046,7 +4180,7 @@ const isShippedSecretValue = (value) => {
   const trimmed = String(value || "").trim();
   return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1;
 };
-const secret = process.env.ONEUPTIME_SECRET || "";
+const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 if (!isShippedSecretValue(secret)) {
   /*
    * The app answers within about 10 seconds, each read it makes under a
@@ -4092,10 +4226,12 @@ SERVER_VERSION=""
 SERVER_UNCHECKED=()
 
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
-# check that could not run INFO (#12759). Info (#12885) is worth knowing and
-# nothing to fix: said after the rest, never a problem, and an INFO finding
-# with its id, a note in --json (#12821). The doctor's own findings on the
-# answer (HOST lines) are said as the script made them (#12819).
+# check that could not run SKIP, listed under COULD NOT CHECK, so the run
+# exits 2 unless something is critical (#12759, #13101). Info (#12885) is
+# worth knowing and nothing to fix: said after the rest, never a problem,
+# and an INFO finding with its id, a note in --json (#12821). The doctor's
+# own findings on the answer (HOST lines) are said as the script made them
+# (#12819).
 report_server_findings() {
   local output="$1"
   local line level title sentence fix id source guide found=0 checked="" last_level="" entry
@@ -4213,7 +4349,9 @@ $output
 EOF
 
   # The checks that could not run and are no finding of their own, a line
-  # for each reason: never read as a pass (#12759). CHECKS|WHY|FIX.
+  # for each reason: never read as a pass (#12759), and checks that did not
+  # run, as this script's own that could not (#13101). --json lists them a
+  # check at a time, from SERVER_UNCHECKED. CHECKS|WHY|FIX.
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     title="${line%%|*}"
@@ -4225,8 +4363,8 @@ EOF
         sentence="${sentence%%|*}"
         ;;
     esac
-    info "$title: $sentence"
-    add_finding "INFO" "server-checks-not-run" "$title" "$sentence" "$fix"
+    skipped "$title: $sentence"
+    add_finding "SKIP" "server-checks-not-run" "$title" "$sentence" "$fix"
   done <<EOF
 $unchecked_lines
 EOF
@@ -4291,6 +4429,65 @@ run_within() {
   ) 2>/dev/null
 }
 
+# Why node could not run in the app pod $1, which Kubernetes did not refuse
+# (that is access-exec-refused), from kubectl's words ($2) and the pod as
+# check_pod_health read it (#13099). Sets APP_EXEC_CAUSE, the words after
+# the pod's name in a finding, and APP_EXEC_FIX:
+#   - the app container is not running (kubectl says so, or it waits in
+#     CrashLoopBackOff), or the pod is not Ready: its log says why;
+#   - kubectl could not reach the pod's node: the node is the problem;
+#   - anything else: kubectl's words, and to run this again.
+# Never the exec permission: the doctor is run when the app is down, and a
+# permission it has would not help.
+APP_EXEC_CAUSE=""
+APP_EXEC_FIX=""
+explain_app_exec_failure() {
+  local pod="$1" why="$2" state node ready waiting
+  state=$(printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v pod="$pod" -v container="${RELEASE}-app" '
+    $1 == "P" { here = ($2 == pod); if (here) { node = $4; ready = $5 }; next }
+    here && $1 == "C" && $2 == container { waiting = $4 }
+    END { print node "|" ready "|" waiting }')
+  node="${state%%|*}"; state="${state#*|}"
+  ready="${state%%|*}"
+  waiting="${state#*|}"
+  case "$why" in
+    *"error dialing backend"*|*"no preferred addresses"*|*":10250"*)
+      APP_EXEC_CAUSE=": the API server could not reach the Kubernetes node it runs on${node:+, $node} ($why)"
+      APP_EXEC_FIX="Check that node: kubectl get node${node:+ $node}, then kubectl describe node${node:+ $node}. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run this again."
+      return
+      ;;
+    *"container not found"*|*"is not running"*|*"stopped container"*)
+      APP_EXEC_CAUSE=", whose app container is not running ($why)"
+      ;;
+    *)
+      if [ -n "$waiting" ]; then
+        APP_EXEC_CAUSE=", whose app container is in $waiting ($why)"
+      elif [ -n "$ready" ] && [ "$ready" != "True" ]; then
+        APP_EXEC_CAUSE=", which is not Ready ($why)"
+      else
+        APP_EXEC_CAUSE=" ($why)"
+        APP_EXEC_FIX="Run this again. If it fails the same way, kubectl's error says what stopped it."
+        return
+      fi
+      ;;
+  esac
+  APP_EXEC_FIX="Read why the app container is not running or not ready: kubectl -n $NAMESPACE describe pod $pod, and its log, kubectl -n $NAMESPACE logs $pod -c ${RELEASE}-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run this again."
+}
+
+# What kubectl said when node ran in a pod and printed nothing (kube_error),
+# else how the command ended: node killed for its memory ends with 137.
+exec_failure_words() {
+  local why ended
+  why=$(kube_error)
+  if [ -z "$why" ]; then
+    ended=$(grep -oE 'command terminated with exit code [0-9]+' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
+    if [ -n "$ended" ]; then
+      why="node printed nothing: ${ended}"
+    fi
+  fi
+  printf '%s' "${why:-kubectl exec gave no output}"
+}
+
 check_server_findings() {
   section "OneUptime's own checks"
   local pod
@@ -4317,8 +4514,7 @@ check_server_findings() {
 }HOST|fix|server-not-answering|app|OneUptime did not answer its own health check within $SERVER_FINDINGS_TIMEOUT seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.|Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200. Then run this script again."
   fi
   if [ -z "$output" ]; then
-    APP_EXEC_ERROR=$(kube_error)
-    APP_EXEC_ERROR="${APP_EXEC_ERROR:-kubectl exec gave no output}"
+    APP_EXEC_ERROR=$(exec_failure_words)
     # Refused (RBAC, or a policy that turns exec away): every check that
     # runs something in a pod would be, so they are named once and skipped.
     if kube_refused; then
@@ -4326,10 +4522,11 @@ check_server_findings() {
       refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$APP_EXEC_ERROR"
       return
     fi
+    explain_app_exec_failure "$pod" "$APP_EXEC_ERROR"
     skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
     add_finding "SKIP" "server-unchecked" "app" \
-      "Could not run node in the app pod $pod ($APP_EXEC_ERROR), so OneUptime could not say how its databases, migrations, queues and setup are" \
-      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE), or see Admin > OneUptime Health."
+      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so OneUptime could not say how its databases, migrations, queues and setup are" \
+      "$APP_EXEC_FIX"
     return
   fi
 
@@ -4793,7 +4990,21 @@ const isShippedSecretValue = (value) => {
   const trimmed = String(value || "").trim();
   return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1;
 };
-const secret = process.env.ONEUPTIME_SECRET || "";
+/*
+ * The key, as the app reads it and SERVER_FINDINGS_SCRIPT asks with it: from
+ * the file ONEUPTIME_SECRET_FILE names when it is set (#13114), else
+ * ONEUPTIME_SECRET. A file it cannot read, as a key the app refuses, is said
+ * by those checks: this one is then not asked.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+const readKey = (file) => {
+  try {
+    return require("fs").readFileSync(file, "utf8").trim();
+  } catch (error) {
+    return "";
+  }
+};
+const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 if (!isShippedSecretValue(secret)) {
   /*
    * A timer, not a signal on the request: ClusterKeyGuard holds the request
@@ -5034,12 +5245,18 @@ check_external_address() {
       return
     fi
     local why
-    why=$(kube_error)
-    why="${why:-kubectl exec gave no output}"
+    why=$(exec_failure_words)
+    # Refused here alone: named once, as for OneUptime's own checks.
+    if kube_refused; then
+      ACCESS_EXEC=no
+      refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$why"
+      return
+    fi
+    explain_app_exec_failure "$pod" "$why"
     skipped "Could not run node in $pod, so the address was not checked: $why"
     add_finding "SKIP" "address-unchecked" "Address" \
-      "Could not run node in the app pod $pod ($why), so the address people open was not checked" \
-      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE)."
+      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so the address people open was not checked" \
+      "$APP_EXEC_FIX"
     return
   fi
 
@@ -5287,15 +5504,20 @@ RULES
 # a POST to /api/admin/health/support-bundle with the key the pod holds, as
 # SERVER_FINDINGS_SCRIPT asks for its checks, and prints BUNDLE, then the
 # bundle, then DOCTOR, then OneUptime's own checks from it, each as JSON on
-# lines of its own; SKIP|WHY when the pod's key is one the app refuses, so
-# nothing is asked; ERROR|WHY when the app does not answer. The key never
-# leaves the pod.
+# lines of its own; SKIP|WHY when the pod's key is one the app refuses, or
+# in a file it cannot read (ONEUPTIME_SECRET_FILE, #13114), so nothing is
+# asked; ERROR|WHY when the app does not answer. The key never leaves the
+# pod.
 SUPPORT_BUNDLE_SCRIPT='
 const port = process.env.PORT || "3002";
 // EnvironmentConfig.isShippedSecretValue, as SERVER_FINDINGS_SCRIPT copies it.
 const isShippedSecretValue = (value) => { const text = String(value || "").trim(); return text === "" || text === "secret" || text.indexOf("please-change-this") !== -1; };
 const said = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
-const key = process.env.ONEUPTIME_SECRET || "";
+// The key, as the app reads it: from the file ONEUPTIME_SECRET_FILE names when it is set (#13114), else ONEUPTIME_SECRET.
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+const readKey = (file) => { try { return require("fs").readFileSync(file, "utf8").trim(); } catch (error) { keyFileError = String((error && (error.code || error.message)) || error); return ""; } };
+const key = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 // The bundle reads every datastore: two minutes at most, as npm run doctor waits.
 setTimeout(() => {
   console.log("ERROR|the app did not answer within 2 minutes");
@@ -5323,6 +5545,10 @@ if (!isShippedSecretValue(key)) {
     .catch((error) => {
       console.log("ERROR|" + said(error && error.message));
     });
+} else if (keyFileError) {
+  console.log("SKIP|the app pod could not read the key file " + said(keyFile) + " (ONEUPTIME_SECRET_FILE: " + said(keyFileError) + "), so it was not asked");
+} else if (keyFile) {
+  console.log("SKIP|the key in " + said(keyFile) + ", which ONEUPTIME_SECRET_FILE names in the app pod, is one OneUptime refuses from every caller, so it was not asked");
 } else {
   console.log("SKIP|the app pod runs with a key OneUptime refuses from every caller, so it was not asked");
 }
@@ -6144,8 +6370,9 @@ print_summary() {
   fi
 }
 
-# npm run doctor's exit codes: 1 when a finding is critical, else 2 when a
-# check could not run, else 0.
+# The exit codes the header promises: 1 when a finding is critical, else 2
+# when a check could not run - one of this script's, or one of OneUptime's
+# own (#13101) - else 0.
 exit_code() {
   local f code=0
   for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
@@ -6326,27 +6553,20 @@ print_json_report() {
 }
 
 # What --quiet prints: the findings that need attention, worst first, as
-# the summary lists them, with the checks of OneUptime's own that could not
-# run; nothing when there are none.
+# the summary lists them - critical, worth a warning, or a check that could
+# not run, this script's or OneUptime's own; nothing when there are none.
 print_attention() {
-  local sev label f rest comp msg action id index said=0
-  for sev in CRIT WARN SKIP INFO; do
-    index=0
+  local sev f rest comp msg action said=0
+  for sev in CRIT WARN SKIP; do
     for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
-      id="${FINDING_IDS[$index]:-}"
-      index=$((index+1))
       [ "${f%%|*}" = "$sev" ] || continue
-      # Of the notes, only the checks of OneUptime's own that could not run.
-      [ "$sev" != "INFO" ] || [ "$id" = "server-checks-not-run" ] || continue
       if [ "$said" -eq 0 ]; then
         echo "What needs attention in OneUptime${NAMESPACE:+ in namespace $NAMESPACE}:"
         said=1
       fi
       rest="${f#*|}"; comp="${rest%%|*}"; rest="${rest#*|}"
       msg="${rest%%|*}"; action="${rest#*|}"
-      label="$sev"
-      [ "$sev" = "INFO" ] && label="info"
-      printf '  %-4s  [%s] %s\n' "$label" "$comp" "$msg"
+      printf '  %-4s  [%s] %s\n' "$sev" "$comp" "$msg"
       if [ -n "$action" ]; then
         printf '        action: %s\n' "$action"
       fi

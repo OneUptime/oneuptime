@@ -171,6 +171,55 @@ Er prüft, ob PostgreSQL, Valkey und ClickHouse antworten und ob die App bereit 
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Eigenständigen Schnellstart auf Unraid mit Compose Manager ausführen
+Installieren Sie Compose Manager (oder Compose Manager Plus) über den Tab Apps in Unraid und legen Sie anschließend persistente Ordner auf einer SSD- oder Cache-gestützten `appdata`-Freigabe an, damit PostgreSQL, ClickHouse und die erzeugten Secrets außerhalb von `docker.img` liegen:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Öffnen Sie in Unraid Docker und klicken Sie auf Add Stack. Fügen Sie `https://oneuptime.com/compose.quickstart.yml` im Tab Compose ein und ersetzen Sie den Block `volumes:` am Ende, sodass jedes Volume an diese Ordner gebunden wird:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Die WebGUI von Unraid belegt die Ports 80 und 443. Legen Sie OneUptime daher im Tab ENV auf andere Ports und setzen Sie `HOST` auf Ihre Unraid-Adresse samt Port (oder schalten Sie Ihren Reverse-Proxy davor mit `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` und `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+In `compose.quickstart.yml` erreicht `probe-1` den Dienst `ingress` über das interne Bridge-Netzwerk `oneuptime`, sodass das Ändern der Host-Ports die mitgelieferte Sonde nicht trennt. Klicken Sie auf Compose Up und öffnen Sie `http://192.168.1.50:8080`.
+:::
+
 ### Vollständige Repository-Installation
 
 :::steps

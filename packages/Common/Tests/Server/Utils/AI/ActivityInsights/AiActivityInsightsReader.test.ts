@@ -1627,6 +1627,36 @@ describe("isPreventiveInsightAboutScope", () => {
     [AIInsightType.MetricDrift, `metric-drift:${scopeId}:other`, false],
     [AIInsightType.TraceLatencyRegression, `latency:${scopeId}:GET /`, true],
     [AIInsightType.TraceLatencyRegression, `latency:other:${scopeId}`, false],
+    [
+      AIInsightType.LlmBadAnswerSpike,
+      `llm-bad-answer:${scopeId}:gpt-4o:chat`,
+      true,
+    ],
+    [
+      AIInsightType.LlmBadAnswerSpike,
+      `llm-bad-answer:other:${scopeId}:chat`,
+      false,
+    ],
+    [
+      AIInsightType.LlmToolLoop,
+      `llm-tool-loop:${scopeId}:support-agent:search_kb`,
+      true,
+    ],
+    [
+      AIInsightType.LlmToolLoop,
+      `llm-tool-loop:other:${scopeId}:search_kb`,
+      false,
+    ],
+    [
+      AIInsightType.LlmCostRegression,
+      `llm-cost-regression:${scopeId}:gpt-4o:chat`,
+      true,
+    ],
+    [
+      AIInsightType.LlmCostRegression,
+      `llm-cost-regression:other:${scopeId}:chat`,
+      false,
+    ],
   ])(
     "%s %s → %s",
     (insightType: AIInsightType, fingerprint: string, expected: boolean) => {
@@ -1674,6 +1704,43 @@ describe("isPreventiveInsightAboutScope", () => {
       expect(
         isPreventiveInsightAboutScope({
           insight: { insightType } as AIInsight,
+          scopeId,
+          exceptionOwners: owners,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  test("RUM UX regressions are matched by the RUM application id prefix in their fingerprints", () => {
+    const cases: Array<[AIInsightType, string, string]> = [
+      [
+        AIInsightType.RumFrustrationSpike,
+        `rum-frustration:${scopeId}:/checkout`,
+        "rum-frustration:other-app:/checkout",
+      ],
+      [
+        AIInsightType.RumWebVitalsRegression,
+        `rum-web-vitals:${scopeId}:lcp:/products/:id`,
+        "rum-web-vitals:other-app:lcp:/products/:id",
+      ],
+      [
+        AIInsightType.ProductFunnelDrop,
+        `product-funnel:${scopeId}:view-123:step-2`,
+        "product-funnel:other-app:view-123:step-2",
+      ],
+    ];
+
+    for (const [insightType, ownFingerprint, otherFingerprint] of cases) {
+      expect(
+        isPreventiveInsightAboutScope({
+          insight: { insightType, fingerprint: ownFingerprint } as AIInsight,
+          scopeId,
+          exceptionOwners: owners,
+        }),
+      ).toBe(true);
+      expect(
+        isPreventiveInsightAboutScope({
+          insight: { insightType, fingerprint: otherFingerprint } as AIInsight,
           scopeId,
           exceptionOwners: owners,
         }),

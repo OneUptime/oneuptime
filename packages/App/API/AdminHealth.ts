@@ -149,17 +149,15 @@ import { ClickhouseInsertRefusal } from "Common/Types/AnalyticsDatabase/Clickhou
 import ProbeReplicaDiagnosticsStore, {
   FleetProbeDescriptor,
 } from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
-import ProbesForFleetDiagnostics from "Common/Server/Utils/Probe/ProbesForFleetDiagnostics";
 import GreenlockUtil, {
   TlsCertificateDiagnosticItem,
   TlsCertificateExpirySummary,
+  TlsCertificateNotIssuedItem,
 } from "Common/Server/Utils/Greenlock/Greenlock";
-import CustomDomainPages from "Common/Server/Utils/CustomDomain/CustomDomainPages";
 import ServedCertificate from "Common/Server/Utils/InstanceHealth/ServedCertificate";
 import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
 import UploadedCertificateExpiry, {
   UploadedCertificateOfDomain,
-  UploadedCertificatesOfProject,
 } from "Common/Server/Utils/CustomDomain/UploadedCertificateExpiry";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
@@ -280,8 +278,6 @@ import InstallationHealthUtil, {
   InstallationHealthRuntimeConfig,
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
-  InstallationHealthUploadedCertificates,
-  UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
@@ -325,8 +321,9 @@ import {
 } from "./AdminHealthNetwork";
 import { answerAddressCheck } from "./AdminHealthAddress";
 import CustomDomainCounts from "Common/Server/Utils/CustomDomain/CustomDomainCounts";
-import {
+import NetworkPageUtil, {
   NetworkPageAnswer,
+  NetworkPageCustomDomainCertificates,
   NetworkPageCustomDomainCounts,
   NetworkPageVisitors,
 } from "Common/Types/InstallationHealth/NetworkPage";
@@ -2150,7 +2147,6 @@ export interface InstallationHealthReaders
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
   servedCertificate?: () => Promise<ServedCertificateFact | null>;
-  uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
   /*
@@ -2199,20 +2195,33 @@ function toValkeyDoctorSnapshot(
 }
 
 /*
- * What the replicas of the connected probes report, for OneUptime Health's
- * findings, the support bundle and the Probe replicas card of Health >
- * Global Probes (/probe-replicas): every connected global probe first,
- * then the custom probes that reported last, up to
- * MAX_FLEET_PROBES_FOR_DIAGNOSTICS, so the global probes are never left
- * out where many custom probes are connected (#12956).
+ * Per-replica diagnostics for the installation's connected global probes.
+ * Customer custom probes (`isGlobalProbe: false`) belong to their projects
+ * and are never listed on Admin Health > Global Probes (`/admin/health/probes`),
+ * so filtering by `isGlobalProbe: true` prevents tenant probe noise from
+ * flooding the master admin dashboard or crowding global probes out of the
+ * 200-probe query cap (#13012).
  */
 export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
   if (!PostgresAppInstance.getDataSource() || !Redis.isConnected()) {
     return null;
   }
 
-  const probes: Array<FleetProbeDescriptor> =
-    await ProbesForFleetDiagnostics.read(MAX_FLEET_PROBES_FOR_DIAGNOSTICS);
+  const probes: Array<Probe> = await ProbeService.findBy({
+    query: {
+      isGlobalProbe: true,
+      connectionStatus: ProbeConnectionStatus.Connected,
+    },
+    select: {
+      _id: true,
+      name: true,
+    },
+    limit: MAX_FLEET_PROBES_FOR_DIAGNOSTICS,
+    skip: 0,
+    props: {
+      isRoot: true,
+    },
+  });
 
   if (probes.length === 0) {
     return {
@@ -2223,7 +2232,18 @@ export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnostics
     };
   }
 
-  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(probes);
+  return await ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics(
+    probes
+      .filter((probe: Probe): boolean => {
+        return Boolean(probe.id);
+      })
+      .map((probe: Probe): FleetProbeDescriptor => {
+        return {
+          id: probe.id!,
+          name: probe.name,
+        };
+      }),
+  );
 }
 
 /*
@@ -2741,6 +2761,103 @@ async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySu
   }
 
   return await GreenlockUtil.getTlsCertificateExpirySummary();
+}
+
+/*
+ * Every project's custom domains' certificates, counted for Admin > Health
+ * > Network & domains (#12982): read from every certificate OneUptime got,
+ * never from HOST's alone, with the uploaded ones that expire within the
+ * same days. Counts only: each domain is its project's, whose Setup health
+ * says what is wrong with it (#13012). Null when they cannot be read.
+ */
+export async function readCustomDomainCertificateCounts(): Promise<NetworkPageCustomDomainCertificates | null> {
+  const summary: TlsCertificateExpirySummary | null =
+    await readTlsCertificateExpirySummary();
+
+  if (!summary) {
+    return null;
+  }
+
+  const uploadedExpiring: Array<UploadedCertificateOfDomain> =
+    await UploadedCertificateExpiry.findExpiringBy(
+      new Date(
+        summary.checkedAt.getTime() + summary.warningThresholdDays * MS_PER_DAY,
+      ),
+    );
+
+  return NetworkPageUtil.countCustomDomainCertificates({
+    certificates: [
+      ...summary.expired,
+      ...summary.repeatedFailures,
+      ...summary.expiringSoon,
+    ],
+    uploadedExpiring: uploadedExpiring.length,
+  });
+}
+
+/*
+ * Only the installation's own primary HOST TLS certificate belongs on the
+ * master admin health dashboard (`What needs attention` / `/admin/settings/host`).
+ * Customer custom domain certificates (status pages, dashboards, forms) and
+ * orphaned certificates from deleted resources belong to their projects and
+ * resources, never to master admin server health (#13012).
+ */
+export async function readPrimaryHostTlsCertificateIssues(): Promise<Array<InstallationHealthTlsCertificateIssue> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const primaryHostCert: TlsCertificateDiagnosticItem | null =
+    await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic();
+
+  if (!primaryHostCert) {
+    // HOST's failed first order: no certificate yet (#12970).
+    const notIssued: TlsCertificateNotIssuedItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateNotIssued();
+
+    if (!notIssued) {
+      return [];
+    }
+
+    return [
+      {
+        domain: notIssued.domain,
+        isPrimaryHost: true,
+        status: "not_issued",
+        daysUntilExpiry: 0,
+        recentOrderFailures: notIssued.recentOrderFailures,
+        lastOrderError: notIssued.lastOrderError
+          ? scrubSecretsFromText(notIssued.lastOrderError)
+          : null,
+        lastOrderCause: notIssued.lastOrderCause || null,
+      },
+    ];
+  }
+
+  const hasIssue: boolean =
+    primaryHostCert.status === "expired" ||
+    primaryHostCert.status === "expiring_soon" ||
+    primaryHostCert.recentOrderFailures >=
+      GreenlockUtil.DEFAULT_REPEATED_FAILURE_THRESHOLD;
+
+  if (!hasIssue) {
+    return [];
+  }
+
+  return [
+    {
+      domain: primaryHostCert.domain,
+      isPrimaryHost: true,
+      status: primaryHostCert.status,
+      daysUntilExpiry: primaryHostCert.daysUntilExpiry,
+      recentOrderFailures: primaryHostCert.recentOrderFailures,
+      lastOrderError: primaryHostCert.lastOrderError
+        ? scrubSecretsFromText(primaryHostCert.lastOrderError)
+        : null,
+      // What OneUptime read in its last failed order, for HOST's fix (#12969).
+      lastOrderCause: primaryHostCert.lastOrderCause || null,
+    },
+  ];
 }
 
 function serializeTlsDiagnosticItem(
@@ -3347,86 +3464,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   tlsCertificateIssues:
     async (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
-      const summary: TlsCertificateExpirySummary | null =
-        await readTlsCertificateExpirySummary();
-
-      if (!summary) {
-        return null;
-      }
-
-      const byDomain: Map<string, InstallationHealthTlsCertificateIssue> =
-        new Map<string, InstallationHealthTlsCertificateIssue>();
-
-      for (const item of [
-        ...summary.expired,
-        ...summary.repeatedFailures,
-        ...summary.expiringSoon,
-      ]) {
-        if (byDomain.has(item.domain)) {
-          continue;
-        }
-
-        byDomain.set(item.domain, {
-          domain: item.domain,
-          status: item.status,
-          daysUntilExpiry: item.daysUntilExpiry,
-          recentOrderFailures: item.recentOrderFailures,
-          lastOrderError: item.lastOrderError
-            ? scrubSecretsFromText(item.lastOrderError)
-            : null,
-          isPrimaryHost: item.isPrimaryHost,
-          lastOrderCause: item.lastOrderCause || null,
-        });
-      }
-
-      // HOST's failed first order: no certificate yet (#12970).
-      if (
-        summary.primaryHostNotIssued &&
-        !byDomain.has(summary.primaryHostNotIssued.domain)
-      ) {
-        byDomain.set(summary.primaryHostNotIssued.domain, {
-          domain: summary.primaryHostNotIssued.domain,
-          status: "not_issued",
-          daysUntilExpiry: 0,
-          recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
-          lastOrderError: summary.primaryHostNotIssued.lastOrderError
-            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
-            : null,
-          isPrimaryHost: true,
-          lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
-        });
-      }
-
-      /*
-       * The projects of the custom domains, which the finding links
-       * (#12969). Not read, they are only not linked.
-       */
-      const projectIdsByDomain: Map<
-        string,
-        Array<string>
-      > = await CustomDomainPages.getProjectIdsByDomain(
-        Array.from(byDomain.values())
-          .filter((issue: InstallationHealthTlsCertificateIssue): boolean => {
-            return !issue.isPrimaryHost;
-          })
-          .map((issue: InstallationHealthTlsCertificateIssue): string => {
-            return issue.domain;
-          }),
-      ).catch((): Map<string, Array<string>> => {
-        return new Map<string, Array<string>>();
-      });
-
-      for (const issue of byDomain.values()) {
-        const projectIds: Array<string> | undefined = projectIdsByDomain.get(
-          issue.domain,
-        );
-
-        if (projectIds && projectIds.length > 0) {
-          issue.projectIds = projectIds;
-        }
-      }
-
-      return Array.from(byDomain.values());
+      return await readPrimaryHostTlsCertificateIssues();
     },
   /*
    * The certificate people get at HOST, read from this server (#12970):
@@ -3435,33 +3473,6 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   servedCertificate: async (): Promise<ServedCertificateFact | null> => {
     return await ServedCertificate.check();
   },
-  // Uploaded certificates expiring within two weeks, by project (#12972).
-  uploadedCertificatesExpiring:
-    async (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-      const projects: Array<UploadedCertificatesOfProject> =
-        await UploadedCertificateExpiry.findExpiringByProject(
-          new Date(
-            OneUptimeDate.getCurrentDate().getTime() +
-              UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS * MS_PER_DAY,
-          ),
-        );
-
-      return projects.map(
-        (
-          project: UploadedCertificatesOfProject,
-        ): InstallationHealthUploadedCertificates => {
-          return {
-            projectId: project.projectId,
-            projectName: project.projectName,
-            domains: project.certificates.map(
-              (certificate: UploadedCertificateOfDomain): string => {
-                return certificate.domain;
-              },
-            ),
-          };
-        },
-      );
-    },
   enterpriseLicense:
     async (): Promise<InstallationHealthEnterpriseLicense | null> => {
       if (!EnterpriseEdition.isLoaded()) {
@@ -3530,8 +3541,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 /*
  * What Admin > Health > Network & domains reads besides the Network check
  * (#12982): the readers What needs attention reads with, so the page says
- * what it says, and every project's custom domains counted. Each reads what
- * was last found; none runs a check.
+ * what it says (HOST's certificate alone, #13012), and every project's
+ * custom domains counted from all their certificates. Each reads what was
+ * last found; none runs a check.
  */
 export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   addressCheck: (): Promise<AddressCheckResult | null> => {
@@ -3564,13 +3576,13 @@ export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   customDomainCounts: (): Promise<NetworkPageCustomDomainCounts | null> => {
     return CustomDomainCounts.read();
   },
+  customDomainCertificates:
+    (): Promise<NetworkPageCustomDomainCertificates | null> => {
+      return readCustomDomainCertificateCounts();
+    },
   tlsCertificateIssues:
     (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
       return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
-    },
-  uploadedCertificatesExpiring:
-    (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-      return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
     },
 };
 
@@ -3686,16 +3698,6 @@ export async function getInstallationHealthFacts(
       : Promise.resolve(null),
   ]);
 
-  // Whether the global Runners heartbeat (#12963), in PostgreSQL; read beside the rest.
-  const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
-    isPostgresConnected && readers.globalRunners
-      ? readOr<GlobalRunnerHeartbeats | null>(
-          readers.globalRunners,
-          null,
-          "whether the global Runners heartbeat",
-        )
-      : Promise.resolve(null);
-
   await datastoreErrors.afterPings({
     failedPings: reads.getFailedPings(),
     isPostgresConnected: isPostgresConnected,
@@ -3729,6 +3731,21 @@ export async function getInstallationHealthFacts(
       check: InstallationHealthCheck.GlobalProbes,
       what: "which global probes stopped reporting",
       read: readers.globalProbesDisconnected,
+      fallback: null,
+      needs: [postgres],
+    });
+
+  /*
+   * Whether the global Runners heartbeat (#12963), in PostgreSQL; read
+   * beside the rest, within the read deadline like them (#13094): its
+   * several queries wait on a lock or a full pool, and the answer must not
+   * wait past what npm run doctor waits for.
+   */
+  const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+    reads.ask<GlobalRunnerHeartbeats | null>({
+      check: InstallationHealthCheck.GlobalRunners,
+      what: "whether the global Runners heartbeat",
+      read: readers.globalRunners,
       fallback: null,
       needs: [postgres],
     });
@@ -3949,7 +3966,6 @@ export async function getInstallationHealthFacts(
     runtimeConfig,
     tlsCertificateIssues,
     servedCertificate,
-    uploadedCertificatesExpiring,
     enterpriseLicense,
     extendedSendingChannels,
     ownChecks,
@@ -4102,21 +4118,14 @@ export async function getInstallationHealthFacts(
       needs: [postgres],
     }),
     /*
-     * The certificate people get at HOST (#12969), which asks no datastore,
-     * and the uploaded ones near their end (#12972): parts of the TLS check.
+     * The certificate people get at HOST (#12969), which asks no datastore:
+     * part of the TLS check.
      */
     reads.ask<ServedCertificateFact | null>({
       check: InstallationHealthCheck.TlsCertificates,
       what: "the certificate people get at HOST",
       read: readers.servedCertificate,
       fallback: null,
-    }),
-    reads.ask<Array<InstallationHealthUploadedCertificates> | null>({
-      check: InstallationHealthCheck.TlsCertificates,
-      what: "uploaded certificates",
-      read: readers.uploadedCertificatesExpiring,
-      fallback: null,
-      needs: [postgres],
     }),
     reads.ask<InstallationHealthEnterpriseLicense | null>({
       check: InstallationHealthCheck.EnterpriseLicense,
@@ -4444,7 +4453,6 @@ export async function getInstallationHealthFacts(
     runtimeConfig: runtimeConfig,
     tlsCertificateIssues: tlsCertificateIssues,
     servedCertificate: servedCertificate,
-    uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     twilioCallbacks: await twilioCallbacksRead,

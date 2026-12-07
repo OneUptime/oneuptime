@@ -171,6 +171,55 @@ docker compose -f compose.quickstart.yml run --rm doctor
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details اجرای شروع سریع مستقل روی Unraid با Compose Manager
+افزونهٔ Compose Manager (یا Compose Manager Plus) را از زبانهٔ Apps در Unraid نصب کنید، سپس پوشه‌های ماندگار را روی اشتراک `appdata` مبتنی بر SSD یا کش بسازید تا PostgreSQL، ClickHouse و رازهای تولیدشده بیرون از `docker.img` بمانند:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+در Unraid بخش Docker را باز کنید و روی Add Stack بزنید. محتوای `https://oneuptime.com/compose.quickstart.yml` را در زبانهٔ Compose بگذارید و بلوک `volumes:` را در انتهای فایل جایگزین کنید تا هر ولوم به همان پوشه‌ها متصل شود:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+رابط وب Unraid پورت‌های ۸۰ و ۴۴۳ را در اختیار دارد؛ بنابراین در زبانهٔ ENV پورت‌های دیگری برای OneUptime تعیین کنید و `HOST` را روی نشانی و پورت Unraid بگذارید (یا پراکسی معکوس خود را با `HOST=oneuptime.example.com`، `HTTP_PROTOCOL=https`، `PROVISION_SSL=false` و `TRUSTED_PROXY_HOPS=2` جلو آن قرار دهید):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+در `compose.quickstart.yml`، سرویس `probe-1` از راه شبکهٔ bridge داخلی `oneuptime` به `ingress` می‌رسد، پس جابه‌جایی پورت‌های میزبان پراب همراه را قطع نمی‌کند. روی Compose Up بزنید و `http://192.168.1.50:8080` را باز کنید.
+:::
+
 ### نصب کامل از مخزن
 
 :::steps

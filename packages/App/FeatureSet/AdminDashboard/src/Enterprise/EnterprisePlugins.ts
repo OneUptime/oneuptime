@@ -57,6 +57,13 @@ export interface EnterpriseSettingsPage {
   section?: string | undefined;
   icon?: IconProp | undefined;
   keywords?: ReadonlyArray<string> | undefined;
+  /*
+   * Optional runtime availability check: when present and returning false,
+   * the page is omitted from the command palette (Cmd+K), matching side menu
+   * entries that hide themselves when the installation or license does not
+   * offer the page.
+   */
+  isAvailable?: (() => boolean) | undefined;
 }
 
 // The settings path of every Enterprise settings page.

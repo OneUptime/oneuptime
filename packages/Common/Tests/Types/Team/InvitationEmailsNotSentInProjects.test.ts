@@ -178,6 +178,45 @@ describe("the answer", () => {
     ]);
   });
 
+  // #13093: a bounce says so, and nothing else does; only true reads as one.
+  test("says a bounced one bounced, and of no other, and is read back so", () => {
+    const invitees: Array<ProjectInvitationEmailNotSent> = [
+      {
+        projectId: ACME,
+        userId: GRACE,
+        statusMessage: "550 5.1.1 User unknown",
+        isBounced: true,
+      },
+      { projectId: GLOBEX, userId: GRACE, statusMessage: "Quota exceeded" },
+    ];
+    const json: ReturnType<
+      typeof toInvitationEmailsNotSentInProjectsAnswerJSON
+    > = toInvitationEmailsNotSentInProjectsAnswerJSON(invitees);
+
+    expect(json).toEqual({
+      invitees: [
+        {
+          projectId: ACME,
+          userId: GRACE,
+          statusMessage: "550 5.1.1 User unknown",
+          isBounced: true,
+        },
+        { projectId: GLOBEX, userId: GRACE, statusMessage: "Quota exceeded" },
+      ],
+    });
+    expect(
+      Object.keys((json["invitees"] as Array<Record<string, unknown>>)[1]!),
+    ).not.toContain("isBounced");
+    expect(readInvitationEmailsNotSentInProjectsAnswer(json)).toEqual(invitees);
+    expect(
+      readInvitationEmailsNotSentInProjectsAnswer({
+        invitees: [
+          { projectId: ACME, userId: ALAN, statusMessage: "", isBounced: 1 },
+        ],
+      })[0],
+    ).not.toHaveProperty("isBounced");
+  });
+
   test("keeps each pair once, drops one with no project or person, and reads a reason that is no text as none", () => {
     expect(
       readInvitationEmailsNotSentInProjectsAnswer({

@@ -171,6 +171,55 @@ docker compose -f compose.quickstart.yml run --rm doctor
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details 在 Unraid 上通过 Compose Manager 运行独立快速开始
+从 Unraid 的 Apps 标签页安装 Compose Manager（或 Compose Manager Plus），然后在基于 SSD 或缓存池的 `appdata` 共享目录中创建持久化文件夹，让 PostgreSQL、ClickHouse 和生成的密钥保存在 `docker.img` 之外：
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+在 Unraid 中打开 Docker 并点击 Add Stack。将 `https://oneuptime.com/compose.quickstart.yml` 粘贴到 Compose 标签页中，并替换底部的 `volumes:` 块，使每个卷都绑定到这些文件夹：
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid 的 WebGUI 占用了 80 和 443 端口，因此请在 ENV 标签页中将 OneUptime 改到其他端口，并将 `HOST` 设为你的 Unraid 地址和端口（或在反向代理后配置 `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`）：
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+在 `compose.quickstart.yml` 中，`probe-1` 通过内部 `oneuptime` 桥接网络访问 `ingress`，因此更改宿主机端口不会导致内置探测器断开连接。点击 Compose Up 后打开 `http://192.168.1.50:8080`。
+:::
+
 ### 完整仓库安装
 
 :::steps

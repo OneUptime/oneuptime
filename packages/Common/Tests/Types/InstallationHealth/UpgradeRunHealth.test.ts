@@ -8,6 +8,7 @@ import InstallationHealthUtil, {
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import UpgradeHealthUtil, {
   INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS,
+  INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS,
   INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX,
   INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
   INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS,
@@ -409,6 +410,215 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
     );
   });
 
+  /*
+   * #13067: with migrate.enabled: false there is no migrate Job: what
+   * stopped is a pod that applied the migrations as it started, and the
+   * app's pods apply what is left when they start again.
+   */
+  test("on Kubernetes without a migrate Job, a stopped or failed run's fix restarts the app's pods, and names no Job (#13067)", () => {
+    const withoutJob: (
+      upgrade: InstallationHealthUpgrade | null,
+    ) => InstallationHealthFinding = (
+      upgrade: InstallationHealthUpgrade | null,
+    ): InstallationHealthFinding => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          facts({
+            upgrade: upgrade,
+            installKind: ServerInstallKind.Kubernetes,
+            migrateJob: null,
+          }),
+        );
+
+      expect(findings).toHaveLength(1);
+
+      return findings[0]!;
+    };
+
+    const stopped: InstallationHealthFinding = withoutJob(
+      fromRuns([run({ heartbeatAt: ago(3 * MINUTE_MS) })]),
+    );
+
+    expect(stopped.words).toBe(INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stopped);
+    expect(stopped.fix).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetesWithoutMigrateJob,
+    );
+    expect(stopped.fixSentence).toBe(
+      "See why the pod applying the migrations stopped: kubectl get pods -n <namespace> shows the pods that restarted, and kubectl describe pod -n <namespace> with a pod's name says why. Then restart the app's pods, which apply the migrations that are left as they start (migrate.enabled: false): kubectl rollout restart deployment -n <namespace> <release>-app.",
+    );
+
+    const failed: InstallationHealthFinding = withoutJob(
+      fromRuns([
+        run({
+          status: MigrationRunStatus.Failed,
+          migrationName: null,
+          errorMessage:
+            "ENCRYPTION_SECRET is not the key this database was encrypted with",
+          finishedAt: "2026-12-04T11:00:00.000Z",
+        }),
+      ]),
+    );
+
+    expect(failed.words).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.failedBetweenMigrations,
+    );
+    expect(failed.fix).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetesWithoutMigrateJob,
+    );
+
+    for (const finding of [stopped, failed]) {
+      expect(finding.fixSentence).not.toContain("Job");
+      expect(finding.fixSentence).not.toContain("-migrate");
+      expect(finding.fixSentence).not.toContain("restarting pods does not");
+    }
+  });
+
+  /*
+   * #13116: the migrate Job refused the upgrade, as it skips a major
+   * version, before it migrated anything. Its fix is not to run the same
+   * upgrade again, which is refused again, but to take the major versions
+   * in turn.
+   */
+  test("a run the migrate Job refused for skipping a major version says so, and its fix takes the major versions in turn", () => {
+    const refusal: string =
+      "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 18.3.0, and this is 20.1.0.";
+    const upgrade: InstallationHealthUpgrade = fromRuns([
+      run({
+        appVersion: "20.1.0",
+        status: MigrationRunStatus.Failed,
+        phase: MigrationRunPhase.MajorVersionCheck,
+        migrationName: null,
+        migrationIndex: null,
+        migrationTotal: null,
+        errorMessage: refusal,
+        finishedAt: "2026-12-04T11:00:00.000Z",
+      }),
+    ])!;
+
+    expect(upgrade).toMatchObject({
+      targetVersion: "20.1.0",
+      state: InstallationHealthUpgradeState.Failed,
+      migrationName: "",
+      reason: refusal,
+      isMajorVersionSkip: true,
+    });
+
+    const findings: Array<InstallationHealthFinding> =
+      InstallationHealthUtil.evaluate(
+        facts({
+          upgrade: upgrade,
+          installKind: ServerInstallKind.Kubernetes,
+          migrateJob: { release: "ou", namespace: "oneuptime" },
+          version: {
+            current: "18.3.0",
+            latest: "20.1.0",
+            isUpdateAvailable: true,
+            isUpdateCheckDisabled: false,
+          },
+        }),
+      );
+
+    // The finding of the upgrade alone: not that 20.1.0 is out, too.
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      id: InstallationHealthFindingId.UpgradeStuck,
+      level: InstallationHealthLevel.Fix,
+      words: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS.words,
+      fix: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS.fix,
+      times: { time: "2026-12-04T11:00:00.000Z" },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+    });
+    expect(findings[0]!.sentence).toBe(
+      "The migrate Job refused the upgrade to 20.1.0 on 2026-12-04 11:00 UTC, before it migrated anything, as it skips a major version: OneUptime still runs 18.3.0.",
+    );
+    // Never the same upgrade again: the major versions, in turn.
+    expect(findings[0]!.fixSentence).toBe(
+      "Upgrade one major version at a time (18 → 19 → 20), with the latest chart of each in turn: helm upgrade ou oneuptime/oneuptime -n oneuptime --version <chart version> --reset-then-reuse-values, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade.",
+    );
+    expect(findings[0]!.fixSentence).not.toContain("--version 20.1.0");
+  });
+
+  test("a refused upgrade reads back as a server answered it, and only a failed one was refused", () => {
+    const refused: InstallationHealthUpgrade = {
+      targetVersion: "20.1.0",
+      state: InstallationHealthUpgradeState.Failed,
+      migrationName: "",
+      reason: "Refusing to skip multiple major versions in one upgrade.",
+      failedAt: "2026-12-04T11:00:00.000Z",
+      isMajorVersionSkip: true,
+    };
+
+    expect(UpgradeHealthUtil.read(JSON.parse(JSON.stringify(refused)))).toEqual(
+      refused,
+    );
+    expect(
+      UpgradeHealthUtil.read({
+        ...refused,
+        state: InstallationHealthUpgradeState.Stopped,
+      })?.isMajorVersionSkip,
+    ).toBeUndefined();
+    expect(
+      UpgradeHealthUtil.read({ ...refused, isMajorVersionSkip: "yes" })
+        ?.isMajorVersionSkip,
+    ).toBeUndefined();
+
+    // A run that failed in another step, or in none, is no refusal.
+    for (const phase of [MigrationRunPhase.PostgresSchema, null]) {
+      expect(
+        fromRuns([
+          run({
+            status: MigrationRunStatus.Failed,
+            phase: phase,
+            errorMessage: "boom",
+            finishedAt: "2026-12-04T11:00:00.000Z",
+          }),
+        ])?.isMajorVersionSkip,
+      ).toBeUndefined();
+    }
+  });
+
+  test("a refused upgrade's fix names the major versions in turn, a pod not told its release leaves names to fill in, and a long way says only its ends", () => {
+    const stepsOf: (current: string, target: string) => string = (
+      current: string,
+      target: string,
+    ): string => {
+      return UpgradeHealthUtil.describe({
+        upgrade: {
+          targetVersion: target,
+          state: InstallationHealthUpgradeState.Failed,
+          migrationName: "",
+          reason: "Refusing to skip multiple major versions in one upgrade.",
+          failedAt: null,
+          isMajorVersionSkip: true,
+        },
+        currentVersion: current,
+        installKind: ServerInstallKind.Kubernetes,
+      }).values["steps"]!;
+    };
+
+    expect(stepsOf("18.3.0", "20.1.0")).toBe("18 → 19 → 20");
+    expect(stepsOf("16.0.0", "19.2.3")).toBe("16 → 17 → 18 → 19");
+    expect(stepsOf("18.3.0", "40.0.0")).toBe("18 → … → 40");
+
+    const values: Record<string, string> = UpgradeHealthUtil.describe({
+      upgrade: {
+        targetVersion: "20.1.0",
+        state: InstallationHealthUpgradeState.Failed,
+        migrationName: "",
+        reason: "Refusing to skip multiple major versions in one upgrade.",
+        failedAt: null,
+        isMajorVersionSkip: true,
+      },
+      currentVersion: "18.3.0",
+      installKind: ServerInstallKind.Kubernetes,
+    }).values;
+
+    expect(values).toMatchObject({
+      release: "<release>",
+      namespace: "<namespace>",
+    });
+  });
+
   test("a run that failed between two migrations says when, and the error", () => {
     const finding: InstallationHealthFinding = onlyFinding(
       fromRuns([
@@ -460,6 +670,8 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
       release: "ou",
       namespace: "oneuptime",
       chartVersion: "18.4.0",
+      // A refused upgrade's major versions, in turn (#13116).
+      steps: "18 → 19 → 20",
     };
 
     for (const words of [
@@ -470,6 +682,7 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
       ...Object.values(INSTALLATION_HEALTH_UPGRADE_IN_PROGRESS_WORDS),
       ...Object.values(INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS),
       ...Object.values(INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX),
+      ...Object.values(INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS),
     ]) {
       for (const placeholder of getTemplatePlaceholders(words)) {
         expect({ words, placeholder, has: placeholder in values }).toEqual({

@@ -49,7 +49,8 @@ import React, {
  * message was last accepted; set up and not tried yet; failing since when,
  * and what WhatsApp or Telegram last answered; or not set up. Read from
  * GET /global-config/messaging-channel-status (master admins only), once
- * when the page opens, and again after a test message (`reloadKey`).
+ * when the page opens, and again whenever its page changes `reloadKey`:
+ * after a test message, and after the page's settings are saved.
  */
 
 // What the card says of a channel: its status line, and the smaller lines under it.

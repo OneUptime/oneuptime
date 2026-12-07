@@ -139,6 +139,11 @@ beforeEach(() => {
     "packages/Probe/Utils/Reach.ts",
     'export const UNREACHABLE: string = "Probe could not reach the host.";\n',
   );
+  // The enterprise code, which every checkout of the repository has.
+  write(
+    "ee/Server/Services/Monitor.ts",
+    'export const ONLINE: string = "Monitor is online.";\n',
+  );
   write(
     "packages/Dashboard/Tests/Wording.test.ts",
     'expect(page).not.toContain("Old wording a test says is gone.");\n',
@@ -373,6 +378,62 @@ describe("the sentences no code spells whole (#12562)", () => {
     expect(output.join("")).toContain('"Old sentence number 59."');
     expect(output.join("")).not.toContain("more (--list names them all)");
   });
+
+  test("REGRESSION: without a code directory, as a checkout without ee/ is, it removes nothing and fails, for every sentence only that code spells would read as spelled by none", () => {
+    // Only ee/ spells it.
+    write(
+      "ee/Server/Services/Monitor.ts",
+      'export const ONLINE: string = "Every monitor of the project, old wording.";\n',
+    );
+    expect(runUnspelled(context()).report.unspelled).not.toContainEqual(
+      expect.objectContaining({
+        sentence: "Every monitor of the project, old wording.",
+      }),
+    );
+
+    fs.rmSync(path.join(repository, "ee"), { recursive: true, force: true });
+
+    const before: Record<string, string> = {};
+
+    for (const file of [
+      "Locales/en.json",
+      "Locales/de.json",
+      "Locales/ru.json",
+      `i18n/${NOT_SPELLED_WHOLE_FILE}`,
+      "i18n/SameAsEnglish.json",
+      "i18n/Progress/de.json",
+      "i18n/Progress/ru.json",
+    ]) {
+      before[file] = fs.readFileSync(path.join(repository, file), "utf8");
+    }
+
+    output = [];
+    const removing: UnspelledSummary = runUnspelled(context(), {
+      remove: true,
+    });
+
+    expect(removing.exitCode).toBe(1);
+    expect(removing.removed).toEqual([]);
+    expect(removing.delisted).toEqual([]);
+    expect(output.join("")).toBe(
+      "ee is not in this checkout, so the sentences only its code spells would read as spelled by no code. Nothing was removed. Run i18n:unspelled where packages and ee are all checked out.\n",
+    );
+
+    for (const file of Object.keys(before)) {
+      expect({
+        file: file,
+        content: fs.readFileSync(path.join(repository, file), "utf8"),
+      }).toEqual({ file: file, content: before[file] });
+    }
+
+    // The report alone says the same, and fails.
+    output = [];
+    expect(runUnspelled(context()).exitCode).toBe(1);
+    expect(output.join("")).toBe(
+      "ee is not in this checkout, so the sentences only its code spells would read as spelled by no code. Run i18n:unspelled where packages and ee are all checked out.\n",
+    );
+    expect(main(["unspelled", "--remove"], context())).toBe(1);
+  });
 });
 
 describe("what the report reads", () => {
@@ -397,6 +458,7 @@ describe("what the report reads", () => {
         "packages/Dashboard/src/Pages/Monitors.tsx",
         "packages/Probe/Utils/Reach.ts",
         "packages/Server/Services/Monitor.ts",
+        "ee/Server/Services/Monitor.ts",
       ],
       tests: [
         "packages/Dashboard/Tests/Wording.test.ts",

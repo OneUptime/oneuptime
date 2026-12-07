@@ -106,6 +106,7 @@ Telegram begrænser, hvor hurtigt én bot sender, især til en gruppe. En byge a
 ## Næste trin
 
 :::cards
+- [Telegram-integration](/docs/self-hosted/telegram-integration): Forbind en Telegram-bot på en selvhostet server til personlige vagtalarmer.
 - [Arbejdsgangskomponenter](/docs/workflows/components#telegram): Hver indstilling i trinnet, og hvad dets udgange betyder.
 - [Discord](/docs/integrations/discord): Den samme idé, i en Discord-kanal.
 - [Arbejdsgangskørsler](/docs/workflows/runs-and-logs): Læs, hvad hver kørsel af arbejdsgangen gjorde.

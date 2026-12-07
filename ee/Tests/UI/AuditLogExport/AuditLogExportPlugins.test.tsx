@@ -40,6 +40,7 @@ import AdminAuditLogExportPlugins from "../../../AdminDashboard/AuditLogExport/P
 import { AUDIT_LOG_EXPORT_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/AuditLogExport/AuditLogExportPaths";
 import { BACKUPS_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/Backups/BackupsPaths";
 import { CUSTOM_CHANNELS_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/CustomChannels/CustomChannelsPaths";
+import { HELP_AND_SUPPORT_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportPaths";
 import {
   ENTERPRISE_SETTINGS_PAGES,
   EnterpriseSettingsServerSideMenuItems,
@@ -113,7 +114,7 @@ describe("the Admin Dashboard plugin", () => {
     expect(typeof pages[0]!.component).toBe("object");
   });
 
-  test("merges its page with License's, Session Length's, Backups', Custom Channels' and White Label's: the plugin keeps them all", () => {
+  test("merges its page with License's, Session Length's, Help and Support's, Backups', Custom Channels' and White Label's: the plugin keeps them all", () => {
     expect(
       ENTERPRISE_SETTINGS_PAGES.map((page: EnterpriseSettingsPage) => {
         return page.path;
@@ -121,6 +122,7 @@ describe("the Admin Dashboard plugin", () => {
     ).toEqual([
       LICENSE_SETTINGS_PAGE_PATH,
       SESSION_LENGTH_SETTINGS_PAGE_PATH,
+      HELP_AND_SUPPORT_SETTINGS_PAGE_PATH,
       AUDIT_LOG_EXPORT_SETTINGS_PAGE_PATH,
       BACKUPS_SETTINGS_PAGE_PATH,
       CUSTOM_CHANNELS_SETTINGS_PAGE_PATH,

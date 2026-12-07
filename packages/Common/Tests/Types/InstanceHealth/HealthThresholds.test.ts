@@ -23,6 +23,7 @@ import {
   POSTGRES_CONNECTIONS_FIX_PERCENT,
   POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
   QUEUE_WAIT_FIX_AFTER_MS,
+  QUEUE_WAIT_LIMITS,
   TELEMETRY_BODY_LIFETIME_SECONDS,
   VALKEY_MEMORY_FIX_PERCENT,
   VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
@@ -36,6 +37,7 @@ import ServerAlertsUtil, {
   ServerAlertValkeySignal,
 } from "../../../Types/ServerSending/ServerAlerts";
 import { TelemetryIngestRefusals } from "../../../Types/Telemetry/TelemetryIngestRefusals";
+import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
 
 /*
  * ONE RULE FOR VALKEY'S MEMORY, THE BACKGROUND JOBS AND POSTGRESQL'S
@@ -441,6 +443,31 @@ describe("PostgreSQL's connections: the card, Capacity and its email, and the al
 });
 
 describe("the background jobs: the card and Capacity's email agree", () => {
+  /*
+   * #13072: the critical workers take these queues because they must not
+   * wait (CRITICAL_WORKER_QUEUES): incidents open from them, and pages go
+   * out. Each has a limit of its own, as tight as paging's - never bulk
+   * telemetry's ten minutes - and Capacity reads it, so its email covers it.
+   */
+  test.each([...CRITICAL_WORKER_QUEUES])(
+    "%s, a queue the critical workers take, has a limit of its own, as tight as paging's, and Capacity reads it",
+    (queue: string) => {
+      expect(Object.keys(QUEUE_WAIT_LIMITS)).toContain(queue);
+      expect(QUEUE_WAIT_LIMITS[queue]).toEqual(
+        QUEUE_WAIT_LIMITS["WorkerCritical"],
+      );
+      expect(INSTANCE_CAPACITY_QUEUES).toContain(queue);
+
+      // Its oldest job 3 minutes old: the card says so, and Capacity is near its limit.
+      const waits: Array<QueueWaitReading> = [
+        { queue: queue, oldestWaitingMs: 3 * MINUTE },
+      ];
+
+      expect(queueFindings(waits)).toHaveLength(1);
+      expect(queueCapacity(waits).state).toBe(InstanceCapacityState.NearLimit);
+    },
+  );
+
   test.each(
     INSTANCE_CAPACITY_QUEUES.flatMap((queue: string) => {
       return [0, 1, 2, 5, 10, 30, 59, 60, 61, 70, 120].map(

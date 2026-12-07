@@ -158,6 +158,9 @@ spec:
                 - name: TMPDIR
                   value: /tmp
                 {{- include "oneuptime.env.oneuptimeSecret" $ | nindent 16 }}
+                {{- with include "oneuptime.keyFile.env" $ }}
+                {{- . | nindent 16 }}
+                {{- end }}
               command: ["node", "-e"]
               args:
                 - |
@@ -165,7 +168,13 @@ spec:
               volumeMounts:
                 - name: tmp
                   mountPath: /tmp
+                {{- with include "oneuptime.keyFile.volumeMounts" $ }}
+                {{- . | nindent 16 }}
+                {{- end }}
           volumes:
             - name: tmp
               emptyDir: {}
+            {{- with include "oneuptime.keyFile.volumes" $ }}
+            {{- . | nindent 12 }}
+            {{- end }}
 {{- end }}
