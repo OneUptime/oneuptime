@@ -52,6 +52,11 @@ const SMTP_RESOURCE: string = "smtp_config";
 
 // What a plan, a log and an output never print.
 const TWILIO_SECRETS: Array<string> = ["twilio_auth_token"];
+/*
+ * The credentials of a configuration's other SMS or voice provider
+ * (#13311): never printed either, and write-only, as a mail server's are.
+ */
+const PROVIDER_SECRETS: Array<string> = ["provider_secrets"];
 const SMTP_SECRETS: Array<string> = [
   "amazon_ses_secret_access_key",
   "client_secret",
@@ -217,9 +222,9 @@ describe("the provider the pages describe", () => {
     }
   });
 
-  it("keeps the Auth Token, the mail server's password, the OAuth client secret and the email providers' keys out of plans", () => {
+  it("keeps the Auth Token, another provider's secrets, the mail server's password, the OAuth client secret and the email providers' keys out of plans", () => {
     expect(sensitiveAttributes(resource(TWILIO_RESOURCE))).toEqual(
-      TWILIO_SECRETS,
+      [...PROVIDER_SECRETS, ...TWILIO_SECRETS].sort(),
     );
     expect(sensitiveAttributes(resource(SMTP_RESOURCE))).toEqual(SMTP_SECRETS);
 
@@ -250,6 +255,32 @@ describe("the provider the pages describe", () => {
 
       expect(attribute.settable).toBe(true);
       expect(attribute.readBack).toBe(true);
+    }
+  });
+
+  // The API never returns them, so a lookup of a configuration reads none of them.
+  it("writes another provider's secrets, and keeps the value configured: none is read back", () => {
+    const twilioDataSource: ProviderType =
+      provider.dataSources.get(TWILIO_RESOURCE)!;
+
+    for (const secret of PROVIDER_SECRETS) {
+      const attribute: ProviderAttribute = attributeOf(
+        resource(TWILIO_RESOURCE),
+        secret,
+      );
+
+      expect({ secret: secret, settable: attribute.settable }).toEqual({
+        secret: secret,
+        settable: true,
+      });
+      expect({ secret: secret, readBack: attribute.readBack }).toEqual({
+        secret: secret,
+        readBack: false,
+      });
+      expect({
+        secret: secret,
+        looked: twilioDataSource.attributes.has(secret),
+      }).toEqual({ secret: secret, looked: false });
     }
   });
 
