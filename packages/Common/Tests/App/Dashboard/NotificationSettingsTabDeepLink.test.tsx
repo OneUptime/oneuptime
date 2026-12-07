@@ -127,9 +127,9 @@ describe("NotificationSettingsTab helpers", () => {
           renderedEvents.add(event.type);
           expect(NOTIFICATION_SETTINGS_TAB_BY_EVENT_TYPE[event.type]).toBe(tab);
           expect(getNotificationSettingsTabForEventType(event.type)).toBe(tab);
-          expect(getNotificationSettingsTabQueryForEventType(event.type)).toEqual(
-            getNotificationSettingsTabQuery(tab),
-          );
+          expect(
+            getNotificationSettingsTabQueryForEventType(event.type),
+          ).toEqual(getNotificationSettingsTabQuery(tab));
         }
       }
     }
@@ -158,6 +158,8 @@ describe("NotificationSettingsTab helpers", () => {
 
 describe("User Settings > Notification Settings tab deep-linking", () => {
   let rows: Array<UserNotificationSetting>;
+  const originalScrollIntoView: typeof Element.prototype.scrollIntoView =
+    Element.prototype.scrollIntoView;
 
   beforeEach(() => {
     window.localStorage.clear();
@@ -221,6 +223,7 @@ describe("User Settings > Notification Settings tab deep-linking", () => {
 
   afterEach(() => {
     cleanup();
+    Element.prototype.scrollIntoView = originalScrollIntoView;
     jest.restoreAllMocks();
     ConnectedWorkspaces.setFetcher(null);
     ConnectedWorkspaces.reset();
@@ -250,12 +253,7 @@ describe("User Settings > Notification Settings tab deep-linking", () => {
   }
 
   test.each([
-    [
-      NotificationSettingsTab.Incidents,
-      "Incidents",
-      "Incident created",
-      "",
-    ],
+    [NotificationSettingsTab.Incidents, "Incidents", "Incident created", ""],
     [NotificationSettingsTab.Alerts, "Alerts", "Alert created", "?tab=alerts"],
     [
       NotificationSettingsTab.Monitoring,
@@ -411,7 +409,9 @@ describe("User Settings > Notification Settings tab deep-linking", () => {
     expect(beforeShiftRow).toHaveAttribute("data-highlighted", "true");
     expect(reassignedRow).toHaveAttribute("data-highlighted", "true");
     expect(onCallRosterRow).not.toHaveAttribute("data-highlighted");
-    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    });
 
     // Switching away from On-Call clears the highlight and removes the hash.
     fireEvent.click(screen.getByRole("tab", { name: "Incidents" }));
@@ -495,6 +495,8 @@ describe("User Settings > Notification Settings tab deep-linking", () => {
       await screen.findByText("Before my on-call shift starts")
     ).closest("[data-event-type]");
     expect(reminderRow).toHaveAttribute("data-highlighted", "true");
-    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

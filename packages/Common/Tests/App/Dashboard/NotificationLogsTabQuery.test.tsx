@@ -137,9 +137,9 @@ describe("the tab an address asks for", () => {
 
   test("each tab's name (including meaning-keyed Call and Push) maps back to its canonical slug", () => {
     for (const tab of Object.values(NotificationLogsTab)) {
-      expect(getNotificationLogsTabByName(NOTIFICATION_LOGS_TAB_NAMES[tab])).toBe(
-        tab,
-      );
+      expect(
+        getNotificationLogsTabByName(NOTIFICATION_LOGS_TAB_NAMES[tab]),
+      ).toBe(tab);
     }
 
     expect(getNotificationLogsTabByName("Call (phone call)")).toBe(

@@ -473,7 +473,9 @@ describe("the Archive dialog says people's own settings apart", () => {
       "UserNotificationSetting",
     )!.toString();
 
-    expect(securitySettingRoute).toContain("user-settings/notification-settings");
+    expect(securitySettingRoute).toContain(
+      "user-settings/notification-settings",
+    );
     expect(securitySettingRoute).toContain("tab=security");
 
     // A table with no page of the reader's own: no link.
