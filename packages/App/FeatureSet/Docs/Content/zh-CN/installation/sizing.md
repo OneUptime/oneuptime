@@ -175,6 +175,8 @@ ClickHouse 的卷来自[存储公式](#存储公式)，而不是实际测量的�
 
 这些请求是 OneUptime 的 Pod 和内置数据库在 Pod 数量最少时（自动伸缩增加任何 Pod 之前）的请求量。使用 `highAvailability` 时，operator 会在更多 Pod 中运行数据库，每个 Pod 各自有请求：三个 PostgreSQL 实例、每个 ClickHouse 分片的两个副本，以及三个 ClickHouse Keeper 节点。Docker Compose 在一台服务器上运行所有内容，因此最多到 `medium`，使用该行列出的文件（参见 [Docker Compose](/docs/installation/docker-compose)）。
 
+这些是新安装的请求量，从 `medium` 起包括队列专用的 Valkey（`valkey.queue`）。对于没有它也在运行的安装，`helm upgrade` 到某个配置档不会添加它，除非 `valkey.queue.enabled` 这样设置；这样的安装在 `medium` 上请求 9.9 个 CPU，19.8 GiB，在 `large` 上请求 44.3 个 CPU，131.3 GiB，在 `petabyte` 上请求 119.0 个 CPU，348.0 GiB。
+
 配置档只决定新卷的大小。对于已有卷的安装，请设置更大的大小并运行 `helm upgrade`：在存储类允许的情况下，chart 会原地扩大每个卷。
 
 这些档位用于确定 OneUptime 后端的规模。在每个受监控集群上安装的代理请参阅 [Kubernetes 代理](/docs/telemetry/kubernetes-agent)页面，那里还介绍了如何减少它发送的数据量。

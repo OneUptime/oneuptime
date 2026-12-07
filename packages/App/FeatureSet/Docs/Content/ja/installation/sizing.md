@@ -175,6 +175,8 @@ ClickHouse のボリュームは、測定したインストールではなく [�
 
 リクエストは、オートスケーリングで増える前の最少の Pod 数での、OneUptime の Pod と組み込みデータベースのリクエストです。`highAvailability` では、オペレーターがデータベースをより多くの Pod で動かし、それぞれが独自にリクエストします。PostgreSQL のインスタンス三つ、ClickHouse の各シャードのレプリカ二つ、ClickHouse Keeper のノード三つです。Docker Compose はすべてを一台のサーバーで動かすため、`medium` までで、行に記載されたファイルを使います ([Docker Compose](/docs/installation/docker-compose) を参照)。
 
+これらは新規インストールのリクエストで、`medium` 以上ではキュー専用の Valkey (`valkey.queue`) を含みます。プロファイルへの `helm upgrade` は、`valkey.queue.enabled` で指定しない限り、それなしで動いているインストールにそれを追加しません。そのようなインストールのリクエストは、`medium` で 9.9 CPU、19.8 GiB、`large` で 44.3 CPU、131.3 GiB、`petabyte` で 119.0 CPU、348.0 GiB です。
+
 プロファイルが大きさを決めるのは新しいボリュームだけです。すでにボリュームがあるインストールでは、大きいサイズを設定して `helm upgrade` を実行してください。ストレージクラスが許す場合、チャートは各ボリュームをその場で拡張します。
 
 これらの段階は OneUptime のバックエンドのサイジングです。監視対象の各クラスターにインストールするエージェントについては [Kubernetes エージェント](/docs/telemetry/kubernetes-agent)のページで説明しており、送信するデータ量を減らす方法も紹介しています。

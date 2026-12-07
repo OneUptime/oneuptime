@@ -175,6 +175,8 @@ De ClickHouse-volumes komen uit de [opslagformule](#opslagformule), niet uit een
 
 De verzoeken zijn wat de pods van OneUptime en de ingebouwde databases vragen bij hun kleinste aantal pods, voordat automatisch schalen er pods bij zet. Met `highAvailability` draaien de operators de databases in meer pods, die elk hun eigen verzoek doen: drie PostgreSQL-instanties, twee replica's van elke ClickHouse-shard en drie ClickHouse Keeper-nodes. Docker Compose draait alles op één server en gaat dus tot `medium`, met de bestanden die de rij noemt (zie [Docker Compose](/docs/installation/docker-compose)).
 
+Dit zijn de verzoeken van een nieuwe installatie, vanaf `medium` met de wachtrij-Valkey (`valkey.queue`). `helm upgrade` naar een profiel voegt er geen toe aan een installatie die zonder draait, tenzij `valkey.queue.enabled` dat zegt, en zo'n installatie vraagt 9,9 CPU's, 19,8 GiB op `medium`, 44,3 CPU's, 131,3 GiB op `large` en 119,0 CPU's, 348,0 GiB op `petabyte`.
+
 Een profiel dimensioneert alleen nieuwe volumes. Heeft een installatie haar volumes al, stel dan de grotere grootte in en voer `helm upgrade` uit: de chart vergroot elk volume ter plekke, waar de opslagklasse dat toestaat.
 
 Deze niveaus dimensioneren de backend van OneUptime. De agent die u op elk bewaakt cluster installeert, staat op de pagina [Kubernetes-agent](/docs/telemetry/kubernetes-agent), die ook laat zien hoe u de hoeveelheid verzonden gegevens verkleint.

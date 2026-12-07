@@ -294,11 +294,15 @@ const rendered = {};
 /*
  * What a profile's pods request at their fewest, as helm template renders the
  * chart with it: each Deployment and StatefulSet at its replicas, or, where
- * an autoscaler sets them, its least. In CPUs and GiB.
+ * an autoscaler sets them, its least. In CPUs and GiB, and whether it runs
+ * the queue Valkey. `sets`: more --set values, such as
+ * valkey.queue.enabled=false.
  */
-const requestsOf = (scale) => {
-  if (rendered[scale]) {
-    return rendered[scale];
+const requestsOf = (scale, sets) => {
+  const key = [scale].concat(sets || []).join(" ");
+
+  if (rendered[key]) {
+    return rendered[key];
   }
 
   const result = spawnSync(
@@ -311,7 +315,11 @@ const requestsOf = (scale) => {
       "oneuptime",
       "--set",
       `scale=${scale}`,
-    ],
+    ].concat(
+      (sets || []).flatMap((set) => {
+        return ["--set", set];
+      }),
+    ),
     { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
   );
 
@@ -353,10 +361,38 @@ const requestsOf = (scale) => {
     }
   }
 
-  rendered[scale] = { cpu: cpu / 1000, memory: memory / GIB };
+  rendered[key] = {
+    cpu: cpu / 1000,
+    memory: memory / GIB,
+    queueValkey: objects.some((object) => {
+      return (
+        object.kind === "StatefulSet" &&
+        object.metadata.name === "ou-valkey-queue"
+      );
+    }),
+  };
 
-  return rendered[scale];
+  return rendered[key];
 };
+
+/*
+ * A page's paragraph that begins with `opening`, its lines joined, as the
+ * chart's page wraps them and the product's does not.
+ */
+const paragraphOf = (file, opening) => {
+  return fs
+    .readFileSync(file, "utf8")
+    .split(/\n\s*\n/)
+    .map((paragraph) => {
+      return paragraph.trim().replace(/\s*\n\s*/g, " ");
+    })
+    .find((paragraph) => {
+      return paragraph.startsWith(opening);
+    });
+};
+
+// The paragraph under the table on the requests of an install without the queue Valkey.
+const WITHOUT_QUEUE_VALKEY = "These are a new install's requests";
 
 describeWithHelm("the starting tiers' requests", () => {
   const named = Array.from(
@@ -394,6 +430,50 @@ describeWithHelm("the starting tiers' requests", () => {
       quantityBytes(autoThresholds.medium.memory),
     );
   });
+
+  /*
+   * #13077: helm template renders a new install, which gets the queue Valkey
+   * from medium up, and helm upgrade to the profile adds none to an install
+   * that runs without one (oneuptime.valkeyQueue): on large and petabyte a
+   * whole pod of 16 or 32 GiB. The paragraph under the table says so, with
+   * what such an install requests, rendered with valkey.queue.enabled=false.
+   */
+  test("say they are a new install's, and what an install without the queue Valkey requests", () => {
+    const chartParagraph = paragraphOf(CHART_PAGE, WITHOUT_QUEUE_VALKEY);
+    const productParagraph = paragraphOf(PRODUCT_PAGE, WITHOUT_QUEUE_VALKEY);
+
+    expect({ chart: Boolean(chartParagraph) }).toEqual({ chart: true });
+    expect(productParagraph).toBe(chartParagraph);
+
+    const given = {};
+    const figure = /(\d+\.\d) CPUs, (\d+\.\d) GiB on `([a-z]+)`/g;
+    let match = figure.exec(chartParagraph);
+
+    while (match) {
+      given[match[3]] = { cpu: match[1], memory: match[2] };
+      match = figure.exec(chartParagraph);
+    }
+
+    const expected = {};
+
+    for (const scale of PROFILE_NAMES) {
+      if (requestsOf(scale).queueValkey) {
+        const without = requestsOf(scale, ["valkey.queue.enabled=false"]);
+
+        expect({ scale: scale, queueValkey: without.queueValkey }).toEqual({
+          scale: scale,
+          queueValkey: false,
+        });
+        expected[scale] = {
+          cpu: without.cpu.toFixed(1),
+          memory: without.memory.toFixed(1),
+        };
+      }
+    }
+
+    expect(Object.keys(expected).length).toBeGreaterThan(0);
+    expect(given).toEqual(expected);
+  }, 240000);
 
   test.each(PROFILE_NAMES)(
     "fit in the footprint the chart's README gives %s",
