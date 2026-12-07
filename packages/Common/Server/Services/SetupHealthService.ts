@@ -1026,7 +1026,7 @@ export default class SetupHealthService {
               coversOnlyActiveHours: schedule.schedule.coversOnlyActiveHours,
               layers: schedule.layerProps,
               from: data.now,
-              until: OneUptimeDate.addRemoveDays(
+              until: OneUptimeDate.addRemoveDurationInDays(
                 data.now,
                 ON_CALL_HOURS_LOOKAHEAD_DAYS,
               ),
