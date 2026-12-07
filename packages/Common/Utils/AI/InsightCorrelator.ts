@@ -51,6 +51,7 @@ export const INSIGHT_TYPE_PRIMARY_RANK: Readonly<
   Record<AIInsightType, number>
 > = {
   [AIInsightType.DeployRegression]: 0,
+  [AIInsightType.FeatureFlagRegression]: 0,
   [AIInsightType.NewException]: 1,
   [AIInsightType.ExceptionSpike]: 1,
   [AIInsightType.TraceFailingOperation]: 2,
@@ -557,6 +558,7 @@ export default class InsightCorrelator {
   }): string {
     return normalizeId(
       item.telemetryServiceId ||
+        item.evidence?.featureFlagRegression?.serviceId ||
         item.evidence?.profile?.serviceId ||
         item.evidence?.trace?.serviceId ||
         item.evidence?.exception?.serviceId ||

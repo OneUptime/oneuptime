@@ -641,6 +641,45 @@ export interface AIInsightCorrelationEvidence {
   correlatedAt?: string | undefined;
 }
 
+/*
+ * One variant's measured telemetry within a FeatureFlagRegression insight.
+ */
+export interface FeatureFlagVariantEvidence {
+  variant: string;
+  spanCount: number;
+  errorSpanCount: number;
+  errorRatePercent: number;
+  p99LatencyMs: number;
+  exceptionCount: number;
+  exceptionRatePercent: number;
+  rumSessionCount?: number | undefined;
+  rumErrorSessionCount?: number | undefined;
+}
+
+/*
+ * Evidence for FeatureFlagRegression insights: the OTel feature flag key,
+ * provider, suspect variant vs baseline/control cohort over the detection
+ * window, and the exact signals that regressed.
+ */
+export interface FeatureFlagRegressionInsightEvidence {
+  serviceId: string;
+  flagKey: string;
+  providerName?: string | undefined;
+  suspectVariant: string;
+  baselineVariant: string;
+  // ISO-8601: the window read.
+  windowStartTime: string;
+  windowEndTime: string;
+  // Which statistical gates fired ("error_rate", "p99_latency", "exception_rate", "rum_error_rate").
+  signals: Array<string>;
+  // Human-readable deterministic explanation sentences.
+  reasons: Array<string>;
+  suspect: FeatureFlagVariantEvidence;
+  baseline: FeatureFlagVariantEvidence;
+  sampleTraceId?: string | undefined;
+  variantCount: number;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -648,6 +687,7 @@ export interface AIInsightEvidence {
   metricDrift?: MetricDriftInsightEvidence | undefined;
   dataDrift?: DataDriftInsightEvidence | undefined;
   deployRegression?: DeployRegressionInsightEvidence | undefined;
+  featureFlagRegression?: FeatureFlagRegressionInsightEvidence | undefined;
   profile?: ProfileInsightEvidence | undefined;
   trace?: TraceInsightEvidence | undefined;
   exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;

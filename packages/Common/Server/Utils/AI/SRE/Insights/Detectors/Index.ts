@@ -6,6 +6,7 @@ import TraceLatencyRegressionDetector from "./TraceLatencyRegressionDetector";
 import MetricDriftDetector from "./MetricDriftDetector";
 import DataDriftDetector from "./DataDriftDetector";
 import DeployRegressionDetector from "./DeployRegressionDetector";
+import FeatureFlagRegressionDetector from "./FeatureFlagRegressionDetector";
 import ProfileHotspotDetector from "./ProfileHotspotDetector";
 import ExceptionMissingStackTraceDetector from "./ExceptionMissingStackTraceDetector";
 import {
@@ -45,6 +46,7 @@ export default class InsightDetectors {
       new MetricDriftDetector(),
       new DataDriftDetector(),
       new DeployRegressionDetector(),
+      new FeatureFlagRegressionDetector(),
     ];
   }
 

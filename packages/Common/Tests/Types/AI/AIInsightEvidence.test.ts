@@ -5,6 +5,7 @@ import AIInsightEvidence, {
   DeployRegressionInsightEvidence,
   ExceptionInsightEvidence,
   ExceptionStackTraceInsightEvidence,
+  FeatureFlagRegressionInsightEvidence,
   LatencyInsightEvidence,
   LogInsightEvidence,
   LogSpikeInsightEvidence,
@@ -42,6 +43,7 @@ const SECTION_FOR_TYPE: Record<AIInsightType, EvidenceSection> = {
   [AIInsightType.MetricDrift]: "metricDrift",
   [AIInsightType.DataDrift]: "dataDrift",
   [AIInsightType.DeployRegression]: "deployRegression",
+  [AIInsightType.FeatureFlagRegression]: "featureFlagRegression",
   [AIInsightType.ProfileHotspot]: "profile",
   [AIInsightType.TraceSlowOperation]: "trace",
   [AIInsightType.TraceFailingOperation]: "trace",
@@ -63,6 +65,7 @@ const ALL_SECTIONS: Array<EvidenceSection> = [
   "latency",
   "metricDrift",
   "deployRegression",
+  "featureFlagRegression",
   "profile",
   "trace",
   "exceptionStackTrace",
@@ -202,6 +205,41 @@ const deployRegressionEvidence: DeployRegressionInsightEvidence = {
   newExceptionTypes: [{ exceptionType: "TypeError", occurrenceCount: 80 }],
 };
 
+const featureFlagRegressionEvidence: FeatureFlagRegressionInsightEvidence = {
+  serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+  flagKey: "checkout-v2",
+  providerName: "launchdarkly",
+  suspectVariant: "true",
+  baselineVariant: "false",
+  windowStartTime: "2026-10-24T08:00:00.000Z",
+  windowEndTime: "2026-10-24T09:00:00.000Z",
+  signals: ["error_rate", "p99_latency"],
+  reasons: [
+    "span error rate 0.5% -> 8.2% (+7.7 pp, 16.4x, 41/500 spans)",
+    "p99 latency 180 ms -> 920 ms (+740 ms, 5.1x)",
+  ],
+  suspect: {
+    variant: "true",
+    spanCount: 500,
+    errorSpanCount: 41,
+    errorRatePercent: 8.2,
+    p99LatencyMs: 920,
+    exceptionCount: 38,
+    exceptionRatePercent: 7.6,
+  },
+  baseline: {
+    variant: "false",
+    spanCount: 1200,
+    errorSpanCount: 6,
+    errorRatePercent: 0.5,
+    p99LatencyMs: 180,
+    exceptionCount: 2,
+    exceptionRatePercent: 0.17,
+  },
+  sampleTraceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+  variantCount: 2,
+};
+
 const profileEvidence: ProfileInsightEvidence = {
   serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
   functionName: "OrderParser.parse",
@@ -306,6 +344,10 @@ describe("AIInsightEvidence", () => {
     ["latency", { latency: latencyEvidence }],
     ["metricDrift", { metricDrift: metricDriftEvidence }],
     ["deployRegression", { deployRegression: deployRegressionEvidence }],
+    [
+      "featureFlagRegression",
+      { featureFlagRegression: featureFlagRegressionEvidence },
+    ],
     ["profile", { profile: profileEvidence }],
     ["trace", { trace: traceEvidence }],
     [
