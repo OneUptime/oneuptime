@@ -138,7 +138,7 @@ systemd のあるサーバーでは、インストーラーは Docker が起動�
 - `npm run backup` と `npm run restore`、そして Admin Dashboard のサーバーの設定がそれらのバックアップについて表示する内容: [クイックスタートをバックアップする](#クイックスタートをバックアップする) のとおり手作業で行います。
 - `npm run doctor` と、`npm start` が OneUptime の起動前後に行うチェック: クイックスタートには、下にある独自の doctor があります。
 - サーバーに合わせたメモリ上限: メモリが 16 GB 未満なら、ファイルのヘッダーにあるとおり、`.env` に自分で設定してください。
-- 低 RAM とスケールのオーバーレイ、同梱の ClamAV、Valkey の append-only ファイル (`VALKEY_APPEND_ONLY`)。
+- 低 RAM とスケールのオーバーレイ。
 - フルインストールが開くポート 4317 での gRPC 上の OTLP: クイックスタートは、ファイルのヘッダーにあるとおり、`.env` で `ONEUPTIME_OTLP_GRPC_PORT` を設定している間だけそのポートを開きます。
 - 独自の認証局 (`TRUSTED_CA_CERTIFICATES_FILE`): クイックスタートはそのようなファイルをマウントしません。
 
@@ -1642,6 +1642,8 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#既定値が変わった設定) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 `npm run update` と同じく、新しいリリースのデータベースのマイグレーションはアプリの起動時に実行されます: `up -d` はそれを最大 20 分待ち、アプリの準備ができると `ingress`、`probe-1`、`global-runner` を起動します。`docker compose -f compose.quickstart.yml logs app` がまだ `Still applying` と示している間に `dependency failed to start` で止まった場合は、マイグレーションが終わるのを待ってから、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
+
+18.4.0 の次のリリースから、クイックスタートの Valkey はデータを `valkey` ボリュームに保存し、フルインストールの Valkey と同じく `.env` から `VALKEY_APPEND_ONLY` を読みます: 指定しなければ `no` で、これまでどおり Valkey はディスクに何も保存しません。Valkey の再起動後も、実行を待っているジョブと受け付け済みのテレメトリを保持するには、そこに `VALKEY_APPEND_ONLY=yes` を設定してください。同梱の ClamAV は `.env` に `COMPOSE_PROFILES=clamav` があるときだけ起動し、`CLAMAV_HOST=clamav` もあれば、OneUptime はアップロードされたファイルをそれでスキャンします。
 
 ### クイックスタートをバックアップする
 

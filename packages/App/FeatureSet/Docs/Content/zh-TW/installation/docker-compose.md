@@ -138,7 +138,7 @@ curl -fsSL https://oneuptime.com/install.sh | \
 - `npm run backup` 和 `npm run restore`，以及 Admin Dashboard 的伺服器初始設定中顯示的有關其備份的資訊：[備份快速開始](#備份快速開始)改為手動完成。
 - `npm run doctor`，以及 `npm start` 在啟動 OneUptime 前後所做的檢查：快速開始有自己的 doctor，見下文。
 - 依伺服器大小設定的記憶體上限：記憶體少於 16 GB 時，請依檔案開頭的說明，自己在 `.env` 中設定。
-- 低記憶體與擴展覆寫設定、隨附的 ClamAV，以及 Valkey 的 append-only 檔案（`VALKEY_APPEND_ONLY`）。
+- 低記憶體與擴展覆寫設定。
 - 以 gRPC 在連接埠 4317 上傳送的 OTLP，完整安裝會開啟它：只有在 `.env` 設定了 `ONEUPTIME_OTLP_GRPC_PORT` 時，快速開始才會開啟它，如檔案開頭所示。
 - 你自己的憑證授權單位（`TRUSTED_CA_CERTIFICATES_FILE`）：快速開始不會掛載這樣的檔案。
 
@@ -1642,6 +1642,8 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#預設值已變更的設定) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 與 `npm run update` 一樣，新版本的資料庫遷移會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓遷移執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
+
+從 18.4.0 之後的版本起，快速開始的 Valkey 會把資料保存在 `valkey` 磁碟區中，並像完整安裝的 Valkey 一樣從 `.env` 讀取 `VALKEY_APPEND_ONLY`：未設定時為 `no`，Valkey 和以前一樣不在磁碟上保存任何內容。在那裡設定 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重新啟動後保留等待執行的工作和已接收的遙測資料。隨附的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 時才會啟動，再加上 `CLAMAV_HOST=clamav` 後，OneUptime 會用它掃描上傳的檔案。
 
 ### 備份快速開始
 

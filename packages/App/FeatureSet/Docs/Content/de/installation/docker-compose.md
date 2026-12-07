@@ -138,7 +138,7 @@ Der Schnellstart führt OneUptime aus einer einzigen Datei aus, zum Ausprobieren
 - `npm run backup` und `npm run restore` sowie das, was Server-Einrichtung im Admin Dashboard von ihren Backups zeigt: [Den Schnellstart sichern](#den-schnellstart-sichern) erledigt das von Hand.
 - `npm run doctor` und die Prüfungen, die `npm start` vor und nach dem Start von OneUptime ausführt: Der Schnellstart hat einen eigenen Doctor, siehe unten.
 - Auf den Server zugeschnittene Speicherlimits: Bei weniger als 16 GB Arbeitsspeicher legen Sie sie selbst in `.env` fest, wie der Kopf der Datei zeigt.
-- Die Low-RAM- und Scale-Overlays, das mitgelieferte ClamAV und die Append-only-Datei von Valkey (`VALKEY_APPEND_ONLY`).
+- Die Low-RAM- und Scale-Overlays.
 - OTLP über gRPC auf Port 4317, den die vollständige Installation öffnet: Der Schnellstart öffnet ihn nur, solange `.env` `ONEUPTIME_OTLP_GRPC_PORT` setzt, wie der Kopf der Datei zeigt.
 - Eine eigene Zertifizierungsstelle (`TRUSTED_CA_CERTIFICATES_FILE`): Der Schnellstart bindet keine solche Datei ein.
 
@@ -1642,6 +1642,8 @@ Laden Sie die Datei jedes Mal herunter: Sie enthält die Einstellungen jedes Rel
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#einstellungen-mit-geändertem-standardwert) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 Wie bei `npm run update` laufen die Datenbankmigrationen des neuen Releases beim Start der App: `up -d` wartet bis zu 20 Minuten auf sie und startet `ingress`, `probe-1` und `global-runner`, sobald die App bereit ist. Hält es mit `dependency failed to start` an, während `docker compose -f compose.quickstart.yml logs app` noch `Still applying` sagt, lassen Sie die Migration fertig laufen und führen Sie dann `docker compose -f compose.quickstart.yml up -d` erneut aus.
+
+Ab dem Release nach 18.4.0 speichert das Valkey des Schnellstarts seine Daten in einem Volume `valkey` und liest `VALKEY_APPEND_ONLY` aus der `.env`, wie das der vollständigen Installation: Ohne die Zeile ist es `no`, und Valkey hält wie bisher nichts auf der Festplatte. Setzen Sie dort `VALKEY_APPEND_ONLY=yes`, damit die Jobs, die auf ihre Ausführung warten, und die bereits angenommene Telemetrie einen Neustart von Valkey überstehen. Das mitgelieferte ClamAV startet nur, wenn die `.env` `COMPOSE_PROFILES=clamav` enthält, und OneUptime prüft Uploads damit, sobald dort auch `CLAMAV_HOST=clamav` steht.
 
 ### Den Schnellstart sichern
 

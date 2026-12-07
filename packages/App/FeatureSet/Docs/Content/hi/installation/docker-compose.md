@@ -138,7 +138,7 @@ systemd वाले सर्वर पर इंस्टॉलर Docker क�
 - `npm run backup` और `npm run restore`, और Admin Dashboard में सर्वर सेटअप उनके बैकअप के बारे में जो दिखाता है: इसके बजाय [त्वरित शुरुआत का बैकअप लें](#त्वरित-शुरुआत-का-बैकअप-लें) यह काम हाथ से करता है।
 - `npm run doctor`, और वे जाँचें जो `npm start` OneUptime शुरू करने से पहले और बाद में करता है: त्वरित शुरुआत का अपना doctor है, जो नीचे दिया गया है।
 - सर्वर के हिसाब से तय की गई मेमोरी सीमाएँ: 16 GB से कम मेमोरी होने पर, फ़ाइल के हेडर में दिखाए अनुसार इन्हें `.env` में ख़ुद सेट करें।
-- कम-RAM और स्केल ओवरले, साथ आने वाला ClamAV, और Valkey की append-only फ़ाइल (`VALKEY_APPEND_ONLY`)।
+- कम-RAM और स्केल ओवरले।
 - पोर्ट 4317 पर gRPC पर OTLP, जिसे पूरा इंस्टॉल खोलता है: त्वरित शुरुआत इसे तभी खोलती है जब `.env` में `ONEUPTIME_OTLP_GRPC_PORT` सेट हो, जैसा फ़ाइल का हेडर दिखाता है।
 - आपका अपना प्रमाणपत्र प्राधिकरण (`TRUSTED_CA_CERTIFICATES_FILE`): त्वरित शुरुआत ऐसी कोई फ़ाइल माउंट नहीं करती।
 
@@ -1642,6 +1642,8 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#सेटिंग्स-जिनका-डिफ़ॉल्ट-बदला) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 `npm run update` की तरह, नई रिलीज़ के डेटाबेस माइग्रेशन ऐप के शुरू होते समय चलते हैं: `up -d` उनके लिए 20 मिनट तक इंतज़ार करता है, और ऐप के तैयार होते ही `ingress`, `probe-1` और `global-runner` शुरू करता है। अगर यह `dependency failed to start` के साथ रुक जाए, जबकि `docker compose -f compose.quickstart.yml logs app` अब भी `Still applying` कहता हो, तो माइग्रेशन पूरा होने दें, फिर `docker compose -f compose.quickstart.yml up -d` फिर से चलाएँ।
+
+18.4.0 के बाद वाली रिलीज़ से, त्वरित शुरुआत का Valkey अपना डेटा `valkey` वॉल्यूम में रखता है और `.env` से `VALKEY_APPEND_ONLY` पढ़ता है, जैसे पूर्ण इंस्टॉल का Valkey पढ़ता है: इसे न रखें, तो यह `no` होता है, और Valkey पहले की तरह डिस्क पर कुछ नहीं रखता। Valkey के रीस्टार्ट होने पर भी चलने का इंतज़ार कर रहे जॉब और पहले से स्वीकार की गई टेलीमेट्री बनाए रखने के लिए, वहाँ `VALKEY_APPEND_ONLY=yes` सेट करें। साथ आने वाला ClamAV तभी शुरू होता है जब `.env` में `COMPOSE_PROFILES=clamav` हो, और वहाँ `CLAMAV_HOST=clamav` भी होने पर OneUptime अपलोड की गई फ़ाइलें उससे स्कैन करता है।
 
 ### त्वरित शुरुआत का बैकअप लें
 

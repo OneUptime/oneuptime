@@ -138,7 +138,7 @@ systemd가 있는 서버에서는 설치 프로그램이 Docker도 부팅할 때
 - `npm run backup`과 `npm run restore`, 그리고 Admin Dashboard의 서버 설정이 그 백업에 대해 보여 주는 내용: 대신 [빠른 시작 백업](#빠른-시작-백업)에서 직접 합니다.
 - `npm run doctor`, 그리고 `npm start`가 OneUptime을 시작하기 전후에 하는 점검.
 - 서버에 맞춘 메모리 한도: 메모리가 16 GB 미만이면 파일 머리글에 나온 대로 `.env`에 직접 설정하세요.
-- low-RAM 및 scale 오버레이, 함께 제공되는 ClamAV, Valkey의 append-only 파일(`VALKEY_APPEND_ONLY`).
+- low-RAM 및 scale 오버레이.
 - 전체 설치가 여는 포트 4317의 gRPC를 통한 OTLP: 빠른 시작은 파일 머리글에 나온 대로 `.env`에 `ONEUPTIME_OTLP_GRPC_PORT`가 설정되어 있을 때만 이 포트를 엽니다.
 - 자체 인증 기관(`TRUSTED_CA_CERTIFICATES_FILE`): 빠른 시작은 이런 파일을 마운트하지 않습니다.
 
@@ -1642,6 +1642,8 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#기본값이-바뀐-설정) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 `npm run update`와 마찬가지로 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
+
+18.4.0 다음 릴리스부터 빠른 시작의 Valkey는 데이터를 `valkey` 볼륨에 보관하고, 전체 설치의 Valkey처럼 `.env`에서 `VALKEY_APPEND_ONLY`를 읽습니다. 지정하지 않으면 `no`가 적용되며, Valkey는 이전처럼 디스크에 아무것도 보관하지 않습니다. Valkey가 다시 시작되어도 실행을 기다리는 작업과 이미 받은 텔레메트리를 유지하려면 그곳에 `VALKEY_APPEND_ONLY=yes`를 설정하세요. 함께 제공되는 ClamAV는 `.env`에 `COMPOSE_PROFILES=clamav`가 있을 때만 시작되며, `CLAMAV_HOST=clamav`도 있으면 OneUptime이 업로드된 파일을 이 ClamAV로 검사합니다.
 
 ### 빠른 시작 백업
 

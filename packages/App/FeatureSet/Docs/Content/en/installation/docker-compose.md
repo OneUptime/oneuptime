@@ -138,7 +138,7 @@ The quickstart runs OneUptime from one file, for trying it out: for a server you
 - `npm run backup` and `npm run restore`, and what Server Setup in the Admin Dashboard shows of their backups: [Back up the quickstart](#back-up-the-quickstart) does it by hand.
 - `npm run doctor`, and the checks `npm start` makes before and after it starts OneUptime: the quickstart has a doctor of its own, below.
 - Memory limits sized to the server: with less than 16 GB of memory, set them in `.env` yourself, as the file's header shows.
-- The low-RAM and scale overlays, the bundled ClamAV, and Valkey's append-only file (`VALKEY_APPEND_ONLY`).
+- The low-RAM and scale overlays.
 - OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
 - A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
@@ -1642,6 +1642,8 @@ Download the file each time: it carries each release's settings and their defaul
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#settings-whose-default-changed) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 As with `npm run update`, the new release's database migrations run as the app starts: `up -d` waits up to 20 minutes for them, and starts `ingress`, `probe-1` and `global-runner` once the app is ready. If it stops with `dependency failed to start` while `docker compose -f compose.quickstart.yml logs app` still says `Still applying`, let the migration finish, then run `docker compose -f compose.quickstart.yml up -d` again.
+
+From the release after 18.4.0, the quickstart's Valkey keeps its data in a `valkey` volume and reads `VALKEY_APPEND_ONLY` from `.env`, as the full install's does: left out, it is `no`, and Valkey keeps nothing on disk, as before. Set `VALKEY_APPEND_ONLY=yes` there to keep the jobs waiting to run and the telemetry already accepted across a restart of Valkey. The bundled ClamAV starts only when `.env` has `COMPOSE_PROFILES=clamav`, and OneUptime scans uploads with it once `CLAMAV_HOST=clamav` is there too.
 
 ### Back up the quickstart
 
