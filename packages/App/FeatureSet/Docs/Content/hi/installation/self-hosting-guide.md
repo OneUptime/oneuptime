@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**काम कर गया जब** `kubectl get pods` हर पॉड को `Running` दिखाए और `helm install` का दिखाया पता OneUptime खोले। [चार्ट की इंस्टॉलेशन गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) में हर ब्योरा है।
+**काम कर गया जब** `kubectl get pods` हर पॉड को `Running` दिखाए और `helm install` का दिखाया पता OneUptime खोले। [चार्ट की इंस्टॉलेशन गाइड](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) में हर ब्योरा है।
 :::
 
 ## HTTPS चालू करें
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 इसके बजाय TLS को अपने किसी इनग्रेस कंट्रोलर पर समाप्त करने के लिए, `ssl.provision` बंद रखें, `httpProtocol: https` सेट करें, और अपने कंट्रोलर के `ingress.className` के साथ `ingress.enabled: true` सेट करें। तब चार्ट अपने गेटवे की Service को आंतरिक बना देता है और `trustedProxyHops` सेट करता है, ताकि OneUptime हर विज़िटर का अपना पता देख सके।
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **काम कर गया जब** `https://oneuptime.example.com` बिना सर्टिफ़िकेट चेतावनी के खुले। पहला सर्टिफ़िकेट आमतौर पर कुछ मिनटों में आ जाता है। OneUptime को `localhost` पर आज़मा रहे हैं? यह चरण छोड़ दें: सर्टिफ़िकेट के लिए डोमेन नाम चाहिए। उसके बाद से, Admin Dashboard में OneUptime स्वास्थ्य उस सर्टिफ़िकेट की जाँच करता है जो लोगों को इस पते पर मिलता है, चाहे उसे कोई भी परोसे, और जब ब्राउज़र उसे अस्वीकार करें या वह समाप्त होने वाला हो, तो मास्टर एडमिन को ईमेल करता है। जो सर्वर अपना ही पता नहीं खोल सकता, जैसे हेयरपिन NAT या स्प्लिट DNS के पीछे, वह बताता है कि वह जाँच नहीं कर सका: तब किसी भी प्रोजेक्ट में उस पते पर एक SSL प्रमाणपत्र मॉनिटर बाहर से सर्टिफ़िकेट पर नज़र रखता है।

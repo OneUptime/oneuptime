@@ -37,11 +37,11 @@ chart 把每個資料存放區保存在一個 PersistentVolumeClaim 上，其中
 
 | 磁碟區 | 保存的內容 | 失去它的代價 | 如何復原 | OneUptime 會通知你嗎？ |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | 內建的 PostgreSQL：你設定的一切，與 Docker Compose 上相同。 | 一切。OneUptime 會以沒有任何帳號的新伺服器重新開始。 | 還原最近一次備份：你的雲端的磁碟區快照、傾印（請參閱 [從傾印還原內建的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或 Enterprise Edition 的備份（請參閱 [還原備份](/docs/installation/backups#還原備份)）。 | 不會，與 Docker Compose 上相同。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
+| `data-<release>-postgresql-0` | 內建的 PostgreSQL：你設定的一切，與 Docker Compose 上相同。 | 一切。OneUptime 會以沒有任何帳號的新伺服器重新開始。 | 還原最近一次備份：你的雲端的磁碟區快照、傾印（請參閱 [從傾印還原內建的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或 Enterprise Edition 的備份（請參閱 [還原備份](/docs/installation/backups#還原備份)）。 | 不會，與 Docker Compose 上相同。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
 | `data-<release>-clickhouse-shard0-0` | 內建的 ClickHouse：遙測資料，以及其 Keeper 對資料表的紀錄。 | 遙測資料的歷史。 | 還原 ClickHouse 備份：Enterprise Edition 的備份，或 ClickHouse 自己的備份（請參閱 [在 Kubernetes 上還原 ClickHouse](/docs/installation/move#在-kubernetes-上還原-clickhouse)）。或者從空的資料表開始，migrate Job 會在下一次 `helm upgrade` 時建立它們。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
 | `data-<release>-valkey-queue-0` | 設定 `valkey.queue.enabled` 時：佇列，保存在 append-only 檔案中。 | 等待執行的工作，以及已接受但尚未儲存的遙測資料。 | 沒有需要還原的東西。 | 不會。它沒有回應期間：**佇列 Valkey**（`queue-valkey`）。它無法寫入檔案時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `data-<release>-valkey-0` | 只在設定 `valkey.master.persistence.enabled` 時：快取，以及佇列（除非執行了佇列 Valkey）。 | 它保存的排隊工作，如上所述。 | 沒有需要還原的東西。 | 不會。它沒有回應期間：**Valkey**（`valkey`）。 |
-| `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 時：每個執行個體各一份 PostgreSQL 副本。 | 一個：沒有損失，因為其他副本保存著相同的資料。失去主要執行個體的磁碟區，可能會遺失備援執行個體尚未收到的最後幾筆寫入。全部：一切。 | 一個：CloudNativePG 會從其他執行個體重新建立該執行個體。全部：還原磁碟區快照（請參閱 [從磁碟區快照還原 CloudNativePG 叢集](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不會。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
+| `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 時：每個執行個體各一份 PostgreSQL 副本。 | 一個：沒有損失，因為其他副本保存著相同的資料。失去主要執行個體的磁碟區，可能會遺失備援執行個體尚未收到的最後幾筆寫入。全部：一切。 | 一個：CloudNativePG 會從其他執行個體重新建立該執行個體。全部：還原磁碟區快照（請參閱 [從磁碟區快照還原 CloudNativePG 叢集](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不會。PostgreSQL 沒有回應期間：**PostgreSQL**（`postgres`）。 |
 | `data-volume-template-chi-…`，每個 ClickHouse 副本一個 | 使用 Altinity operator 時：每個副本各一份遙測資料。 | 一個：只要另一個副本保存著相同的資料，就沒有損失。全部：遙測資料的歷史。 | 一個：副本在新的磁碟區上執行之後，請在 **OneUptime 健康狀態 > ClickHouse** 確認它已趕上進度。全部：與內建的 ClickHouse 相同。 | **OneUptime 健康狀態 > ClickHouse** 會列出落後或遺失的副本（Enterprise Edition）。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | 使用 Altinity operator 時：ClickHouse Keeper，保存複寫資料表的紀錄。 | 一個：沒有損失，因為另外兩個仍然一致。超過一個：ClickHouse 的資料表可能變成唯讀，新的遙測資料不會被儲存。 | 一個：新的 Keeper 會從另外兩個趕上進度。超過一個：Keeper 執行之後，對每個唯讀的資料表執行 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)。 | **OneUptime 健康狀態 > ClickHouse** 會顯示唯讀的副本和 Keeper 連線（Enterprise Edition）。 |
 
@@ -149,8 +149,8 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### 在 Kubernetes 上演練
 
-- **內建的 PostgreSQL：** 把傾印還原到 OneUptime 資料庫旁邊的一個新資料庫中，OneUptime 會繼續執行：執行 [從傾印還原內建的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 的第 2 和第 3 步，檢查資料列，然後刪除新的資料庫。
-- **CloudNativePG：** 把磁碟區快照還原到 OneUptime 叢集旁邊的一個專屬叢集中：執行 [從磁碟區快照還原 CloudNativePG 叢集](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 的第 1 和第 2 步，把它的資料與 OneUptime 的資料比對，然後刪除該叢集：`kubectl delete cluster <release>-postgresql-check -n <namespace>`。
+- **內建的 PostgreSQL：** 把傾印還原到 OneUptime 資料庫旁邊的一個新資料庫中，OneUptime 會繼續執行：執行 [從傾印還原內建的 PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 的第 2 和第 3 步，檢查資料列，然後刪除新的資料庫。
+- **CloudNativePG：** 把磁碟區快照還原到 OneUptime 叢集旁邊的一個專屬叢集中：執行 [從磁碟區快照還原 CloudNativePG 叢集](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 的第 1 和第 2 步，把它的資料與 OneUptime 的資料比對，然後刪除該叢集：`kubectl delete cluster <release>-postgresql-check -n <namespace>`。
 
 ## 把這些保存在伺服器以外
 
@@ -173,7 +173,7 @@ VALKEY_APPEND_ONLY=yes
 
 Valkey 便會把 append-only 檔案寫入它的磁碟區，最多落後一秒，所占的磁碟空間最多約為 `VALKEY_MAX_MEMORY`，並在重寫檔案時需要記憶體來存放它所建立的副本。請把磁碟區放在 SSD 上：每個排隊的批次都會在遙測資料到達時寫入其中。開啟它會讓 Valkey 重新啟動一次，這會遺失它當下保存的內容，因此請在 **OneUptime 健康狀態 > 背景佇列** 顯示佇列很短時進行。
 
-在 Kubernetes 上，請給佇列一個專屬的 Valkey，它會把 append-only 檔案保存在磁碟區上：`valkey.queue.enabled: true`。對於 `scale` 設為 `medium`、`large` 或 `petabyte`，或設定了 `highAvailability` 的新安裝，它預設為開啟。請參閱 [獨立的佇列 Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey)。
+在 Kubernetes 上，請給佇列一個專屬的 Valkey，它會把 append-only 檔案保存在磁碟區上：`valkey.queue.enabled: true`。對於 `scale` 設為 `medium`、`large` 或 `petabyte`，或設定了 `highAvailability` 的新安裝，它預設為開啟。請參閱 [獨立的佇列 Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey)。
 
 當 Valkey 無法寫入它的檔案時，**OneUptime 健康狀態** 會列出 **Valkey 持久化**（`valkey-persistence-failed`）。
 

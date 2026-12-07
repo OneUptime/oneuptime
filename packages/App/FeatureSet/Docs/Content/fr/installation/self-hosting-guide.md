@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Cela a fonctionné quand** `kubectl get pods` montre chaque pod `Running` et que l'adresse affichée par `helm install` ouvre OneUptime. Le [guide d'installation du chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) donne tous les détails.
+**Cela a fonctionné quand** `kubectl get pods` montre chaque pod `Running` et que l'adresse affichée par `helm install` ouvre OneUptime. Le [guide d'installation du chart](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) donne tous les détails.
 :::
 
 ## Activer HTTPS
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Pour terminer TLS sur un contrôleur d'ingress à vous à la place, laissez `ssl.provision` désactivé, définissez `httpProtocol: https`, et définissez `ingress.enabled: true` avec la `ingress.className` de votre contrôleur. Le chart rend alors interne le Service de sa passerelle et définit `trustedProxyHops`, pour que OneUptime voie l'adresse propre de chaque visiteur.
 
-Pour servir plutôt un certificat que vous avez déjà, laissez `ssl.provision` désactivé et nommez dans `ssl.certificate.existingSecret` un Secret `kubernetes.io/tls` qui le contient : voir [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+Pour servir plutôt un certificat que vous avez déjà, laissez `ssl.provision` désactivé et nommez dans `ssl.certificate.existingSecret` un Secret `kubernetes.io/tls` qui le contient : voir [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Cela a fonctionné quand** `https://oneuptime.example.com` s'ouvre sans avertissement de certificat. Le premier certificat arrive en général en quelques minutes. Vous essayez OneUptime sur `localhost` ? Sautez cette étape : un certificat demande un nom de domaine. Dès lors, Santé OneUptime, dans l'Admin Dashboard, vérifie le certificat que les gens obtiennent à cette adresse, quel que soit celui qui le sert, et prévient les administrateurs principaux par e-mail quand les navigateurs le refusent ou qu'il est sur le point d'expirer. Un serveur qui ne peut pas ouvrir sa propre adresse, derrière un NAT en épingle (hairpin NAT) ou un DNS scindé (split DNS), indique qu'il n'a pas pu vérifier : un moniteur de certificat SSL sur l'adresse, dans n'importe quel projet, surveille alors le certificat depuis l'extérieur.

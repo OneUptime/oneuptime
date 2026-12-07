@@ -41,7 +41,7 @@ flowchart TB
 | **PostgreSQL** | 구성과 상태(모니터, 인시던트, 경고, 사용자, 팀, 프로젝트, 워크플로, 상태 페이지, 대시보드) | 텔레메트리 양이 아닌 **엔터티 수와 기록**. 천천히 커집니다. |
 | **Valkey** | 캐시, 작업 큐, 세션 | **큐 깊이와 활성 세션**. 메모리에 좌우되며 크지 않습니다. 원본 데이터 저장소가 아닙니다. |
 
-OneUptime은 실행에 객체 스토리지(S3, MinIO)가 전혀 필요 없습니다. Helm 차트를 쓰면 ClickHouse가 오래된 텔레메트리를 콜드 계층으로서 직접 관리하는 S3, GCS 또는 Azure 버킷에 보관할 수 있습니다. [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)을 참고하세요. 객체 스토리지 백업에도 버킷이 필요합니다. CloudNativePG용 Barman Cloud 플러그인이나 ClickHouse용 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)이 그렇습니다. 차트 자체의 CloudNativePG 백업(`postgresOperator.cnpg.backup`)은 볼륨 스냅샷을 찍으며 객체 스토리지가 필요 없습니다. CloudNativePG는 오래된 스냅샷을 지우지 않으므로 직접 정리하세요. 그러지 않으면 계속 쌓입니다.
+OneUptime은 실행에 객체 스토리지(S3, MinIO)가 전혀 필요 없습니다. Helm 차트를 쓰면 ClickHouse가 오래된 텔레메트리를 콜드 계층으로서 직접 관리하는 S3, GCS 또는 Azure 버킷에 보관할 수 있습니다. [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)을 참고하세요. 객체 스토리지 백업에도 버킷이 필요합니다. CloudNativePG용 Barman Cloud 플러그인이나 ClickHouse용 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup)이 그렇습니다. 차트 자체의 CloudNativePG 백업(`postgresOperator.cnpg.backup`)은 볼륨 스냅샷을 찍으며 객체 스토리지가 필요 없습니다. CloudNativePG는 오래된 스냅샷을 지우지 않으므로 직접 정리하세요. 그러지 않으면 계속 쌓입니다.
 
 ## ClickHouse: 가장 큰 요인
 
@@ -106,7 +106,7 @@ PostgreSQL은 텔레메트리가 아니라 구성과 운영 상태를 저장하�
 
 모두 Node.js로 실행되며, Node.js는 힙 크기를 컨테이너의 메모리 제한(`resources.limits.memory`)에 맞춥니다. 제한의 75%이며, 최소 256 MB, 최대 8096 MB입니다. 제한이 없으면 힙은 8096 MB까지 커질 수 있습니다. 제한의 나머지는 Node.js가 힙 밖에서 쓰는 메모리를 위한 것입니다. 힙 크기를 직접 정하려면 `NODE_OPTIONS`를 `--max-old-space-size=` 뒤에 MB 단위 크기를 붙인 값으로 서비스의 `extraEnv`에서 설정하세요(Docker Compose에서는 오버라이드 파일에서 서비스의 `environment`에 설정합니다). 이 값이 제한에서 정해지는 크기보다 우선합니다.
 
-차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. `scale` 프로필을 쓰면, 프로필이 실행하는 워커, 크리티컬 워커, 텔레메트리 라이터, 수집 계층은 `keda.enabled`만으로 KEDA에 올라갑니다. 이들의 `keda.enabled`는 처음에 설정되어 있지 않으며, `false`로 두면 KEDA에서 뺄 수 있습니다. 아직 KEDA가 없는 클러스터에서도 같은 설치가 KEDA까지 함께 설치합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
+차트에는 **KEDA**가 포함되어 있어, 앱, 워커, 프로브, 글로벌 Runner가 큐에 쌓인 작업량에 따라 확장될 수 있습니다. `keda.enabled`와 함께 각 서비스의 `keda.enabled`(예: `app.keda.enabled`)를 켜세요. `scale` 프로필을 쓰면, 프로필이 실행하는 워커, 크리티컬 워커, 텔레메트리 라이터, 수집 계층은 `keda.enabled`만으로 KEDA에 올라갑니다. 이들의 `keda.enabled`는 처음에 설정되어 있지 않으며, `false`로 두면 KEDA에서 뺄 수 있습니다. 아직 KEDA가 없는 클러스터에서도 같은 설치가 KEDA까지 함께 설치합니다. 차트의 [KEDA 가이드](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md)를 참고하세요. KEDA가 관리하지 않는 서비스는 대신 CPU나 메모리 기반 자동 확장기(`autoscaling`)를 쓸 수 있습니다.
 
 앱 복제본에 스티키 세션(sticky sessions)을 설정할 필요는 없습니다. 페이지는 실시간 업데이트를 하나의 WebSocket으로 엽니다. 요청은 한 번뿐이고, 그 뒤 연결은 응답한 앱 파드에 머뭅니다. WebSocket을 차단하는 네트워크에서는 브라우저가 HTTP 롱 폴링으로 전환하는데, 롱 폴링의 요청은 모두 같은 앱 파드에 도달해야 하며 인그레스 게이트웨이가 이를 한 파드에 묶어 둡니다. 첫 요청에 대한 게이트웨이의 응답이 응답한 앱 파드를 가리키는 `oneuptime_realtime_route` 쿠키를 설정하고, 페이지의 이후 요청은 그 파드가 실행되는 동안 그 파드로 갑니다. 이는 게이트웨이가 앱으로 여는 연결 풀을 통해 이루어집니다. `nginx.upstreamKeepalive.enabled: false`이면 게이트웨이는 각 요청을 아무 앱 파드로나 보내고, 롱 폴링은 앱 복제본이 하나일 때만 동작합니다. 게이트웨이 대신 자체 인그레스 컨트롤러가 앱으로 요청을 보낸다면(`nginx.enabled: false`), 그곳에서 `/realtime`에 쿠키 어피니티를 설정하세요.
 
@@ -158,7 +158,7 @@ app:
 
 ## 시작 단계
 
-하루에 보내는 텔레메트리와 보관 기간을 찾은 다음, 그 행의 `scale` 프로필과 볼륨을 Helm values에 설정하세요. "프로필 기본값"으로 표시된 볼륨은 프로필이 새 설치에 주는 볼륨입니다. 나머지는 `clickhouse.persistence.size`와 `postgresql.primary.persistence.size`로 직접 설정하세요. Helm 차트의 [사이징 페이지](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md)에도 같은 표가 각 프로필이 실행하는 모든 것과 함께 있습니다.
+하루에 보내는 텔레메트리와 보관 기간을 찾은 다음, 그 행의 `scale` 프로필과 볼륨을 Helm values에 설정하세요. "프로필 기본값"으로 표시된 볼륨은 프로필이 새 설치에 주는 볼륨입니다. 나머지는 `clickhouse.persistence.size`와 `postgresql.primary.persistence.size`로 직접 설정하세요. Helm 차트의 [사이징 페이지](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/sizing.md)에도 같은 표가 각 프로필이 실행하는 모든 것과 함께 있습니다.
 
 | 하루 텔레메트리(압축 전) | 보관 기간 | `scale` | ClickHouse 볼륨 | PostgreSQL 볼륨 | 파드 요청량(최소) | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -190,7 +190,7 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 | **Valkey** | `highAvailability: true`는 큐에 볼륨을 갖춘 별도의 Valkey를 주지만, 차트는 Valkey를 복제하지 않으므로 캐시는 **단일 파드**로 남습니다. 장애 조치가 되는 캐시가 필요하면 Sentinel을 쓰는 직접 운영하는 Redis나 Valkey(`externalValkey.sentinel`), 또는 관리형 서비스의 기본 엔드포인트(`externalValkey`)를 OneUptime이 가리키게 하세요. 클러스터 모드 엔드포인트는 쓰지 마세요. |
 
 > [!WARNING]
-> `highAvailability: true`는 데이터를 옮기지 않습니다. 기존 설치에서는 단일 인스턴스 데이터베이스가 그대로 남고, 설치 노트에 각 데이터베이스를 오퍼레이터로 옮기는 업그레이드가 출력됩니다. 차트 가이드에 설명된 대로입니다. [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)용과 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)용이 있습니다. 오퍼레이터를 직접 켜면 비어 있는 새 데이터베이스가 시작되므로, 데이터가 옮겨질 때까지 차트가 이를 거부합니다.
+> `highAvailability: true`는 데이터를 옮기지 않습니다. 기존 설치에서는 단일 인스턴스 데이터베이스가 그대로 남고, 설치 노트에 각 데이터베이스를 오퍼레이터로 옮기는 업그레이드가 출력됩니다. 차트 가이드에 설명된 대로입니다. [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)용과 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)용이 있습니다. 오퍼레이터를 직접 켜면 비어 있는 새 데이터베이스가 시작되므로, 데이터가 옮겨질 때까지 차트가 이를 거부합니다.
 
 ## 보존 기간과 스토리지에 미치는 영향
 
@@ -198,7 +198,7 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 
 로그, 메트릭, 트레이스, 예외, 프로필은 보존 기간이 끝난 뒤 첫 자정(ClickHouse 서버 시간)에 하루치씩 삭제됩니다. 덕분에 만료되는 동안 ClickHouse가 각 날짜의 데이터를 몇 시간마다 다시 쓰지 않아도 됩니다. 보존 기간은 각각 따로 끝납니다. 90일 동안 보존되는 오류 트레이스가 같은 날의 나머지 트레이스를 디스크에 붙잡아 두지 않습니다. 자정 직전에는 보존 기간보다 최대 하루치가 더 디스크에 남아 있으므로, 로그, 메트릭, 트레이스, 예외, 프로필은 **보존 일수 + 1**로 사이징하세요.
 
-보존 기간은 ClickHouse의 스토리지를 몇 배로 늘리므로 디스크를 사이징하기 전에 정하세요. 오래된 텔레메트리를 더 저렴한 스토리지에 보관하려면, ClickHouse가 볼륨을 채워 갈 때 Helm 차트가 이를 직접 관리하는 S3, GCS 또는 Azure 버킷으로 옮기게 할 수 있습니다. [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)을 참고하세요. 컴플라이언스를 위해 수년간 보관해야 한다면 보존 기간을 늘리고 그에 맞게 ClickHouse 스토리지나 그 버킷을 사이징하거나, 원하는 외부 보관소로 내보내세요.
+보존 기간은 ClickHouse의 스토리지를 몇 배로 늘리므로 디스크를 사이징하기 전에 정하세요. 오래된 텔레메트리를 더 저렴한 스토리지에 보관하려면, ClickHouse가 볼륨을 채워 갈 때 Helm 차트가 이를 직접 관리하는 S3, GCS 또는 Azure 버킷으로 옮기게 할 수 있습니다. [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering)을 참고하세요. 컴플라이언스를 위해 수년간 보관해야 한다면 보존 기간을 늘리고 그에 맞게 ClickHouse 스토리지나 그 버킷을 사이징하거나, 원하는 외부 보관소로 내보내세요.
 
 ## 결정하기 전에 측정하기
 

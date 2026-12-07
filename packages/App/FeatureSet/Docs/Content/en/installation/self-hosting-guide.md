@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**It worked when** `kubectl get pods` shows every pod `Running` and the address `helm install` printed opens OneUptime. The [chart's installation guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) has every detail.
+**It worked when** `kubectl get pods` shows every pod `Running` and the address `helm install` printed opens OneUptime. The [chart's installation guide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) has every detail.
 :::
 
 ## Turn on HTTPS
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name. From then on, OneUptime Health in the Admin Dashboard checks the certificate people get at this address, whoever serves it, and emails the master admins when browsers refuse it or it is about to expire. A server that cannot open its own address, behind hairpin NAT or split DNS, says it could not check: an SSL Certificate monitor on the address, in any project, watches the certificate from outside instead.

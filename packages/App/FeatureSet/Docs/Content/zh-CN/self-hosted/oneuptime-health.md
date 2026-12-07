@@ -973,7 +973,7 @@ nginx:
 
 如果位于你自己的 ingress 控制器之后（`ingress.enabled`），请改为在该控制器自己的 Service 上设置 `externalTrafficPolicy: Local`。chart 会把网关的 Service 设为内部服务，使该控制器成为唯一的入口，并根据控制器的类别设置 `trustedProxyHops`。
 
-自行终止连接的负载均衡器（例如 AWS Classic Load Balancer）无论采用哪种策略，显示的都是它自己的地址：请让它发送 PROXY 协议，并设置 `nginx.proxyProtocol.enabled: true`，把它的地址写入 `nginx.proxyProtocol.trustedAddresses`，如 chart 指南中的 [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) 所示；或者在前面放置一个能读取 PROXY 协议的 ingress 控制器，让用户通过 chart 的 Ingress 进入。不要为了弥补共享地址而调高 `trustedProxyHops`：超出访问者实际经过的代理之后，它读取的是访问者自己写入的条目。
+自行终止连接的负载均衡器（例如 AWS Classic Load Balancer）无论采用哪种策略，显示的都是它自己的地址：请让它发送 PROXY 协议，并设置 `nginx.proxyProtocol.enabled: true`，把它的地址写入 `nginx.proxyProtocol.trustedAddresses`，如 chart 指南中的 [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) 所示；或者在前面放置一个能读取 PROXY 协议的 ingress 控制器，让用户通过 chart 的 Ingress 进入。不要为了弥补共享地址而调高 `trustedProxyHops`：超出访问者实际经过的代理之后，它读取的是访问者自己写入的条目。
 :::
 
 ### 实时更新

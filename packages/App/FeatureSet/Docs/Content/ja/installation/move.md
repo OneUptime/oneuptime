@@ -207,7 +207,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` はチャートのデータベース `postgresql.auth.database` で、自分で設定した `DATABASE_NAME` はここにエクスポートされています。これらの手順は、チャート自身の PostgreSQL のためのものです。CloudNativePG の場合は、まずチャート自身の PostgreSQL に移行してから、 [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) に従います。
+`oneuptimedb` はチャートのデータベース `postgresql.auth.database` で、自分で設定した `DATABASE_NAME` はここにエクスポートされています。これらの手順は、チャート自身の PostgreSQL のためのものです。CloudNativePG の場合は、まずチャート自身の PostgreSQL に移行してから、 [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) に従います。
 
 ### Kubernetes で ClickHouse を復元する
 

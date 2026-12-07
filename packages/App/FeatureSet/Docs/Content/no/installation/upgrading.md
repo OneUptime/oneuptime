@@ -241,7 +241,7 @@ En Redis eller en administrert hurtigbuffer i stedet for Valkey oppgir ingen Val
 Slik flytter du PostgreSQL til en nyere hovedversjon, noe som krever en dump og en gjenoppretting:
 
 - På Docker Compose flytter `npm run upgrade-postgres` OneUptimes egen PostgreSQL fra 15 til 17 og beholder de gamle dataene, slik [Flytt PostgreSQL til en nyere hovedversjon](/docs/installation/docker-compose#flytt-postgresql-til-en-nyere-hovedversjon) beskriver. En ny installasjon kjører 17 fra starten: `npm start` setter `POSTGRES_VERSION=17` i `config.env` før PostgreSQL starter første gang.
-- På Kubernetes blir chartets egen PostgreSQL værende på 15 for en installasjon som har data, siden PostgreSQL 17 ikke starter på dem. Å flytte den til CloudNativePG, som kjører 17, med `postgresOperator.cnpg.migrateFrom: standalone` kopierer den med en dump og en gjenoppretting, så også på tvers av hovedversjoner, slik [chartets veiledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) beskriver. En ny installasjon kan sette `postgresql.image.tag: "17"` før første oppstart.
+- På Kubernetes blir chartets egen PostgreSQL værende på 15 for en installasjon som har data, siden PostgreSQL 17 ikke starter på dem. Å flytte den til CloudNativePG, som kjører 17, med `postgresOperator.cnpg.migrateFrom: standalone` kopierer den med en dump og en gjenoppretting, så også på tvers av hovedversjoner, slik [chartets veiledning](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) beskriver. En ny installasjon kan sette `postgresql.image.tag: "17"` før første oppstart.
 - En PostgreSQL du kjører selv, flyttes slik leverandøren beskriver. Ta sikkerhetskopi først.
 
 ### Utgivelseskanaler
@@ -304,7 +304,7 @@ helm rollback my-oneuptime
 
 `helm rollback` tar chartet, verdiene dine og imagene tilbake til revisjonen før. `helm history my-oneuptime` viser revisjonene, og `helm rollback my-oneuptime <revision>` går tilbake til en av dem. Imagene går tilbake så lenge `image.tag` angir en versjon, slik det publiserte chartet setter den: `release` følger hver utgivelse, så podene ville hente den nyeste igjen. Databasen blir værende slik migrerings-Jobben til den nyere utgivelsen etterlot den, og podene til den eldre utgivelsen kjører på den.
 
-Med CloudNativePG lar `helm.sh/resource-policy: keep` chartets `Cluster`, med volumene, bli stående gjennom `helm rollback` og `helm uninstall`. CloudNativePG gjenoppretter et volum-øyeblikksbilde som en ny klynge som starter fra det (`bootstrap.recovery`), slik chartets [PostgreSQL-notater](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) beskriver.
+Med CloudNativePG lar `helm.sh/resource-policy: keep` chartets `Cluster`, med volumene, bli stående gjennom `helm rollback` og `helm uninstall`. CloudNativePG gjenoppretter et volum-øyeblikksbilde som en ny klynge som starter fra det (`bootstrap.recovery`), slik chartets [PostgreSQL-notater](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) beskriver.
 
 #### Sikkerhetskopien som tas før en oppgradering
 

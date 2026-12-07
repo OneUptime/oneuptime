@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**제대로 되었다면** `kubectl get pods`가 모든 파드를 `Running`으로 보여 주고, `helm install`이 출력한 주소에서 OneUptime이 열립니다. 자세한 내용은 [차트 설치 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md)에 있습니다.
+**제대로 되었다면** `kubectl get pods`가 모든 파드를 `Running`으로 보여 주고, `helm install`이 출력한 주소에서 OneUptime이 열립니다. 자세한 내용은 [차트 설치 가이드](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md)에 있습니다.
 :::
 
 ## HTTPS 켜기
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 대신 직접 운영하는 인그레스 컨트롤러에서 TLS를 종료하려면 `ssl.provision`을 끈 상태로 두고, `httpProtocol: https`를 설정한 뒤, 컨트롤러의 `ingress.className`과 함께 `ingress.enabled: true`를 설정하세요. 그러면 차트가 게이트웨이의 Service를 내부용으로 만들고 `trustedProxyHops`를 설정하므로, OneUptime이 각 방문자의 실제 주소를 볼 수 있습니다.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다. 그 뒤로는 Admin Dashboard의 OneUptime 상태가 누가 제공하든 이 주소에서 사람들이 받는 인증서를 확인하고, 브라우저가 인증서를 거부하거나 인증서가 곧 만료되면 마스터 관리자에게 이메일을 보냅니다. 헤어핀 NAT나 분할 DNS 뒤에 있어 자기 주소를 열 수 없는 서버는 확인할 수 없었다고 알려 줍니다. 이때는 어느 프로젝트에서든 이 주소에 SSL 인증서 모니터를 두면 외부에서 인증서를 지켜볼 수 있습니다.

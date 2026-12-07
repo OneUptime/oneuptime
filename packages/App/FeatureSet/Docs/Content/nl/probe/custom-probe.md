@@ -597,7 +597,7 @@ Om de monitoren weer te laten controleren, doet u een van deze dingen in het Adm
 - Geef de sonde haar oude sleutel terug. Kies **ID en sleutel tonen** op de oude rij, stel die sleutel in als `PROBE_KEY` van de sonde (de `key` van de sonde in de waarden van de Helm-chart, of `GLOBAL_PROBE_1_KEY` in `config.env`), start de sonde opnieuw en verwijder daarna de nieuwe rij.
 - Of kies **Monitoren verplaatsen** op de oude rij en kies de nieuwe sonde. Elke monitor van de oude sonde, in elk project, gaat in één stap naar de nieuwe. Een monitor die al op beide draait, houdt beide. Verwijder daarna de oude rij.
 
-Zet de sleutel vast zodat hij niet meer verandert: stel met de Helm-chart de `key` of `existingSecret` van de sonde in, of `gitops: argocd` (zie [Argo CD en `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) van de chart).
+Zet de sleutel vast zodat hij niet meer verandert: stel met de Helm-chart de `key` of `existingSecret` van de sonde in, of `gitops: argocd` (zie [Argo CD en `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) van de chart).
 :::
 
 :::details Een monitor meldt dat hij een privéadres niet kan bereiken

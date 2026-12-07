@@ -83,6 +83,22 @@ export const CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER: string =
  */
 export const PROBE_IMAGE_TAG_PLACEHOLDER: string = "{{PROBE_IMAGE_TAG}}";
 
+/*
+ * Where the docs' links to the Helm chart's own guides point (#13234):
+ * https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/...
+ * opens the guide of the release this OneUptime runs, tagged on GitHub with
+ * its version as the VERSION file writes it ("18.3.0"), as its images are
+ * (ProbeImage). A link to main opened whatever main holds now: values,
+ * defaults and steps the reader's chart may not have, and a section renamed
+ * since broke the link for every release already out. Read from APP_VERSION
+ * alone, as the probe's image tag is: a OneUptime that runs no release - a
+ * development build - links to main.
+ */
+export const RELEASE_GIT_REF_PLACEHOLDER: string = "{{RELEASE_GIT_REF}}";
+
+// The branch the docs of a OneUptime that runs no release link to.
+export const UNRELEASED_GIT_REF: string = "main";
+
 const MAJOR_VERSION_PATTERN: RegExp = new RegExp("^v?(\\d+)\\.\\d+");
 // A release's version: "14.0.56", or "v14.0.56" as a tag writes it.
 const RELEASE_VERSION_PATTERN: RegExp = new RegExp(
@@ -214,6 +230,13 @@ export function getProbeImageTag(version: unknown = AppVersion): string {
   return ProbeImage.getTag(version);
 }
 
+// "18.3.0" for OneUptime 18.3.0: its release's tag on GitHub; main when it runs none.
+export function getReleaseGitRef(version: unknown = AppVersion): string {
+  return ProbeImage.isRelease(version)
+    ? ProbeImage.getTag(version)
+    : UNRELEASED_GIT_REF;
+}
+
 function getIpWhitelistMarkdown(): string {
   if (!IpWhitelist) {
     return "- No IP addresses configured.";
@@ -300,6 +323,14 @@ export default class DocsPlaceholders {
         content,
         PROBE_IMAGE_TAG_PLACEHOLDER,
         getProbeImageTag(),
+      );
+    }
+
+    if (content.includes(RELEASE_GIT_REF_PLACEHOLDER)) {
+      content = replaceAll(
+        content,
+        RELEASE_GIT_REF_PLACEHOLDER,
+        getReleaseGitRef(),
       );
     }
 

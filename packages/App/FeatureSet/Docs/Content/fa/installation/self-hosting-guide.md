@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**درست کار کرده وقتی** `kubectl get pods` هر پاد را `Running` نشان دهد و نشانی‌ای که `helm install` چاپ کرد OneUptime را باز کند. [راهنمای نصب چارت](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) همهٔ جزئیات را دارد.
+**درست کار کرده وقتی** `kubectl get pods` هر پاد را `Running` نشان دهد و نشانی‌ای که `helm install` چاپ کرد OneUptime را باز کند. [راهنمای نصب چارت](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) همهٔ جزئیات را دارد.
 :::
 
 ## HTTPS را روشن کنید
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 برای اینکه به‌جای آن TLS را در ingress controller خودتان خاتمه دهید، `ssl.provision` را خاموش نگه دارید، `httpProtocol: https` را تنظیم کنید، و `ingress.enabled: true` را با `ingress.className` کنترلر خود تنظیم کنید. آنگاه چارت Service دروازهٔ خود را داخلی می‌کند و `trustedProxyHops` را تنظیم می‌کند، تا OneUptime نشانی خود هر بازدیدکننده را ببیند.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **درست کار کرده وقتی** `https://oneuptime.example.com` بدون هشدار گواهی باز شود. نخستین گواهی معمولاً در چند دقیقه می‌رسد. OneUptime را روی `localhost` امتحان می‌کنید؟ از این گام بگذرید: گواهی به نام دامنه نیاز دارد. از آن پس، سلامت OneUptime در داشبورد مدیریت گواهی‌ای را که مردم در این نشانی دریافت می‌کنند، هر که آن را ارائه کند، بررسی می‌کند و وقتی مرورگرها آن را رد کنند یا نزدیک به انقضا باشد، به مدیران ارشد ایمیل می‌زند. سروری که نمی‌تواند نشانی خودش را باز کند، پشت hairpin NAT یا split DNS، می‌گوید که نتوانست بررسی کند: یک مانیتور گواهی SSL روی این نشانی، در هر پروژه‌ای، به‌جای آن گواهی را از بیرون می‌پاید.

@@ -597,7 +597,7 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 - 把旧密钥还给探测器。在旧行上选择 **显示 ID 和密钥**，把该密钥设为探测器的 `PROBE_KEY`（在 Helm chart 的 values 中是探测器的 `key`，在 `config.env` 中是 `GLOBAL_PROBE_1_KEY`），重启探测器，然后删除新行。
 - 或者在旧行上选择 **移动监视器** 并选择新探测器。旧探测器在每个项目中的每个监视器都会一步移动到新探测器上。已经同时在两者上运行的监视器会保留两者。然后删除旧行。
 
-固定密钥，使它不再变化：使用 Helm chart 时，设置探测器的 `key` 或 `existingSecret`，或设置 `gitops: argocd`（请参阅 chart 的 [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)）。
+固定密钥，使它不再变化：使用 Helm chart 时，设置探测器的 `key` 或 `existingSecret`，或设置 `gitops: argocd`（请参阅 chart 的 [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template)）。
 :::
 
 :::details 监视器提示无法访问私有地址

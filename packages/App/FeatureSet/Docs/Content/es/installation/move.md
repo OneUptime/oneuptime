@@ -207,7 +207,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` es la base de datos del chart, `postgresql.auth.database`, a la que se exportó un `DATABASE_NAME` propio. Estos pasos son para el PostgreSQL propio del chart. Para CloudNativePG, traslada primero los datos al PostgreSQL del chart, y después sigue [Migrar a CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb` es la base de datos del chart, `postgresql.auth.database`, a la que se exportó un `DATABASE_NAME` propio. Estos pasos son para el PostgreSQL propio del chart. Para CloudNativePG, traslada primero los datos al PostgreSQL del chart, y después sigue [Migrar a CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
 
 ### Restaurar ClickHouse en Kubernetes
 

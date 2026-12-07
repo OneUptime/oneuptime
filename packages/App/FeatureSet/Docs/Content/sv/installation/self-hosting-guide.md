@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Det fungerade när** `kubectl get pods` visar varje pod som `Running` och adressen som `helm install` skrev ut öppnar OneUptime. [Diagrammets installationsguide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) har alla detaljer.
+**Det fungerade när** `kubectl get pods` visar varje pod som `Running` och adressen som `helm install` skrev ut öppnar OneUptime. [Diagrammets installationsguide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) har alla detaljer.
 :::
 
 ## Slå på HTTPS
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 För att i stället avsluta TLS i en egen ingress-controller låter du `ssl.provision` vara avstängt, sätter `httpProtocol: https` och sätter `ingress.enabled: true` med din controllers `ingress.className`. Diagrammet gör då sin gateways Service intern och sätter `trustedProxyHops`, så att OneUptime ser varje besökares egen adress.
 
-För att i stället leverera ett certifikat som du redan har låter du `ssl.provision` vara avstängt och anger en `kubernetes.io/tls`-Secret som innehåller det i `ssl.certificate.existingSecret`: läs [Använd ditt eget certifikat](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+För att i stället leverera ett certifikat som du redan har låter du `ssl.provision` vara avstängt och anger en `kubernetes.io/tls`-Secret som innehåller det i `ssl.certificate.existingSecret`: läs [Använd ditt eget certifikat](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Det fungerade när** `https://oneuptime.example.com` öppnas utan certifikatvarning. Det första certifikatet kommer oftast inom några minuter. Provar du OneUptime på `localhost`? Hoppa över det här steget: ett certifikat kräver ett domännamn. Från och med då kontrollerar OneUptime-hälsa i administratörspanelen certifikatet som folk får på den här adressen, vem som än levererar det, och skickar e-post till huvudadministratörerna när webbläsare avvisar det eller när det snart går ut. En server som inte kan öppna sin egen adress, bakom hairpin-NAT eller delad DNS, säger att den inte kunde kontrollera: en SSL-certifikatmonitor på adressen, i vilket projekt som helst, bevakar då certifikatet utifrån i stället.

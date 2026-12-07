@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Het is gelukt als** `kubectl get pods` elke pod als `Running` toont en het adres dat `helm install` toonde OneUptime opent. De [installatiehandleiding van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) heeft alle details.
+**Het is gelukt als** `kubectl get pods` elke pod als `Running` toont en het adres dat `helm install` toonde OneUptime opent. De [installatiehandleiding van de chart](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) heeft alle details.
 :::
 
 ## HTTPS inschakelen
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Wilt u TLS liever beëindigen bij een eigen ingress-controller, laat dan `ssl.provision` uit, stel `httpProtocol: https` in, en stel `ingress.enabled: true` in met de `ingress.className` van uw controller. De chart maakt de Service van zijn gateway dan intern en stelt `trustedProxyHops` in, zodat OneUptime het eigen adres van elke bezoeker ziet.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam. Vanaf dan controleert OneUptime-gezondheid in het Admin Dashboard het certificaat dat mensen op dit adres krijgen, wie het ook aanbiedt, en mailt het de hoofdbeheerders wanneer browsers het weigeren of wanneer het bijna verloopt. Een server die zijn eigen adres niet kan openen, achter hairpin-NAT of split DNS, zegt dat hij het niet kon controleren: een SSL-certificaatmonitor op het adres, in welk project ook, bewaakt het certificaat dan van buitenaf.

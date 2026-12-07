@@ -37,11 +37,11 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 
 | ボリューム | 保持するもの | 失ったときの損失 | 復旧の方法 | OneUptime は知らせるか |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | 組み込みの PostgreSQL。Docker Compose と同じく、設定したものすべて。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | 最後のバックアップを復元します。クラウドのボリュームのスナップショット、ダンプ ( [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) を参照)、または Enterprise Edition のバックアップ ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照) です。 | いいえ。Docker Compose と同じです。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
+| `data-<release>-postgresql-0` | 組み込みの PostgreSQL。Docker Compose と同じく、設定したものすべて。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | 最後のバックアップを復元します。クラウドのボリュームのスナップショット、ダンプ ( [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) を参照)、または Enterprise Edition のバックアップ ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照) です。 | いいえ。Docker Compose と同じです。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
 | `data-<release>-clickhouse-shard0-0` | 組み込みの ClickHouse。テレメトリと、その Keeper のテーブルの記録。 | テレメトリの履歴。 | ClickHouse のバックアップを復元します。Enterprise Edition のもの、または ClickHouse 自身のもの ( [Kubernetes で ClickHouse を復元する](/docs/installation/move#kubernetes-で-clickhouse-を復元する) を参照) です。または空のテーブルで始めます。空のテーブルは次の `helm upgrade` で migrate Job が作ります。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
 | `data-<release>-valkey-queue-0` | `valkey.queue.enabled` のとき、追記専用ファイルに入ったキュー。 | 実行を待っているジョブと、受け付けたがまだ保存していないテレメトリ。 | 復元するものはありません。 | いいえ。応答しない間は **キュー用 Valkey** (`queue-valkey`)。ファイルに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `data-<release>-valkey-0` | `valkey.master.persistence.enabled` のときだけ、キャッシュと、キュー用 Valkey が動いていなければキュー。 | 保持しているキューの作業。上と同じです。 | 復元するものはありません。 | いいえ。応答しない間は **Valkey** (`valkey`)。 |
-| `<release>-postgresql-cnpg-1`、`-2`、`-3` | CloudNativePG の場合、インスタンスごとの PostgreSQL のコピー。 | 一つなら何も失いません。ほかのインスタンスが同じデータを保持しているからです。プライマリのものを失うと、スタンバイがまだ受け取っていなかった最後の書き込みを失うことがあります。すべてなら、すべて。 | 一つなら、CloudNativePG がほかのインスタンスからそのインスタンスを作り直します。すべてなら、ボリュームのスナップショットを復元します ( [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) を参照)。 | いいえ。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
+| `<release>-postgresql-cnpg-1`、`-2`、`-3` | CloudNativePG の場合、インスタンスごとの PostgreSQL のコピー。 | 一つなら何も失いません。ほかのインスタンスが同じデータを保持しているからです。プライマリのものを失うと、スタンバイがまだ受け取っていなかった最後の書き込みを失うことがあります。すべてなら、すべて。 | 一つなら、CloudNativePG がほかのインスタンスからそのインスタンスを作り直します。すべてなら、ボリュームのスナップショットを復元します ( [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) を参照)。 | いいえ。PostgreSQL が応答しない間は **PostgreSQL** (`postgres`)。 |
 | `data-volume-template-chi-…`、ClickHouse のレプリカごとに一つ | Altinity オペレーターの場合、レプリカごとのテレメトリのコピー。 | 一つなら、もう一方のレプリカが同じデータを保持している間は何も失いません。すべてなら、テレメトリの履歴。 | 一つなら、レプリカが新しいボリュームで動き始めたら、 **OneUptime のヘルス > ClickHouse** で追いついたことを確認します。すべてなら、組み込みの ClickHouse と同じです。 | **OneUptime のヘルス > ClickHouse** に、遅れているレプリカや見つからないレプリカが表示されます (Enterprise Edition)。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | Altinity オペレーターの場合、レプリケートされたテーブルの記録を保持する ClickHouse Keeper。 | 一つなら、残りの二つがまだ合意しているので何も失いません。二つ以上なら、ClickHouse のテーブルが読み取り専用になることがあり、新しいテレメトリは保存されません。 | 一つなら、新しいものがほかの二つから追いつきます。二つ以上なら、Keeper が動き始めたら、読み取り専用になった各テーブルで [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) を実行します。 | **OneUptime のヘルス > ClickHouse** に、読み取り専用のレプリカと Keeper への接続が表示されます (Enterprise Edition)。 |
 
@@ -149,8 +149,8 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### Kubernetes でリハーサルする
 
-- **組み込みの PostgreSQL:** 動き続ける OneUptime のデータベースの隣にある新しいデータベースにダンプを復元します。 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) の手順 2 と 3 を実行し、行を確認してから、新しいデータベースを削除します。
-- **CloudNativePG:** OneUptime のクラスターの隣にある専用のクラスターに、ボリュームのスナップショットを復元します。 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) の手順 1 と 2 を実行し、そのデータを OneUptime のものと比べてから、そのクラスターを削除します: `kubectl delete cluster <release>-postgresql-check -n <namespace>`。
+- **組み込みの PostgreSQL:** 動き続ける OneUptime のデータベースの隣にある新しいデータベースにダンプを復元します。 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) の手順 2 と 3 を実行し、行を確認してから、新しいデータベースを削除します。
+- **CloudNativePG:** OneUptime のクラスターの隣にある専用のクラスターに、ボリュームのスナップショットを復元します。 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) の手順 1 と 2 を実行し、そのデータを OneUptime のものと比べてから、そのクラスターを削除します: `kubectl delete cluster <release>-postgresql-check -n <namespace>`。
 
 ## サーバーの外に保管するもの
 
@@ -173,7 +173,7 @@ VALKEY_APPEND_ONLY=yes
 
 すると Valkey はボリュームに追記専用ファイルを書き込みます。遅れは最大一秒で、ディスクの容量を最大でおよそ `VALKEY_MAX_MEMORY` まで使い、ファイルを書き直すときに作るコピーのためのメモリも使います。テレメトリが届くたびにキューのバッチが書き込まれるため、ボリュームは SSD に置いてください。オンにすると Valkey が一度再起動し、その時点で保持しているものは失われるため、 **OneUptime のヘルス > バックグラウンドキュー** でキューが短いときに行ってください。
 
-Kubernetes では、キューに専用の Valkey を割り当てます。これはボリューム上に追記専用ファイルを保持します: `valkey.queue.enabled: true`。`scale` を `medium`、`large`、`petabyte` にした新しいインストールや、`highAvailability` を使うインストールでは、既定でオンです。 [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey) を参照してください。
+Kubernetes では、キューに専用の Valkey を割り当てます。これはボリューム上に追記専用ファイルを保持します: `valkey.queue.enabled: true`。`scale` を `medium`、`large`、`petabyte` にした新しいインストールや、`highAvailability` を使うインストールでは、既定でオンです。 [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey) を参照してください。
 
 Valkey がファイルに書き込めないときは、 **OneUptime のヘルス** に **Valkey 永続化** (`valkey-persistence-failed`) が表示されます。
 

@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Det virkede, når** `kubectl get pods` viser hver pod som `Running`, og adressen, som `helm install` udskrev, åbner OneUptime. [Chartets installationsvejledning](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) har alle detaljer.
+**Det virkede, når** `kubectl get pods` viser hver pod som `Running`, og adressen, som `helm install` udskrev, åbner OneUptime. [Chartets installationsvejledning](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) har alle detaljer.
 :::
 
 ## Slå HTTPS til
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Vil du i stedet afslutte TLS ved din egen ingress-controller, så lad `ssl.provision` være slået fra, sæt `httpProtocol: https`, og sæt `ingress.enabled: true` med din controllers `ingress.className`. Chartet gør så sin gateways Service intern og sætter `trustedProxyHops`, så OneUptime ser hver besøgendes egen adresse.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Det virkede, når** `https://oneuptime.example.com` åbner uden certifikatadvarsel. Det første certifikat kommer som regel inden for få minutter. Prøver du OneUptime på `localhost`? Spring dette trin over: et certifikat kræver et domænenavn. Fra da af tjekker OneUptime-tilstand i Admin Dashboard det certifikat, folk får på denne adresse, uanset hvem der leverer det, og sender masteradministratorerne en e-mail, når browsere afviser det, eller det snart udløber. En server, der ikke kan åbne sin egen adresse, bag hairpin-NAT eller split-DNS, siger, at den ikke kunne tjekke: en SSL-certifikatmonitor på adressen, i et hvilket som helst projekt, holder i stedet øje med certifikatet udefra.
