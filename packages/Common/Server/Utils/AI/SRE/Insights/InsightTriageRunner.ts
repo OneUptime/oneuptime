@@ -42,6 +42,12 @@ import {
 } from "../../../../../Types/CodeRepository/CodeRepositoryAllowance";
 import ReadAudienceReader from "../../../ReadAudience/ReadAudienceReader";
 import ReadAudience from "../../../../../Types/BaseDatabase/ReadAudience";
+import ReadAudiencePermission from "../../../../Types/Database/Permissions/ReadAudiencePermission";
+import CodeOwnersTriageContext, {
+  CodeOwnersTriageRouting,
+  formatCodeOwnersForTriageContext,
+  toInsightCodeOwnersEvidence,
+} from "../../../CodeRepository/CodeOwnersTriageContext";
 
 // What a telemetry lane's problem is triaged with (getTelemetryAiScope).
 interface TelemetryAiTriageScope {
@@ -350,6 +356,7 @@ export default class InsightTriageRunner {
     let contextSummary: string;
     let insight: AIInsight | null = null;
     let scope: TelemetryAiTriageScope | null = null;
+    let codeOwnersRouting: CodeOwnersTriageRouting | null = null;
     /*
      * Who reads the triage: everyone who may see the insight - who may read
      * the service it is about, or the whole project for an insight about
@@ -392,12 +399,27 @@ export default class InsightTriageRunner {
         aiInsightId: sentinelInsightId,
       });
 
-      contextSummary = this.buildInsightSummary(insight);
       scope = await InsightTriageRunner.getTelemetryAiScope({
         insight,
         projectId,
         aiRunId,
       });
+
+      // Best-effort CODEOWNERS routing context (strictly within readAudience and repository allowance).
+      try {
+        codeOwnersRouting = await CodeOwnersTriageContext.resolveForInsight({
+          projectId,
+          insight,
+          props: ReadAudiencePermission.getReadProps(readAudience),
+          codeRepositoryAllowance: scope?.codeRepositoryAllowance,
+        });
+      } catch (codeOwnersError) {
+        logger.debug(
+          `AI insights: could not resolve CODEOWNERS for insight ${sentinelInsightId.toString()}: ${codeOwnersError}`,
+        );
+      }
+
+      contextSummary = this.buildInsightSummary(insight, codeOwnersRouting);
     } catch (error) {
       /*
        * Context assembly failed — the run is claimed, so hand it to the
@@ -458,6 +480,15 @@ export default class InsightTriageRunner {
                 triageSummaryMarkdown: postData.analysisMarkdown,
                 triageCompletedAt: OneUptimeDate.getCurrentDate(),
                 classification: classification,
+                ...(codeOwnersRouting
+                  ? {
+                      evidence: {
+                        ...(insight!.evidence || {}),
+                        codeOwners:
+                          toInsightCodeOwnersEvidence(codeOwnersRouting),
+                      },
+                    }
+                  : {}),
               },
               props: { isRoot: true },
             });
@@ -804,7 +835,10 @@ export default class InsightTriageRunner {
   }
 
   // Build the compact insight record that seeds the triage.
-  private static buildInsightSummary(insight: AIInsight): string {
+  private static buildInsightSummary(
+    insight: AIInsight,
+    codeOwnersRouting?: CodeOwnersTriageRouting | null | undefined,
+  ): string {
     const lines: Array<string> = [];
 
     lines.push(
@@ -855,6 +889,16 @@ export default class InsightTriageRunner {
       lines.push(renderedEvidence);
     }
 
+    if (codeOwnersRouting) {
+      const codeOwnersSection: string =
+        formatCodeOwnersForTriageContext(codeOwnersRouting);
+
+      if (codeOwnersSection) {
+        lines.push("");
+        lines.push(codeOwnersSection);
+      }
+    }
+
     /*
      * Detector detailMarkdown and evidence quote raw exception messages —
      * sweep secrets/PII before the text reaches the LLM provider. (The
@@ -889,6 +933,8 @@ export default class InsightTriageRunner {
       "exceptionStackTrace",
       "log",
       "metric",
+      "codeOwners",
+      "correlation",
     ];
 
     for (const section of sections) {

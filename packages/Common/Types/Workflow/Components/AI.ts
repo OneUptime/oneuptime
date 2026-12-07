@@ -73,6 +73,43 @@ const components: Array<ComponentMetadata> = [
         placeholder: "1024",
         isAdvanced: true,
       },
+      {
+        type: ComponentInputType.Boolean,
+        name: translationKey("Use Observability Tools"),
+        description: translationKey(
+          "Allow read-only queries against this project's logs, metrics, traces, exceptions, incidents, SLOs, and recent changes.",
+        ),
+        required: false,
+        id: "enable-observability-toolbox",
+        isAdvanced: true,
+      },
+      {
+        type: ComponentInputType.Number,
+        name: translationKey("Maximum Steps"),
+        description: translationKey(
+          "Maximum model turns when observability tools are enabled, from 1 to 15. Defaults to 5.",
+        ),
+        required: false,
+        id: "max-steps",
+        placeholder: "5",
+        isAdvanced: true,
+        shownWhen: {
+          argumentId: "enable-observability-toolbox",
+          values: ["true"],
+        },
+      },
+      {
+        type: ComponentInputType.JSON,
+        name: translationKey("Output JSON Schema"),
+        description: translationKey(
+          "Optional JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.",
+        ),
+        required: false,
+        id: "output-schema",
+        placeholder:
+          '{ "type": "object", "properties": { "action": { "type": "string" } }, "required": ["action"] }',
+        isAdvanced: true,
+      },
     ],
     returnValues: [
       {
@@ -83,6 +120,16 @@ const components: Array<ComponentMetadata> = [
         ),
         required: false,
         id: "response",
+        isSensitive: true,
+      },
+      {
+        type: ComponentInputType.JSON,
+        name: translationKey("Structured Output"),
+        description: translationKey(
+          "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.",
+        ),
+        required: false,
+        id: "structured-output",
         isSensitive: true,
       },
       {
@@ -118,6 +165,24 @@ const components: Array<ComponentMetadata> = [
         description: translationKey("Output tokens reported by the provider."),
         required: false,
         id: "completion-tokens",
+      },
+      {
+        type: ComponentInputType.Number,
+        name: translationKey("Tool Calls"),
+        description: translationKey(
+          "Number of read-only observability tool calls executed during this step.",
+        ),
+        required: false,
+        id: "tool-calls",
+      },
+      {
+        type: ComponentInputType.Number,
+        name: translationKey("Steps Used"),
+        description: translationKey(
+          "Number of model turns executed during this step.",
+        ),
+        required: false,
+        id: "steps-used",
       },
       {
         type: ComponentInputType.Text,

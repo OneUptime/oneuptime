@@ -74,6 +74,12 @@ describe("MCP Toolsets", () => {
         "list_monitor_status_events",
         "list_logs",
         "list_change_events",
+        "get_trace",
+        "baseline_anomaly",
+        "top_exceptions",
+        "log_histogram",
+        "get_profile_hotspots",
+        "recent_changes",
         "list_service_level_objectives",
         "list_on_call_duty_policy_schedules",
         "list_workflows",
@@ -136,6 +142,19 @@ describe("MCP Toolsets", () => {
       ).toEqual({
         explicit: true,
         toolsets: ["core", "incidents", "monitors"],
+        invalid: [],
+      });
+    });
+
+    it("normalizes the intelligence alias to sre and deduplicates", () => {
+      expect(parseToolsetsQuery("intelligence")).toEqual({
+        explicit: true,
+        toolsets: ["sre"],
+        invalid: [],
+      });
+      expect(parseToolsetsQuery("SRE, intelligence")).toEqual({
+        explicit: true,
+        toolsets: ["sre"],
         invalid: [],
       });
     });
@@ -282,6 +301,44 @@ describe("MCP Toolsets", () => {
       expect(names).toContain("create_incident");
       expect(names).toContain("list_monitors");
       expect(names).not.toContain("list_cloud_budgets");
+    });
+
+    it("POST /mcp?toolsets=sre and ?toolsets=intelligence return the curated read-only SRE intelligence toolset", async () => {
+      const sreRes: { status: number; json: any } =
+        await postToolsList("?toolsets=sre");
+      const intelligenceRes: { status: number; json: any } =
+        await postToolsList("?toolsets=intelligence");
+
+      expect(sreRes.status).toBe(200);
+      expect(intelligenceRes.status).toBe(200);
+
+      const sreNames: string[] = sreRes.json.result.tools.map(
+        (t: { name: string }) => {
+          return t.name;
+        },
+      );
+      const intelligenceNames: string[] = intelligenceRes.json.result.tools.map(
+        (t: { name: string }) => {
+          return t.name;
+        },
+      );
+
+      expect(sreNames).toEqual(intelligenceNames);
+      expect(sreNames).toContain("get_trace");
+      expect(sreNames).toContain("baseline_anomaly");
+      expect(sreNames).toContain("top_exceptions");
+      expect(sreNames).toContain("log_histogram");
+      expect(sreNames).toContain("get_profile_hotspots");
+      expect(sreNames).toContain("compare_profiles");
+      expect(sreNames).toContain("recent_changes");
+      expect(sreNames).toContain("find_code_for_exception");
+      expect(sreNames).toContain("query_slos");
+      expect(sreNames).not.toContain("create_incident");
+
+      for (const tool of sreRes.json.result.tools) {
+        expect(tool.annotations?.readOnlyHint).toBe(true);
+        expect(tool.annotations?.destructiveHint).toBe(false);
+      }
     });
 
     it("POST /mcp?toolsets=invalid returns 400 listing valid toolsets", async () => {

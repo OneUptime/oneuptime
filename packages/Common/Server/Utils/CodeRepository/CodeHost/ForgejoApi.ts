@@ -1,3 +1,4 @@
+import logger from "../../Logger";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import {
@@ -41,6 +42,7 @@ import {
   CodeHostPullRequestSummary,
   CodeHostRepository,
   CodeHostRepositoryPage,
+  CodeHostReviewerRequestResult,
   CodeHostServerInfo,
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
@@ -1400,6 +1402,94 @@ export default class ForgejoApi {
             ? PullRequestState.Closed
             : PullRequestState.Open,
     };
+  }
+
+  /*
+   * Best-effort request for Forgejo / Gitea pull request reviewers via
+   * `POST /repos/{owner}/{name}/pulls/{index}/requested_reviewers`.
+   * Non-blocking: never throws on API errors.
+   */
+  public async requestPullRequestReviewers(data: {
+    owner: string;
+    name: string;
+    number: number;
+    reviewers?: ReadonlyArray<string> | undefined;
+    teamReviewers?: ReadonlyArray<string> | undefined;
+  }): Promise<CodeHostReviewerRequestResult> {
+    const clean: (
+      items?: ReadonlyArray<string> | undefined,
+    ) => Array<string> = (
+      items?: ReadonlyArray<string> | undefined,
+    ): Array<string> => {
+      const result: Array<string> = [];
+      const seen: Set<string> = new Set<string>();
+
+      for (const raw of items || []) {
+        const handle: string = (raw || "").trim().replace(/^@+/, "");
+
+        if (!handle) {
+          continue;
+        }
+
+        const key: string = handle.toLowerCase();
+
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(handle);
+        }
+
+        if (result.length >= 15) {
+          break;
+        }
+      }
+
+      return result;
+    };
+
+    const reviewers: Array<string> = clean(data.reviewers);
+    const teamReviewers: Array<string> = clean(data.teamReviewers);
+    const pullNumber: number = Math.floor(data.number);
+
+    if (
+      !Number.isSafeInteger(pullNumber) ||
+      pullNumber <= 0 ||
+      (reviewers.length === 0 && teamReviewers.length === 0)
+    ) {
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+      };
+    }
+
+    try {
+      await this.client.postJson(
+        `${ForgejoApi.repositoryPath(data.owner, data.name)}/pulls/${pullNumber}/requested_reviewers`,
+        {
+          ...(reviewers.length > 0 ? { reviewers } : {}),
+          ...(teamReviewers.length > 0
+            ? { team_reviewers: teamReviewers }
+            : {}),
+        },
+      );
+
+      return {
+        requestedReviewers: reviewers,
+        requestedTeamReviewers: teamReviewers,
+      };
+    } catch (error) {
+      const message: string =
+        error instanceof Error ? error.message : String(error);
+
+      logger.warn(
+        `${this.client.getProviderName()} did not request reviewers for pull request #${pullNumber} in ${data.owner}/${data.name}: ${message}`,
+      );
+
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: message,
+      };
+    }
   }
 
   /*

@@ -26,7 +26,10 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import GlobalCache from "../../../Infrastructure/GlobalCache";
 import ArrayUtil from "../../../../Utils/Array";
 import * as crypto from "crypto";
-import { CodeHostFileExpected } from "../CodeHost/CodeHostTypes";
+import {
+  CodeHostFileExpected,
+  CodeHostReviewerRequestResult,
+} from "../CodeHost/CodeHostTypes";
 import CodeHostFilesMovedError from "../CodeHost/CodeHostFilesMovedError";
 import CodeHostText from "../CodeHost/CodeHostText";
 import CiFailureLogSanitizer, {
@@ -206,6 +209,8 @@ export interface GitHubOpenedFixPullRequest {
   title: string;
   // False when GitHub said one was open for the branch already, and this is it.
   isNew: boolean;
+  // GitHub login of the PR author, when returned by the API (used to exclude self-review requests).
+  authorLogin?: string | undefined;
 }
 
 // The commit a pull request merged as: a full or abbreviated SHA.
@@ -3378,6 +3383,192 @@ export default class GitHubUtil extends HostedCodeRepository {
     );
   }
 
+  /*
+   * Best-effort request for GitHub pull request reviewers (users and/or org
+   * teams). Non-blocking: never throws on API or token errors so an already
+   * opened pull request is never lost. When a batch request hits HTTP 422
+   * (e.g. one stale or non-collaborator handle in CODEOWNERS) and more than
+   * one reviewer was requested, retries each handle individually so valid
+   * owners still receive the review request.
+   */
+  @CaptureSpan()
+  public static async requestPullRequestReviewers(data: {
+    installationId: string;
+    organizationName: string;
+    repositoryName: string;
+    pullRequestNumber: number;
+    reviewers?: ReadonlyArray<string> | undefined;
+    teamReviewers?: ReadonlyArray<string> | undefined;
+  }): Promise<CodeHostReviewerRequestResult> {
+    const normalizeHandles: (
+      items?: ReadonlyArray<string> | undefined,
+    ) => Array<string> = (
+      items?: ReadonlyArray<string> | undefined,
+    ): Array<string> => {
+      const unique: Array<string> = [];
+      const seen: Set<string> = new Set<string>();
+
+      for (const raw of items || []) {
+        const cleaned: string = (raw || "").trim().replace(/^@+/, "");
+
+        if (!cleaned) {
+          continue;
+        }
+
+        const key: string = cleaned.toLowerCase();
+
+        if (!seen.has(key)) {
+          seen.add(key);
+          unique.push(cleaned);
+        }
+
+        if (unique.length >= 15) {
+          break;
+        }
+      }
+
+      return unique;
+    };
+
+    const reviewers: Array<string> = normalizeHandles(data.reviewers);
+    const teamReviewers: Array<string> = normalizeHandles(data.teamReviewers);
+
+    if (reviewers.length === 0 && teamReviewers.length === 0) {
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+      };
+    }
+
+    const pullNumber: number = Math.floor(data.pullRequestNumber);
+
+    if (!Number.isSafeInteger(pullNumber) || pullNumber <= 0) {
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: "Invalid pull request number.",
+      };
+    }
+
+    try {
+      const tokenData: GitHubInstallationToken =
+        await GitHubUtil.getRepositoryAccessToken({
+          installationId: data.installationId,
+          organizationName: data.organizationName,
+          repositoryName: data.repositoryName,
+          permissions: { pull_requests: "write", metadata: "read" },
+        });
+
+      const headers: Headers = GitHubUtil.buildApiHeaders(tokenData.token);
+      const url: URL = URL.fromString(
+        `https://api.github.com/repos/${encodeURIComponent(
+          data.organizationName,
+        )}/${encodeURIComponent(data.repositoryName)}/pulls/${pullNumber}/requested_reviewers`,
+      );
+
+      const postRequest: (
+        body: JSONObject,
+      ) => Promise<HTTPErrorResponse | HTTPResponse<JSONObject>> = async (
+        body: JSONObject,
+      ): Promise<HTTPErrorResponse | HTTPResponse<JSONObject>> => {
+        return await API.post({
+          url,
+          data: body,
+          headers,
+          options: { sameServerRedirectsOnly: true },
+        });
+      };
+
+      const batchBody: JSONObject = {
+        ...(reviewers.length > 0 ? { reviewers } : {}),
+        ...(teamReviewers.length > 0 ? { team_reviewers: teamReviewers } : {}),
+      };
+
+      const batchResult: HTTPErrorResponse | HTTPResponse<JSONObject> =
+        await postRequest(batchBody);
+
+      if (!(batchResult instanceof HTTPErrorResponse)) {
+        return {
+          requestedReviewers: reviewers,
+          requestedTeamReviewers: teamReviewers,
+        };
+      }
+
+      const batchError: string = GitHubUtil.describeGitHubError(batchResult);
+
+      /*
+       * GitHub rejects the entire batch with 422 if a single handle is invalid,
+       * is the PR author, or is not a collaborator. Retry individually so valid
+       * owners still get requested.
+       */
+      if (
+        batchResult.statusCode === 422 &&
+        reviewers.length + teamReviewers.length > 1
+      ) {
+        const succeededReviewers: Array<string> = [];
+        const succeededTeams: Array<string> = [];
+        let firstError: string | undefined;
+
+        for (const reviewer of reviewers) {
+          const single: HTTPErrorResponse | HTTPResponse<JSONObject> =
+            await postRequest({ reviewers: [reviewer] });
+
+          if (single instanceof HTTPErrorResponse) {
+            firstError = firstError || GitHubUtil.describeGitHubError(single);
+          } else {
+            succeededReviewers.push(reviewer);
+          }
+        }
+
+        for (const team of teamReviewers) {
+          const single: HTTPErrorResponse | HTTPResponse<JSONObject> =
+            await postRequest({ team_reviewers: [team] });
+
+          if (single instanceof HTTPErrorResponse) {
+            firstError = firstError || GitHubUtil.describeGitHubError(single);
+          } else {
+            succeededTeams.push(team);
+          }
+        }
+
+        if (firstError) {
+          logger.warn(
+            `GitHub partially requested reviewers for ${data.organizationName}/${data.repositoryName}#${pullNumber}: ${firstError}`,
+          );
+        }
+
+        return {
+          requestedReviewers: succeededReviewers,
+          requestedTeamReviewers: succeededTeams,
+          ...(firstError ? { error: firstError } : {}),
+        };
+      }
+
+      logger.warn(
+        `GitHub did not request reviewers for ${data.organizationName}/${data.repositoryName}#${pullNumber}: ${batchError}`,
+      );
+
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: batchError,
+      };
+    } catch (error) {
+      const message: string =
+        error instanceof Error ? error.message : String(error);
+
+      logger.warn(
+        `Failed to request GitHub reviewers for ${data.organizationName}/${data.repositoryName}#${pullNumber}: ${message}`,
+      );
+
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: message,
+      };
+    }
+  }
+
   // A pull request GitHub answered with, as a fix records it.
   private static readOpenedFixPullRequest(data: {
     pullRequest: JSONObject;
@@ -3399,6 +3590,12 @@ export default class GitHubUtil extends HostedCodeRepository {
       );
     }
 
+    const authorLoginRaw: unknown = (
+      data.pullRequest["user"] as JSONObject | undefined
+    )?.["login"];
+    const authorLogin: string =
+      typeof authorLoginRaw === "string" ? authorLoginRaw.trim() : "";
+
     return {
       id: Number.isSafeInteger(id) && id > 0 ? id : number,
       number,
@@ -3409,6 +3606,7 @@ export default class GitHubUtil extends HostedCodeRepository {
           ? (data.pullRequest["title"] as string)
           : data.title,
       isNew: data.isNew,
+      ...(authorLogin ? { authorLogin } : {}),
     };
   }
 
