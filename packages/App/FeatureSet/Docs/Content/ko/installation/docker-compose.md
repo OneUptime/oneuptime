@@ -1210,7 +1210,7 @@ PostgreSQL을 복원하려면 PostgreSQL을 실행 중인 상태로 두고 `conf
 
 복원은 OneUptime을 직접 멈췄다가 마지막에 다시 시작하므로, OneUptime은 실행 중인 상태로 두세요. 무엇이든 바꾸기 전에 현재 데이터베이스를 `Backups/before-restore-<date>T<time>Z-v<version>.backup`에 저장합니다(`npm run restore -- --no-safety-backup`은 이 단계를 건너뜁니다). 백업을 새 데이터베이스에 복원하고 설치된 OneUptime 버전까지 올린 다음에야 OneUptime의 데이터베이스 자리에 놓으며, 기존 데이터베이스는 `oneuptimedb_old_<time>`으로 보관합니다. 어느 단계든 실패하면 어느 단계인지 알려 주며, OneUptime의 데이터베이스는 그대로 남습니다. 복원된 데이터에 문제가 없으면 복원이 마지막에 출력하는 명령으로 기존 데이터베이스를 삭제하세요.
 
-백업은 그것을 만든 OneUptime 버전이나 그보다 새로운 버전에 복원됩니다. 이전 버전으로 돌아가려면 먼저 `config.env`의 `APP_TAG`를 그 버전으로 설정하고 `npm run update`를 실행한 다음, 그 버전이 만든 백업을 복원하세요. 직접 운영하는 PostgreSQL(`DATABASE_RESTORE_HOST`)이라면 그 사용자에게 데이터베이스를 만들 권한(`ALTER USER <user> CREATEDB;`)이 있어야 하며, 사용자가 OneUptime의 데이터베이스를 소유하거나 슈퍼유저여야 합니다.
+백업은 그것을 만든 OneUptime 버전이나 그보다 새로운 버전에 복원됩니다. 이전 버전이 만든 백업으로 그 버전으로 돌아가려면 `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`을 실행하세요. [Docker Compose에서 되돌리기](/docs/installation/upgrading#docker-compose에서-되돌리기)에서 설명하듯이 그 버전을 체크아웃하고, 시작하기 전에 백업을 데이터베이스 자리에 넣습니다. `npm run rollback`은 14.0.94까지 되돌아갈 수 있습니다. 그보다 이전 버전이라면 그 절에서 말하는 대로 태그를 체크아웃하고 `APP_TAG`를 그 버전으로 설정한 다음, 그 버전이 만든 백업을 복원하세요. 직접 운영하는 PostgreSQL(`DATABASE_RESTORE_HOST`)이라면 그 사용자에게 데이터베이스를 만들 권한(`ALTER USER <user> CREATEDB;`)이 있어야 하며, 사용자가 OneUptime의 데이터베이스를 소유하거나 슈퍼유저여야 합니다.
 
 > [!CAUTION]
 > `restore.sh`는 데이터베이스 전체를 백업으로 바꿉니다. 백업이 만들어진 뒤 바뀐 것은 모두 OneUptime에서 사라집니다. 시작하기 전에 묻습니다. 보여 주는 백업과 데이터베이스 이름을 확인하세요.

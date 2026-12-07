@@ -1210,7 +1210,7 @@ ClickHouse 把遙測資料保存在 Docker 磁碟區 `oneuptime_clickhouse` 中�
 
 還原會自行停止 OneUptime，並在結束時再次啟動它，所以請讓它保持執行。在做出任何變更之前，它會把資料庫目前的狀態儲存到 `Backups/before-restore-<date>T<time>Z-v<version>.backup`（`npm run restore -- --no-safety-backup` 會略過這一步）。它會把備份還原到一個新的資料庫，將其更新到已安裝的 OneUptime 版本，然後才用它取代 OneUptime 的資料庫，原資料庫則以 `oneuptimedb_old_<time>` 的名稱保留。如果某個步驟失敗，它會說明是哪一步，OneUptime 的資料庫則保持原樣。確認還原後的資料無誤後，請使用還原結束時輸出的指令刪除舊資料庫。
 
-備份可以還原到產生它的 OneUptime 版本或更新的版本上。若要回到較舊的版本，請先把 `config.env` 中的 `APP_TAG` 設為該版本並執行 `npm run update`，然後還原該版本產生的備份。使用你自己的 PostgreSQL（`DATABASE_RESTORE_HOST`）時，其使用者需要有建立資料庫的權限（`ALTER USER <user> CREATEDB;`），而且必須擁有 OneUptime 的資料庫，或是超級使用者。
+備份可以還原到產生它的 OneUptime 版本或更新的版本上。若要以較舊版本產生的備份回到該版本，請執行 `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`：它會簽出該版本，並在啟動它之前把備份放到資料庫的位置上，如 [在 Docker Compose 上復原](/docs/installation/upgrading#在-docker-compose-上復原) 所述。`npm run rollback` 最遠可回到 14.0.94：若是更舊的版本，請依該節所說簽出其標籤，並將 `APP_TAG` 設為該版本，然後還原該版本產生的備份。使用你自己的 PostgreSQL（`DATABASE_RESTORE_HOST`）時，其使用者需要有建立資料庫的權限（`ALTER USER <user> CREATEDB;`），而且必須擁有 OneUptime 的資料庫，或是超級使用者。
 
 > [!CAUTION]
 > `restore.sh` 會用備份取代整個資料庫：備份建立之後的所有變更都會從 OneUptime 中消失。它在開始之前會先詢問；請檢查它顯示的備份和資料庫名稱。

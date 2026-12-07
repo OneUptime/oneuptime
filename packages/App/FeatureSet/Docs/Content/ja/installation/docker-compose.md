@@ -1210,7 +1210,7 @@ PostgreSQL を復元するには、PostgreSQL を動かしたまま、`config.en
 
 復元は OneUptime 自体を止め、最後にもう一度起動するため、動かしたままにしておいてください。何かを変更する前に、現在のデータベースを `Backups/before-restore-<date>T<time>Z-v<version>.backup` に保存します (`npm run restore -- --no-safety-backup` でこれを省略できます)。バックアップを新しいデータベースに復元し、それをインストールされている OneUptime のバージョンまで更新してから、初めて OneUptime のデータベースと置き換えます。元のデータベースは `oneuptimedb_old_<time>` として残ります。いずれかの手順が失敗すると、どの手順かを示し、OneUptime のデータベースは元のままです。復元したデータに問題がなければ、復元の最後に表示されるコマンドで古いデータベースを削除してください。
 
-バックアップは、それを作成した OneUptime のバージョンか、それより新しいバージョンに復元できます。古いバージョンに戻すには、まず `config.env` の `APP_TAG` をそのバージョンにして `npm run update` を実行し、そのバージョンが作成したバックアップを復元します。独自の PostgreSQL (`DATABASE_RESTORE_HOST`) では、そのユーザーにデータベースを作成する権限 (`ALTER USER <user> CREATEDB;`) が必要で、OneUptime のデータベースを所有しているか、スーパーユーザーである必要があります。
+バックアップは、それを作成した OneUptime のバージョンか、それより新しいバージョンに復元できます。古いバージョンが作成したバックアップでそのバージョンに戻すには、`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` を実行します。[Docker Compose で戻す](/docs/installation/upgrading#docker-compose-で戻す) で説明しているとおり、そのバージョンをチェックアウトし、起動する前にバックアップをデータベースと置き換えます。`npm run rollback` が戻れるのは 14.0.94 までです。それより古いバージョンでは、その節のとおりにタグをチェックアウトして `APP_TAG` をそれに設定してから、そのバージョンが作成したバックアップを復元します。独自の PostgreSQL (`DATABASE_RESTORE_HOST`) では、そのユーザーにデータベースを作成する権限 (`ALTER USER <user> CREATEDB;`) が必要で、OneUptime のデータベースを所有しているか、スーパーユーザーである必要があります。
 
 > [!CAUTION]
 > `restore.sh` はデータベース全体をバックアップで置き換えます: バックアップの作成以降に変わったものは、OneUptime から失われます。開始する前に確認を求めるので、表示されるバックアップとデータベース名を確認してください。
