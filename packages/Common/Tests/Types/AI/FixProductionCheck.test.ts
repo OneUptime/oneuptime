@@ -1,3 +1,4 @@
+import AIInsightType from "../../../Types/AI/AIInsightType";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import FixProductionCheck, {
   FixProductionCheckHelper,
@@ -114,7 +115,84 @@ describe("FixProductionCheckHelper.fromDatabaseValue", () => {
       "Telemetry",
       "TelemetryLeak",
       "StoreConfiguration",
+      "Profile",
+      "LogPattern",
+      "MetricHealth",
     ]);
+  });
+});
+
+describe("FixProductionCheckHelper.forInsightType", () => {
+  test("maps every Telemetry AI lane and verifiable insight type to its production check", () => {
+    expect(
+      FixProductionCheckHelper.forInsightType(AIInsightType.ProfileHotspot),
+    ).toBe(FixProductionCheck.Profile);
+
+    expect(
+      FixProductionCheckHelper.forInsightType(
+        AIInsightType.TraceLatencyRegression,
+      ),
+    ).toBe(FixProductionCheck.Performance);
+    expect(
+      FixProductionCheckHelper.forInsightType(AIInsightType.TraceSlowOperation),
+    ).toBe(FixProductionCheck.Performance);
+
+    expect(
+      FixProductionCheckHelper.forInsightType(
+        AIInsightType.TraceFailingOperation,
+      ),
+    ).toBe(FixProductionCheck.Exception);
+    expect(
+      FixProductionCheckHelper.forInsightType(AIInsightType.NewException),
+    ).toBe(FixProductionCheck.Exception);
+    expect(
+      FixProductionCheckHelper.forInsightType(AIInsightType.ExceptionSpike),
+    ).toBe(FixProductionCheck.Exception);
+    expect(
+      FixProductionCheckHelper.forInsightType(
+        AIInsightType.ExceptionMissingStackTrace,
+      ),
+    ).toBe(FixProductionCheck.Exception);
+
+    expect(
+      FixProductionCheckHelper.forInsightType(
+        AIInsightType.TraceMissingTracing,
+      ),
+    ).toBe(FixProductionCheck.Telemetry);
+
+    for (const logType of [
+      AIInsightType.LogErrorPattern,
+      AIInsightType.LogNoisyPattern,
+      AIInsightType.LogMissingLogging,
+      AIInsightType.ErrorLogSpike,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(logType)).toBe(
+        FixProductionCheck.LogPattern,
+      );
+    }
+
+    for (const metricType of [
+      AIInsightType.MetricHighCardinality,
+      AIInsightType.MetricHistogramBuckets,
+      AIInsightType.MetricMissingMetrics,
+      AIInsightType.MetricMissingRequestMetrics,
+      AIInsightType.MetricDrift,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(metricType)).toBe(
+        FixProductionCheck.MetricHealth,
+      );
+    }
+  });
+
+  test("returns null for insight types without a code-deploy production check or unknown values", () => {
+    expect(
+      FixProductionCheckHelper.forInsightType(AIInsightType.DataDrift),
+    ).toBeNull();
+    expect(
+      FixProductionCheckHelper.forInsightType(AIInsightType.DeployRegression),
+    ).toBeNull();
+    expect(FixProductionCheckHelper.forInsightType(undefined)).toBeNull();
+    expect(FixProductionCheckHelper.forInsightType("UnknownType")).toBeNull();
   });
 });
 
