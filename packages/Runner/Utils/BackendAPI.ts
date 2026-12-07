@@ -131,6 +131,8 @@ interface OpenPullRequestResponse {
   hostPullRequestId?: number | null;
   title?: string;
   isNew?: boolean;
+  requestedReviewers?: Array<string>;
+  requestedTeamReviewers?: Array<string>;
   message?: string;
 }
 
@@ -291,6 +293,8 @@ export interface OpenPullRequestOptions {
   // Outcome of the pre-PR build/test verification loop (Passed/Failed/Skipped).
   runnerVerificationStatus?: string | undefined;
   runnerVerificationSummary?: string | undefined;
+  // Repository-relative files changed by this fix (used by server for CODEOWNERS reviewer requests).
+  changedFiles?: Array<string> | undefined;
 }
 
 // A pull request OneUptime opened for a run, or found open already.
@@ -303,6 +307,8 @@ export interface OpenedPullRequest {
   title: string;
   // False when it was open already: the answer to an earlier ask.
   isNew: boolean;
+  requestedReviewers?: Array<string> | undefined;
+  requestedTeamReviewers?: Array<string> | undefined;
 }
 
 export interface RecordPullRequestOptions {
@@ -868,6 +874,9 @@ export default class BackendAPI {
         ...(options.runnerVerificationSummary
           ? { runnerVerificationSummary: options.runnerVerificationSummary }
           : {}),
+        ...(options.changedFiles && options.changedFiles.length > 0
+          ? { changedFiles: options.changedFiles }
+          : {}),
       },
       options: RunnerAPIRequest.getDefaultRequestOptions({
         retries: RECORD_PULL_REQUEST_RETRIES,
@@ -908,6 +917,14 @@ export default class BackendAPI {
           ? data.title
           : options.title,
       isNew: data.isNew !== false,
+      ...(Array.isArray(data.requestedReviewers) &&
+      data.requestedReviewers.length > 0
+        ? { requestedReviewers: data.requestedReviewers }
+        : {}),
+      ...(Array.isArray(data.requestedTeamReviewers) &&
+      data.requestedTeamReviewers.length > 0
+        ? { requestedTeamReviewers: data.requestedTeamReviewers }
+        : {}),
     };
   }
 

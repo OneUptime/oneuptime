@@ -503,6 +503,7 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
       body: prBody,
       summary: agentResult.summary,
       verification,
+      changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
     });
 
     // Cleanup agent

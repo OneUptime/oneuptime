@@ -540,6 +540,7 @@ ${this.privateSubjectReviewNote}
       body: prBody,
       summary: agentResult.summary,
       verification,
+      changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
     });
 
     // Cleanup agent
