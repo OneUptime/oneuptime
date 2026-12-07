@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기).
+- `ssl.skipVerification`은 끈 채로 두세요. 이 값은 설치가 하는 모든 호출의 인증서 검사를 끕니다. 대신 `ssl.trustedCaBundle`로 내부 인증 기관을 신뢰하게 하세요. [자체 인증 기관 신뢰하기](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기)를 참고하세요.
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#ssl-인증서).
 
 ## Hold up under a crowd
@@ -77,40 +77,40 @@ A status page draws its biggest crowd while something is down, when the app is b
 
 ## Keep secrets in your secret store
 
-Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
+차트에 필요한 비밀번호와 키는 `values.yaml`에 넣지 말고, 직접 만든 Kubernetes Secret으로 차트의 `existingSecret` 값과 `externalSecrets`를 통해 주세요. [시크릿](/docs/self-hosted/secrets)은 각 항목과, 바꾸면 무엇이 깨지는지, 어떻게 교체하는지를 나열합니다. `encryptionSecret`은 그 페이지가 설명하는 교체 Job으로만 교체하세요. 새 값만 넣으면 저장된 모든 자격 증명을 읽을 수 없게 됩니다. `ENCRYPTION_SECRET`의 사본을 백업과 함께 보관하세요. 이 값 없이 복원한 백업은 그 안의 모든 자격 증명을 빈 값으로 읽습니다.
 
-### Read secrets from files
+### 파일에서 시크릿 읽기
 
-Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
+다음 설정은 각각 파일에서 가져올 수도 있습니다. `NAME_FILE`을 `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`처럼 파일 경로로 설정하면, OneUptime은 `NAME`을 그 파일에서 앞뒤의 공백과 줄바꿈을 뺀 채 읽습니다:
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
-- The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
-- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
-- `DATABASE_PASSWORD`, as before
+- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`
+- `CLICKHOUSE_PASSWORD`와 Valkey의 비밀번호: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD`, `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- 서버의 이메일 시크릿: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN`, `GLOBAL_EMAIL_RESEND_API_KEY`
+- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`
+- 이전과 같이 `DATABASE_PASSWORD`
 
-When both `NAME` and `NAME_FILE` are set, the file wins. As it starts, OneUptime's log names each setting it read from a file, and says when `NAME` held another value. It never logs what a file holds. A file it cannot read, or an empty one, stops it, and the log names the setting and the file.
+`NAME`과 `NAME_FILE`이 모두 설정되어 있으면 파일이 우선합니다. OneUptime은 시작할 때 파일에서 읽은 각 설정의 이름을 로그에 남기고, `NAME`에 다른 값이 있었으면 그렇다고 알립니다. 파일의 내용은 절대 로그에 남기지 않습니다. 읽을 수 없거나 비어 있는 파일이 있으면 시작을 멈추고, 로그에 그 설정과 파일을 남깁니다.
 
 ### Docker Compose
 
-`config.env` holds every password and key of a Docker Compose install, so only its owner should read it:
+`config.env`에는 Docker Compose 설치의 모든 비밀번호와 키가 들어 있으므로 소유자만 읽을 수 있어야 합니다:
 
-- `npm start` and the installer create `config.env` readable and writable by its owner alone (mode `600`). So does `npm start` with a `config.env` you copied from `config.example.env` yourself, before it writes the secrets into it.
-- `npm start` and `npm run doctor` warn about an older `config.env` that other users of the server can read or change. Make it private with `npm run doctor -- --fix`, or with:
+- `npm start`와 설치 프로그램은 소유자만 읽고 쓸 수 있는(모드 `600`) `config.env`를 만듭니다. `config.example.env`에서 직접 복사한 `config.env`가 있으면 `npm start`가 시크릿을 써 넣기 전에 똑같이 합니다.
+- `npm start`와 `npm run doctor`는 서버의 다른 사용자가 읽거나 바꿀 수 있는 예전 `config.env`에 대해 경고합니다. `npm run doctor -- --fix`로, 또는 다음 명령으로 비공개로 만드세요:
 
 ```bash
 chmod 600 config.env
 ```
 
-- Run `npm start`, `npm run update`, `npm run doctor` and `npm run backup` as the user who owns `config.env`, or as root. Another user cannot read a private `config.env`: `npm start` and `npm run doctor` stop, and say whose it is and what to run. To hand the install to another user, give them the file with `sudo chown <user> config.env`.
-- No container reads `config.env`: `npm start` hands its settings to Docker Compose. A private `config.env` changes nothing for OneUptime itself.
+- `npm start`, `npm run update`, `npm run doctor`, `npm run backup`은 `config.env`의 소유자나 root로 실행하세요. 다른 사용자는 비공개 `config.env`를 읽을 수 없습니다. 이때 `npm start`와 `npm run doctor`는 멈추고, 파일이 누구 것인지와 무엇을 실행할지 알려 줍니다. 설치를 다른 사용자에게 넘기려면 `sudo chown <user> config.env`로 파일을 넘기세요.
+- 어떤 컨테이너도 `config.env`를 읽지 않습니다. `npm start`가 설정을 Docker Compose에 넘깁니다. 비공개 `config.env`는 OneUptime 자체에는 아무것도 바꾸지 않습니다.
 
-To keep a secret out of `config.env` altogether, give it to the app as a Docker secret. For `ENCRYPTION_SECRET`:
+시크릿을 `config.env`에서 아예 빼려면 Docker secret으로 앱에 주세요. `ENCRYPTION_SECRET`의 경우:
 
 :::steps
-### Put the key in a file
+### 키를 파일에 넣기
 
-Write the key OneUptime runs with into a file that only the app can read. The app runs as UID 1000. Keep the same key: a new one cannot read what OneUptime has encrypted.
+OneUptime이 실행 중인 키를 앱만 읽을 수 있는 파일에 쓰세요. 앱은 UID 1000으로 실행됩니다. 같은 키를 유지하세요. 새 키로는 OneUptime이 암호화한 것을 읽을 수 없습니다.
 
 ```bash
 sudo install -d -m 700 /etc/oneuptime
@@ -119,9 +119,9 @@ sudo chown 1000 /etc/oneuptime/encryption_secret
 sudo chmod 400 /etc/oneuptime/encryption_secret
 ```
 
-### Give the file to the app
+### 파일을 앱에 주기
 
-Create `docker-compose.override.yml` next to `docker-compose.yml`, or add this to yours:
+`docker-compose.yml` 옆에 `docker-compose.override.yml`을 만들거나, 이미 있는 파일에 다음을 추가하세요:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -138,41 +138,41 @@ secrets:
     file: /etc/oneuptime/encryption_secret
 ```
 
-The ingress reads the key only when it cannot ask the app for its certificates.
+ingress는 앱에 인증서를 물어볼 수 없을 때만 키를 읽습니다.
 
-### Point OneUptime at the file
+### OneUptime이 파일을 가리키게 하기
 
-In `config.env`, empty `ENCRYPTION_SECRET` and name the file:
+`config.env`에서 `ENCRYPTION_SECRET`을 비우고 파일을 지정하세요:
 
 ```ini title="config.env"
 ENCRYPTION_SECRET=
 ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret
 ```
 
-### Start OneUptime again
+### OneUptime 다시 시작
 
 ```bash
 npm start
 ```
 
-The app says where it read the key:
+앱은 키를 어디서 읽었는지 알려 줍니다:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRET_FILE
 ```
 
-It prints `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
+`ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`를 출력합니다.
 :::
 
-Keep a copy of the key with your backups: `npm run backup` saves the database, and a restored database needs the same `ENCRYPTION_SECRET`.
+키의 사본을 백업과 함께 보관하세요. `npm run backup`은 데이터베이스를 저장하며, 복원한 데이터베이스에는 같은 `ENCRYPTION_SECRET`이 필요합니다.
 
-`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` and the `GLOBAL_EMAIL_` secrets move the same way, without the ingress: only the app reads them. Keep `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` in `config.env`: the ingress, the probes, and the ClickHouse and Valkey that Docker Compose runs read them from there too.
+`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN`, `GLOBAL_EMAIL_` 시크릿도 ingress 없이 같은 방법으로 옮길 수 있습니다. 앱만 이 값들을 읽기 때문입니다. `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD`, `VALKEY_PASSWORD`는 `config.env`에 두세요. ingress, 프로브, Docker Compose가 실행하는 ClickHouse와 Valkey도 그곳에서 읽습니다.
 
 ### Kubernetes
 
-The chart gives each pod its secrets from Kubernetes Secrets. To read them from your secret store instead, mount them as files with the [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) and its provider for your store: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or Google Secret Manager. Then point `NAME_FILE` at each file.
+차트는 각 파드에 Kubernetes Secret의 시크릿을 줍니다. 대신 자체 시크릿 저장소에서 읽으려면 [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/)와 저장소에 맞는 공급자(HashiCorp Vault, AWS Secrets Manager, Azure Key Vault, Google Secret Manager)로 시크릿을 파일로 마운트하세요. 그런 다음 각 파일을 `NAME_FILE`로 가리키세요.
 
-Create a `SecretProviderClass` named `oneuptime-secrets` in the release's namespace that puts the key in a file named `encryption-secret`. Then add to `values.yaml`:
+릴리스의 네임스페이스에 키를 `encryption-secret`이라는 파일에 넣는 `SecretProviderClass`를 `oneuptime-secrets`라는 이름으로 만드세요. 그런 다음 `values.yaml`에 다음을 추가하세요:
 
 ```yaml title="values.yaml"
 extraVolumes:
@@ -191,15 +191,15 @@ extraEnv:
     value: /mnt/secrets/encryption-secret
 ```
 
-The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
+최상위 `extraVolumes`, `extraVolumeMounts`, `extraEnv`는 이 시크릿을 읽는 모든 서비스에 닿으므로, 각 서비스가 같은 키를 읽습니다. 차트는 여전히 자체 Secret에서 `ENCRYPTION_SECRET`을 설정하지만 파일이 우선하며, 각 파드는 시작할 때 로그에 그 파일을 남깁니다.
 
-Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
+설치가 실행 중인 키를 저장소에 넣으세요. 새 키로는 OneUptime이 암호화한 것을 읽을 수 없습니다. 다음 명령은 차트가 만든 키를 출력합니다:
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-With HashiCorp Vault, use its CSI provider. The Vault Agent Injector needs annotations on each pod, which the chart does not let you add. The passwords of the databases the chart runs stay in the chart's Secrets: the databases read them from there.
+HashiCorp Vault라면 그 CSI 공급자를 쓰세요. Vault Agent Injector는 각 파드에 어노테이션이 필요한데, 차트는 어노테이션을 추가할 수 없게 되어 있습니다. 차트가 실행하는 데이터베이스의 비밀번호는 차트의 Secret에 그대로 남습니다. 데이터베이스가 그곳에서 읽기 때문입니다.
 
 ## Protect data at rest
 
@@ -226,7 +226,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 
 ### Turn HTTP/2 off until you can upgrade
 
-The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
+게이트웨이는 설치 자체 주소의 HTTPS 포트에서는 그 주소의 TLS를 직접 종료할 때만 HTTP/2를 사용합니다. 즉 Let's Encrypt 인증서(Docker Compose에서는 `PROVISION_SSL=true`, Kubernetes에서는 `ssl.provision: true`)나 직접 준비한 인증서(`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`)를 쓸 때입니다. gRPC로 OTLP를 받는 포트인 4317에서는 TLS 없이 HTTP/2를 사용합니다. 직접 운영하는 로드 밸런서나 ingress가 그 앞에서 TLS를 종료하면, 게이트웨이는 HTTPS 포트에서 HTTP/1.1만 사용합니다.
 
 So when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime yet, turn HTTP/2 off on a gateway that terminates TLS. Upgrading is the fix, and this setting closes HTTP/2 until you can. For example, nginx 1.30.7 fixed CVE-2026-123007 and CVE-2026-123633, which let anyone who can reach the gateway crash its worker processes, and possibly run code in them. A gateway on an older nginx has both, and comes from a release that does not have this setting yet: upgrade it.
 
@@ -286,7 +286,7 @@ Where FIPS 140-validated cryptography is required:
 | Session limits | Session Length |
 | Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
 | Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
-| Secrets kept out of readable files | `config.env` readable by its owner alone; `NAME_FILE` settings with Docker secrets or a CSI secrets volume |
+| 읽을 수 있는 파일에 두지 않는 시크릿 | 소유자만 읽을 수 있는 `config.env`, Docker secret이나 CSI 시크릿 볼륨을 쓰는 `NAME_FILE` 설정 |
 | FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
 
 ## Next steps
