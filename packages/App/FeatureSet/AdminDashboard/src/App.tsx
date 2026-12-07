@@ -313,9 +313,31 @@ const App: () => JSX.Element = () => {
           element={<Logout />}
         />
 
+        {/*
+         * Settings opens on Authentication (/admin/settings/authentication).
+         * Keep the bare /admin/settings path and legacy /admin/settings/host
+         * redirecting there (replaced, so Back skips the redirect) so bookmarks
+         * and links keep working while the Authentication side-menu entry is
+         * highlighted (#13011).
+         */}
         <PageRoute
-          path={RouteMap[PageMap.SETTINGS]?.toString() || ""}
-          element={<SettingsAuthentication />}
+          path="/admin/settings"
+          element={
+            <Navigate
+              replace={true}
+              to={RouteMap[PageMap.SETTINGS_AUTHENTICATION]?.toString() || ""}
+            />
+          }
+        />
+
+        <PageRoute
+          path="/admin/settings/host"
+          element={
+            <Navigate
+              replace={true}
+              to={RouteMap[PageMap.SETTINGS_AUTHENTICATION]?.toString() || ""}
+            />
+          }
         />
 
         <PageRoute

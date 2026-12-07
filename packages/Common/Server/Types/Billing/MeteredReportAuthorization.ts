@@ -30,4 +30,13 @@ export interface MeteredReportAuthorization {
    * takes none, and for a project that may not incur usage charges.
    */
   readonly telemetryBillingStartsAt: Date | undefined;
+  /*
+   * Why the cutoff could not be read, when it could not: the payment
+   * provider refused or failed the read (a subscription it no longer has,
+   * say). The project's usage is still staged, so the usage pages show what
+   * it sent, and none of it is charged until a later report reads the
+   * cutoff - which waives every day before it first. Undefined when the
+   * cutoff was read, or was not needed.
+   */
+  readonly telemetryBillingStartError?: unknown;
 }

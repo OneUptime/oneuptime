@@ -372,6 +372,7 @@
     "Custom Notification Channels": "사용자 지정 알림 채널",
     "Notification Delivery Metrics": "알림 전달 메트릭",
     "SMS and Call Gateway": "SMS 및 통화 게이트웨이",
+    "Telegram Integration": "Telegram 통합",
     "SendGrid Inbound Email": "SendGrid 수신 이메일",
     "Private Network Access": "프라이빗 네트워크 접근",
     "Behind a VPN or Firewall": "VPN 또는 방화벽 뒤에서 운영",

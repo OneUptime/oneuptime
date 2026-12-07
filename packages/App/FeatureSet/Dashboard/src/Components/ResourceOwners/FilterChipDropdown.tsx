@@ -710,11 +710,13 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
           )}
           {!isEmptyOperator && (
             <div className="border-b border-gray-100 p-2">
-              <div className="relative">
-                <Icon
-                  icon={IconProp.Search}
-                  className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-                />
+              <div className="group relative">
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+                >
+                  <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+                </span>
                 <input
                   data-unsaved-changes-ignore
                   ref={searchInputRef}
@@ -733,7 +735,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                       }),
                     })
                   }
-                  className="w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 pl-7 pr-2 text-sm placeholder-gray-400 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                  className="w-full rounded-md border border-gray-200 bg-gray-50 py-1.5 ps-8 pe-2.5 text-sm placeholder-gray-400 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-400"
                 />
               </div>
             </div>

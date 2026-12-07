@@ -474,7 +474,10 @@ describe("every nav title, menu word, aria label and empty value's words written
       }).length,
     ).toBeGreaterThanOrEqual(14);
 
-    // The Admin Dashboard's detail cards: t("common.none") and its kind.
+    /*
+     * The Admin Dashboard's detail cards: t("common.none") and its kind.
+     * Reduced by 3 when Settings > Telegram replaced CardModelDetail with Quick Connect (#13016).
+     */
     expect(
       checkout.sites.filter((site: PlaceholderSite): boolean => {
         return (
@@ -484,7 +487,7 @@ describe("every nav title, menu word, aria label and empty value's words written
           site.isSaidTranslated
         );
       }).length,
-    ).toBeGreaterThanOrEqual(26);
+    ).toBeGreaterThanOrEqual(23);
     /*
      * Every placeholder the subscription page draws is looked up once and
      * said translated - however many it has: it gained a second, for a

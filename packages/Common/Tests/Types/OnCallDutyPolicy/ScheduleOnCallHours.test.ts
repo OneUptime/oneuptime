@@ -16,6 +16,7 @@ import ScheduleOnCallHours, {
 import ScheduleResolution from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
 import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import StartAndEndTime from "../../../Types/Time/StartAndEndTime";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import {
   dailyRestriction,
   noRestriction,
@@ -1009,18 +1010,14 @@ describe("ScheduleOnCallHours - inside and outside the hours", () => {
   });
 
   test("inside and outside together are the gaps given, for any hours", () => {
-    let seed: number = 12654;
-    const random: () => number = (): number => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed / 2147483648;
-    };
+    const random: SeededRandom = seededRandom(12654);
 
     for (let round: number = 0; round < 200; round++) {
       const pick: () => Array<OnCallHoursWindow> = () => {
         const windows: Array<OnCallHoursWindow> = [];
         for (let index: number = 0; index < 6; index++) {
-          const start: number = Math.floor(random() * 200);
-          windows.push(minutes(start, start + 1 + Math.floor(random() * 40)));
+          const start: number = random(200);
+          windows.push(minutes(start, start + 1 + random(40)));
         }
         return ScheduleOnCallHours.join(windows);
       };

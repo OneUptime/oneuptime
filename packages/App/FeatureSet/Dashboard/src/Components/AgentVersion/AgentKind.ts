@@ -264,10 +264,11 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.165.0";
  * second, the exporter's bounded retries and queue, and the collectors'
  * container memory limits and GOMEMLIMIT (#12456); 0.165.4, the PowerStore
  * exporter's busybox base image digest again, as quay.io deleted the one it
- * was pinned to (#12999) - so an agent still running older files is told to
- * upgrade.
+ * was pinned to (#12999); 0.165.5, that busybox from ECR Public's copy of
+ * Docker's official image, which keeps its digests (#12999) - so an agent
+ * still running older files is told to upgrade.
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.4";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.165.5";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
 export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.165.0";
 /*

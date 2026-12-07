@@ -165,6 +165,37 @@ afterEach(() => {
 });
 
 describe("Admin Settings: only Basic starts open", () => {
+  test("on the Settings landing route from the nav menu, Authentication is highlighted by default (#13011)", async () => {
+    expect(adminRoute(PageMap.SETTINGS)).toBe("/admin/settings/authentication");
+
+    for (const path of [
+      adminRoute(PageMap.SETTINGS),
+      "/admin/settings",
+      "/admin/settings/host",
+    ]) {
+      goTo(path);
+      await renderMenu(<AdminSettingsSideMenu />);
+
+      expect(isExpanded("Basic")).toBe(true);
+      expect(activeLinkTitles()).toEqual(["Authentication"]);
+      cleanup();
+    }
+  });
+
+  test("on a Global SSO or Global OIDC provider detail page, Single Sign-On stays highlighted", async () => {
+    for (const page of [
+      PageMap.SETTINGS_GLOBAL_SSO_VIEW,
+      PageMap.SETTINGS_GLOBAL_OIDC_VIEW,
+    ]) {
+      goTo(adminRoute(page, PROJECT_MODEL_ID));
+      await renderMenu(<AdminSettingsSideMenu />);
+
+      expect(isExpanded("Basic")).toBe(true);
+      expect(activeLinkTitles()).toEqual(["Single Sign-On"]);
+      cleanup();
+    }
+  });
+
   test("on the Authentication page, every section after Basic is folded", async () => {
     goTo(adminRoute(PageMap.SETTINGS_AUTHENTICATION));
     await renderMenu(<AdminSettingsSideMenu />);
