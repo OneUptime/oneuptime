@@ -60,7 +60,10 @@ const MISSING_TITLE: string = "payments sends traces but no metrics";
 const REQUESTS_TITLE: string =
   "search sends no metrics for the HTTP requests and messages it handles";
 
-const SWITCH_TITLE: string = "Improve metrics and add missing ones";
+const INSIGHTS_SWITCH_TITLE: string =
+  "Find metric problems and missing metrics";
+const FIX_SWITCH_TITLE: string =
+  "Improve metrics and add missing ones with pull requests";
 
 // ?names=long: the names a large estate gives its services and metrics.
 const LONG_CHECKOUT_SERVICE: string =
@@ -242,31 +245,34 @@ test.describe("Metrics → AI tab", () => {
 });
 
 test.describe("Metrics → AI → Settings", () => {
-  test("the switch that is on by default, what pull requests need, and the rules folded under More settings", async ({
+  test("the switches on by default and opt-in for pull requests, what pull requests need, and the rules folded under More settings", async ({
     page,
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
     await inBothThemes(
       page,
-      `${AI}/settings?aiRules=two`,
+      `${AI}/settings?aiRules=two&fix=on`,
       async (theme: "light" | "dark"): Promise<void> => {
         const switches: Locator = page.getByTestId("telemetry-ai-switches");
 
         await expect(switches).toBeVisible({ timeout: 60000 });
-        await expect(switches).toContainText(SWITCH_TITLE);
+        await expect(switches).toContainText(INSIGHTS_SWITCH_TITLE);
         await expect(switches).toContainText(
-          "Every hour OneUptime looks for metrics to improve and for metrics that are missing.",
+          "Every hour OneUptime looks for metrics to improve and metrics that are missing, and files them in Insights. Changes no code.",
         );
-        // What it fixes, not a pull request promised for every problem.
+        await expect(switches).toContainText(FIX_SWITCH_TITLE);
         await expect(switches).toContainText(
-          "OneUptime AI fixes what it can with pull requests.",
+          "OneUptime AI opens pull requests to improve metrics and add missing ones. Nothing is merged automatically.",
         );
         await expect(switches).toContainText(
           "Needs a repository connected in Code.",
         );
         await expect(
-          page.getByRole("switch", { name: SWITCH_TITLE }),
+          page.getByRole("switch", { name: INSIGHTS_SWITCH_TITLE }),
+        ).toHaveAttribute("aria-checked", "true");
+        await expect(
+          page.getByRole("switch", { name: FIX_SWITCH_TITLE }),
         ).toHaveAttribute("aria-checked", "true");
 
         // What the switch leads to sits under it, inside its card.
@@ -326,7 +332,7 @@ test.describe("Metrics → AI → Settings", () => {
     await expect(advanced).toBeVisible({ timeout: 60000 });
     // A pull request for each problem it can fix, not for each problem.
     await expect(advanced).toContainText(
-      "OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix.",
+      "OneUptime AI looks into every problem it finds in your metrics right away, and opens a pull request for each one it can fix while fixing is on.",
     );
     await advanced.getByRole("button", { name: /More settings/ }).click();
 
@@ -334,7 +340,7 @@ test.describe("Metrics → AI → Settings", () => {
     if (!isPhone(testInfo)) {
       await expect(
         page.getByText(
-          "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix.",
+          "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on.",
           { exact: false },
         ),
       ).toBeVisible();
@@ -343,7 +349,7 @@ test.describe("Metrics → AI → Settings", () => {
     // The empty table: no rules, and what that means for metric problems.
     await expect(
       page.getByText(
-        "Every problem found in your metrics is looked into, and a pull request opened for each one OneUptime AI can fix.",
+        "Every problem found in your metrics is looked into, and a pull request opened for each one OneUptime AI can fix while fixing is on.",
       ),
     ).toBeVisible();
     /*
@@ -402,25 +408,29 @@ test.describe("Metrics → AI → Settings", () => {
     await screenshot(page, testInfo, "settings-new-rule-fix");
   });
 
-  test("with the switch off, nothing is said about pull requests; turned on, it is saved and said under the switch", async ({
+  test("by default finding is on and fixing is off, so nothing is said about pull requests; turned on, it is saved and said under the switch", async ({
     page,
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?lane=off`);
+    await page.goto(`${AI}/settings`);
 
     const switches: Locator = page.getByTestId("telemetry-ai-switches");
-    const laneSwitch: Locator = page.getByRole("switch", {
-      name: SWITCH_TITLE,
+    const insightsSwitch: Locator = page.getByRole("switch", {
+      name: INSIGHTS_SWITCH_TITLE,
+    });
+    const fixSwitch: Locator = page.getByRole("switch", {
+      name: FIX_SWITCH_TITLE,
     });
 
-    await expect(laneSwitch).toBeVisible({ timeout: 60000 });
-    await expect(laneSwitch).toHaveAttribute("aria-checked", "false");
+    await expect(insightsSwitch).toBeVisible({ timeout: 60000 });
+    await expect(insightsSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(fixSwitch).toHaveAttribute("aria-checked", "false");
     await expect(page.getByTestId("telemetry-ai-readiness")).toHaveCount(0);
 
-    await laneSwitch.click();
+    await fixSwitch.click();
 
-    await expect(laneSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(fixSwitch).toHaveAttribute("aria-checked", "true");
     await expect(
       switches.getByTestId("telemetry-ai-readiness-ready"),
     ).toContainText(
@@ -443,7 +453,7 @@ test.describe("Metrics → AI → Settings", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
-    await page.goto(`${AI}/settings?readiness=connect`);
+    await page.goto(`${AI}/settings?fix=on&readiness=connect`);
 
     const connect: Locator = page
       .getByTestId("telemetry-ai-switches")
@@ -629,7 +639,7 @@ test.describe("Metrics → AI → Insights", () => {
         ).toBeVisible({ timeout: 60000 });
         await expect(
           page.getByText(
-            `Turn on '${SWITCH_TITLE}' in AI Settings, and OneUptime looks through your metrics every hour.`,
+            `Turn on '${INSIGHTS_SWITCH_TITLE}' in AI Settings, and OneUptime looks through your metrics every hour.`,
           ),
         ).toBeVisible();
         await expect(page.getByText("No metric problems found")).toHaveCount(0);
@@ -644,7 +654,7 @@ test.describe("Metrics → AI → Insights", () => {
 
     await page.getByRole("button", { name: "Go to AI Settings" }).click();
     await expect(
-      page.getByRole("switch", { name: SWITCH_TITLE }),
+      page.getByRole("switch", { name: INSIGHTS_SWITCH_TITLE }),
     ).toHaveAttribute("aria-checked", "false", { timeout: 60000 });
   });
 });

@@ -1333,6 +1333,7 @@ import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
 import { AddExternalMcpServerToolCallTimeout1809189530000 } from "./1809189530000-AddExternalMcpServerToolCallTimeout";
+import { AddTelemetryInsightSwitches1809189540000 } from "./1809189540000-AddTelemetryInsightSwitches";
 
 export default [
   InitialMigration,
@@ -2670,4 +2671,5 @@ export default [
   IndexDataAssetLateTables1809189510000,
   AddScheduleOnCallHours1809189520000,
   AddExternalMcpServerToolCallTimeout1809189530000,
+  AddTelemetryInsightSwitches1809189540000,
 ];

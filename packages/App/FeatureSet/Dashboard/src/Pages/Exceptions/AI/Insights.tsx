@@ -12,9 +12,8 @@ import React, { FunctionComponent, ReactElement } from "react";
  * Exceptions → AI → Insights: the new and rising exceptions, and the
  * services whose exceptions carry no stack trace, that OneUptime found -
  * AI Insights' inbox, scoped to them, each finding opening in Exceptions'
- * own view. With nothing found while "Find and fix new and rising
- * exceptions" is off - every project made before it, until someone turns
- * it on - the page says the section is off, not that nothing was found.
+ * own view. With nothing found while "Find new and rising exceptions" is
+ * off, the page says the section is off, not that nothing was found.
  */
 const ExceptionsAIInsights: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
@@ -28,7 +27,7 @@ const ExceptionsAIInsights: FunctionComponent<PageComponentProps> = (
       {...props}
       scope={getTelemetryAiInsightsScope(
         TelemetryAiLane.Exception,
-        readiness.readiness?.isLaneOn === false,
+        readiness.readiness?.isInsightsOn === false,
       )}
     />
   );

@@ -418,6 +418,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       const childProps: {
         link?: Link | undefined;
         activeRoute?: Link["to"] | undefined;
+        activeRoutes?: Array<Link["to"]> | undefined;
         icon?: IconProp | undefined;
         title?: string | undefined;
         isTitleTranslated?: boolean | undefined;
@@ -425,6 +426,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       } = child.props as {
         link?: Link | undefined;
         activeRoute?: Link["to"] | undefined;
+        activeRoutes?: Array<Link["to"]> | undefined;
         icon?: IconProp | undefined;
         title?: string | undefined;
         isTitleTranslated?: boolean | undefined;
@@ -855,7 +857,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                         key={`section-${sectionIndex}-count-item-${itemIndex}`}
                         link={item.link}
                         activeRoute={item.activeRoute}
+                        activeRoutes={item.activeRoutes}
                         badgeType={item.badgeType}
+                        badgeLabel={item.badgeLabel}
                         modelType={item.modelType as any}
                         countQuery={item.countQuery as any}
                         requestOptions={item.requestOptions}
@@ -910,7 +914,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                 key={`count-item-${itemIndex}`}
                 link={item.link}
                 activeRoute={item.activeRoute}
+                activeRoutes={item.activeRoutes}
                 badgeType={item.badgeType}
+                badgeLabel={item.badgeLabel}
                 modelType={item.modelType as any}
                 countQuery={item.countQuery as any}
                 requestOptions={item.requestOptions}

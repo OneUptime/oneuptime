@@ -31,6 +31,8 @@ import TelemetryAiRules, {
   TELEMETRY_AI_PROJECT_SELECT,
 } from "../../TelemetryAi/TelemetryAiRules";
 import {
+  TELEMETRY_AI_LANES,
+  TelemetryAiLane,
   TelemetryAiWork,
   getTelemetryAiLaneOfInsightType,
 } from "../../../../../Types/AI/TelemetryAi";
@@ -728,15 +730,24 @@ export default class InsightTriageRunner {
      * scan time (their span-tree evidence needs no LLM verdict — see
      * InsightScanner.routeNewInsight); routing them again here would
      * duplicate the run/PR. The verdict gate applies to exception
-     * insights only.
+     * insights only. A telemetry lane's own kinds are fixed by the lane's
+     * rules; a kind shared with AI Insights (new and spiking exceptions)
+     * yields to the lane's fix rules only while the lane's fix switch is on.
      */
+    const insightLane: TelemetryAiLane | null = getTelemetryAiLaneOfInsightType(
+      insight.insightType,
+    );
+    const isFixedByTelemetryLane: boolean = Boolean(
+      insightLane &&
+        (TelemetryAiRules.isFixOn(project, insightLane) ||
+          !(
+            TELEMETRY_AI_LANES[insightLane].sharedWithAiInsightsInsightTypes ||
+            []
+          ).includes(insight.insightType as AIInsightType)),
+    );
     const isVerdictGatedInsight: boolean =
       insight.insightType !== AIInsightType.TraceLatencyRegression &&
-      /*
-       * A telemetry lane's rules decide its fixes (TelemetryAiRouting) - a
-       * kind it shares with AI Insights only while its switch is on.
-       */
-      !TelemetryAiRules.getLaneWorkingOn(insight.insightType, project);
+      !isFixedByTelemetryLane;
 
     if (
       classification === ExceptionAIClassification.CodeFault &&

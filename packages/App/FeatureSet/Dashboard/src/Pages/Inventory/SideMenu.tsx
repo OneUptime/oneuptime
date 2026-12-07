@@ -89,6 +89,15 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.INVENTORY] as Route,
             ),
           },
+          activeRoutes: [
+            new Route(
+              RouteUtil.populateRouteParams(
+                RouteMap[PageMap.INVENTORY_ROOT] as Route,
+              )
+                .toString()
+                .replace(/\/\*$/, ""),
+            ),
+          ],
           icon: IconProp.ChartBar,
         },
         {
@@ -141,6 +150,15 @@ const InventorySideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.TOPOLOGY] as Route,
             ),
           },
+          activeRoutes: [
+            new Route(
+              RouteUtil.populateRouteParams(
+                RouteMap[PageMap.TOPOLOGY_ROOT] as Route,
+              )
+                .toString()
+                .replace(/\/\*$/, ""),
+            ),
+          ],
           icon: IconProp.FlowDiagram,
         },
         {

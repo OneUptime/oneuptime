@@ -99,19 +99,22 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
     );
   });
 
-  it("names the switch as the Settings page draws it, on for new projects", () => {
+  it("names both switches as the Settings page draws them: read-only insights on by default, pull requests opt-in", () => {
     const switches: ReadonlyArray<{ column: string; title: string }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Profile];
 
-    expect(switches).toHaveLength(1);
+    expect(switches).toHaveLength(2);
     expect(switches[0]!.column).toBe(
-      TELEMETRY_AI_LANES[TelemetryAiLane.Profile].switchColumn,
+      TELEMETRY_AI_LANES[TelemetryAiLane.Profile].insightsSwitchColumn,
+    );
+    expect(switches[1]!.column).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Profile].fixSwitchColumn,
     );
     expect(section).toContain(
-      `holds the switch **${switches[0]!.title}**, on for new projects`,
+      `holds two switches: **${switches[0]!.title}**, on by default for every project (read-only; changes no code), and **${switches[1]!.title}**, off until you turn it on.`,
     );
 
-    // ProjectService turns it on for every new project.
+    // Automatic pull requests stay opt-in for new projects.
     const projectService: string = readSource(
       "Common/Server/Services/ProjectService.ts",
     );
@@ -119,7 +122,7 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
       projectService.indexOf("NEW_PROJECT_AI_DEFAULT_COLUMNS"),
     );
 
-    expect(defaults).toContain('"enableAutomaticProfileRemediation"');
+    expect(defaults).not.toContain('"enableAutomaticProfileRemediation"');
   });
 
   it("gives the paths of Profiles' AI section as its menu draws it", () => {
@@ -206,11 +209,12 @@ describe("the Profiles page's section on finding and fixing slow code", () => {
    * own connection, so the section names no one host, as the switch's note
    * names none.
    */
-  it("says a pull request needs a repository connected in Code, as the switch's note says", () => {
+  it("says a pull request needs a repository connected in Code, as the fix switch's note says", () => {
     const switches: ReadonlyArray<{ note?: string | undefined }> =
       TELEMETRY_AI_SWITCHES[TelemetryAiLane.Profile];
 
-    expect(switches[0]!.note).toBe("Needs a repository connected in Code.");
+    expect(switches[0]!.note).toBeUndefined();
+    expect(switches[1]!.note).toBe("Needs a repository connected in Code.");
     expect(section).toContain(
       "OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent)",
     );
