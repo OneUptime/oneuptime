@@ -18,7 +18,9 @@ import {
   DbJSONResponse,
   Results,
 } from "../../../Services/AnalyticsDatabaseService";
-import ExceptionInstanceService from "../../../Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../../Services/ExceptionInstanceService";
 import LogAggregationService, {
   DEFAULT_ERROR_LOG_SEVERITIES,
   ServiceLogPatterns,
@@ -284,6 +286,8 @@ export default class FixProductionTelemetry {
       type: TableColumnType.ObjectID,
       value: window.serviceId,
     }}`;
+
+    statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
 
     if (window.version) {
       statement.append(
