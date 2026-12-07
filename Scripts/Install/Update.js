@@ -27,6 +27,7 @@ const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { applyChangedDefaults } = require("./ChangedDefaults");
 const {
   ROLLING_BACK_URL,
+  ROLLBACK_COMMAND,
   checkGoingBack,
   backupsFolderOf,
   backupsMadeBy,
@@ -527,6 +528,17 @@ const commandInEachRelease = (command) => {
 };
 
 /*
+ * Where the upgrade guide says how to reach a release the command cannot
+ * move to: for npm run rollback, its way back, which says how to go back
+ * further than npm run rollback does (#13098).
+ */
+const guideFor = (command) => {
+  return scriptOf(command) === scriptOf(ROLLBACK_COMMAND)
+    ? ROLLING_BACK_URL
+    : UPGRADING_DOCS_URL;
+};
+
+/*
  * Whether the release `version` has the command (`script`: package.json's
  * scripts), read with git from its tag: false when it cannot be read.
  */
@@ -804,7 +816,7 @@ const planRelease = (options) => {
   ) {
     log(
       stop(
-        `${tag} is older than the releases ${command} can move to, so nothing was updated or restarted. Follow the upgrade guide for it instead: ${UPGRADING_DOCS_URL}`,
+        `${tag} is older than the releases ${command} can move to, so nothing was updated or restarted. Follow the upgrade guide for it instead: ${guideFor(command)}`,
       ),
     );
     return { stopped: true };
@@ -996,7 +1008,7 @@ const planBundle = (options) => {
   ) {
     log(
       stop(
-        `The bundle's files are not a release ${command} can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${UPGRADING_DOCS_URL}`,
+        `The bundle's files are not a release ${command} can move to, so nothing was updated or restarted. Follow the upgrade guide for ${tag} instead: ${guideFor(command)}`,
       ),
     );
     return { stopped: true };
@@ -1235,7 +1247,10 @@ const planCheckout = (options) => {
 /*
  * Moves the checkout where planCheckout said. Returns false, once a ✗ line
  * has said why, when git refuses: the checkout is then where it was.
- * options.command: the one the person ran, to run again.
+ * options.command: the one the person ran, to run again. options.restored:
+ * the backup npm run rollback has put in the database's place already, when
+ * it has: running it again is then no way on, so the ✗ line names none,
+ * and the caller says how to start the release on the backup (#13098).
  */
 const moveCheckout = (plan, options) => {
   const runGit = options.runGit || runGitCommand;
@@ -1316,10 +1331,12 @@ const moveCheckout = (plan, options) => {
     ) {
       log(
         stop(
-          handEditedFilesMessage(
-            `git checkout ${plan.tag} could not move this checkout`,
-            command,
-          ),
+          options.restored
+            ? `git checkout ${plan.tag} could not move this checkout once the backup was in place, so ${plan.tag} was not started: git says why above.`
+            : handEditedFilesMessage(
+                `git checkout ${plan.tag} could not move this checkout`,
+                command,
+              ),
         ),
       );
       return false;
@@ -2039,7 +2056,8 @@ const goingBack = (options) => {
  * `rollback`, from npm run rollback (Rollback.js), which says what it does
  * itself: { backup, restore }. restore() puts the backup that `backup` names
  * in the database's place once every check has passed, and returns false,
- * having said why, when it did not.
+ * having said why, when it did not. npm run rollback passes its `command`
+ * too, as npm run upgrade does (#13098).
  *
  * `heading: false` and `beforeChanges(facts)`, from npm run upgrade
  * (Upgrade.js, #12894): it says its own heading, and runs its checks after
@@ -2404,6 +2422,7 @@ const run = async (options) => {
       log: log,
       runGit: runGit,
       command: command,
+      restored: restoring,
     })
   ) {
     if (restoring) {

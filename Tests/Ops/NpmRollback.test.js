@@ -38,6 +38,10 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  AIR_GAPPED_COMPOSE_URL,
+  SAVE_COMMAND,
+} = require("../../Scripts/Install/ReleaseBundle");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
 
@@ -138,7 +142,8 @@ const commitOf = (version) => {
 
 /*
  * git, as a checkout of `head` with a tag for each release above sees it:
- * what it was asked, in order.
+ * what it was asked, in order. `refuse`: what git answers a command that
+ * starts with one of its keys instead, such as a checkout it refuses.
  */
 function releaseGit(options) {
   const given = options || {};
@@ -158,6 +163,14 @@ function releaseGit(options) {
 
     if (given.notACheckout) {
       return failure(128);
+    }
+
+    const refused = Object.keys(given.refuse || {}).find((start) => {
+      return command.startsWith(start);
+    });
+
+    if (refused !== undefined) {
+      return given.refuse[refused];
     }
 
     if (args[0] === "rev-parse" && args[1] === "--verify") {
@@ -306,10 +319,12 @@ async function stubbed(script, directory, options) {
       diskChecks.push(git.calls.length);
       return true;
     },
-    isInteractive: false,
+    // Nobody at the terminal, unless a case answers the backup question.
+    isInteractive: Boolean(given.prompt),
+    prompt: given.prompt,
     runBackup: () => {
       backups.push(git.calls.length);
-      return { status: 0 };
+      return { status: given.backupFails ? 1 : 0 };
     },
     runRestore: (args) => {
       restores.push({ args: args, after: git.calls.slice() });
@@ -973,6 +988,112 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
     );
     expect(ROOT_PACKAGE.scripts.rollback.split(" && ").slice(1)).toEqual(
       ROOT_PACKAGE.scripts.update.split(" && ").slice(1),
+    );
+  });
+});
+
+/*
+ * npm run rollback goes back through npm run update's steps (Rollback.js),
+ * and hands them its command, as npm run upgrade does: what a stop there
+ * says to run is npm run rollback (#13098). npm run update, run on its own,
+ * has no ONEUPTIME_UPDATE_TO, so it would stay on the newest release, or
+ * move to it, with no rollback check and no backup restored.
+ */
+describe("what a stopped npm run rollback says to run (#13098)", () => {
+  const OFFLINE = {
+    status: 128,
+    stdout: "",
+    stderr:
+      "fatal: unable to access 'https://github.com/OneUptime/oneuptime.git/': Could not resolve host: github.com",
+  };
+
+  test.each([
+    [
+      "a backup that fails",
+      { env: { ONEUPTIME_RUN_BACKUP: "true" }, backupFails: true },
+      "  ✗ Pre-update backup failed, so nothing new was pulled or started. Fix the backup error first, or re-run with ONEUPTIME_SKIP_BACKUP=true npm run rollback.",
+    ],
+    [
+      "q at the backup question",
+      {
+        prompt: () => {
+          return "q";
+        },
+      },
+      "  ✗ Update aborted before pulling new images. Run npm run backup first, then run npm run rollback again.",
+    ],
+    [
+      "a checkout git refuses",
+      {
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+        git: {
+          refuse: { "-c advice.detachedHead=false checkout": failure() },
+        },
+      },
+      "  ✗ git checkout 17.3.0 could not move this checkout, so nothing was updated or restarted. Files changed in this folder by hand are the usual reason (git status shows them): put them in docker-compose.override.yml or config.env instead, then run npm run rollback again.",
+    ],
+    [
+      "a release older than the ones it goes back to: the guide's way back",
+      {
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+        git: { refuse: { "cat-file -e": failure(128) } },
+      },
+      `  ✗ 17.3.0 is older than the releases npm run rollback can move to, so nothing was updated or restarted. Follow the upgrade guide for it instead: ${ROLLING_BACK_URL}`,
+    ],
+    [
+      "a release this checkout does not have, with no way to GitHub: a bundle",
+      {
+        env: { ONEUPTIME_ROLLBACK_TO: "17.2.0" },
+        git: { refuse: { "fetch --tags": OFFLINE } },
+      },
+      `    To update a server without internet access, bring 17.2.0 across in a bundle: on a machine that reaches GitHub and Docker Hub, run ${SAVE_COMMAND.replace("<version>", "17.2.0")}, carry the folder it writes here, then run ONEUPTIME_UPDATE_BUNDLE=<folder> npm run rollback. ${AIR_GAPPED_COMPOSE_URL}`,
+    ],
+  ])("%s", (_case, options, said) => {
+    return inInstall("18.3.0", { previous: "17.3.0" }, async (directory) => {
+      const result = await stubbed(
+        runRollback,
+        directory,
+        Object.assign({ running: "18.3.0" }, options),
+      );
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([said]);
+      expect(result.out.text()).not.toContain("npm run update");
+      expect(result.restores).toEqual([]);
+      expect(appTagIn(directory)).toBe("release");
+    });
+  });
+
+  /*
+   * Once restore.sh --rollback has put the backup in the database's place,
+   * npm run rollback again is no way on, and npm start alone would bring
+   * the backup up to the newer release: the stop says so, and how to start
+   * the older release on it once git can check it out.
+   */
+  test("a checkout git refuses once the backup is in place says how to start the release on it, not to run anything again", () => {
+    return inInstall(
+      "18.3.0",
+      { backups: [BACKUP_OF_17] },
+      async (directory) => {
+        const result = await stubbed(runRollback, directory, {
+          running: "18.3.0",
+          git: {
+            refuse: { "-c advice.detachedHead=false checkout": failure() },
+          },
+          env: { ONEUPTIME_ROLLBACK_RESTORE: BACKUP_OF_17 },
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.restores).toHaveLength(1);
+        expect(result.out.lines.slice(-2)).toEqual([
+          "  ✗ git checkout 17.3.0 could not move this checkout once the backup was in place, so 17.3.0 was not started: git says why above.",
+          `    The database is the backup ${BACKUP_OF_17} now, and OneUptime is stopped. Once git can check out 17.3.0 (git status shows what is in the way), start 17.3.0 on it: git checkout 17.3.0 && node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG 17.3.0 && npm start`,
+        ]);
+        expect(result.out.text()).not.toContain("nothing was updated");
+        expect(result.out.text()).not.toContain("npm run rollback again");
+        expect(result.out.text()).not.toContain("npm run update");
+        expect(appTagIn(directory)).toBe("release");
+      },
     );
   });
 });
