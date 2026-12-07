@@ -34,6 +34,7 @@ const readinessMock: MockFunction = getJestMockFunction();
 const createExceptionRunMock: MockFunction = getJestMockFunction();
 const createPerformanceRunMock: MockFunction = getJestMockFunction();
 const updateRunMock: MockFunction = getJestMockFunction();
+const deployRegressionRespondMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../../../../Server/Utils/AI/CodeFix/FixRunBudget", () => {
   return {
@@ -90,8 +91,24 @@ jest.mock("../../../../../../Server/Services/AIRunService", () => {
   };
 });
 
+jest.mock(
+  "../../../../../../Server/Utils/AI/SRE/Insights/DeployRegressionResponder",
+  () => {
+    return {
+      __esModule: true,
+      default: {
+        respond: (...args: Array<unknown>): unknown => {
+          return deployRegressionRespondMock(...args);
+        },
+      },
+    };
+  },
+);
+
 /* Imported after the mocks above are registered, so it sees them. */
-import InsightFixRouting from "../../../../../../Server/Utils/AI/SRE/Insights/FixRouting";
+import InsightFixRouting, {
+  InsightFixRoutingResult,
+} from "../../../../../../Server/Utils/AI/SRE/Insights/FixRouting";
 
 /*
  * evidence is an optional column and the project compiles with
@@ -195,6 +212,7 @@ beforeEach(() => {
   createExceptionRunMock.mockReset();
   createPerformanceRunMock.mockReset();
   updateRunMock.mockReset();
+  deployRegressionRespondMock.mockReset();
 
   budgetStatusMock.mockResolvedValue({ allowed: true } as never);
   describeRejectionMock.mockReturnValue("over budget");
@@ -202,6 +220,7 @@ beforeEach(() => {
   createExceptionRunMock.mockResolvedValue(makeRun() as never);
   createPerformanceRunMock.mockResolvedValue(makeRun() as never);
   updateRunMock.mockResolvedValue(undefined as never);
+  deployRegressionRespondMock.mockResolvedValue({} as never);
 });
 
 describe("InsightFixRouting - the project-level gates", () => {
@@ -628,5 +647,59 @@ describe("InsightFixRouting - Exceptions' AI section", () => {
       ).fixAiRunId,
     ).toBeDefined();
     expect(createPerformanceRunMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("InsightFixRouting - DeployRegression routing", () => {
+  function makeDeployRegressionInsight(): AIInsight {
+    const insight: AIInsight = new AIInsight();
+    insight.id = ObjectID.generate();
+    insight.projectId = PROJECT_ID;
+    insight.insightType = AIInsightType.DeployRegression;
+    insight.serviceName = "checkout";
+    return insight;
+  }
+
+  test("routes DeployRegression to DeployRegressionResponder even when enableInsightFixTasks is false", async () => {
+    const suggestionId: ObjectID = ObjectID.generate();
+    deployRegressionRespondMock.mockResolvedValue({
+      rollbackSuggestionId: suggestionId,
+    } as never);
+
+    const result: InsightFixRoutingResult =
+      await InsightFixRouting.routeInsightFix({
+        insight: makeDeployRegressionInsight(),
+        project: makeProject({ enableAi: true, enableInsightFixTasks: false }),
+      });
+
+    expect(deployRegressionRespondMock).toHaveBeenCalledTimes(1);
+    expect(result.rollbackSuggestionId).toEqual(suggestionId);
+    expect(result.fixAiRunId).toBeUndefined();
+  });
+
+  test("master AI kill switch (enableAi === false) stops DeployRegression routing", async () => {
+    const result: InsightFixRoutingResult =
+      await InsightFixRouting.routeInsightFix({
+        insight: makeDeployRegressionInsight(),
+        project: makeProject({ enableAi: false, enableInsightFixTasks: true }),
+      });
+
+    expect(result).toEqual({});
+    expect(deployRegressionRespondMock).not.toHaveBeenCalled();
+  });
+
+  test("forwards fixAiRunId when DeployRegressionResponder queues an auto Git revert PR", async () => {
+    const revertRunId: ObjectID = ObjectID.generate();
+    deployRegressionRespondMock.mockResolvedValue({
+      fixAiRunId: revertRunId,
+    } as never);
+
+    const result: InsightFixRoutingResult =
+      await InsightFixRouting.routeInsightFix({
+        insight: makeDeployRegressionInsight(),
+        project: makeProject({ enableAi: true, enableInsightFixTasks: true }),
+      });
+
+    expect(result.fixAiRunId).toEqual(revertRunId);
   });
 });
