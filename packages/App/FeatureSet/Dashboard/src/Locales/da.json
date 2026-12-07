@@ -53517,7 +53517,6 @@
   "To tell a value is new, this rule looks back {{lookback}} before the period, and could see {{kept}} of it: a value last seen before then reads as new.": "For at afgøre, om en værdi er ny, kigger denne regel {{lookback}} tilbage før perioden og kunne se {{kept}} af det: en værdi, der sidst blev set før da, regnes som ny.",
   "To tell a value is new, this rule looks back {{lookback}} before the period, and none of it is kept. Choose a shorter period.": "For at afgøre, om en værdi er ny, kigger denne regel {{lookback}} tilbage før perioden, og intet af det er opbevaret. Vælg en kortere periode.",
   "To the project that owns it.": "Til det projekt, der ejer den.",
-  "To update a probe, start it again with the latest probe image.": "Opdater en sonde ved at starte den igen med det nyeste sondeimage.",
   "To use OneUptime in another team, add @{{bot}} to it in Mattermost as you would add a person: open the team, then Main Menu → Invite People. Then click Refresh.": "For at bruge OneUptime i et andet team føjer du @{{bot}} til det i Mattermost, ligesom du ville tilføje en person: åbn teamet, og gå så til Hovedmenu → Inviter personer. Klik derefter på Opdater.",
   "To use OneUptime in another workspace, an organization admin adds it in Slack: Organization settings → Integrations → Installed apps → OneUptime → Add to more workspaces. Then click Refresh.": "For at bruge OneUptime i et andet arbejdsområde føjer en organisationsadministrator det til i Slack: Organisationsindstillinger → Integrationer → Installerede apps → OneUptime → Føj til flere arbejdsområder. Klik derefter på Opdater.",
   "To verify, message our bot in Telegram. Pick whichever option is easiest:": "Send en besked til vores bot i Telegram for at bekræfte. Vælg den mulighed, der er nemmest:",
@@ -69288,5 +69287,8 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "Denne kontrol kræver en engangskode, og denne sonde er for gammel til at lave en, så kontrollen blev ikke kørt. Opdater sonden til OneUptime {{version}}, den udgivelse, som denne OneUptime kører.",
+  "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "Denne sonde er for gammel til at sende en anmodningstekst, der er et JSON-array, en enkelt værdi eller tekst, så kontrollen blev ikke kørt. Opdater sonden til OneUptime {{version}}, den udgivelse, som denne OneUptime kører.",
+  "To update a probe, start it again with the image of the release this OneUptime runs.": "Opdater en sonde ved at starte den igen med imaget fra den udgivelse, som denne OneUptime kører."
 }

@@ -53517,7 +53517,6 @@
   "To tell a value is new, this rule looks back {{lookback}} before the period, and could see {{kept}} of it: a value last seen before then reads as new.": "لمعرفة ما إذا كانت القيمة جديدة، تنظر هذه القاعدة إلى ما قبل الفترة مدةً ({{lookback}})، واستطاعت أن ترى جزءًا منها ({{kept}}): تُعَدّ القيمة التي شوهدت آخر مرة قبل ذلك جديدةً.",
   "To tell a value is new, this rule looks back {{lookback}} before the period, and none of it is kept. Choose a shorter period.": "لمعرفة ما إذا كانت القيمة جديدة، تنظر هذه القاعدة إلى ما قبل الفترة مدةً ({{lookback}})، ولم يُحتفَظ بشيء منها. اختر فترة أقصر.",
   "To the project that owns it.": "على المشروع الذي يملكها.",
-  "To update a probe, start it again with the latest probe image.": "لتحديث مسبار، أعد تشغيله بأحدث صورة للمسبار.",
   "To use OneUptime in another team, add @{{bot}} to it in Mattermost as you would add a person: open the team, then Main Menu → Invite People. Then click Refresh.": "لاستخدام OneUptime في فريق آخر، أضف @{{bot}} إليه في Mattermost كما تضيف أي شخص: افتح الفريق واختر القائمة الرئيسية ← دعوة أشخاص. ثم انقر على «تحديث».",
   "To use OneUptime in another workspace, an organization admin adds it in Slack: Organization settings → Integrations → Installed apps → OneUptime → Add to more workspaces. Then click Refresh.": "لاستخدام OneUptime في مساحة عمل أخرى، يضيفه أحد مسؤولي المؤسسة في Slack: إعدادات المؤسسة ← عمليات التكامل ← التطبيقات المثبّتة ← OneUptime ← الإضافة إلى مساحات عمل أخرى. ثم انقر على «تحديث».",
   "To verify, message our bot in Telegram. Pick whichever option is easiest:": "للتحقق، راسل الروبوت الخاص بنا في Telegram. اختر الخيار الأسهل لك:",
@@ -69288,5 +69287,8 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "يتأخر OneUptime في تخزين القياس عن بُعد منذ {{time}}. قد تظهر السجلات والتتبعات والمقاييس الجديدة متأخرة. أُبلغ مسؤول الخادم لديك.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "يفحص OneUptime المراقبات متأخرًا منذ {{time}}. قد تتغير حالتها في وقت متأخر عمّا ينبغي. أُبلغ مسؤول الخادم لديك.",
   "Server Alert Destinations": "وجهات تنبيهات الخادم",
-  "Weekly Health Digest": "ملخص الصحة الأسبوعي"
+  "Weekly Health Digest": "ملخص الصحة الأسبوعي",
+  "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "يحتاج هذا الفحص إلى رمز لمرة واحدة، وهذا المسبار أقدم من أن يولّده، لذا لم يُشغَّل الفحص. حدّث المسبار إلى OneUptime {{version}}، وهو الإصدار الذي يشغّله OneUptime هذا.",
+  "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "هذا المسبار أقدم من أن يرسل نص طلب يكون مصفوفة JSON أو قيمة واحدة أو نصًا عاديًا، لذا لم يُشغَّل الفحص. حدّث المسبار إلى OneUptime {{version}}، وهو الإصدار الذي يشغّله OneUptime هذا.",
+  "To update a probe, start it again with the image of the release this OneUptime runs.": "لتحديث مسبار، أعد تشغيله بصورة الإصدار الذي يشغّله OneUptime هذا."
 }

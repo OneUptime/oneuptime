@@ -53517,7 +53517,6 @@
   "To tell a value is new, this rule looks back {{lookback}} before the period, and could see {{kept}} of it: a value last seen before then reads as new.": "値が新しいかを判断するため、このルールは期間の前を {{lookback}} さかのぼり、そのうち {{kept}} を確認できました。それより前に最後に見られた値は新しいものと見なされます。",
   "To tell a value is new, this rule looks back {{lookback}} before the period, and none of it is kept. Choose a shorter period.": "値が新しいかを判断するため、このルールは期間の前を {{lookback}} さかのぼりますが、その部分は何も保持されていません。より短い期間を選んでください。",
   "To the project that owns it.": "それを所有するプロジェクトへ。",
-  "To update a probe, start it again with the latest probe image.": "プローブを更新するには、最新のプローブイメージで起動し直してください。",
   "To use OneUptime in another team, add @{{bot}} to it in Mattermost as you would add a person: open the team, then Main Menu → Invite People. Then click Refresh.": "別のチームで OneUptime を使うには、人を追加するときと同じように Mattermost で @{{bot}} をそのチームに追加します: チームを開き、［メインメニュー］→［メンバーを招待］を選びます。その後「更新」をクリックしてください。",
   "To use OneUptime in another workspace, an organization admin adds it in Slack: Organization settings → Integrations → Installed apps → OneUptime → Add to more workspaces. Then click Refresh.": "別のワークスペースで OneUptime を使うには、組織の管理者が Slack で追加します: 組織設定 → インテグレーション → インストール済みのアプリ → OneUptime → ほかのワークスペースに追加。その後「更新」をクリックしてください。",
   "To verify, message our bot in Telegram. Pick whichever option is easiest:": "認証するには、Telegram でボットにメッセージを送ってください。最も簡単な方法を選んでください:",
@@ -69288,5 +69287,8 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "このチェックにはワンタイムコードが必要ですが、このプローブは古すぎてコードを生成できないため、チェックは実行されませんでした。プローブを、この OneUptime が実行しているリリースである OneUptime {{version}} に更新してください。",
+  "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "このプローブは古すぎて、JSON 配列、単一の値、またはテキストのリクエストボディを送信できないため、チェックは実行されませんでした。プローブを、この OneUptime が実行しているリリースである OneUptime {{version}} に更新してください。",
+  "To update a probe, start it again with the image of the release this OneUptime runs.": "プローブを更新するには、この OneUptime が実行しているリリースのイメージで起動し直してください。"
 }

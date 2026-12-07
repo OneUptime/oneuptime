@@ -53517,7 +53517,6 @@
   "To tell a value is new, this rule looks back {{lookback}} before the period, and could see {{kept}} of it: a value last seen before then reads as new.": "कोई मान नया है या नहीं, यह जानने के लिए यह नियम अवधि से पहले {{lookback}} पीछे तक देखता है, और उसमें से {{kept}} देख सका: उससे पहले आख़िरी बार देखा गया मान नया माना जाता है।",
   "To tell a value is new, this rule looks back {{lookback}} before the period, and none of it is kept. Choose a shorter period.": "कोई मान नया है या नहीं, यह जानने के लिए यह नियम अवधि से पहले {{lookback}} पीछे तक देखता है, और उसमें से कुछ भी रखा नहीं गया है। कोई छोटी अवधि चुनें।",
   "To the project that owns it.": "उस प्रोजेक्ट को जो इसका मालिक है।",
-  "To update a probe, start it again with the latest probe image.": "किसी प्रोब को अपडेट करने के लिए, उसे नवीनतम प्रोब इमेज के साथ फिर से शुरू करें।",
   "To use OneUptime in another team, add @{{bot}} to it in Mattermost as you would add a person: open the team, then Main Menu → Invite People. Then click Refresh.": "किसी दूसरी टीम में OneUptime का उपयोग करने के लिए, Mattermost में @{{bot}} को उस टीम में वैसे ही जोड़ें जैसे आप किसी व्यक्ति को जोड़ते हैं: टीम खोलें और मुख्य मेनू → लोगों को आमंत्रित करें पर जाएँ। फिर रिफ्रेश पर क्लिक करें।",
   "To use OneUptime in another workspace, an organization admin adds it in Slack: Organization settings → Integrations → Installed apps → OneUptime → Add to more workspaces. Then click Refresh.": "किसी दूसरे वर्कस्पेस में OneUptime का उपयोग करने के लिए, संगठन का कोई एडमिन उसे Slack में जोड़ता है: संगठन सेटिंग्स → इंटीग्रेशन → इंस्टॉल किए गए ऐप → OneUptime → और वर्कस्पेस में जोड़ें। फिर रिफ्रेश पर क्लिक करें।",
   "To verify, message our bot in Telegram. Pick whichever option is easiest:": "सत्यापित करने के लिए Telegram में हमारे बॉट को संदेश भेजें। जो विकल्प सबसे आसान हो, वह चुनें:",
@@ -69288,5 +69287,8 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "इस जाँच को वन-टाइम कोड चाहिए, और यह प्रोब कोड बनाने के लिए बहुत पुराना है, इसलिए जाँच नहीं चली। प्रोब को OneUptime {{version}} में अपडेट करें, वह रिलीज़ जिसे यह OneUptime चलाता है।",
+  "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "यह प्रोब JSON ऐरे, एक मान या टेक्स्ट वाली अनुरोध बॉडी भेजने के लिए बहुत पुराना है, इसलिए जाँच नहीं चली। प्रोब को OneUptime {{version}} में अपडेट करें, वह रिलीज़ जिसे यह OneUptime चलाता है।",
+  "To update a probe, start it again with the image of the release this OneUptime runs.": "किसी प्रोब को अपडेट करने के लिए, उसे उस रिलीज़ की इमेज के साथ फिर से शुरू करें जिसे यह OneUptime चलाता है।"
 }

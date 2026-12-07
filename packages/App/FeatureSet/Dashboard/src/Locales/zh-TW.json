@@ -53517,7 +53517,6 @@
   "To tell a value is new, this rule looks back {{lookback}} before the period, and could see {{kept}} of it: a value last seen before then reads as new.": "為判斷值是否為新值，這條規則會在期間之前回溯 {{lookback}}，其中只能看到 {{kept}}：在此之前最後一次出現的值會被視為新值。",
   "To tell a value is new, this rule looks back {{lookback}} before the period, and none of it is kept. Choose a shorter period.": "為判斷值是否為新值，這條規則會在期間之前回溯 {{lookback}}，但這部分都未保留。請選擇較短的期間。",
   "To the project that owns it.": "傳給擁有它的專案。",
-  "To update a probe, start it again with the latest probe image.": "若要更新探測器，請使用最新的探測器映像檔重新啟動它。",
   "To use OneUptime in another team, add @{{bot}} to it in Mattermost as you would add a person: open the team, then Main Menu → Invite People. Then click Refresh.": "若要在其他團隊中使用 OneUptime，請像新增一個人那樣，在 Mattermost 中將 @{{bot}} 加入該團隊：開啟該團隊，再選擇「主選單」→「邀請成員」。然後點選「重新整理」。",
   "To use OneUptime in another workspace, an organization admin adds it in Slack: Organization settings → Integrations → Installed apps → OneUptime → Add to more workspaces. Then click Refresh.": "若要在其他工作區中使用 OneUptime，需由組織管理員在 Slack 中新增：組織設定 → 整合 → 已安裝的應用程式 → OneUptime → 新增至更多工作區。然後點選「重新整理」。",
   "To verify, message our bot in Telegram. Pick whichever option is easiest:": "若要驗證，請在 Telegram 中傳訊息給我們的機器人。選擇最方便的方式：",
@@ -69288,5 +69287,8 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "This check needs a one-time code, and this probe is too old to make one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "此檢查需要一次性驗證碼，而此探測器版本過舊，無法產生驗證碼，因此未執行檢查。請將探測器更新至 OneUptime {{version}}，即此 OneUptime 執行的版本。",
+  "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.": "此探測器版本過舊，無法傳送 JSON 陣列、單一值或文字形式的請求本文，因此未執行檢查。請將探測器更新至 OneUptime {{version}}，即此 OneUptime 執行的版本。",
+  "To update a probe, start it again with the image of the release this OneUptime runs.": "若要更新探測器，請使用此 OneUptime 執行的版本的映像檔重新啟動它。"
 }
