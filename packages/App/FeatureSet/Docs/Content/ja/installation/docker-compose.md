@@ -406,7 +406,7 @@ chmod 600 certs/oneuptime.key
 
 どちらのファイルも PEM 形式です。証明書のファイルは `-----BEGIN CERTIFICATE-----` で始まり、`fullchain.pem` と同じように、ドメインの証明書が先で、その後に発行した認証局の証明書が続きます。鍵のファイルは `-----BEGIN PRIVATE KEY-----` またはそれに似た行で始まり、パスフレーズはありません。ingress はパスフレーズを入力できないためです: `openssl pkey -in key.pem -out key-without-passphrase.pem` でパスフレーズのない鍵を書き出せます。`.pfx` や `.p12` のファイルからは、`openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` と `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key` で両方を取り出せます。`certs` フォルダーに置いたファイルに Git は手を触れません。
 
-#### config.env でファイルを指定する
+#### config.env で証明書と鍵のファイルを指定する
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
