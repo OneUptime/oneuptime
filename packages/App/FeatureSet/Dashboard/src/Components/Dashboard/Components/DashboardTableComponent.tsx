@@ -876,7 +876,9 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
               {searchText.length > 0 && (
                 <button
                   type="button"
-                  onMouseDown={(e: React.MouseEvent<HTMLButtonElement>): void => {
+                  onMouseDown={(
+                    e: React.MouseEvent<HTMLButtonElement>,
+                  ): void => {
                     e.preventDefault();
                   }}
                   onClick={(): void => {

@@ -133,8 +133,9 @@ describe("Shared search box components render centered leading icons and clean c
     const wrapper: HTMLElement | null = input.closest(".group.relative");
     expect(wrapper).not.toBeNull();
 
-    const iconWrapper: HTMLElement | null =
-      wrapper!.querySelector("span[aria-hidden='true']");
+    const iconWrapper: HTMLElement | null = wrapper!.querySelector(
+      "span[aria-hidden='true']",
+    );
     expect(iconWrapper).not.toBeNull();
     expect(iconWrapper).toHaveClass(
       "pointer-events-none",
@@ -178,8 +179,9 @@ describe("Shared search box components render centered leading icons and clean c
     expect(wrapper).not.toBeNull();
     expect(wrapper).toHaveClass("group", "relative");
 
-    const iconWrapper: HTMLElement | null =
-      wrapper!.querySelector("span[aria-hidden='true']");
+    const iconWrapper: HTMLElement | null = wrapper!.querySelector(
+      "span[aria-hidden='true']",
+    );
     expect(iconWrapper).not.toBeNull();
     expect(iconWrapper).toHaveClass(
       "pointer-events-none",
