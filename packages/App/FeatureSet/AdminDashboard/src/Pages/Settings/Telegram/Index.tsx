@@ -80,6 +80,8 @@ const TELEGRAM_WEBHOOK_URL: string = `${APP_API_URL.toString().replace(/\/$/, ""
 const TELEGRAM_DOCS_URL: URL = URL.fromString(DOCS_URL.toString()).addRoute(
   "/self-hosted/telegram-integration",
 );
+const BOT_FATHER_HANDLE: string = "@BotFather";
+const USER_INFO_BOT_HANDLE: string = "@userinfobot";
 
 const POLL_SWITCH_CONFIG: {
   title: string;
@@ -163,10 +165,6 @@ const STEP_BADGE_CLASS_NAME: string =
 const SettingsTelegram: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
   const translator: Translator = useTranslator();
-
-  const say: (key: string) => string = (key: string): string => {
-    return translator.translateText(key) || key;
-  };
 
   // Setup guide in the reader's language (#8677), opened on demand.
   const telegramSetupMarkdown: string = buildTelegramSetupMarkdown(
@@ -263,15 +261,17 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
     const trimmedToken: string = quickToken.trim();
 
     if (!trimmedToken) {
-      setQuickConnectError(say("Bot token is required."));
+      setQuickConnectError(
+        translator.translateText("Bot token is required.") || "",
+      );
       return;
     }
 
     if (!isValidTelegramBotToken(trimmedToken)) {
       setQuickConnectError(
-        say(
+        translator.translateText(
           "That doesn't look like a Telegram bot token. It should be the value @BotFather gave you — digits, a colon, then ~35 letters/digits (e.g. 123456789:ABCdef...). Don't paste the curl command here.",
-        ),
+        ) || "",
       );
       return;
     }
@@ -303,11 +303,11 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       await fetchConfig();
 
       Toast.success(
-        detectedUsername
+        (detectedUsername
           ? translator.translateTemplate("Connected @{{username}}", {
               username: detectedUsername,
             })
-          : say("Telegram bot connected."),
+          : translator.translateText("Telegram bot connected.")) || "",
       );
     } catch (err) {
       setQuickConnectError(API.getFriendlyMessage(err));
@@ -337,11 +337,12 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       ).trim();
 
       Toast.success(
-        detectedUsername
+        (detectedUsername
           ? translator.translateTemplate("Verified @{{username}}", {
               username: detectedUsername,
             })
-          : say("Telegram bot connection verified."),
+          : translator.translateText("Telegram bot connection verified.")) ||
+          "",
       );
     } catch (err) {
       Toast.error(API.getFriendlyMessage(err));
@@ -381,9 +382,13 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       setPollingSaved(true);
       setWebhookStatus(null);
       Toast.success(
-        nextValue
-          ? say("Switched to polling Telegram for messages.")
-          : say("Polling turned off. Register a webhook below to receive messages."),
+        (nextValue
+          ? translator.translateText(
+              "Switched to polling Telegram for messages.",
+            )
+          : translator.translateText(
+              "Polling turned off. Register a webhook below to receive messages.",
+            )) || "",
       );
     } catch (err) {
       setPollingError(API.getFriendlyMessage(err));
@@ -426,9 +431,12 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       });
 
       Toast.success(
-        rotateSecret
-          ? say("Rotated webhook secret and updated Telegram.")
-          : say("Registered webhook with Telegram."),
+        (rotateSecret
+          ? translator.translateText(
+              "Rotated webhook secret and updated Telegram.",
+            )
+          : translator.translateText("Registered webhook with Telegram.")) ||
+          "",
       );
     } catch (err) {
       setWebhookError(API.getFriendlyMessage(err));
@@ -553,9 +561,8 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
     );
   }
 
-  const manualCurlCommand: string = buildManualWebhookCurl(
-    TELEGRAM_WEBHOOK_URL,
-  );
+  const manualCurlCommand: string =
+    buildManualWebhookCurl(TELEGRAM_WEBHOOK_URL);
 
   const docsFooterLink: ReactElement = (
     <Link
@@ -564,7 +571,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       className="inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
     >
       <Icon icon={IconProp.BookOpen} className="h-4 w-4 flex-none" />
-      <span>{say("Full documentation")}</span>
+      <span>{translator.translateText("Full documentation")}</span>
       <Icon icon={IconProp.ExternalLink} className="h-3.5 w-3.5 flex-none" />
     </Link>
   );
@@ -619,7 +626,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     </a>
                   ) : null}
                   <Pill
-                    text={isPolling ? "Polling" : "Webhook"}
+                    text={isPolling ? "Polling" : "Webhook Mode"}
                     tone={
                       isPolling
                         ? PillTone.Info
@@ -644,7 +651,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-3">
                   <div>
                     <div className="text-xs font-medium text-gray-500">
-                      {say("Bot Username")}
+                      {translator.translateText("Bot Username")}
                     </div>
                     <div className="mt-1.5 flex items-center gap-1.5 text-sm font-medium text-gray-900">
                       {botUsername ? (
@@ -668,7 +675,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
                   <div>
                     <div className="text-xs font-medium text-gray-500">
-                      {say("Bot Token")}
+                      {translator.translateText("Bot Token")}
                     </div>
                     <div className="mt-1.5">
                       <HiddenText text={botToken} isCopyable={true} />
@@ -677,14 +684,16 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
                   <div>
                     <div className="text-xs font-medium text-gray-500">
-                      {say("Incoming Messages")}
+                      {translator.translateText("Incoming Messages")}
                     </div>
                     <div className="mt-1.5 text-sm text-gray-900">
                       {isPolling
-                        ? say("Polling Telegram (outbound HTTPS)")
+                        ? translator.translateText(
+                            "Polling Telegram (outbound HTTPS)",
+                          )
                         : hasWebhookSecret
-                          ? say("Webhook registered")
-                          : say("Webhook secret not set")}
+                          ? translator.translateText("Webhook registered")
+                          : translator.translateText("Webhook secret not set")}
                     </div>
                   </div>
                 </div>
@@ -698,7 +707,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     </span>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-gray-900">
-                        {say("Create a bot")}
+                        {translator.translateText("Create a bot")}
                       </p>
                       <p className="mt-0.5 text-xs text-gray-600">
                         <TranslatedSentence
@@ -712,7 +721,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                                 dir="ltr"
                                 className="font-medium text-indigo-600 hover:text-indigo-500 underline"
                               >
-                                @BotFather
+                                {BOT_FATHER_HANDLE}
                               </a>
                             ),
                             command: (
@@ -735,10 +744,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     </span>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-gray-900">
-                        {say("Copy the bot token")}
+                        {translator.translateText("Copy the bot token")}
                       </p>
                       <p className="mt-0.5 text-xs text-gray-600">
-                        {say(
+                        {translator.translateText(
                           "BotFather sends back a token with digits, a colon, and letters.",
                         )}
                       </p>
@@ -751,10 +760,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     </span>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-gray-900">
-                        {say("Connect below")}
+                        {translator.translateText("Connect below")}
                       </p>
                       <p className="mt-0.5 text-xs text-gray-600">
-                        {say(
+                        {translator.translateText(
                           "OneUptime verifies your bot, detects its username, and turns on polling automatically.",
                         )}
                       </p>
@@ -772,10 +781,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     htmlFor="telegram-quick-bot-token"
                     className="block text-sm font-medium text-gray-700"
                   >
-                    {say("Bot Token")}
+                    {translator.translateText("Bot Token")}
                   </label>
                   <p className="mt-1 text-xs text-gray-500">
-                    {say(
+                    {translator.translateText(
                       "Paste the token from @BotFather. OneUptime detects your bot's username automatically.",
                     )}
                   </p>
@@ -868,7 +877,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     htmlFor="telegram-test-chat-id"
                     className="block text-sm font-medium text-gray-700"
                   >
-                    {say("Recipient Telegram Chat ID")}
+                    {translator.translateText("Recipient Telegram Chat ID")}
                   </label>
                   <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-start">
                     <div className="min-w-0 flex-1">
@@ -913,7 +922,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                             dir="ltr"
                             className="font-medium text-indigo-600 hover:text-indigo-500 underline"
                           >
-                            @userinfobot
+                            {USER_INFO_BOT_HANDLE}
                           </a>
                         ),
                         startCommand: (
@@ -944,7 +953,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 openInNewTab={true}
                 className="inline-flex items-center gap-1.5 text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
               >
-                <span>{say("Documentation")}</span>
+                <span>{translator.translateText("Full documentation")}</span>
                 <Icon icon={IconProp.ExternalLink} className="h-3.5 w-3.5" />
               </Link>
             }
@@ -956,10 +965,12 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 </span>
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-gray-900">
-                    {say("Turn Telegram on in each project")}
+                    {translator.translateText(
+                      "Turn Telegram on in each project",
+                    )}
                   </p>
                   <p className="mt-0.5 text-sm text-gray-600">
-                    {say(
+                    {translator.translateText(
                       "A Project Owner, Billing Admin or someone with Manage Billing turns Telegram on in Project Settings → Notifications → Notification Channels. It starts off in every project, and until it is on nobody in the project can link a Telegram account.",
                     )}
                   </p>
@@ -972,10 +983,12 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 </span>
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-gray-900">
-                    {say("Team members link their accounts")}
+                    {translator.translateText(
+                      "Team members link their accounts",
+                    )}
                   </p>
                   <p className="mt-0.5 text-sm text-gray-600">
-                    {say(
+                    {translator.translateText(
                       "Users open User Settings → Notification Methods → Telegram to scan a QR code or tap Open in Telegram, then pick events under User Settings → Notification Settings.",
                     )}
                   </p>
@@ -995,7 +1008,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
               value: isPolling ? "On" : "Off",
               translateValue: true,
             }),
-            foldedSectionItem("Webhook", {
+            foldedSectionItem("Webhook Mode", {
               isSet: !isPolling && hasWebhookSecret,
               value: "Configured",
               translateValue: true,
@@ -1026,7 +1039,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                     className="flex-shrink-0 text-xs font-medium text-emerald-700"
                     role="status"
                   >
-                    {say("Saved")}
+                    {translator.translateText("Saved")}
                   </span>
                 ) : null}
               </div>
@@ -1041,7 +1054,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
               {isPolling ? (
                 <p className="mt-3 text-xs text-gray-500">
-                  {say(
+                  {translator.translateText(
                     "OneUptime fetches new /start messages every few seconds and removes any existing webhook automatically.",
                   )}
                 </p>
@@ -1052,10 +1065,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 >
                   <div>
                     <div className="text-sm font-medium text-gray-900">
-                      {say("Webhook Endpoint")}
+                      {translator.translateText("Webhook Endpoint")}
                     </div>
                     <p className="mt-0.5 text-xs text-gray-500">
-                      {say(
+                      {translator.translateText(
                         "Telegram sends /start verification messages to this HTTPS address. Every other update is ignored.",
                       )}
                     </p>
@@ -1077,10 +1090,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
                   <div>
                     <div className="text-sm font-medium text-gray-900">
-                      {say("Webhook Secret Token")}
+                      {translator.translateText("Webhook Secret Token")}
                     </div>
                     <p className="mt-0.5 text-xs text-gray-500">
-                      {say(
+                      {translator.translateText(
                         "OneUptime rejects webhook requests whose X-Telegram-Bot-Api-Secret-Token header does not match this secret.",
                       )}
                     </p>
@@ -1247,7 +1260,9 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                       >
                         <div className="mb-2 flex items-center justify-between gap-2">
                           <span className="text-xs font-medium text-gray-200">
-                            {say("Manual registration command")}
+                            {translator.translateText(
+                              "Manual registration command",
+                            )}
                           </span>
                           <CopyTextButton
                             textToBeCopied={manualCurlCommand}
@@ -1313,7 +1328,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
           }}
           modalWidth={ModalWidth.Normal}
         >
-          <BasicForm<GlobalConfig>
+          <BasicForm
             id="edit-telegram-bot-form"
             name="Telegram Bot Settings"
             isLoading={isSavingBot}
@@ -1333,8 +1348,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 required: true,
                 description:
                   "The bot token @BotFather sent you — digits, a colon, then letters and numbers.",
-                placeholder:
-                  "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321",
+                placeholder: "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321",
                 validation: {
                   minLength: 20,
                   maxLength: 200,
@@ -1371,14 +1385,14 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
                 const nextUsername: string = normalizeTelegramBotUsername(
                   values.telegramBotUsername || "",
                 );
-                const nextData: Partial<GlobalConfig> = {
+                const nextData: JSONObject = {
                   telegramBotToken: nextToken,
                   telegramBotUsername: nextUsername,
                 };
 
                 // Default brand-new manual setups to polling if webhook isn't configured yet.
                 if (!isConfigured && !hasWebhookSecret) {
-                  nextData.telegramPollForUpdates = true;
+                  nextData["telegramPollForUpdates"] = true;
                 }
 
                 await ModelAPI.updateById<GlobalConfig>({
@@ -1389,7 +1403,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
                 setShowEditBotModal(false);
                 await fetchConfig();
-                Toast.success(say("Telegram bot settings saved."));
+                Toast.success(
+                  translator.translateText("Telegram bot settings saved.") ||
+                    "",
+                );
               } catch (err) {
                 setEditBotError(API.getFriendlyMessage(err));
               } finally {
@@ -1412,7 +1429,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
           }}
           modalWidth={ModalWidth.Normal}
         >
-          <BasicForm<GlobalConfig>
+          <BasicForm
             id="edit-telegram-webhook-secret-form"
             name="Telegram Webhook Secret Token"
             isLoading={isSavingSecret}
@@ -1456,7 +1473,9 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
                 setShowWebhookSecretModal(false);
                 await fetchConfig();
-                Toast.success(say("Webhook secret saved."));
+                Toast.success(
+                  translator.translateText("Webhook secret saved.") || "",
+                );
               } catch (err) {
                 setEditSecretError(API.getFriendlyMessage(err));
               } finally {

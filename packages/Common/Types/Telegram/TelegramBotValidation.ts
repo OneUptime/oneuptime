@@ -4,8 +4,7 @@
  */
 
 // Telegram bot tokens look like "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321".
-export const TELEGRAM_BOT_TOKEN_PATTERN: RegExp =
-  /^\d{6,}:[A-Za-z0-9_-]{30,}$/;
+export const TELEGRAM_BOT_TOKEN_PATTERN: RegExp = /^\d{6,}:[A-Za-z0-9_-]{30,}$/;
 
 // Telegram usernames are 5-32 chars, letters/digits/underscores, starting with a letter.
 export const TELEGRAM_BOT_USERNAME_PATTERN: RegExp =
@@ -43,7 +42,7 @@ export function normalizeTelegramBotUsername(value: unknown): string {
     return "";
   }
 
-  return value.trim().replace(/^@/, "");
+  return value.trim().replace(/^@+/, "");
 }
 
 export function isValidTelegramBotUsername(value: unknown): boolean {

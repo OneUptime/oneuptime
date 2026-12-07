@@ -844,11 +844,8 @@ export default class TelegramService {
 
       const description: string | undefined =
         (response.data?.["description"] as string | undefined) ||
-        (
-          response.jsonData as
-            | { description?: string | undefined }
-            | undefined
-        )?.description;
+        (response.jsonData as { description?: string | undefined } | undefined)
+          ?.description;
       const safeDescription: string = redactTelegramSecrets(
         description || "Telegram rejected the request.",
         data.secretsToRedact,
