@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Il trouve lui-même la release Helm et son namespace ; nommez-les avec `--namespace` et `--release` quand il n'y arrive pas. Tant que OneUptime ne répond pas, téléchargez le script depuis `https://oneuptime.com/install/diagnose`, celui de la dernière version, qui vérifie aussi les versions antérieures. Il se termine avec `1` quand quelque chose est à corriger, et avec `2` quand il n'a pas pu effectuer une vérification.
 
-### Check it without bash
+### Vérifier sans bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Sur un ordinateur sans bash, Windows compris, la [CLI OneUptime](/docs/cli/index) vérifie la release avec `kubectl` seul :
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Elle trouve la release et son namespace comme le fait `diagnose.sh`, et accepte `--namespace`, `--release`, `--context`, `--logs` et `--json` comme lui. Elle vérifie ce qui casse en premier, avec les identifiants que `diagnose.sh` donne à ses constats et les mêmes codes de sortie : chaque pod et pourquoi l'un d'eux ne démarre pas, les nœuds, le Job migrate d'une mise à niveau, les volumes, l'autoscaling, ce que le chart a trouvé dans vos valeurs, ce que OneUptime dit qui ne va pas chez lui, et l'adresse que l'on ouvre, depuis votre ordinateur. `diagnose.sh` vérifie en plus les bases de données depuis l'intérieur de leurs pods, l'utilisation des ressources et l'ingress, et écrit le paquet de support.
 
 ## Sauvegarder vos données
 

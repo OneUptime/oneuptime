@@ -563,7 +563,7 @@ De sidor som personer har öppna följer posterna de visar genom liveuppdatering
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | Typer av poster som de följer just nu |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | Ändringar som just nu väntar på att skickas |
 | `oneuptime.realtime.join.count` | Räknare | `1` | `oneuptime.realtime.outcome` | Begäranden om att följa poster, efter utfall |
-| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
+| `oneuptime.realtime.connection.count` | Räknare | `1` | `oneuptime.realtime.transport` | Anslutningar för liveuppdateringar, efter den transport de öppnades med (`websocket`, `polling`), och long polling-anslutningar som gick över till WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Räknare | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Ändringar som köats, skickats eller kastats, efter tabell, typ av ändring och utfall |
 | `oneuptime.realtime.cluster.rpc.duration` | Histogram | `ms` | `oneuptime.realtime.outcome` | Hur lång tid servrarna tog på sig att få veta av varandra vem som följer en ändring |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Räknare | `1` | — | Av dem, de som överskred tidsgränsen |
