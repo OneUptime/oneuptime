@@ -39,6 +39,22 @@ export function getRunnerImage(serverVersion: unknown): string {
   return `${RUNNER_IMAGE_REPOSITORY}:${getRunnerImageTag(serverVersion)}`;
 }
 
+/*
+ * What a Runner too old for a piece of work is told to update to (#13275):
+ * "OneUptime 18.3.0, the release this OneUptime runs". That release has
+ * every capability the server checks a Runner for, and every command that
+ * starts or upgrades a Runner starts it (#13062); "the latest version" can
+ * be newer than a self-hosted OneUptime, and a Runner ahead of its server
+ * is what #13062 stops. A OneUptime that runs no release - a development
+ * or pre-release build - says the latest release, as the probe's messages
+ * do (#13061).
+ */
+export function getRunnerUpdateTarget(serverVersion: unknown): string {
+  return ProbeImage.isRelease(serverVersion)
+    ? `OneUptime ${ProbeImage.getTag(serverVersion)}, the release this OneUptime runs`
+    : "the latest release";
+}
+
 export function getGlobalRunnerDockerCommand(data: {
   runnerId: string;
   runnerKey: string;

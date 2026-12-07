@@ -93,6 +93,8 @@ import {
   getRunRepositoryAllowance,
 } from "../Utils/AI/CodeFix/CodeFixRunRepository";
 import { CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL } from "../../Types/Runner/CodeRepositoryRunner";
+import { getRunnerUpdateTarget } from "../../Types/Runner/RunnerContainer";
+import { AppVersion } from "../EnvironmentConfig";
 import RunnerCodeFixCapability, {
   RunnerCodeFixCapabilityUtil,
   SERVER_OPENS_PULL_REQUEST_FIELD,
@@ -108,12 +110,15 @@ import { CODE_HOST_REPOSITORY_SELECT } from "../Utils/CodeRepository/CodeHost/Co
 /*
  * Why a Runner older than KeepsPrivateRecordsOutOfPullRequests is not handed
  * a private incident's or alert's fix (#9165): the run fails with this, in
- * its log and on the incident's or alert's AI card.
+ * its log and on the incident's or alert's AI card. It names the release the
+ * server runs to update the Runner to, never "the latest version", which
+ * can be newer than a self-hosted OneUptime (#13275).
  */
 export function getPrivateSubjectNeedsNewerRunnerMessage(
   subjectType: "incident" | "alert",
+  serverVersion: unknown = AppVersion,
 ): string {
-  return `This ${subjectType} is private, and this Runner would write its title and the investigation's analysis into the pull request, which everyone with access to the repository can read. Update the Runner to the latest version, then ask for the fix again.`;
+  return `This ${subjectType} is private, and this Runner would write its title and the investigation's analysis into the pull request, which everyone with access to the repository can read. Update the Runner to ${getRunnerUpdateTarget(serverVersion)}, then ask for the fix again.`;
 }
 
 /*
