@@ -5216,13 +5216,21 @@ describe("Twilio Integration, against the notification server and the forms", ()
   });
 
   it("every callback in the table checks Twilio's signature, with the account that sent the SMS or placed the call (#9979)", () => {
-    // The incoming-call handlers, with the config of the number called.
+    /*
+     * The incoming-call handlers, with the config of the number called: each
+     * reads the request's signature, Twilio's header first, and has that
+     * config's provider check it (#13346).
+     */
+    const incoming: string = readSource("incomingCallApi");
+
     expect(
-      (
-        readSource("incomingCallApi").match(
-          /req\.headers\["x-twilio-signature"\]/g,
-        ) || []
-      ).length,
+      blockFrom(incoming, "function extractWebhookSignature(", "\n}\n"),
+    ).toContain('(req.headers["x-twilio-signature"] as string) ||');
+    expect(
+      (incoming.match(/= extractWebhookSignature\(req\);/g) || []).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      (incoming.match(/!provider\.validateWebhookSignature\(/g) || []).length,
     ).toBeGreaterThanOrEqual(2);
     // The keypad route, with the account that placed the call.
     expect(readSource("callTimelineApi")).toContain(
@@ -5966,17 +5974,26 @@ describe("Twilio Integration, against the notification server and the forms", ()
         ["SMS", "notificationSmsService"],
         ["Call", "notificationCallService"],
       ] as Array<[string, string]>) {
-        const sender: string = readSource(key);
+        const sender: string = readSource(key).replace(/\s+/g, " ");
 
         expect({
           member,
+          // The Twilio config handed over, or the project's Twilio provider's (#13346).
+          takesHandedOver: sender.includes(
+            "const resolvedCustomTwilioInput: TwilioConfig | undefined = options.customProviderConfig?.providerType === CallAndSmsProviderType.Twilio ? options.customProviderConfig.twilioConfig : options.customTwilioConfig;",
+          ),
           passesOver: new RegExp(
-            `TwilioPhoneNumbers\\.canSend\\(\\s*options\\.customTwilioConfig,\\s*TwilioMessageKind\\.${member},\\s*\\)`,
+            `TwilioPhoneNumbers\\.canSend\\(\\s*resolvedCustomTwilioInput,\\s*TwilioMessageKind\\.${member},\\s*\\)`,
           ).test(sender),
           fallsBack: sender.includes(
             `customTwilioConfig || (await getTwilioConfig(TwilioMessageKind.${member}))`,
           ),
-        }).toEqual({ member, passesOver: true, fallsBack: true });
+        }).toEqual({
+          member,
+          takesHandedOver: true,
+          passesOver: true,
+          fallsBack: true,
+        });
       }
 
       // When no account can send it, the log says the project's config is not used for it, and who can change that.
@@ -6034,12 +6051,23 @@ describe("Twilio Integration, against the notification server and the forms", ()
         "Status pages offer only the configurations that send SMS",
       );
 
-      expect(blockFrom(table, 'title: "Send Test SMS",', "onClick:")).toContain(
-        "return TwilioConfigUses.sendsSms(item.usedFor);",
+      // What a config is used for, and what its provider can send (#13346).
+      expect(
+        blockFrom(table, 'title: "Send Test SMS",', "onClick:").replace(
+          /\s+/g,
+          " ",
+        ),
+      ).toContain(
+        "return ( TwilioConfigUses.sendsSms(item.usedFor) && CallAndSmsProviderTypes.supportsSms( CallAndSmsProviderTypes.toProviderType(item.providerType), ) );",
       );
       expect(
-        blockFrom(table, 'title: "Send Test Call",', "onClick:"),
-      ).toContain("return TwilioConfigUses.makesCalls(item.usedFor);");
+        blockFrom(table, 'title: "Send Test Call",', "onClick:").replace(
+          /\s+/g,
+          " ",
+        ),
+      ).toContain(
+        "return ( TwilioConfigUses.makesCalls(item.usedFor) && CallAndSmsProviderTypes.supportsCall( CallAndSmsProviderTypes.toProviderType(item.providerType), ) );",
+      );
       expect(section).toContain(
         "**Send Test SMS** and **Send Test Call** appear only for what a configuration sends.",
       );
