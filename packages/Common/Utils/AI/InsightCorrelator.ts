@@ -51,6 +51,7 @@ export const INSIGHT_TYPE_PRIMARY_RANK: Readonly<
   Record<AIInsightType, number>
 > = {
   [AIInsightType.DeployRegression]: 0,
+  [AIInsightType.FeatureFlagRegression]: 0,
   [AIInsightType.NewException]: 1,
   [AIInsightType.ExceptionSpike]: 1,
   [AIInsightType.TraceFailingOperation]: 2,
@@ -69,6 +70,9 @@ export const INSIGHT_TYPE_PRIMARY_RANK: Readonly<
   [AIInsightType.MetricHistogramBuckets]: 6,
   [AIInsightType.MetricMissingMetrics]: 6,
   [AIInsightType.MetricMissingRequestMetrics]: 6,
+  [AIInsightType.LlmBadAnswerSpike]: 2,
+  [AIInsightType.LlmToolLoop]: 3,
+  [AIInsightType.LlmCostRegression]: 4,
   [AIInsightType.RumFrustrationSpike]: 4,
   [AIInsightType.RumWebVitalsRegression]: 5,
   [AIInsightType.ProductFunnelDrop]: 4,
@@ -560,13 +564,17 @@ export default class InsightCorrelator {
   }): string {
     return normalizeId(
       item.telemetryServiceId ||
+        item.evidence?.featureFlagRegression?.serviceId ||
         item.evidence?.profile?.serviceId ||
         item.evidence?.trace?.serviceId ||
         item.evidence?.exception?.serviceId ||
         item.evidence?.exceptionStackTrace?.serviceId ||
         item.evidence?.log?.serviceId ||
         item.evidence?.metric?.serviceId ||
-        item.evidence?.metricDrift?.primaryEntityId,
+        item.evidence?.metricDrift?.primaryEntityId ||
+        item.evidence?.llmBadAnswer?.serviceId ||
+        item.evidence?.llmToolLoop?.serviceId ||
+        item.evidence?.llmCostRegression?.serviceId,
     );
   }
 
@@ -576,7 +584,10 @@ export default class InsightCorrelator {
   }): string {
     return normalizeName(
       item.serviceName ||
-        item.evidence?.logSpike?.topServices?.[0]?.serviceName,
+        item.evidence?.logSpike?.topServices?.[0]?.serviceName ||
+        item.evidence?.llmBadAnswer?.serviceName ||
+        item.evidence?.llmToolLoop?.serviceName ||
+        item.evidence?.llmCostRegression?.serviceName,
     );
   }
 
@@ -587,6 +598,9 @@ export default class InsightCorrelator {
     return sanitizeInlineText(
       item.serviceName ||
         item.evidence?.logSpike?.topServices?.[0]?.serviceName ||
+        item.evidence?.llmBadAnswer?.serviceName ||
+        item.evidence?.llmToolLoop?.serviceName ||
+        item.evidence?.llmCostRegression?.serviceName ||
         "",
     );
   }
@@ -598,7 +612,8 @@ export default class InsightCorrelator {
     return normalizeCommitSha(
       item.commitSha ||
         item.evidence?.deployRegression?.response?.commitSha ||
-        item.evidence?.deployRegression?.commitSha,
+        item.evidence?.deployRegression?.commitSha ||
+        item.evidence?.llmCostRegression?.deployCommitSha,
     );
   }
 
@@ -607,7 +622,9 @@ export default class InsightCorrelator {
     evidence?: AIInsightEvidence | undefined;
   }): string | undefined {
     return normalizeReleaseVersion(
-      item.releaseVersion || item.evidence?.deployRegression?.version,
+      item.releaseVersion ||
+        item.evidence?.deployRegression?.version ||
+        item.evidence?.llmCostRegression?.deployVersion,
     );
   }
 

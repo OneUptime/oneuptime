@@ -12,6 +12,7 @@ import { isAwsRegion } from "Common/Types/Cloud/AwsRegionCode";
 import OAuthProviderType from "Common/Types/Email/OAuthProviderType";
 import SMTPAuthenticationType from "Common/Types/Email/SMTPAuthenticationType";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import DatabaseNotConnectedException from "Common/Types/Exception/DatabaseNotConnectedException";
 import ObjectID from "Common/Types/ObjectID";
 import { AdminDashboardClientURL } from "Common/Server/EnvironmentConfig";
 import { parseNumberEnvVar } from "Common/Server/Utils/EnvParse";
@@ -21,10 +22,16 @@ import GlobalConfig, {
   EmailServerType,
 } from "Common/Models/DatabaseModels/GlobalConfig";
 import TwilioPhoneNumbers from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
-import { GLOBAL_TWILIO_CONFIG_SELECT } from "Common/Server/Utils/TwilioConfigSelect";
+import {
+  GLOBAL_TWILIO_CONFIG_SELECT,
+  GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+  GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
+} from "Common/Server/Utils/TwilioConfigSelect";
 import { toServerTwilioConfig } from "Common/Server/Utils/ServerTwilioConfig";
 import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { CallAndSmsGateway } from "Common/Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import CallAndSmsGatewayConfig from "Common/Server/Utils/CallAndSmsGatewayConfig";
 import Select from "Common/Server/Types/Database/Select";
 import {
@@ -739,6 +746,44 @@ type GetCallAndSmsGatewayFunction = () => Promise<CallAndSmsGateway | null>;
 export const getCallAndSmsGateway: GetCallAndSmsGatewayFunction =
   async (): Promise<CallAndSmsGateway | null> => {
     return await CallAndSmsGatewayConfig.getGateway();
+  };
+
+export const getGlobalChannelProviderConfig: (
+  kind: TwilioMessageKind,
+) => Promise<ResolvedCallAndSmsProviderConfig | null> = async (
+  kind: TwilioMessageKind,
+): Promise<ResolvedCallAndSmsProviderConfig | null> => {
+  try {
+    const globalConfig: GlobalConfig | null = await readGlobalConfigRow({
+      ...GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+      ...GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
+    });
+
+    if (!globalConfig) {
+      return null;
+    }
+
+    return CallAndSmsProviderResolver.resolveGlobalNonTwilioConfig(
+      globalConfig,
+      kind,
+    );
+  } catch (err: unknown) {
+    if (err instanceof DatabaseNotConnectedException) {
+      return null;
+    }
+
+    throw err;
+  }
+};
+
+export const getGlobalSmsProviderConfig: () => Promise<ResolvedCallAndSmsProviderConfig | null> =
+  async (): Promise<ResolvedCallAndSmsProviderConfig | null> => {
+    return await getGlobalChannelProviderConfig(TwilioMessageKind.SMS);
+  };
+
+export const getGlobalCallProviderConfig: () => Promise<ResolvedCallAndSmsProviderConfig | null> =
+  async (): Promise<ResolvedCallAndSmsProviderConfig | null> => {
+    return await getGlobalChannelProviderConfig(TwilioMessageKind.Call);
   };
 
 export const SMSDefaultCostInCents: number = parseNumberEnvVar(

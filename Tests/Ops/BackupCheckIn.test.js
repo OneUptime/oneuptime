@@ -596,6 +596,53 @@ describe("packages/App/scripts/backup-check-in.js, run as a backup tool and the 
 
       expect(app.received).toEqual([]);
     });
+
+    /*
+     * #13114: OneUptime's pods read the cluster key from the file
+     * ONEUPTIME_SECRET_FILE names, which wins over ONEUPTIME_SECRET
+     * (#12881), and the chart mounts it in the CronJob's pod as in theirs:
+     * the check-in reads the key there too.
+     */
+    test("with the key in the file ONEUPTIME_SECRET_FILE names, it presents that key, and says when it cannot read the file or the app refuses it", async () => {
+      const app = await appServer(200);
+      const file = path.join(directory, "oneuptime-secret");
+      // With the line break a secret store's file ends with.
+      fs.writeFileSync(file, `${SECRET}\n`);
+
+      const read = await runCheckIn(["succeeded"], app, {
+        ONEUPTIME_SECRET: "the-chart-s-own-key",
+        ONEUPTIME_SECRET_FILE: file,
+      });
+
+      expect(read.code).toBe(0);
+      expect(
+        app.received.map((entry) => {
+          return entry.clusterkey;
+        }),
+      ).toEqual([encodeURIComponent(SECRET)]);
+
+      const missing = path.join(directory, "no-such-file");
+      const notRead = await runCheckIn(["succeeded"], app, {
+        ONEUPTIME_SECRET_FILE: missing,
+      });
+
+      expect(notRead.code).toBe(1);
+      expect(notRead.stdout).toContain(
+        `OneUptime was not told that a backup succeeded: the cluster key's file, ${missing} (ONEUPTIME_SECRET_FILE), could not be read (ENOENT`,
+      );
+      // ONEUPTIME_SECRET is not presented in its place: the app would not read it.
+      expect(app.received).toHaveLength(1);
+
+      const refusing = await appServer(400);
+      const refused = await runCheckIn(["succeeded"], refusing, {
+        ONEUPTIME_SECRET_FILE: file,
+      });
+
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toContain(
+        `A key it refuses, read from ${file} (ONEUPTIME_SECRET_FILE) as the app's pods read it, means the file holds another key than when they started: restart them, so that each reads it again (kubectl rollout restart deployment).`,
+      );
+    });
   });
 });
 

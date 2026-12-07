@@ -147,6 +147,13 @@ export const CURATED_SRE_TOOL_SPECS: ReadonlyArray<CuratedSreToolSpec> = [
       "Aggregate span latency percentiles (avg, p50, p90, p95, p99), counts, and errors grouped by operation, service, kind, or status.",
     domainToolsets: ["sre", "telemetry"],
   },
+  {
+    name: "query_feature_flag_impact",
+    title: "Query Feature Flag Impact",
+    description:
+      "Compare error rate, p99 latency, and exception rate across OTel feature_flag.* variants to detect flag-induced regressions.",
+    domainToolsets: ["sre", "telemetry"],
+  },
 
   // Metrics & statistical anomaly detection
   {
@@ -453,6 +460,8 @@ const COMPACT_PROPERTY_DESCRIPTIONS: Readonly<Record<string, string>> = {
   sensitivity: "Sigma band width.",
   cloudResourceId: "Cloud resource UUID.",
   cloudAccountId: "Cloud account ID.",
+  flagKey: "Feature flag key.",
+  onlyRegressions: "Only regressed flags.",
 };
 
 const TELEMETRY_RESOURCE_SEGMENTS: Readonly<Record<string, string>> = {

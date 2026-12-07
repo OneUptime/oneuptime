@@ -157,6 +157,13 @@ export interface PolicyActiveIncident {
   monitorIds?: Array<string> | undefined;
 }
 
+export type PolicyErrorBudgetTighteningMode =
+  | "frozen"
+  | "critical_burn"
+  | "elevated_burn"
+  | "caution_tier"
+  | "none";
+
 /*
  * Extensible hook for SLO error-budget deployment/change freeze policies (P4.6).
  */
@@ -168,6 +175,11 @@ export interface PolicyErrorBudgetFreezeStatus {
   sloName?: string | undefined;
   exemptReliabilityFixes?: boolean | undefined;
   effect?: PolicyDecisionEffect | undefined;
+  activeTierName?: string | undefined;
+  highestBurnRate?: number | undefined;
+  deploymentsAllowed?: boolean | undefined;
+  tighteningMode?: PolicyErrorBudgetTighteningMode | undefined;
+  requestExemptedReason?: string | undefined;
 }
 
 export interface PolicySafetyConfig {
@@ -204,6 +216,8 @@ export interface PolicyTarget {
   runbookId?: string | undefined;
   workflowId?: string | undefined;
   serviceId?: string | undefined;
+  serviceIds?: Array<string> | undefined;
+  codeRepositoryId?: string | undefined;
 }
 
 export interface PolicyEvaluationRequest {

@@ -14,6 +14,11 @@ import { EmailServerType } from "../../../Models/DatabaseModels/GlobalConfig";
 import CallAndSmsProviders, {
   CallAndSmsGateway,
 } from "../../../Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderResolver, {
+  GlobalProviderSettings,
+} from "../../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
+import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 import { ServerTwilioEnvironmentReading } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
 import TwilioConfigUses from "../../../Types/CallAndSMS/TwilioConfigUse";
 import AmazonSesAuthenticationType from "../../../Types/Email/AmazonSesAuthenticationType";
@@ -100,6 +105,12 @@ export interface ServerSendingSettingsRow
   callAndSmsProvider?: unknown;
   callAndSmsGatewayUrl?: unknown;
   callAndSmsGatewaySecret?: unknown;
+  smsProvider?: unknown;
+  callProvider?: unknown;
+  smsProviderConfig?: unknown;
+  smsProviderSecrets?: unknown;
+  callProviderConfig?: unknown;
+  callProviderSecrets?: unknown;
 }
 
 /*
@@ -305,13 +316,26 @@ export default class ServerSendingSettings {
       return { current: route, unmarked: route };
     }
 
-    const saved: Array<string> = ServerSendingSettings.describeRoute(row, null);
+    const kind: TwilioMessageKind =
+      channel === ServerSendingChannel.SMS
+        ? TwilioMessageKind.SMS
+        : TwilioMessageKind.Call;
+
+    const saved: Array<string> = ServerSendingSettings.describeRoute(
+      row,
+      null,
+      kind,
+    );
 
     const environment: ServerTwilioEnvironmentReading =
       getServerTwilioEnvironment();
 
     const current: Array<string> = environment.isSet
-      ? ServerSendingSettings.describeRoute(row, environment.account || {})
+      ? ServerSendingSettings.describeRoute(
+          row,
+          environment.account || {},
+          kind,
+        )
       : saved;
 
     return {
@@ -321,16 +345,45 @@ export default class ServerSendingSettings {
   }
 
   /*
-   * The route SMS and calls take, as a list of texts: the gateway when one
-   * is chosen with an address, else the Twilio account - the one the
-   * variables give, or the saved one when they give none. The same account
-   * reads the same wherever it was set, so variables that repeat the saved
-   * account keep what was learned with it.
+   * The route SMS and calls take, as a list of texts: for non-Twilio providers
+   * (either independent smsProvider/callProvider or legacy gateway), the
+   * active provider type + its config and secrets; else the Twilio account -
+   * the one the variables give, or the saved one when they give none.
    */
   public static describeRoute(
     row: ServerSendingSettingsRow | null | undefined,
     environmentAccount: TwilioAccountColumns | null,
+    kind?: TwilioMessageKind | undefined,
   ): Array<string> {
+    if (row && kind) {
+      const activeProvider: CallAndSmsProviderType =
+        CallAndSmsProviderResolver.resolveGlobalProvider(row, kind);
+
+      if (
+        activeProvider !== CallAndSmsProviderType.Twilio &&
+        activeProvider !== CallAndSmsProviderType.Gateway
+      ) {
+        const settings: GlobalProviderSettings =
+          CallAndSmsProviderResolver.getGlobalProviderSettings(row, kind);
+
+        return [
+          "provider",
+          activeProvider,
+          JSON.stringify(settings.providerConfig),
+          JSON.stringify(settings.providerSecrets),
+        ];
+      }
+
+      if (activeProvider === CallAndSmsProviderType.Gateway) {
+        const settings: GlobalProviderSettings =
+          CallAndSmsProviderResolver.getGlobalProviderSettings(row, kind);
+
+        if (settings.gateway) {
+          return ["gateway", settings.gateway.url, settings.gateway.secret];
+        }
+      }
+    }
+
     const gateway: CallAndSmsGateway | null = row
       ? CallAndSmsProviders.getGateway(row)
       : null;

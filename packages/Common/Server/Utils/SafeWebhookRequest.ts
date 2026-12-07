@@ -109,7 +109,7 @@ export type WebhookTarget = ValidatedWebhookTarget;
 export interface WebhookSendOptions {
   // POST unless said otherwise.
   method?: HTTPMethod | undefined;
-  data?: JSONObject | JSONArray | undefined;
+  data?: JSONObject | JSONArray | Buffer | undefined;
   headers?: Headers | undefined;
   // Added to the query of the URL that was checked; the host never changes.
   params?: Dictionary<string> | undefined;
@@ -436,7 +436,7 @@ export default class SafeWebhookRequest {
 
     const request: {
       url: URL;
-      data?: JSONObject | JSONArray;
+      data?: JSONObject | JSONArray | Buffer;
       headers?: Headers;
       params?: Dictionary<string>;
       options: RequestOptions;

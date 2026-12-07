@@ -71,6 +71,8 @@ import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import SMS from "../../Types/SMS/SMS";
 import MailService from "../../Server/Services/MailService";
 import ProjectCallSMSConfigService from "../../Server/Services/ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import ProjectSmtpConfigService from "../../Server/Services/ProjectSmtpConfigService";
 import SmsService from "../../Server/Services/SmsService";
 import AffectedStatusPageResources from "../Utils/StatusPage/AffectedStatusPageResources";
@@ -708,6 +710,10 @@ export class Service extends ProjectReferencesService<Model> {
                     ProjectCallSMSConfigService.toTwilioConfig(
                       statuspage.callSmsConfig,
                     ),
+                  ...CallAndSmsProviderResolver.toCustomProviderOption(
+                    statuspage.callSmsConfig,
+                    TwilioMessageKind.SMS,
+                  ),
                   statusPageId: statuspage.id!,
                   scheduledMaintenanceId: event.id!,
                 }).catch((err: Error) => {

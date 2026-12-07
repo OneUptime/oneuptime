@@ -6,6 +6,10 @@ import TraceLatencyRegressionDetector from "./TraceLatencyRegressionDetector";
 import MetricDriftDetector from "./MetricDriftDetector";
 import DataDriftDetector from "./DataDriftDetector";
 import DeployRegressionDetector from "./DeployRegressionDetector";
+import LlmBadAnswerSpikeDetector from "./LlmBadAnswerSpikeDetector";
+import LlmToolLoopDetector from "./LlmToolLoopDetector";
+import LlmCostRegressionDetector from "./LlmCostRegressionDetector";
+import FeatureFlagRegressionDetector from "./FeatureFlagRegressionDetector";
 import RumFrustrationSpikeDetector from "./RumFrustrationSpikeDetector";
 import RumWebVitalsRegressionDetector from "./RumWebVitalsRegressionDetector";
 import ProductFunnelDropDetector from "./ProductFunnelDropDetector";
@@ -46,11 +50,15 @@ export default class InsightDetectors {
       new TraceLatencyRegressionDetector(),
       new ErrorLogSpikeDetector(),
       new DeployRegressionDetector(),
+      new LlmBadAnswerSpikeDetector(),
+      new LlmToolLoopDetector(),
+      new LlmCostRegressionDetector(),
       new RumFrustrationSpikeDetector(),
       new RumWebVitalsRegressionDetector(),
       new ProductFunnelDropDetector(),
       new MetricDriftDetector(),
       new DataDriftDetector(),
+      new FeatureFlagRegressionDetector(),
     ];
   }
 

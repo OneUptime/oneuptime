@@ -237,7 +237,10 @@ database migration, still ends the pod after three more tries.
 
 While a pod applies the database migrations itself, with
 `migrate.enabled: false`, `/status/ready` answers 503 with the migration it
-applies and since when, and its log says so every 30 seconds.
+applies and since when, and its log says so every 30 seconds. With the migrate
+Job (`migrate.enabled: true`, the default), a pod waits for the Job to apply
+the migrations its code needs: `/status/ready` answers 503 with the ones it
+waits for and since when, and the Job's log says how they go.
 
 The ingest pods (`ingest.enabled`, on with the `large` and `petabyte` scale
 profiles) do not wait for ClickHouse: they start without it, as they queue
@@ -609,7 +612,8 @@ severity (CRITICAL / WARNING / COULD NOT CHECK / INFO). Each finding includes th
 component, the symptom, and a specific action — usually the `values.yaml` key to
 change and the `helm upgrade` command to apply it. COULD NOT CHECK lists the
 checks that did not run, such as one that needs a permission Kubernetes did not
-give you, and why: until they run, the report cannot say those parts are healthy.
+give you or one of OneUptime's own whose datastore did not answer, and why:
+until they run, the report cannot say those parts are healthy.
 
 A full report is saved to `oneuptime-diagnostic-<timestamp>.txt` in your current
 directory. Attach this file to support tickets at
@@ -686,17 +690,19 @@ With a label, kubectl reads only the last 10 lines of each log unless
 
 ## Exit codes
 
-It exits the way `npm run doctor` does on Docker Compose, so a pipeline, a
+It exits the way `oneuptime doctor --kubernetes` does, so a pipeline, a
 post-sync job or `helm upgrade ... && ./diagnose.sh` can act on the result:
 
 | Code | Meaning |
 |---|---|
 | `0` | Every check ran, and none found anything critical. |
 | `1` | Something needs fixing: at least one finding is `CRITICAL`. |
-| `2` | It could not run its checks, or some of them: there is no `kubectl`, the cluster cannot be reached, or Kubernetes did not give a permission a check needs (see [What it needs from Kubernetes](#what-it-needs-from-kubernetes)). The summary lists those under COULD NOT CHECK. |
+| `2` | It could not run its checks, or some of them: there is no `kubectl`, the cluster cannot be reached, Kubernetes did not give a permission a check needs (see [What it needs from Kubernetes](#what-it-needs-from-kubernetes)), or one of OneUptime's own checks could not run. The summary lists those under COULD NOT CHECK. |
 
 With `--exit-zero` it exits `0` whatever it finds. An option it does not know
-still exits `2`.
+still exits `2`. `npm run doctor` on Docker Compose exits `0` and `1` the same
+way, and `2` only when it could not finish: OneUptime's checks that could not
+run are notes there.
 
 ## For a script: --json and --quiet
 
