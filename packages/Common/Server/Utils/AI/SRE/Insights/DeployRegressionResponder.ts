@@ -514,13 +514,15 @@ export function composeDeployRegressionComment(
   ];
 
   if (evidence.reasons.length > 0) {
-    const reasonLines: Array<string> = evidence.reasons
+    const reasons: Array<string> = evidence.reasons
       .slice(0, MAX_LISTED_IN_COMMENT)
       .map((reason: string): string => {
-        return `- ${mdText`${githubSafeText(reason, 220)}`.toString()}`;
+        return githubSafeText(reason, 220);
       });
 
-    blocks.push(`**What moved**\n${reasonLines.join("\n")}`);
+    blocks.push(
+      mdText`**What moved**\n${FeedMarkdown.bulletList(reasons)}`.toString(),
+    );
   }
 
   const beforeRate: string = formatPercent(
@@ -542,18 +544,23 @@ export function composeDeployRegressionComment(
   blocks.push(metricsRows.join("\n"));
 
   if (evidence.newExceptionTypes.length > 0) {
-    const excLines: Array<string> = evidence.newExceptionTypes
+    const exceptionLines: Array<MarkdownText> = evidence.newExceptionTypes
       .slice(0, MAX_LISTED_IN_COMMENT)
       .map(
-        (entry: { exceptionType: string; occurrenceCount: number }): string => {
-          return `- ${FeedMarkdown.code(githubSafeText(entry.exceptionType, 120)).toString()} (${formatCount(entry.occurrenceCount)})`;
+        (entry: {
+          exceptionType: string;
+          occurrenceCount: number;
+        }): MarkdownText => {
+          return mdText`${FeedMarkdown.code(githubSafeText(entry.exceptionType, 120))} (${formatCount(entry.occurrenceCount)})`;
         },
       );
 
-    blocks.push(`**New exception types**\n${excLines.join("\n")}`);
+    blocks.push(
+      mdText`**New exception types**\n${FeedMarkdown.bulletList(exceptionLines)}`.toString(),
+    );
   }
 
-  const remediationLines: Array<string> = [];
+  const remediationLines: Array<MarkdownText> = [];
 
   if (
     input.rollbackProposal &&
@@ -566,12 +573,12 @@ export function composeDeployRegressionComment(
         : "the Kubernetes Deployment";
 
     remediationLines.push(
-      mdText`- A Kubernetes rollback (${FeedMarkdown.code(githubSafeText(input.rollbackProposal.command || "kubectl rollout undo", 160))}) for ${FeedMarkdown.code(githubSafeText(targetLabel, 160))} is waiting for approval in ${productName}.`.toString(),
+      mdText`A Kubernetes rollback (${FeedMarkdown.code(githubSafeText(input.rollbackProposal.command || "kubectl rollout undo", 160))}) for ${FeedMarkdown.code(githubSafeText(targetLabel, 160))} is waiting for approval in ${productName}.`,
     );
 
     if (input.rollbackProposal.gitOpsWarning) {
       remediationLines.push(
-        mdText`- GitOps note: ${githubSafeText(input.rollbackProposal.gitOpsWarning, 240)}`.toString(),
+        mdText`GitOps note: ${githubSafeText(input.rollbackProposal.gitOpsWarning, 240)}`,
       );
     }
   } else if (
@@ -580,7 +587,7 @@ export function composeDeployRegressionComment(
       input.revertProposal.status === "AlreadyQueued")
   ) {
     remediationLines.push(
-      mdText`- ${productName} queued a Git revert ${term} task to revert the regressed deploy.`.toString(),
+      mdText`${productName} queued a Git revert ${term} task to revert the regressed deploy.`,
     );
   } else if (
     input.revertProposal &&
@@ -595,13 +602,15 @@ export function composeDeployRegressionComment(
 
     remediationLines.push(
       shortRevertShas
-        ? mdText`- A one-click Git revert ${term} is ready in ${productName} (commits: ${FeedMarkdown.code(githubSafeText(shortRevertShas, 80))}).`.toString()
-        : mdText`- A one-click Git revert ${term} is ready in ${productName}.`.toString(),
+        ? mdText`A one-click Git revert ${term} is ready in ${productName} (commits: ${FeedMarkdown.code(githubSafeText(shortRevertShas, 80))}).`
+        : mdText`A one-click Git revert ${term} is ready in ${productName}.`,
     );
   }
 
   if (remediationLines.length > 0) {
-    blocks.push(`**Remediation**\n${remediationLines.join("\n")}`);
+    blocks.push(
+      mdText`**Remediation**\n${FeedMarkdown.bulletList(remediationLines)}`.toString(),
+    );
   }
 
   blocks.push(

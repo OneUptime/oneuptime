@@ -208,6 +208,17 @@ const ALLOWED_UNTAGGED: Array<AllowedUntagged> = [
     inFunction: "buildPromptLine",
     reason: PROMPT_REASON,
   },
+  /*
+   * A regressed deploy's Git revert task (#13282): what OneUptime AI's code
+   * agent is asked to revert, kept with the insight and quoted in the Code
+   * task's thread as plain text, never as Markdown. The pull request
+   * comment the same file writes places every value with mdText.
+   */
+  {
+    file: "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts",
+    inFunction: "buildGitRevertProposal",
+    reason: PROMPT_REASON,
+  },
   {
     file: "packages/Common/Server/Utils/Monitor/MonitorCriteriaEvaluator.ts",
     text: "`\\n- ${item}`",

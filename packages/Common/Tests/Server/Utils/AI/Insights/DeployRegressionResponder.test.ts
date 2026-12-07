@@ -480,6 +480,42 @@ describe("DeployRegressionResponder pure helpers", () => {
     expect(comment).not.toContain("www.evil.example");
   });
 
+  test("composeDeployRegressionComment writes its lists as Markdown bullets, each value escaped once", () => {
+    const comment: string = composeDeployRegressionComment({
+      evidence: makeEvidence({
+        reasons: ["error_rate rose *sharply*", "p99 latency rose to 1.8 s"],
+        newExceptionTypes: [
+          { exceptionType: "NullPointerException", occurrenceCount: 1240 },
+        ],
+      }),
+      serviceName: "checkout",
+      insightUrl: "https://oneuptime.com/dashboard/p/ai/insights/i",
+      productName: "OneUptime",
+      posting: ProductionReviewPosting.Review,
+      pullRequestTerm: "pull request",
+      commitSha: CURRENT_SHA,
+      rollbackProposal: {
+        status: "Proposed",
+        namespace: "prod",
+        deploymentName: "checkout",
+        command: "kubectl rollout undo deployment/checkout -n prod",
+        gitOpsWarning: "Argo CD may sync it back.",
+      },
+      isPublicRepository: false,
+    });
+
+    // Once: a "*" gets one backslash, and "_" inside a word starts nothing.
+    expect(comment).toContain(
+      "**What moved**\n- error_rate rose \\*sharply\\*\n- p99 latency rose to 1.8 s",
+    );
+    expect(comment).toContain(
+      "**New exception types**\n- `NullPointerException` (1,240)",
+    );
+    expect(comment).toContain(
+      "**Remediation**\n- A Kubernetes rollback (`kubectl rollout undo deployment/checkout -n prod`) for `prod/checkout` is waiting for approval in OneUptime.\n- GitOps note: Argo CD may sync it back.",
+    );
+  });
+
   test("composeDeployRegressionComment link-only mode hides all production telemetry on public/unknown repos", () => {
     const comment: string = composeDeployRegressionComment({
       evidence: makeEvidence(),
