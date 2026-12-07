@@ -68,12 +68,16 @@
 # your users' data, so the report names each query's kind alone (SELECT,
 # INSERT) unless --include-queries is given.
 #
-# Exit codes, the same as npm run doctor's on Docker Compose:
+# Exit codes, the same as oneuptime doctor --kubernetes's:
 #   0  every check ran, and none found anything CRITICAL
 #   1  something needs fixing: at least one CRITICAL finding
 #   2  it could not run its checks, or some of them (the summary lists
-#      those under COULD NOT CHECK): no kubectl, no cluster, or a
-#      permission Kubernetes did not give
+#      those under COULD NOT CHECK): no kubectl, no cluster, a permission
+#      Kubernetes did not give, or a check of OneUptime's own that could
+#      not run
+# npm run doctor on Docker Compose exits 0 and 1 the same way, and 2 only
+# when it could not finish: OneUptime's checks that could not run are
+# notes there.
 # With --exit-zero it exits 0 in each case. An option it does not know
 # still exits 2.
 #
@@ -4092,10 +4096,12 @@ SERVER_VERSION=""
 SERVER_UNCHECKED=()
 
 # Turns the script's lines into findings: fix is CRIT, warn is WARN, and a
-# check that could not run INFO (#12759). Info (#12885) is worth knowing and
-# nothing to fix: said after the rest, never a problem, and an INFO finding
-# with its id, a note in --json (#12821). The doctor's own findings on the
-# answer (HOST lines) are said as the script made them (#12819).
+# check that could not run SKIP, listed under COULD NOT CHECK, so the run
+# exits 2 unless something is critical (#12759, #13101). Info (#12885) is
+# worth knowing and nothing to fix: said after the rest, never a problem,
+# and an INFO finding with its id, a note in --json (#12821). The doctor's
+# own findings on the answer (HOST lines) are said as the script made them
+# (#12819).
 report_server_findings() {
   local output="$1"
   local line level title sentence fix id source guide found=0 checked="" last_level="" entry
@@ -4213,7 +4219,9 @@ $output
 EOF
 
   # The checks that could not run and are no finding of their own, a line
-  # for each reason: never read as a pass (#12759). CHECKS|WHY|FIX.
+  # for each reason: never read as a pass (#12759), and checks that did not
+  # run, as this script's own that could not (#13101). --json lists them a
+  # check at a time, from SERVER_UNCHECKED. CHECKS|WHY|FIX.
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     title="${line%%|*}"
@@ -4225,8 +4233,8 @@ EOF
         sentence="${sentence%%|*}"
         ;;
     esac
-    info "$title: $sentence"
-    add_finding "INFO" "server-checks-not-run" "$title" "$sentence" "$fix"
+    skipped "$title: $sentence"
+    add_finding "SKIP" "server-checks-not-run" "$title" "$sentence" "$fix"
   done <<EOF
 $unchecked_lines
 EOF
@@ -6144,8 +6152,9 @@ print_summary() {
   fi
 }
 
-# npm run doctor's exit codes: 1 when a finding is critical, else 2 when a
-# check could not run, else 0.
+# The exit codes the header promises: 1 when a finding is critical, else 2
+# when a check could not run - one of this script's, or one of OneUptime's
+# own (#13101) - else 0.
 exit_code() {
   local f code=0
   for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
@@ -6326,27 +6335,20 @@ print_json_report() {
 }
 
 # What --quiet prints: the findings that need attention, worst first, as
-# the summary lists them, with the checks of OneUptime's own that could not
-# run; nothing when there are none.
+# the summary lists them - critical, worth a warning, or a check that could
+# not run, this script's or OneUptime's own; nothing when there are none.
 print_attention() {
-  local sev label f rest comp msg action id index said=0
-  for sev in CRIT WARN SKIP INFO; do
-    index=0
+  local sev f rest comp msg action said=0
+  for sev in CRIT WARN SKIP; do
     for f in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
-      id="${FINDING_IDS[$index]:-}"
-      index=$((index+1))
       [ "${f%%|*}" = "$sev" ] || continue
-      # Of the notes, only the checks of OneUptime's own that could not run.
-      [ "$sev" != "INFO" ] || [ "$id" = "server-checks-not-run" ] || continue
       if [ "$said" -eq 0 ]; then
         echo "What needs attention in OneUptime${NAMESPACE:+ in namespace $NAMESPACE}:"
         said=1
       fi
       rest="${f#*|}"; comp="${rest%%|*}"; rest="${rest#*|}"
       msg="${rest%%|*}"; action="${rest#*|}"
-      label="$sev"
-      [ "$sev" = "INFO" ] && label="info"
-      printf '  %-4s  [%s] %s\n' "$label" "$comp" "$msg"
+      printf '  %-4s  [%s] %s\n' "$sev" "$comp" "$msg"
       if [ -n "$action" ]; then
         printf '        action: %s\n' "$action"
       fi

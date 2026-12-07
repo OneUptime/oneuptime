@@ -224,7 +224,7 @@ describe("diagnose.sh's exit code", () => {
 describe("the exit codes are written down", () => {
   test("in the script's help", () => {
     expect(SOURCE).toContain(
-      "# Exit codes, the same as npm run doctor's on Docker Compose:\n#   0  every check ran, and none found anything CRITICAL\n#   1  something needs fixing: at least one CRITICAL finding\n#   2  it could not run its checks, or some of them",
+      "# Exit codes, the same as oneuptime doctor --kubernetes's:\n#   0  every check ran, and none found anything CRITICAL\n#   1  something needs fixing: at least one CRITICAL finding\n#   2  it could not run its checks, or some of them",
     );
     expect(SOURCE).toContain(
       "#   ./diagnose.sh --exit-zero                    # exit 0 whatever it finds",

@@ -38,8 +38,11 @@
  * alone cannot. It runs without a shell, with nothing on its standard input,
  * so a kubeconfig without credentials fails rather than waits.
  *
- * Exit codes, as `npm run doctor` and diagnose.sh: 0 when nothing is to
- * fix, 1 when something is, 2 when a check could not run (or none could).
+ * Exit codes, as diagnose.sh's: 0 when nothing is to fix, 1 when something
+ * is, 2 when a check could not run (or none could) - one of its own, or one
+ * of OneUptime's own (#13101). `npm run doctor` exits 0 and 1 the same way,
+ * and 2 only when it could not finish: OneUptime's checks that could not
+ * run are notes there.
  *
  * CommonJS with no dependencies but its neighbours, as the other install
  * scripts: the CLI's bundle holds it, and `node KubernetesDoctor.js` runs it
@@ -58,6 +61,7 @@ const {
   serverFindings,
 } = require("./ServerFindings");
 const { appAnswerOf, appDoctorScript } = require("./AppDoctorAnswer");
+const { uncheckedCountOf } = require("./UncheckedChecks");
 
 // The command that runs this doctor again, in its fixes.
 const DOCTOR_COMMAND = "oneuptime doctor --kubernetes";
@@ -2424,12 +2428,13 @@ const run = async (options) => {
   const shown = problems
     .concat(ofLevel("note"))
     .concat(parsed.all ? ofLevel("ok") : []);
+  // 2 when a check could not run: its own, or one of OneUptime's, which a note names (#13101).
   const code =
     ofLevel("fix").length > 0
       ? 1
       : findings.some((entry) => {
             return entry.isSkipped;
-          })
+          }) || uncheckedCountOf(findings) > 0
         ? 2
         : 0;
 

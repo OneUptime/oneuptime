@@ -417,6 +417,72 @@ describe("OneUptime's own findings, said as on Docker Compose (#12819)", () => {
     );
   });
 
+  /*
+   * #13101: a check of OneUptime's own that could not run - here whether
+   * the queues have workers, as Valkey does not list its connections - is
+   * no clean pass: it exits 2, as diagnose.sh does, unless something is to
+   * fix. A check whose own read failed is a finding of its own, a warning.
+   */
+  test("exits 2 when only checks of OneUptime's own could not run, each skipped in --json", async () => {
+    const answer = Object.assign({}, HEALTHY_ANSWER, {
+      checked: ["postgres", "clickhouse", "valkey", "migrations"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence:
+            "Could not be checked: Valkey did not list its connections.",
+        },
+      ],
+    });
+    const uncheckedCluster = () => {
+      return clusterOf({
+        exec: () => {
+          return answered({ status: 200, body: JSON.stringify(answer) });
+        },
+      });
+    };
+    const { code, report } = await reportOf(uncheckedCluster());
+
+    expect(code).toBe(2);
+    expect(report.exitCode).toBe(2);
+    expect(report.skipped).toEqual([
+      {
+        id: "queue-workers",
+        source: "server",
+        component: "Queue workers",
+        title: "Could not be checked: Valkey did not list its connections.",
+        fix: null,
+      },
+    ]);
+    expect(report.summary).toBe(
+      "Nothing wrong found in 4 of the server's 5 checks; 1 could not run.",
+    );
+
+    const printed = await runAgainst(uncheckedCluster());
+
+    expect(printed.code).toBe(2);
+    expect(printed.output).toContain(
+      "  • Queue workers: Could not be checked: Valkey did not list its connections.",
+    );
+
+    // Something to fix still exits 1.
+    const withAFix = await runAgainst(
+      clusterOf({
+        exec: () => {
+          return answered({
+            status: 200,
+            body: JSON.stringify(
+              Object.assign({}, answer, { findings: EMAIL_ANSWER.findings }),
+            ),
+          });
+        },
+      }),
+    );
+
+    expect(withAFix.code).toBe(1);
+  });
+
   test("an old server's 404 says to upgrade, as npm run doctor says to update", async () => {
     const { report } = await reportOf(
       clusterOf({

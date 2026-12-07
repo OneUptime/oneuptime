@@ -1038,7 +1038,7 @@ describeWithBash("diagnose.sh reads them", () => {
       "CRIT|Email|Not set up yet.|Finish it on the Server setup page.",
       "WARN|Products|SERVER_PRODUCTS names what OneUptime does not know.|Use valid product keys.",
       "WARN|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|See Admin > OneUptime Health.",
-      "INFO|Queue workers|Could not be checked.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      "SKIP|Queue workers|Could not be checked.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
     expect(linesOf("ID ")).toEqual([
       "ID setup-email|server",
@@ -1098,9 +1098,12 @@ describeWithBash("diagnose.sh reads them", () => {
 
   /*
    * #12759: a check that could not run is never read as a pass. The
-   * passing line is said only when every check ran.
+   * passing line is said only when every check ran. #13101: it is a check
+   * that did not run, as this script's own that could not: SKIP, listed
+   * under COULD NOT CHECK, and the run exits 2 unless something is
+   * critical.
    */
-  test("a check that could not run is an info line and finding naming it, with how many ran, and no passing line", () => {
+  test("a check that could not run is a SKIP line and finding naming it, with how many ran, and no passing line", () => {
     const result = runCheck(
       "oneuptime-app-abc",
       [
@@ -1112,10 +1115,10 @@ describeWithBash("diagnose.sh reads them", () => {
     );
 
     expect(findingsOf(result.stdout)).toEqual([
-      `INFO|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
+      `SKIP|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
     ]);
     expect(result.stdout).toContain(
-      `info  Queue workers: ${UNLISTED_CONNECTIONS}`,
+      `SKIP  Queue workers: ${UNLISTED_CONNECTIONS}`,
     );
     expect(result.stdout).toContain(
       "info  Nothing wrong found in 23 of the server's 24 checks; 1 could not run.",
@@ -1138,7 +1141,7 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(findingsOf(result.stdout)).toEqual([
       "CRIT|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
       "WARN|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
-      "INFO|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      "SKIP|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
     expect(result.stdout).not.toContain("OK    PostgreSQL");
     expect(result.stdout).not.toContain("Nothing wrong found");
