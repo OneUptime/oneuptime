@@ -69202,5 +69202,15 @@
   "Steps Used": "已用步骤数",
   "Structured Output": "结构化输出",
   "Use Observability Tools": "使用可观测性工具",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "符合输出 JSON Schema 的已校验 JSON，可直接用于如果 / 否则和分支选择步骤。"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "符合输出 JSON Schema 的已校验 JSON，可直接用于如果 / 否则和分支选择步骤。",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "请向项目管理员申请编辑代码仓库的权限以执行此操作。",
+  "Cost optimizations verified": "已验证成本优化",
+  "Cost or reliability regressed": "成本或可靠性出现回退",
+  "Open Revert PR": "创建回滚 PR",
+  "Optimize Infrastructure Cost": "优化基础设施成本",
+  "Savings verified in production": "已在生产环境验证节省效果",
+  "Try Round-2 Fix": "尝试第二轮修复",
+  "View Revert PR": "查看回滚 PR",
+  "View Revert Task": "查看回滚任务",
+  "View Round-2 Fix": "查看第二轮修复"
 }

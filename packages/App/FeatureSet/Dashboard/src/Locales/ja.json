@@ -69202,5 +69202,15 @@
   "Steps Used": "使用ステップ数",
   "Structured Output": "構造化出力",
   "Use Observability Tools": "オブザーバビリティツールを使用",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "出力 JSON Schema に一致する検証済み JSON で、条件分岐やケース分岐ステップでそのまま使用できます。"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "出力 JSON Schema に一致する検証済み JSON で、条件分岐やケース分岐ステップでそのまま使用できます。",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "この操作を実行するには、プロジェクト管理者にコードリポジトリの編集権限を依頼してください。",
+  "Cost optimizations verified": "コスト最適化を検証済み",
+  "Cost or reliability regressed": "コストまたは信頼性が悪化",
+  "Open Revert PR": "リバートPRを作成",
+  "Optimize Infrastructure Cost": "インフラコストを最適化",
+  "Savings verified in production": "本番環境でコスト削減を検証済み",
+  "Try Round-2 Fix": "第2ラウンドの修正を試す",
+  "View Revert PR": "リバートPRを表示",
+  "View Revert Task": "リバートタスクを表示",
+  "View Round-2 Fix": "第2ラウンドの修正を表示"
 }

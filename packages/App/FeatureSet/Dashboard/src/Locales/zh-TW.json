@@ -69202,5 +69202,15 @@
   "Steps Used": "已用步驟數",
   "Structured Output": "結構化輸出",
   "Use Observability Tools": "使用可觀測性工具",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "符合輸出 JSON Schema 的已驗證 JSON，可直接用於如果 / 否則與分支選擇步驟。"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "符合輸出 JSON Schema 的已驗證 JSON，可直接用於如果 / 否則與分支選擇步驟。",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "請向專案管理員申請編輯程式碼儲存庫的權限以執行此操作。",
+  "Cost optimizations verified": "已驗證成本最佳化",
+  "Cost or reliability regressed": "成本或可靠性出現退步",
+  "Open Revert PR": "建立還原 PR",
+  "Optimize Infrastructure Cost": "最佳化基礎設施成本",
+  "Savings verified in production": "已在正式環境驗證節省效果",
+  "Try Round-2 Fix": "嘗試第二輪修復",
+  "View Revert PR": "檢視還原 PR",
+  "View Revert Task": "檢視還原工作",
+  "View Round-2 Fix": "檢視第二輪修復"
 }

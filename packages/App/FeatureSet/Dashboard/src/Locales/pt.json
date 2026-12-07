@@ -69202,5 +69202,15 @@
   "Steps Used": "Etapas usadas",
   "Structured Output": "Saída estruturada",
   "Use Observability Tools": "Usar ferramentas de observabilidade",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validado que corresponde a Esquema JSON de saída, utilizável diretamente nas etapas Se / Senão e Escolha / Caso."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validado que corresponde a Esquema JSON de saída, utilizável diretamente nas etapas Se / Senão e Escolha / Caso.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "Peça a um administrador do projeto permissão para editar repositórios de código para executar esta ação.",
+  "Cost optimizations verified": "Otimizações de custo verificadas",
+  "Cost or reliability regressed": "Custo ou confiabilidade regrediram",
+  "Open Revert PR": "Abrir PR de reversão",
+  "Optimize Infrastructure Cost": "Otimizar custo de infraestrutura",
+  "Savings verified in production": "Economia verificada em produção",
+  "Try Round-2 Fix": "Tentar correção da 2ª rodada",
+  "View Revert PR": "Ver PR de reversão",
+  "View Revert Task": "Ver tarefa de reversão",
+  "View Round-2 Fix": "Ver correção da 2ª rodada"
 }

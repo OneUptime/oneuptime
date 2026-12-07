@@ -69202,5 +69202,15 @@
   "Steps Used": "Brukte trinn",
   "Structured Output": "Strukturert utdata",
   "Use Observability Tools": "Bruk observerbarhetsverktøy",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validert JSON som samsvarer med Utdata-JSON-skjema, kan brukes direkte i Hvis / Ellers- og Valg / Sak-trinn."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validert JSON som samsvarer med Utdata-JSON-skjema, kan brukes direkte i Hvis / Ellers- og Valg / Sak-trinn.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "Be en prosjektadministrator om tillatelse til å redigere kode-repositorier for å kjøre denne handlingen.",
+  "Cost optimizations verified": "Kostnadsoptimaliseringer verifisert",
+  "Cost or reliability regressed": "Kostnad eller pålitelighet forverret",
+  "Open Revert PR": "Åpne tilbakerullings-PR",
+  "Optimize Infrastructure Cost": "Optimaliser infrastrukturkostnader",
+  "Savings verified in production": "Besparelser verifisert i produksjon",
+  "Try Round-2 Fix": "Prøv runde-2-rettelse",
+  "View Revert PR": "Vis tilbakerullings-PR",
+  "View Revert Task": "Vis tilbakerullingsoppgave",
+  "View Round-2 Fix": "Vis runde-2-rettelse"
 }

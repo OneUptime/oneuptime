@@ -69202,5 +69202,15 @@
   "Steps Used": "Gebruikte stappen",
   "Structured Output": "Gestructureerde uitvoer",
   "Use Observability Tools": "Observability-hulpmiddelen gebruiken",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Gevalideerde JSON die overeenkomt met Uitvoer-JSON-schema, direct bruikbaar in Als / Anders- en Keuze / Geval-stappen."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Gevalideerde JSON die overeenkomt met Uitvoer-JSON-schema, direct bruikbaar in Als / Anders- en Keuze / Geval-stappen.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "Vraag een projectbeheerder om toestemming om coderepository's te bewerken om deze actie uit te voeren.",
+  "Cost optimizations verified": "Kostenoptimalisaties geverifieerd",
+  "Cost or reliability regressed": "Kosten of betrouwbaarheid verslechterd",
+  "Open Revert PR": "Revert-PR openen",
+  "Optimize Infrastructure Cost": "Infrastructuurkosten optimaliseren",
+  "Savings verified in production": "Besparingen in productie geverifieerd",
+  "Try Round-2 Fix": "Ronde-2-oplossing proberen",
+  "View Revert PR": "Revert-PR bekijken",
+  "View Revert Task": "Revert-taak bekijken",
+  "View Round-2 Fix": "Ronde-2-oplossing bekijken"
 }

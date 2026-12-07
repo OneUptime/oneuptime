@@ -69202,5 +69202,15 @@
   "Steps Used": "الخطوات المستخدمة",
   "Structured Output": "المخرجات المهيكلة",
   "Use Observability Tools": "استخدام أدوات قابلية الملاحظة",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "اطلب من مسؤول المشروع إذن تعديل مستودعات الشيفرة لتنفيذ هذا الإجراء.",
+  "Cost optimizations verified": "تم التحقق من تحسينات التكلفة",
+  "Cost or reliability regressed": "تراجعت التكلفة أو الموثوقية",
+  "Open Revert PR": "فتح طلب سحب للتراجع",
+  "Optimize Infrastructure Cost": "تحسين تكلفة البنية التحتية",
+  "Savings verified in production": "تم التحقق من التوفير في الإنتاج",
+  "Try Round-2 Fix": "تجربة إصلاح الجولة الثانية",
+  "View Revert PR": "عرض طلب سحب التراجع",
+  "View Revert Task": "عرض مهمة التراجع",
+  "View Round-2 Fix": "عرض إصلاح الجولة الثانية"
 }

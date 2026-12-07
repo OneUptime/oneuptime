@@ -69202,5 +69202,15 @@
   "Steps Used": "사용된 단계 수",
   "Structured Output": "구조화된 출력",
   "Use Observability Tools": "관측 가능성 도구 사용",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "출력 JSON 스키마와 일치하는 검증된 JSON으로, 조건 분기 및 케이스 분기 단계에서 바로 사용할 수 있습니다."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "출력 JSON 스키마와 일치하는 검증된 JSON으로, 조건 분기 및 케이스 분기 단계에서 바로 사용할 수 있습니다.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "이 작업을 실행하려면 프로젝트 관리자에게 코드 저장소 편집 권한을 요청하세요.",
+  "Cost optimizations verified": "비용 최적화 검증됨",
+  "Cost or reliability regressed": "비용 또는 안정성 저하됨",
+  "Open Revert PR": "되돌리기 PR 열기",
+  "Optimize Infrastructure Cost": "인프라 비용 최적화",
+  "Savings verified in production": "프로덕션에서 절감 효과 검증됨",
+  "Try Round-2 Fix": "2차 수정 시도",
+  "View Revert PR": "되돌리기 PR 보기",
+  "View Revert Task": "되돌리기 작업 보기",
+  "View Round-2 Fix": "2차 수정 보기"
 }

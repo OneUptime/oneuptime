@@ -69202,5 +69202,15 @@
   "Steps Used": "उपयोग किए गए चरण",
   "Structured Output": "संरचित आउटपुट",
   "Use Observability Tools": "अवलोकनीयता टूल का उपयोग करें",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "आउटपुट JSON स्कीमा से मेल खाने वाला मान्य JSON, जिसे सीधे अगर / वरना और चुनाव / केस चरणों में उपयोग किया जा सकता है।"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "आउटपुट JSON स्कीमा से मेल खाने वाला मान्य JSON, जिसे सीधे अगर / वरना और चुनाव / केस चरणों में उपयोग किया जा सकता है।",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "यह कार्रवाई चलाने के लिए कोड रिपॉज़िटरी संपादित करने की अनुमति हेतु प्रोजेक्ट एडमिन से अनुरोध करें।",
+  "Cost optimizations verified": "लागत अनुकूलन सत्यापित",
+  "Cost or reliability regressed": "लागत या विश्वसनीयता में गिरावट आई",
+  "Open Revert PR": "रिवर्ट PR खोलें",
+  "Optimize Infrastructure Cost": "इंफ्रास्ट्रक्चर लागत अनुकूलित करें",
+  "Savings verified in production": "प्रोडक्शन में बचत सत्यापित",
+  "Try Round-2 Fix": "राउंड-2 फिक्स आज़माएँ",
+  "View Revert PR": "रिवर्ट PR देखें",
+  "View Revert Task": "रिवर्ट कार्य देखें",
+  "View Round-2 Fix": "राउंड-2 फिक्स देखें"
 }

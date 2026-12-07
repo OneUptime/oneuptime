@@ -69202,5 +69202,15 @@
   "Steps Used": "Använda steg",
   "Structured Output": "Strukturerad utdata",
   "Use Observability Tools": "Använd observerbarhetsverktyg",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validerad JSON som matchar Utdata-JSON-schema, direkt användbar i Om / Annars- och Val / Fall-steg."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validerad JSON som matchar Utdata-JSON-schema, direkt användbar i Om / Annars- och Val / Fall-steg.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "Be en projektadministratör om behörighet att redigera kodförråd för att köra den här åtgärden.",
+  "Cost optimizations verified": "Kostnadsoptimeringar verifierade",
+  "Cost or reliability regressed": "Kostnad eller tillförlitlighet försämrades",
+  "Open Revert PR": "Öppna återställnings-PR",
+  "Optimize Infrastructure Cost": "Optimera infrastrukturkostnader",
+  "Savings verified in production": "Besparingar verifierade i produktion",
+  "Try Round-2 Fix": "Prova omgång-2-åtgärd",
+  "View Revert PR": "Visa återställnings-PR",
+  "View Revert Task": "Visa återställningsuppgift",
+  "View Round-2 Fix": "Visa omgång-2-åtgärd"
 }

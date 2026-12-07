@@ -69202,5 +69202,15 @@
   "Steps Used": "Использовано шагов",
   "Structured Output": "Структурированный вывод",
   "Use Observability Tools": "Использовать инструменты наблюдаемости",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Проверенный JSON, соответствующий JSON-схеме вывода, который можно использовать напрямую в шагах Если / Иначе и Выбор / Вариант."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Проверенный JSON, соответствующий JSON-схеме вывода, который можно использовать напрямую в шагах Если / Иначе и Выбор / Вариант.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "Попросите администратора проекта выдать права на редактирование репозиториев кода для выполнения этого действия.",
+  "Cost optimizations verified": "Оптимизации затрат подтверждены",
+  "Cost or reliability regressed": "Ухудшились затраты или надёжность",
+  "Open Revert PR": "Открыть PR отката",
+  "Optimize Infrastructure Cost": "Оптимизировать затраты на инфраструктуру",
+  "Savings verified in production": "Экономия подтверждена в продакшене",
+  "Try Round-2 Fix": "Попробовать исправление 2-го раунда",
+  "View Revert PR": "Просмотреть PR отката",
+  "View Revert Task": "Просмотреть задачу отката",
+  "View Round-2 Fix": "Просмотреть исправление 2-го раунда"
 }

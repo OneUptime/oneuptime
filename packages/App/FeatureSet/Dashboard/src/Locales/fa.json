@@ -69202,5 +69202,15 @@
   "Steps Used": "گام‌های استفاده‌شده",
   "Structured Output": "خروجی ساختاریافته",
   "Use Observability Tools": "استفاده از ابزارهای مشاهده‌پذیری",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON اعتبارسنجی‌شده مطابق با طرح‌واره JSON خروجی، قابل استفاده مستقیم در گام‌های اگر / وگرنه و انتخاب / حالت."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON اعتبارسنجی‌شده مطابق با طرح‌واره JSON خروجی، قابل استفاده مستقیم در گام‌های اگر / وگرنه و انتخاب / حالت.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "برای اجرای این اقدام، از مدیر پروژه مجوز ویرایش مخازن کد را درخواست کنید.",
+  "Cost optimizations verified": "بهینه‌سازی‌های هزینه تایید شد",
+  "Cost or reliability regressed": "هزینه یا قابلیت اطمینان افت کرد",
+  "Open Revert PR": "باز کردن درخواست بازگردانی",
+  "Optimize Infrastructure Cost": "بهینه‌سازی هزینه زیرساخت",
+  "Savings verified in production": "صرفه‌جویی در محیط تولید تایید شد",
+  "Try Round-2 Fix": "تلاش برای اصلاح دور دوم",
+  "View Revert PR": "مشاهده درخواست بازگردانی",
+  "View Revert Task": "مشاهده وظیفه بازگردانی",
+  "View Round-2 Fix": "مشاهده اصلاح دور دوم"
 }

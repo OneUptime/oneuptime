@@ -69202,5 +69202,15 @@
   "Steps Used": "Brugte trin",
   "Structured Output": "Struktureret output",
   "Use Observability Tools": "Brug observabilitetsværktøjer",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Valideret JSON, der matcher Output-JSON-skema, kan bruges direkte i Hvis / Ellers- og Valg / Sag-trin."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Valideret JSON, der matcher Output-JSON-skema, kan bruges direkte i Hvis / Ellers- og Valg / Sag-trin.",
+  "Ask a Project Admin for permission to edit code repositories to run this action.": "Bed en projektadministrator om tilladelse til at redigere kode-repositories for at udføre denne handling.",
+  "Cost optimizations verified": "Omkostningsoptimeringer verificeret",
+  "Cost or reliability regressed": "Omkostninger eller pålidelighed forværret",
+  "Open Revert PR": "Åbn tilbagerulnings-PR",
+  "Optimize Infrastructure Cost": "Optimer infrastrukturomkostninger",
+  "Savings verified in production": "Besparelser verificeret i produktion",
+  "Try Round-2 Fix": "Prøv runde-2-rettelse",
+  "View Revert PR": "Se tilbagerulnings-PR",
+  "View Revert Task": "Se tilbagerulningsopgave",
+  "View Round-2 Fix": "Se runde-2-rettelse"
 }
