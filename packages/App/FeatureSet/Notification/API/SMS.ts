@@ -1,5 +1,6 @@
 import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import SmsService from "../Services/SmsService";
+import { processAwsSmsStatusCallback } from "../Providers/Aws/AwsDeliveryCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -655,6 +656,39 @@ router.post(
           ? fromPhoneNumber.toString()
           : null,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * POST /sms/aws-status-callback/:token
+ *
+ * Delivery status events from AWS End User Messaging via an Amazon SNS topic
+ * (including SNS SubscriptionConfirmation handshakes). Authenticated via the
+ * configured webhookVerifyToken matched in constant time.
+ */
+router.post(
+  "/aws-status-callback/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const token: string = (req.params["token"] || "").toString();
+      let body: JSONObject = {};
+
+      if (typeof req.body === "string") {
+        try {
+          body = JSON.parse(req.body) as JSONObject;
+        } catch {
+          body = {};
+        }
+      } else if (req.body && typeof req.body === "object") {
+        body = req.body as JSONObject;
+      }
+
+      const outcome: { statusCode: number; message: string } =
+        await processAwsSmsStatusCallback({ token, body });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }

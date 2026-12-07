@@ -2,6 +2,7 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import "@testing-library/jest-dom";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import fs from "fs";
+import type { Mock } from "jest-mock";
 import path from "path";
 import * as React from "react";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -122,7 +123,8 @@ describe("Search box icon alignment across frontends (#13130)", () => {
 
 describe("Shared search box components render centered leading icons and clean clear ergonomics", () => {
   test("Header SearchBox renders a centered leading search icon and wires label htmlFor to input id", () => {
-    const onChange: jest.Mock<(search: string) => void> = jest.fn();
+    const onChange: Mock<(search: string) => void> =
+      jest.fn<(search: string) => void>();
 
     render(<SearchBox onChange={onChange} />);
 

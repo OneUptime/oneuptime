@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import * as React from "react";
 import TelemetryAiActivityPanel, {
   formatElapsedClock,
@@ -72,7 +73,7 @@ describe("TelemetryAiActivityPanel", () => {
       },
     ];
 
-    const onCancel: jest.Mock = jest.fn();
+    const onCancel: Mock<() => void> = jest.fn<() => void>();
 
     render(
       <TelemetryAiActivityPanel
