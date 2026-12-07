@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET को वापस उस पर सेट करें
 
-Docker Compose के साथ, इसे `config.env` में रखें और `npm start` चलाएँ। Kubernetes के साथ, `encryptionSecret` (या चार्ट को दिया गया आपका Secret) इस पर सेट करें और `helm upgrade` चलाएँ।
+Docker Compose के साथ, इसे `config.env` में रखें और `npm start` चलाएँ। Kubernetes के साथ, `encryptionSecret` (या चार्ट को दिया गया आपका Secret) इस पर सेट करें और `helm upgrade` चलाएँ। जब `ENCRYPTION_SECRET_FILE` किसी फ़ाइल का नाम देता है, तो OneUptime कुंजी उसकी जगह उस फ़ाइल से पढ़ता है, और केवल शुरू होते समय: मान उस फ़ाइल में रखें, या उस सीक्रेट स्टोर में जिससे वह फ़ाइल आती है, फिर OneUptime को रीस्टार्ट करें (`npm start`, या `kubectl rollout restart deployment -n <namespace>`)।
 :::
 
 उस मान के बिना, सहेजे गए क्रेडेंशियल वापस पढ़े नहीं जा सकते। फिर भी OneUptime को उसकी मौजूदा कुंजी से शुरू करने के लिए, `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` सेट करें: Docker Compose के साथ `config.env` में, या Kubernetes के साथ चार्ट के `extraEnv` में:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+अगर कुंजी उस फ़ाइल में है जिसका नाम `ENCRYPTION_SECRET_FILE` देता है, तो मान उसकी जगह उस फ़ाइल के सीक्रेट स्टोर से लें।
+
 ### पॉड को दोनों कुंजियों के साथ चलाएँ
 
 नई कुंजी सेट करें (`encryptionSecret`, या वह Secret जिसका नाम `externalSecrets.encryptionSecret` बताता है), पुरानी कुंजी वाले Secret का नाम दें, और अपग्रेड करें:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 हर पॉड के नई रिलीज़ चलाने तक प्रतीक्षा करें: जो पॉड अब भी केवल पुरानी कुंजी के साथ चलता है, वह ऐसे मान लिखता है जिन्हें रोटेशन को फिर से ढूँढना पड़ता है।
+
+अगर कुंजी किसी फ़ाइल में है, जिसे `encryptionSecret` पर प्राथमिकता मिलती है, तो `encryptionSecret` को जैसा है वैसा ही रहने दें: पुरानी कुंजी वाले Secret का नाम दें, अपग्रेड करें, और हर पॉड के नई रिलीज़ चलाने तक प्रतीक्षा करें। फिर नई कुंजी फ़ाइल के सीक्रेट स्टोर में रखें, और पॉड को रीस्टार्ट करें, क्योंकि वे फ़ाइल केवल शुरू होते समय पढ़ते हैं: `kubectl rollout restart deployment -n <namespace>`। रोटेशन Job भी वही फ़ाइल पढ़ता है।
 
 ### रोटेशन Job चलाएँ
 

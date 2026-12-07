@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Remettre ENCRYPTION_SECRET à cette valeur
 
-Avec Docker Compose, mettez-la dans `config.env` et exécutez `npm start`. Avec Kubernetes, réglez `encryptionSecret` (ou le Secret que vous donnez au chart) sur cette valeur et exécutez `helm upgrade`.
+Avec Docker Compose, mettez-la dans `config.env` et exécutez `npm start`. Avec Kubernetes, réglez `encryptionSecret` (ou le Secret que vous donnez au chart) sur cette valeur et exécutez `helm upgrade`. Quand `ENCRYPTION_SECRET_FILE` nomme un fichier, OneUptime lit la clé dans ce fichier à la place, et seulement à son démarrage : mettez la valeur dans ce fichier, ou dans le coffre de secrets d'où il vient, puis redémarrez OneUptime (`npm start`, ou `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Sans cette valeur, les identifiants stockés ne peuvent pas être relus. Pour démarrer quand même OneUptime avec la clé qu'il a, définissez `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` : dans `config.env` avec Docker Compose, ou dans l'`extraEnv` du chart avec Kubernetes :
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Avec la clé dans un fichier que nomme `ENCRYPTION_SECRET_FILE`, prenez plutôt la valeur dans le coffre de secrets de ce fichier.
+
 ### Exécuter les pods avec les deux clés
 
 Définissez la nouvelle clé (`encryptionSecret`, ou le Secret que nomme `externalSecrets.encryptionSecret`), nommez l'ancienne, et mettez à niveau :
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Attendez que chaque pod exécute la nouvelle release : un pod qui tourne encore avec seulement l'ancienne clé écrit des valeurs que le renouvellement doit retrouver.
+
+Avec la clé dans un fichier, qui l'emporte sur `encryptionSecret`, laissez `encryptionSecret` tel quel : nommez l'ancienne clé, mettez à niveau, et attendez que chaque pod exécute la nouvelle release. Mettez ensuite la nouvelle clé dans le coffre de secrets du fichier, et redémarrez les pods, qui ne lisent le fichier qu'à leur démarrage : `kubectl rollout restart deployment -n <namespace>`. Le Job de renouvellement lit le même fichier.
 
 ### Exécuter le Job de renouvellement
 

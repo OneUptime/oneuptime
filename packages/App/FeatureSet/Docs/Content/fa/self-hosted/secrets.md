@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET را به آن برگردانید
 
-با Docker Compose، آن را در `config.env` بگذارید و `npm start` را اجرا کنید. با Kubernetes، `encryptionSecret` (یا Secretی که به چارت می‌دهید) را روی آن تنظیم کنید و `helm upgrade` را اجرا کنید.
+با Docker Compose، آن را در `config.env` بگذارید و `npm start` را اجرا کنید. با Kubernetes، `encryptionSecret` (یا Secretی که به چارت می‌دهید) را روی آن تنظیم کنید و `helm upgrade` را اجرا کنید. وقتی `ENCRYPTION_SECRET_FILE` فایلی را نام می‌برد، OneUptime کلید را به‌جای آن از همان فایل می‌خواند، و فقط هنگام شروع: مقدار را در آن فایل بگذارید، یا در انبار رازهایی که فایل از آن می‌آید، سپس OneUptime را دوباره راه‌اندازی کنید (`npm start`، یا `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 بدون آن مقدار، اطلاعات ورود ذخیره‌شده را دیگر نمی‌توان خواند. برای اینکه OneUptime به هر حال با کلیدی که دارد راه‌اندازی شود، `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` را تنظیم کنید: در `config.env` با Docker Compose، یا در `extraEnv` چارت با Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+اگر کلید در فایلی است که `ENCRYPTION_SECRET_FILE` نام می‌برد، مقدار را به‌جای آن از انبار رازهای همان فایل بردارید.
+
 ### پادها را با هر دو کلید اجرا کنید
 
 کلید جدید را تنظیم کنید (`encryptionSecret`، یا Secretی که `externalSecrets.encryptionSecret` نام می‌برد)، کلید قدیمی را نام ببرید، و ارتقا دهید:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 صبر کنید تا همهٔ پادها release جدید را اجرا کنند: پادی که هنوز فقط با کلید قدیمی اجرا می‌شود، مقادیری می‌نویسد که چرخش باید دوباره پیدایشان کند.
+
+اگر کلید در فایلی است که بر `encryptionSecret` برتری دارد، `encryptionSecret` را همان‌طور که هست بگذارید: کلید قدیمی را نام ببرید، ارتقا دهید، و صبر کنید تا همهٔ پادها release جدید را اجرا کنند. سپس کلید جدید را در انبار رازهای فایل بگذارید، و پادها را دوباره راه‌اندازی کنید، چون فایل را فقط هنگام شروع می‌خوانند: `kubectl rollout restart deployment -n <namespace>`. Job چرخش هم همان فایل را می‌خواند.
 
 ### Job چرخش را اجرا کنید
 

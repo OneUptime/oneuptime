@@ -3608,8 +3608,9 @@ topologySpreadConstraints: []
 
 # Chart-wide escape hatches, applied to every OneUptime workload the chart runs:
 # app, worker, ingest, every probe, home, telemetry-writer, nginx, pgbouncer,
-# the migrate Job, test-server, the e2e cron, and vLLM. Empty by default, so an
-# install that leaves them alone renders exactly the manifests it always did.
+# the migrate Job, the encryption key's rotation Job, test-server, the e2e
+# cron, and vLLM. Empty by default, so an install that leaves them alone
+# renders exactly the manifests it always did.
 #
 # A service that sets its own extraEnv / extraVolumes / extraVolumeMounts is
 # MERGED with the chart-wide list (distinct names/mountPaths from both are

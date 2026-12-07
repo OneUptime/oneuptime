@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET daarop terugzetten
 
-Zet hem bij Docker Compose in `config.env` en voer `npm start` uit. Stel bij Kubernetes `encryptionSecret` (of het Secret dat u de chart geeft) daarop in en voer `helm upgrade` uit.
+Zet hem bij Docker Compose in `config.env` en voer `npm start` uit. Stel bij Kubernetes `encryptionSecret` (of het Secret dat u de chart geeft) daarop in en voer `helm upgrade` uit. Als `ENCRYPTION_SECRET_FILE` een bestand noemt, leest OneUptime de sleutel in plaats daarvan uit dat bestand, en alleen bij het starten: zet de waarde in dat bestand, of in de geheimenopslag waar het vandaan komt, en start OneUptime daarna opnieuw (`npm start`, of `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Zonder die waarde zijn de opgeslagen inloggegevens niet terug te lezen. Om OneUptime toch te starten met de sleutel die het heeft, stelt u `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in: in `config.env` bij Docker Compose, of in de `extraEnv` van de chart bij Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Staat de sleutel in een bestand dat `ENCRYPTION_SECRET_FILE` noemt, neem de waarde dan uit de geheimenopslag van dat bestand.
+
 ### De pods met beide sleutels draaien
 
 Stel de nieuwe sleutel in (`encryptionSecret`, of het Secret dat `externalSecrets.encryptionSecret` noemt), noem de oude, en upgrade:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Wacht tot elke pod de nieuwe release draait: een pod die nog met alleen de oude sleutel draait, schrijft waarden die de rotatie opnieuw moet vinden.
+
+Staat de sleutel in een bestand, dat voorgaat op `encryptionSecret`, laat `encryptionSecret` dan zoals het is: noem de oude sleutel, upgrade, en wacht tot elke pod de nieuwe release draait. Zet daarna de nieuwe sleutel in de geheimenopslag van het bestand, en start de pods opnieuw, want die lezen het bestand alleen bij het starten: `kubectl rollout restart deployment -n <namespace>`. De rotatie-Job leest hetzelfde bestand.
 
 ### De rotatie-Job draaien
 

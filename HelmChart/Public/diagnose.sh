@@ -902,12 +902,49 @@ check_encryption_secret_logs() {
     fi
   done <<< "$pods"
 
-  if [ -n "$stopped" ]; then
-    crit "ENCRYPTION_SECRET is not the key this database was encrypted with: $stopped"
-    add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
-      "ENCRYPTION_SECRET is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
-      "Set ENCRYPTION_SECRET back to the value it had when the data was written: the chart's encryptionSecret, the encryption-secret key of the ${RELEASE}-secrets Secret, or your secret store (externalSecrets.encryptionSecret). Then run helm upgrade. https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database"
+  if [ -z "$stopped" ]; then
+    return
   fi
+
+  # A pod reads the key from a file when ENCRYPTION_SECRET_FILE is set
+  # (#12881), and the file wins over the chart's Secret: helm upgrade then
+  # changes nothing, and the file is read only as a pod starts (#13102). The
+  # app Deployment's environment says, as the top-level extraEnv the chart's
+  # docs set it in reaches every pod that reads the key. The last entry is
+  # the one Kubernetes takes; a blank path is one OneUptime ignores.
+  local key_source="" key_file_known="yes" entries last key_path from
+  if entries=$(kc get deployment "${RELEASE}-app" \
+    -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=="ENCRYPTION_SECRET_FILE")]}{.value}|{.valueFrom}{"\n"}{end}' \
+    2>/dev/null); then
+    last=$(printf '%s\n' "$entries" | grep -v '^$' | tail -n 1)
+    key_path=$(printf '%s\n' "${last%%|*}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    from="${last#*|}"
+    if [ -n "$key_path" ]; then
+      key_source="read from ${key_path} (ENCRYPTION_SECRET_FILE)"
+    elif [ -n "$from" ]; then
+      key_source="read from the file ENCRYPTION_SECRET_FILE names"
+    fi
+  else
+    key_file_known="no"
+  fi
+
+  local restart="kubectl -n $NAMESPACE rollout restart deployment"
+  local guide="https://oneuptime.com/docs/self-hosted/secrets#when-encryption_secret-does-not-match-the-database"
+  crit "ENCRYPTION_SECRET${key_source:+, $key_source,} is not the key this database was encrypted with: $stopped"
+  if [ -n "$key_source" ]; then
+    add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
+      "ENCRYPTION_SECRET, ${key_source}, is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
+      "Put the value ENCRYPTION_SECRET had when the data was written back in that file's source, such as your secret store: the file wins over the chart's encryptionSecret, and helm upgrade does not change it. Then restart OneUptime's pods, which read the file only as they start: ${restart}. ${guide}"
+    return
+  fi
+
+  local file_too=""
+  if [ "$key_file_known" = "no" ]; then
+    file_too=" If extraEnv sets ENCRYPTION_SECRET_FILE, the pods read the key from that file instead: put the value back in the file's source, then restart them: ${restart}."
+  fi
+  add_finding "CRIT" "encryption-secret-mismatch" "encryption-secret" \
+    "ENCRYPTION_SECRET is not the key this database was encrypted with, so these pods stopped at start: $stopped. Stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match." \
+    "Set ENCRYPTION_SECRET back to the value it had when the data was written: the chart's encryptionSecret, the encryption-secret key of the ${RELEASE}-secrets Secret, or your secret store (externalSecrets.encryptionSecret). Then run helm upgrade.${file_too} ${guide}"
 }
 
 # Seconds since 1970 of a time as the API server writes it, in UTC
