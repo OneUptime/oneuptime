@@ -49,6 +49,8 @@ import UploadedCertificate, {
   UPLOADED_CERTIFICATE_SELECT,
   UploadedCertificateColumns,
 } from "../Utils/CustomDomain/UploadedCertificate";
+import JobDeadline from "../Utils/JobDeadline";
+import QueueJobContext from "../Utils/QueueJobContext";
 
 const DASHBOARD_DOMAIN_EGRESS_LABEL: string = "Dashboard domain";
 
@@ -750,7 +752,15 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
    * domain's row was then read a second time.
    */
   @CaptureSpan()
-  public async updateSslProvisioningStatusForAllDomains(): Promise<void> {
+  public async updateSslProvisioningStatusForAllDomains(options?: {
+    deadline?: JobDeadline | undefined;
+  }): Promise<void> {
+    const effectiveDeadline: JobDeadline | null =
+      options?.deadline ?? QueueJobContext.getCurrentDeadline();
+    let checkedCount: number = 0;
+
+    QueueJobContext.setPhase("Checking SSL provisioning for dashboard domains");
+
     await this.forEachBatchByKeyset({
       query: {
         isSslOrdered: true,
@@ -765,13 +775,31 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       props: {
         isRoot: true,
       },
-      onBatch: async (domains: Array<DashboardDomain>): Promise<void> => {
+      onBatch: async (
+        domains: Array<DashboardDomain>,
+      ): Promise<boolean | void> => {
+        if (effectiveDeadline?.hasPassed()) {
+          QueueJobContext.log(
+            `Time limit reached after checking SSL provisioning for ${checkedCount} dashboard domain(s); next run will continue.`,
+          );
+          return false;
+        }
+
         await ArrayUtil.forEachWithConcurrency(
           domains,
           Service.DOMAIN_CHECK_CONCURRENCY,
           async (domain: DashboardDomain): Promise<void> => {
+            if (effectiveDeadline?.hasPassed()) {
+              return;
+            }
+
             try {
+              QueueJobContext.setPhase(
+                `Checking SSL provisioning for ${domain.fullDomain}`,
+                { log: false },
+              );
               await this.updateSslProvisioningStatus(domain);
+              checkedCount += 1;
             } catch (err) {
               // one unreachable domain must not end the sweep for the rest.
               logger.error(err, {
@@ -780,6 +808,13 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
             }
           },
         );
+
+        if (effectiveDeadline?.hasPassed()) {
+          QueueJobContext.log(
+            `Time limit reached after checking SSL provisioning for ${checkedCount} dashboard domain(s); next run will continue.`,
+          );
+          return false;
+        }
       },
     });
   }
@@ -1033,12 +1068,14 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
     options?: {
       // Every one of them was verified a moment ago, by this caller.
       cnameVerifiedJustNow?: boolean | undefined;
+      deadline?: JobDeadline | undefined;
     },
   ): Promise<void> {
     await CustomDomainOrders.orderForVerifiedDomainsWithoutOne<DashboardDomain>(
       {
         domains: domains,
         maxPerRun: Service.ORDER_MAX_PER_RUN,
+        deadline: options?.deadline,
         recordAsOrdered: async (domainIds: Array<ObjectID>): Promise<void> => {
           await this.recordCertificatesAsOrdered(domainIds);
         },
@@ -1075,12 +1112,18 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
    * after each failure in a row (CertificateOrderFailures).
    */
   @CaptureSpan()
-  public async orderSSLForDomainsWhichAreNotOrderedYet(): Promise<void> {
+  public async orderSSLForDomainsWhichAreNotOrderedYet(options?: {
+    deadline?: JobDeadline | undefined;
+  }): Promise<void> {
     return Telemetry.startActiveSpan<Promise<void>>({
       name: "DashboardDomainService.orderSSLForDomainsWhichAreNotOrderedYet",
       options: { attributes: {} },
       fn: async (span: Span): Promise<void> => {
         try {
+          QueueJobContext.setPhase(
+            "Loading verified dashboard domains without SSL",
+          );
+
           const domains: Array<DashboardDomain> = await this.findAllBy({
             query: {
               isCnameVerified: true,
@@ -1099,7 +1142,9 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
             },
           });
 
-          await this.orderCertsForVerifiedDomainsWithoutOne(domains);
+          await this.orderCertsForVerifiedDomainsWithoutOne(domains, {
+            deadline: options?.deadline,
+          });
 
           Telemetry.endSpan(span);
         } catch (err) {
@@ -1130,8 +1175,17 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
    * writes to its domain only when the answer is not what the row holds.
    */
   @CaptureSpan()
-  public async verifyCnameWhoseCnameisNotVerified(): Promise<void> {
+  public async verifyCnameWhoseCnameisNotVerified(options?: {
+    deadline?: JobDeadline | undefined;
+  }): Promise<void> {
+    const effectiveDeadline: JobDeadline | null =
+      options?.deadline ?? QueueJobContext.getCurrentDeadline();
     const verifiedNow: Array<DashboardDomain> = [];
+    let checkedCount: number = 0;
+
+    QueueJobContext.setPhase(
+      "Verifying CNAME for unverified dashboard domains",
+    );
 
     await this.forEachBatchByKeyset({
       query: {
@@ -1149,14 +1203,32 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       props: {
         isRoot: true,
       },
-      onBatch: async (domains: Array<DashboardDomain>): Promise<void> => {
+      onBatch: async (
+        domains: Array<DashboardDomain>,
+      ): Promise<boolean | void> => {
+        if (effectiveDeadline?.hasPassed()) {
+          QueueJobContext.log(
+            `Time limit reached after checking CNAME for ${checkedCount} dashboard domain(s); next run will continue.`,
+          );
+          return false;
+        }
+
         await ArrayUtil.forEachWithConcurrency(
           domains,
           Service.DOMAIN_CHECK_CONCURRENCY,
           async (domain: DashboardDomain): Promise<void> => {
+            if (effectiveDeadline?.hasPassed()) {
+              return;
+            }
+
             try {
+              QueueJobContext.setPhase(
+                `Verifying CNAME for ${domain.fullDomain}`,
+                { log: false },
+              );
               const isVerified: boolean =
                 await this.checkCnameOfUnverifiedDomain(domain);
+              checkedCount += 1;
 
               if (isVerified && !domain.isCustomCertificate) {
                 verifiedNow.push(domain);
@@ -1168,8 +1240,19 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
             }
           },
         );
+
+        if (effectiveDeadline?.hasPassed()) {
+          QueueJobContext.log(
+            `Time limit reached after checking CNAME for ${checkedCount} dashboard domain(s); next run will continue.`,
+          );
+          return false;
+        }
       },
     });
+
+    if (effectiveDeadline?.hasPassed()) {
+      return;
+    }
 
     try {
       /*
@@ -1178,6 +1261,7 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
        */
       await this.orderCertsForVerifiedDomainsWithoutOne(verifiedNow, {
         cnameVerifiedJustNow: true,
+        deadline: options?.deadline,
       });
     } catch (e) {
       // The order sweep orders them on its next run.
@@ -1257,9 +1341,12 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
   }
 
   @CaptureSpan()
-  public async renewCertsWhichAreExpiringSoon(): Promise<void> {
+  public async renewCertsWhichAreExpiringSoon(options?: {
+    deadline?: JobDeadline | undefined;
+  }): Promise<void> {
     await GreenlockUtil.renewAllCertsWhichAreExpiringSoon({
       maxPerRun: Service.ORDER_MAX_PER_RUN,
+      deadline: options?.deadline,
       getOwnedDomains: async (domains: Array<string>) => {
         return await this.getOwnedDomains(domains);
       },
@@ -1306,7 +1393,16 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
    * sweeps' budget.
    */
   @CaptureSpan()
-  public async checkOrderStatus(): Promise<void> {
+  public async checkOrderStatus(options?: {
+    deadline?: JobDeadline | undefined;
+  }): Promise<void> {
+    const effectiveDeadline: JobDeadline | null =
+      options?.deadline ?? QueueJobContext.getCurrentDeadline();
+
+    QueueJobContext.setPhase(
+      "Checking certificate order status for dashboard domains",
+    );
+
     const domains: Array<DashboardDomain> = await this.findAllBy({
       query: {
         isSslOrdered: true,
@@ -1370,8 +1466,24 @@ export class Service extends ProjectReferencesService<DashboardDomain> {
       },
     });
 
-    for (const domain of batch) {
+    QueueJobContext.log(
+      `Found ${domainsWithoutCertificate.length} dashboard domain(s) missing certificates; re-ordering batch of ${batch.length}.`,
+    );
+
+    for (let i: number = 0; i < batch.length; i++) {
+      const domain: DashboardDomain = batch[i]!;
+
+      if (effectiveDeadline?.hasPassed()) {
+        QueueJobContext.log(
+          `Time limit reached after re-ordering ${i}/${batch.length} dashboard domain(s); next run will continue.`,
+        );
+        break;
+      }
+
       try {
+        QueueJobContext.setPhase(
+          `Re-ordering SSL for ${domain.fullDomain} (${i + 1}/${batch.length})`,
+        );
         await this.orderCertIfMissing(domain, { fromSweep: true });
       } catch (err) {
         logger.error("Cannot order cert for domain: " + domain.fullDomain, {

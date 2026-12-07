@@ -17,7 +17,15 @@ import WhatsAppStatus from "Common/Types/WhatsAppStatus";
 import {
   AuthenticationTemplates,
   WhatsAppTemplateId,
+  WhatsAppTemplateIds,
+  WhatsAppTemplateLanguage,
 } from "Common/Types/WhatsApp/WhatsAppTemplates";
+import {
+  isValidMetaWhatsAppAccessToken,
+  isValidMetaWhatsAppNumericId,
+} from "Common/Types/WhatsApp/WhatsAppConfigValidation";
+import { REDACTED, redactLogString } from "Common/Server/Utils/LogRedaction";
+import crypto from "crypto";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import NotificationService from "Common/Server/Services/NotificationService";
@@ -55,6 +63,163 @@ const SENSITIVE_MESSAGE_PLACEHOLDER: string =
   "This message is sensitive and is not logged";
 
 export const WHATSAPP_API_TIMEOUT_MS: number = 30_000;
+
+const MAX_TEMPLATE_STATUS_PAGES: number = 5;
+const TEMPLATE_STATUS_PAGE_LIMIT: number = 250;
+
+export function redactMetaWhatsAppSecrets(
+  text: string,
+  secrets: Array<string | undefined>,
+): string {
+  if (!text) {
+    return text;
+  }
+
+  let redacted: string = redactLogString(text);
+
+  for (const secret of secrets) {
+    if (!secret) {
+      continue;
+    }
+
+    redacted = redacted.split(secret).join(REDACTED);
+
+    const encodedSecret: string = encodeURIComponent(secret);
+    if (encodedSecret && encodedSecret !== secret) {
+      redacted = redacted.split(encodedSecret).join(REDACTED);
+    }
+  }
+
+  return redacted;
+}
+
+export interface WhatsAppPhoneNumberIdentity {
+  id: string;
+  displayPhoneNumber?: string | undefined;
+  verifiedName?: string | undefined;
+  qualityRating?: string | undefined;
+}
+
+export enum WhatsAppTemplateApprovalStatus {
+  Approved = "APPROVED",
+  Pending = "PENDING",
+  Rejected = "REJECTED",
+  Paused = "PAUSED",
+  Disabled = "DISABLED",
+  InAppeal = "IN_APPEAL",
+  Missing = "MISSING",
+}
+
+export interface WhatsAppTemplateStatusItem {
+  templateId: WhatsAppTemplateId;
+  language: string;
+  status: string;
+  category?: string | undefined;
+  rejectedReason?: string | undefined;
+}
+
+export interface WhatsAppTemplatesStatusResult {
+  totalRequired: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+  missingCount: number;
+  templates: Array<WhatsAppTemplateStatusItem>;
+}
+
+const TEMPLATE_STATUS_PRIORITY: Readonly<Record<string, number>> = {
+  [WhatsAppTemplateApprovalStatus.Approved]: 6,
+  [WhatsAppTemplateApprovalStatus.Pending]: 5,
+  [WhatsAppTemplateApprovalStatus.InAppeal]: 4,
+  [WhatsAppTemplateApprovalStatus.Paused]: 3,
+  [WhatsAppTemplateApprovalStatus.Disabled]: 2,
+  [WhatsAppTemplateApprovalStatus.Rejected]: 1,
+};
+
+function extractMetaGraphError(
+  response: HTTPErrorResponse,
+  secrets: Array<string | undefined>,
+): {
+  message: string;
+  code?: number | undefined;
+  subcode?: number | undefined;
+} {
+  const responseData: JSONObject | undefined =
+    (response.data as JSONObject | undefined) || undefined;
+  const responseJson: JSONObject | undefined =
+    (response.jsonData as JSONObject | undefined) || undefined;
+  const errorObject: JSONObject | undefined =
+    (responseData?.["error"] as JSONObject | undefined) ||
+    (responseJson?.["error"] as JSONObject | undefined);
+
+  const code: number | undefined =
+    typeof errorObject?.["code"] === "number"
+      ? (errorObject["code"] as number)
+      : undefined;
+  const subcode: number | undefined =
+    typeof errorObject?.["error_subcode"] === "number"
+      ? (errorObject["error_subcode"] as number)
+      : undefined;
+  const rawMessage: string =
+    typeof errorObject?.["message"] === "string"
+      ? (errorObject["message"] as string).trim()
+      : "";
+
+  const safeRawMessage: string = redactMetaWhatsAppSecrets(rawMessage, secrets);
+
+  if (code === 190) {
+    return {
+      code,
+      subcode,
+      message:
+        "Meta rejected this access token (it may be invalid or expired). Generate a permanent System User token in Meta Business Manager.",
+    };
+  }
+
+  if ((code === 100 && subcode === 33) || code === 803) {
+    return {
+      code,
+      subcode,
+      message:
+        "Meta could not find this ID with the provided access token. Verify the numeric ID and confirm your System User is assigned to the WhatsApp Business Account.",
+    };
+  }
+
+  if (code === 10 || code === 200) {
+    return {
+      code,
+      subcode,
+      message:
+        "This access token is missing required permissions. Grant whatsapp_business_messaging and whatsapp_business_management to your System User.",
+    };
+  }
+
+  return {
+    code,
+    subcode,
+    message:
+      safeRawMessage ||
+      `Meta Graph API returned HTTP ${response.statusCode || "error"}.`,
+  };
+}
+
+function isCompatibleMetaLanguage(
+  metaLanguage: string,
+  expectedLanguage: string,
+): boolean {
+  const normalizedMeta: string = metaLanguage.trim().toLowerCase();
+  const normalizedExpected: string = expectedLanguage.trim().toLowerCase();
+
+  if (!normalizedMeta || !normalizedExpected) {
+    return false;
+  }
+
+  return (
+    normalizedMeta === normalizedExpected ||
+    normalizedMeta.startsWith(`${normalizedExpected}_`) ||
+    normalizedMeta.startsWith(`${normalizedExpected}-`)
+  );
+}
 
 export interface WhatsAppSendOptions {
   projectId?: ObjectID | undefined;
@@ -622,5 +787,332 @@ export default class WhatsAppService {
     if (sendError) {
       throw sendError;
     }
+  }
+
+  public static mintWebhookVerifyToken(): string {
+    return crypto.randomBytes(32).toString("base64url");
+  }
+
+  public static isWebhookVerifyTokenValid(data: {
+    configuredToken: string | undefined;
+    providedToken: string | undefined;
+  }): boolean {
+    const configured: string = (data.configuredToken || "").trim();
+    const provided: string = (data.providedToken || "").trim();
+
+    if (!configured || !provided) {
+      return false;
+    }
+
+    const expectedHash: Buffer = crypto
+      .createHash("sha256")
+      .update(configured)
+      .digest();
+    const providedHash: Buffer = crypto
+      .createHash("sha256")
+      .update(provided)
+      .digest();
+
+    return crypto.timingSafeEqual(
+      expectedHash as Uint8Array,
+      providedHash as Uint8Array,
+    );
+  }
+
+  @CaptureSpan()
+  public static async verifyCredentials(data: {
+    accessToken: string;
+    phoneNumberId: string;
+    apiVersion?: string | undefined;
+  }): Promise<WhatsAppPhoneNumberIdentity> {
+    const accessToken: string = (data.accessToken || "").trim();
+    const phoneNumberId: string = (data.phoneNumberId || "").trim();
+
+    if (!isValidMetaWhatsAppAccessToken(accessToken)) {
+      throw new BadDataException(
+        "That doesn't look like a valid Meta WhatsApp access token. Copy the full System User token from Meta Business Manager (no 'Bearer' prefix or spaces).",
+      );
+    }
+
+    if (!isValidMetaWhatsAppNumericId(phoneNumberId)) {
+      throw new BadDataException(
+        "Phone Number ID must be the numeric ID from Meta WhatsApp Manager (digits only, not the phone number itself).",
+      );
+    }
+
+    const apiVersion: string =
+      data.apiVersion?.trim() || DEFAULT_META_WHATSAPP_API_VERSION;
+
+    const url: URL = new URL(
+      Protocol.HTTPS,
+      "graph.facebook.com",
+      new Route(`${apiVersion}/${phoneNumberId}`),
+    );
+
+    let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
+    try {
+      response = await API.get<JSONObject>({
+        url,
+        params: {
+          fields: "id,display_phone_number,verified_name,quality_rating",
+        },
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        options: {
+          timeout: WHATSAPP_API_TIMEOUT_MS,
+        },
+      });
+    } catch (err: unknown) {
+      const raw: string = err instanceof Error ? err.message : String(err);
+      throw new BadDataException(
+        `Could not reach Meta Graph API: ${redactMetaWhatsAppSecrets(raw, [accessToken])}`,
+      );
+    }
+
+    if (response instanceof HTTPErrorResponse) {
+      const extracted: { message: string } = extractMetaGraphError(response, [
+        accessToken,
+      ]);
+      throw new BadDataException(extracted.message);
+    }
+
+    const payload: JSONObject = (response.jsonData ||
+      response.data ||
+      {}) as JSONObject;
+    const returnedId: string = String(payload["id"] || "").trim();
+
+    if (!returnedId) {
+      throw new BadDataException(
+        "Meta Graph API did not return a valid WhatsApp phone number record.",
+      );
+    }
+
+    return {
+      id: returnedId,
+      displayPhoneNumber:
+        typeof payload["display_phone_number"] === "string"
+          ? (payload["display_phone_number"] as string).trim() || undefined
+          : undefined,
+      verifiedName:
+        typeof payload["verified_name"] === "string"
+          ? (payload["verified_name"] as string).trim() || undefined
+          : undefined,
+      qualityRating:
+        typeof payload["quality_rating"] === "string"
+          ? (payload["quality_rating"] as string).trim() || undefined
+          : undefined,
+    };
+  }
+
+  @CaptureSpan()
+  public static async getTemplatesStatus(data: {
+    accessToken: string;
+    businessAccountId: string;
+    apiVersion?: string | undefined;
+  }): Promise<WhatsAppTemplatesStatusResult> {
+    const accessToken: string = (data.accessToken || "").trim();
+    const businessAccountId: string = (data.businessAccountId || "").trim();
+
+    if (!isValidMetaWhatsAppAccessToken(accessToken)) {
+      throw new BadDataException(
+        "Meta WhatsApp access token is invalid. Update your credentials first.",
+      );
+    }
+
+    if (!isValidMetaWhatsAppNumericId(businessAccountId)) {
+      throw new BadDataException(
+        "Business Account ID must be the numeric WhatsApp Business Account ID (WABA ID) from Meta Business Manager.",
+      );
+    }
+
+    const apiVersion: string =
+      data.apiVersion?.trim() || DEFAULT_META_WHATSAPP_API_VERSION;
+
+    const url: URL = new URL(
+      Protocol.HTTPS,
+      "graph.facebook.com",
+      new Route(`${apiVersion}/${businessAccountId}/message_templates`),
+    );
+
+    const discoveredTemplates: Array<{
+      name: string;
+      status: string;
+      language: string;
+      category?: string | undefined;
+      rejectedReason?: string | undefined;
+    }> = [];
+
+    let afterCursor: string | undefined = undefined;
+
+    for (
+      let pageIndex: number = 0;
+      pageIndex < MAX_TEMPLATE_STATUS_PAGES;
+      pageIndex++
+    ) {
+      let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
+
+      try {
+        response = await API.get<JSONObject>({
+          url,
+          params: {
+            fields: "name,status,language,category,rejected_reason",
+            limit: String(TEMPLATE_STATUS_PAGE_LIMIT),
+            ...(afterCursor ? { after: afterCursor } : {}),
+          },
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+          options: {
+            timeout: WHATSAPP_API_TIMEOUT_MS,
+          },
+        });
+      } catch (err: unknown) {
+        const raw: string = err instanceof Error ? err.message : String(err);
+        throw new BadDataException(
+          `Could not fetch templates from Meta Graph API: ${redactMetaWhatsAppSecrets(raw, [accessToken])}`,
+        );
+      }
+
+      if (response instanceof HTTPErrorResponse) {
+        const extracted: { message: string } = extractMetaGraphError(response, [
+          accessToken,
+        ]);
+        throw new BadDataException(extracted.message);
+      }
+
+      const payload: JSONObject = (response.jsonData ||
+        response.data ||
+        {}) as JSONObject;
+      const items: JSONArray | undefined = payload["data"] as
+        | JSONArray
+        | undefined;
+
+      if (Array.isArray(items)) {
+        for (const rawItem of items) {
+          const item: JSONObject = (rawItem || {}) as JSONObject;
+          const name: string = String(item["name"] || "").trim();
+          const status: string = String(item["status"] || "")
+            .trim()
+            .toUpperCase();
+          const language: string = String(item["language"] || "").trim();
+
+          if (!name || !status) {
+            continue;
+          }
+
+          discoveredTemplates.push({
+            name,
+            status,
+            language,
+            category:
+              typeof item["category"] === "string"
+                ? (item["category"] as string).trim() || undefined
+                : undefined,
+            rejectedReason:
+              typeof item["rejected_reason"] === "string" &&
+              (item["rejected_reason"] as string).trim() !== "NONE"
+                ? (item["rejected_reason"] as string).trim() || undefined
+                : undefined,
+          });
+        }
+      }
+
+      const paging: JSONObject | undefined =
+        (payload["paging"] as JSONObject | undefined) || undefined;
+      const cursors: JSONObject | undefined =
+        (paging?.["cursors"] as JSONObject | undefined) || undefined;
+      const nextCursor: string | undefined =
+        paging?.["next"] && typeof cursors?.["after"] === "string"
+          ? (cursors["after"] as string).trim() || undefined
+          : undefined;
+
+      if (!nextCursor) {
+        break;
+      }
+
+      afterCursor = nextCursor;
+    }
+
+    const requiredIds: Array<WhatsAppTemplateId> =
+      Object.values(WhatsAppTemplateIds);
+    const templates: Array<WhatsAppTemplateStatusItem> = [];
+    let approvedCount: number = 0;
+    let pendingCount: number = 0;
+    let rejectedCount: number = 0;
+    let missingCount: number = 0;
+
+    for (const templateId of requiredIds) {
+      const expectedLanguage: string =
+        WhatsAppTemplateLanguage[templateId] || "en";
+      const candidates: Array<{
+        name: string;
+        status: string;
+        language: string;
+        category?: string | undefined;
+        rejectedReason?: string | undefined;
+      }> = discoveredTemplates.filter(
+        (candidate: { name: string; language: string }): boolean => {
+          return (
+            candidate.name === templateId &&
+            isCompatibleMetaLanguage(candidate.language, expectedLanguage)
+          );
+        },
+      );
+
+      if (candidates.length === 0) {
+        missingCount++;
+        templates.push({
+          templateId,
+          language: expectedLanguage,
+          status: WhatsAppTemplateApprovalStatus.Missing,
+        });
+        continue;
+      }
+
+      candidates.sort((a: { status: string }, b: { status: string }) => {
+        return (
+          (TEMPLATE_STATUS_PRIORITY[b.status] || 0) -
+          (TEMPLATE_STATUS_PRIORITY[a.status] || 0)
+        );
+      });
+
+      const best: {
+        name: string;
+        status: string;
+        language: string;
+        category?: string | undefined;
+        rejectedReason?: string | undefined;
+      } = candidates[0]!;
+
+      if (best.status === WhatsAppTemplateApprovalStatus.Approved) {
+        approvedCount++;
+      } else if (
+        best.status === WhatsAppTemplateApprovalStatus.Pending ||
+        best.status === WhatsAppTemplateApprovalStatus.InAppeal
+      ) {
+        pendingCount++;
+      } else {
+        rejectedCount++;
+      }
+
+      templates.push({
+        templateId,
+        language: best.language || expectedLanguage,
+        status: best.status,
+        ...(best.category ? { category: best.category } : {}),
+        ...(best.rejectedReason ? { rejectedReason: best.rejectedReason } : {}),
+      });
+    }
+
+    return {
+      totalRequired: requiredIds.length,
+      approvedCount,
+      pendingCount,
+      rejectedCount,
+      missingCount,
+      templates,
+    };
   }
 }

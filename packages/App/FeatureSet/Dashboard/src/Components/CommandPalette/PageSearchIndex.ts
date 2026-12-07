@@ -2301,6 +2301,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find error, missing and noisy logs",
+            "fix error, missing and noisy logs with pull requests",
             "find and fix error, missing and noisy logs",
             "log remediation",
             "auto fix",
@@ -2384,6 +2386,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find metric problems and missing metrics",
+            "improve metrics and add missing ones with pull requests",
             "improve metrics and add missing ones",
             "metrics remediation",
             "auto fix",
@@ -2466,6 +2470,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find slow and failing operations",
+            "fix slow and failing operations with pull requests",
             "find and fix slow and failing operations",
             "performance remediation",
             "auto fix",
@@ -2519,6 +2525,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find slow code",
+            "fix slow code with pull requests",
             "find and fix slow code",
             "performance remediation",
             "auto fix",
@@ -2590,6 +2598,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           settings: [
             "ai settings",
             "ai rules",
+            "find new and rising exceptions",
+            "fix new and rising exceptions with pull requests",
             "find and fix new and rising exceptions",
             "exception remediation",
             "auto fix",

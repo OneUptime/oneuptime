@@ -476,7 +476,8 @@ describe("every nav title, menu word, aria label and empty value's words written
 
     /*
      * The Admin Dashboard's detail cards: t("common.none") and its kind.
-     * Reduced by 3 when Settings > Telegram replaced CardModelDetail with Quick Connect (#13016).
+     * Reduced by 3 when Settings > Telegram replaced CardModelDetail with Quick Connect (#13016),
+     * and by 4 when Settings > WhatsApp replaced CardModelDetail with Quick Connect (#13015).
      */
     expect(
       checkout.sites.filter((site: PlaceholderSite): boolean => {
@@ -487,7 +488,7 @@ describe("every nav title, menu word, aria label and empty value's words written
           site.isSaidTranslated
         );
       }).length,
-    ).toBeGreaterThanOrEqual(23);
+    ).toBeGreaterThanOrEqual(19);
     /*
      * Every placeholder the subscription page draws is looked up once and
      * said translated - however many it has: it gained a second, for a
@@ -1451,10 +1452,11 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
 
     /*
-     * Settings' menu: its 15 entries (Push Notifications too, #9134, and
-     * Help and Support, #10887). StatusPage's Subscribe menu no longer uses
-     * SideMenuItem since #11859 replaced it with a responsive channel nav of
-     * UILink items drawing <span>{item.title}</span> directly.
+     * Settings' menu: its 14 entries (Push Notifications added in #9134; Help
+     * and Support moved to Enterprise Edition in #13153). StatusPage's
+     * Subscribe menu no longer uses SideMenuItem since #11859 replaced it with
+     * a responsive channel nav of UILink items drawing <span>{item.title}</span>
+     * directly.
      */
     expect(
       sitesIn(
@@ -1462,7 +1464,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
       ).filter((site: PlaceholderSite): boolean => {
         return site.handedTo === MENU_LINK_TITLE && site.isSaidTranslated;
       }).length,
-    ).toBe(15);
+    ).toBe(14);
     expect(handedIn(STATUS_PAGE, [MENU_LINK_TITLE])).toEqual([]);
   });
 

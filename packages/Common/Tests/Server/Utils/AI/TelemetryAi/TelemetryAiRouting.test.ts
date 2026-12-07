@@ -60,6 +60,7 @@ function project(overrides: Partial<Project> = {}): Project {
   const value: Project = new Project();
   value.id = PROJECT_ID;
   value.enableAi = true;
+  value.enableProfileInsights = true;
   value.enableAutomaticProfileRemediation = true;
   Object.assign(value, overrides);
   return value;
@@ -151,11 +152,36 @@ describe("TelemetryAiRouting.sweepLane", () => {
     expect(findProblems).not.toHaveBeenCalled();
   });
 
-  test("the lane's switch off: nothing is read or started", async () => {
-    await sweep(project({ enableAutomaticProfileRemediation: false }));
+  test("the lane's insights switch off: nothing is read or started, even if fixing is on", async () => {
+    await sweep(
+      project({
+        enableProfileInsights: false,
+        enableAutomaticProfileRemediation: true,
+      }),
+    );
 
     expect(findProblems).not.toHaveBeenCalled();
     expect(startFix).not.toHaveBeenCalled();
+  });
+
+  test("insights on with fixing off (default): investigates read-only and never starts a pull request", async () => {
+    const result: TelemetryAiSweepResult = await sweep(
+      project({
+        enableProfileInsights: true,
+        enableAutomaticProfileRemediation: false,
+      }),
+    );
+
+    expect(result).toEqual({
+      problemsRead: 1,
+      investigationsStarted: 1,
+      fixesStarted: 0,
+      waiting: 0,
+      waitingForVerdict: 0,
+    });
+    expect(triage).toHaveBeenCalledTimes(1);
+    expect(startFix).not.toHaveBeenCalled();
+    expect(attachFix).not.toHaveBeenCalled();
   });
 
   test("reads the lane's open problems that are still being found, newest first, as root", async () => {
@@ -426,7 +452,9 @@ describe("TelemetryAiRouting.sweepLane - the Trace lane", () => {
       project:
         over ||
         project({
+          enableProfileInsights: false,
           enableAutomaticProfileRemediation: false,
+          enableTraceInsights: true,
           enableAutomaticTraceRemediation: true,
         }),
       lane: TelemetryAiLane.Trace,
@@ -437,7 +465,9 @@ describe("TelemetryAiRouting.sweepLane - the Trace lane", () => {
   test("its switch is its own: off, nothing is read, whatever the Profiler's says", async () => {
     await sweep(
       project({
+        enableProfileInsights: true,
         enableAutomaticProfileRemediation: true,
+        enableTraceInsights: false,
         enableAutomaticTraceRemediation: false,
       }),
     );
@@ -606,7 +636,9 @@ describe("TelemetryAiRouting.sweepLane - the Log lane", () => {
       project:
         over ||
         project({
+          enableProfileInsights: false,
           enableAutomaticProfileRemediation: false,
+          enableLogInsights: true,
           enableAutomaticLogRemediation: true,
         }),
       lane: TelemetryAiLane.Log,
@@ -617,8 +649,11 @@ describe("TelemetryAiRouting.sweepLane - the Log lane", () => {
   test("its switch is its own: off, nothing is read, whatever the other lanes say", async () => {
     await sweep(
       project({
+        enableProfileInsights: true,
         enableAutomaticProfileRemediation: true,
+        enableTraceInsights: true,
         enableAutomaticTraceRemediation: true,
+        enableLogInsights: false,
         enableAutomaticLogRemediation: false,
       }),
     );
@@ -789,8 +824,11 @@ describe("TelemetryAiRouting.sweepLane - the Metric lane", () => {
       project:
         over ||
         project({
+          enableProfileInsights: false,
           enableAutomaticProfileRemediation: false,
+          enableTraceInsights: false,
           enableAutomaticTraceRemediation: false,
+          enableMetricInsights: true,
           enableAutomaticMetricRemediation: true,
         }),
       lane: TelemetryAiLane.Metric,
@@ -801,8 +839,11 @@ describe("TelemetryAiRouting.sweepLane - the Metric lane", () => {
   test("its switch is its own: off, nothing is read, whatever the other lanes' say", async () => {
     await sweep(
       project({
+        enableProfileInsights: true,
         enableAutomaticProfileRemediation: true,
+        enableTraceInsights: true,
         enableAutomaticTraceRemediation: true,
+        enableMetricInsights: false,
         enableAutomaticMetricRemediation: false,
       }),
     );
@@ -813,7 +854,11 @@ describe("TelemetryAiRouting.sweepLane - the Metric lane", () => {
 
   test("with Enable AI off, nothing is read even with its switch on", async () => {
     await sweep(
-      project({ enableAi: false, enableAutomaticMetricRemediation: true }),
+      project({
+        enableAi: false,
+        enableMetricInsights: true,
+        enableAutomaticMetricRemediation: true,
+      }),
     );
 
     expect(findProblems).not.toHaveBeenCalled();

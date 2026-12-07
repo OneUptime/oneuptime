@@ -104,17 +104,17 @@ export default class InsightFixRouting {
       }
 
       /*
-       * While the Traces product's AI section works on the project's traces
-       * ("Find and fix slow and failing operations", Types/AI/TelemetryAi),
-       * a slow request's pull request is its: it opens one for each slow
-       * operation it finds, as its own AI rules say - never a second one
-       * from here for the same slowness. The latency insight is still filed
-       * and triaged. The scanner selects every lane's switch onto the
-       * project row it hands us.
+       * While the Traces product's AI section opens pull requests for the
+       * project's traces ("Fix slow and failing operations with pull
+       * requests", Types/AI/TelemetryAi), a slow request's pull request is
+       * its: it opens one for each slow operation it finds, as its own AI
+       * rules say - never a second one from here for the same slowness. The
+       * latency insight is still filed and triaged. The scanner selects every
+       * lane's switches onto the project row it hands us.
        */
       if (
         isLatencyInsight &&
-        TelemetryAiRules.isLaneOn(project, TelemetryAiLane.Trace)
+        TelemetryAiRules.isFixOn(project, TelemetryAiLane.Trace)
       ) {
         logger.debug(
           `AI insights: not routing a fix for latency insight ${insight.id.toString()} — the Traces AI section fixes the project's slow operations.`,
@@ -123,17 +123,16 @@ export default class InsightFixRouting {
       }
 
       /*
-       * While the Exceptions product's AI section works on the project's
-       * exceptions ("Find and fix new and rising exceptions",
-       * Types/AI/TelemetryAi), a new or spiking exception's pull request is
-       * its, as its own AI rules say - never a second one from here. Its
-       * callers already leave such an insight to it; this keeps it so for
-       * any other. The scanner selects every lane's switch onto the
-       * project row it hands us.
+       * While the Exceptions product's AI section opens pull requests for
+       * the project's exceptions ("Fix new and rising exceptions with pull
+       * requests", Types/AI/TelemetryAi), a new or spiking exception's pull
+       * request is its, as its own AI rules say - never a second one from
+       * here. The scanner selects every lane's switches onto the project row
+       * it hands us.
        */
       if (
         isExceptionInsight &&
-        TelemetryAiRules.isLaneOn(project, TelemetryAiLane.Exception)
+        TelemetryAiRules.isFixOn(project, TelemetryAiLane.Exception)
       ) {
         logger.debug(
           `AI insights: not routing a fix for exception insight ${insight.id.toString()} — the Exceptions AI section fixes the project's exceptions.`,

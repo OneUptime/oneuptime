@@ -373,6 +373,7 @@
     "Notification Delivery Metrics": "通知投递指标",
     "SMS and Call Gateway": "短信和电话网关",
     "Telegram Integration": "Telegram 集成",
+    "WhatsApp Integration": "WhatsApp 集成",
     "SendGrid Inbound Email": "SendGrid 入站邮件",
     "Private Network Access": "私有网络访问",
     "Behind a VPN or Firewall": "位于 VPN 或防火墙之后",
