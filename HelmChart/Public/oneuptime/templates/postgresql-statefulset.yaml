@@ -49,7 +49,6 @@ spec:
       {{- if not (kindIs "invalid" .Values.postgresql.primary.terminationGracePeriodSeconds) }}
       terminationGracePeriodSeconds: {{ .Values.postgresql.primary.terminationGracePeriodSeconds }}
       {{- end }}
-      {{- $pgImage := include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) }}
       {{- $pgInitResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.resources) | fromYaml }}
       initContainers:
       # PostgreSQL does not start on data that another major version made: it
@@ -63,7 +62,7 @@ spec:
       # quotes a FATAL line) say what to do. An empty volume, or an image whose
       # version it cannot read, goes on.
       - name: check-data-version
-        image: {{ $pgImage | quote }}
+        image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
         {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.postgresql.primary.containerSecurityContext "Indent" 8) }}
         terminationMessagePolicy: FallbackToLogsOnError
@@ -101,7 +100,7 @@ spec:
           readOnly: true
       containers:
       - name: postgresql
-        image: {{ $pgImage | quote }}
+        image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
         args:
           - "-c"

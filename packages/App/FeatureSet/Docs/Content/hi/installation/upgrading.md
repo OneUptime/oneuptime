@@ -216,7 +216,9 @@ postgresql:
     tag: "17"
 ```
 
-CloudNativePG के साथ, क्लस्टर के प्राइमरी पर `psql` में `SHOW server_version;` संस्करण बताता है, और `postgresOperator.cnpg.imageName` उसे बनाए रखता है, जैसे `ghcr.io/cloudnative-pg/postgresql:18`। अगर आपने पहले अपग्रेड कर दिया और PostgreSQL शुरू नहीं होता, तो उसका लॉग उस संस्करण का नाम बताता है जिसने डेटा बनाया: टैग को उस पर सेट करें और फिर से `helm upgrade` चलाएँ। PostgreSQL जिस डेटा पर शुरू नहीं होता, उसमें कुछ नहीं बदलता।
+अगर आपने पहले अपग्रेड कर दिया, तो PostgreSQL शुरू होने से पहले ही PostgreSQL पॉड `Init:Error` में रुक जाता है, और `kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` बताता है कि कौन सा टैग सेट करना है: उसे सेट करें और फिर से `helm upgrade` चलाएँ। डेटा में कुछ नहीं बदलता।
+
+CloudNativePG के साथ, क्लस्टर के प्राइमरी पर `psql` में `SHOW server_version;` संस्करण बताता है, और `postgresOperator.cnpg.imageName` उसे बनाए रखता है, जैसे `ghcr.io/cloudnative-pg/postgresql:18`: `helm upgrade` पुराने संस्करण को अस्वीकार करता है, बनाए रखने वाली इमेज का नाम बताता है, और कुछ नहीं बदलता।
 
 #### आपके अपने डेटास्टोर
 

@@ -216,7 +216,9 @@ postgresql:
     tag: "17"
 ```
 
-CloudNativePG では、クラスターのプライマリの `psql` で `SHOW server_version;` を実行するとバージョンがわかり、`ghcr.io/cloudnative-pg/postgresql:18` のように `postgresOperator.cnpg.imageName` でそれを指定し続けられます。先にアップグレードして PostgreSQL が起動しない場合は、そのログにデータを作ったバージョンが示されます。タグをそれに設定して、もう一度 `helm upgrade` を実行してください。PostgreSQL は、起動しないデータには何も変更を加えません。
+先にアップグレードした場合、PostgreSQL の Pod は PostgreSQL が起動する前に `Init:Error` で止まり、`kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` に設定すべきタグが示されます。そのタグを設定して、もう一度 `helm upgrade` を実行してください。データは何も変わりません。
+
+CloudNativePG では、クラスターのプライマリの `psql` で `SHOW server_version;` を実行するとバージョンがわかり、`ghcr.io/cloudnative-pg/postgresql:18` のように `postgresOperator.cnpg.imageName` でそれを指定し続けられます。`helm upgrade` はそれより古いバージョンを拒否し、維持すべきイメージを示して、何も変更しません。
 
 #### 自分のデータストア
 

@@ -130,6 +130,14 @@ postgresql:
     #   effective_cache_size = 3GB
 ```
 
+PostgreSQL does not start on data another major version made, so the pod
+checks the data's version first: an install that began on `postgres:latest`
+(8.0.5124 until 18.1.0) holds the data of 17 or 18, not the 15 the chart pins.
+Its init container `check-data-version` then stops the pod in `Init:Error`,
+names the `postgresql.image.tag` to set in
+`kubectl logs <pod> -c check-data-version`, and leaves the data as it was. See
+[PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810).
+
 ### External
 
 To use a PostgreSQL database you manage, disable the built-in one and point
@@ -202,6 +210,12 @@ When `postgresOperator.cnpg.enabled` is `true`, the built-in `postgresql`
 StatefulSet/Service/ConfigMaps are not rendered, and OneUptime connects (as the
 `postgres` superuser) to the cluster's read-write service
 `<release>-postgresql-cnpg-rw`.
+
+`helm upgrade` refuses an `imageName` of an older PostgreSQL major version than
+the cluster runs, which could not start on its data, and names the image to
+keep: a cluster that began on `:latest`, before 18.1.0, runs 17 or 18. A newer
+major version goes through, and CloudNativePG 1.26 or later, as the chart
+installs, upgrades the data to it.
 
 **Replication** is controlled by `instances`:
 

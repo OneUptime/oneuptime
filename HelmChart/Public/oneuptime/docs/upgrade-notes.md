@@ -76,6 +76,17 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **PostgreSQL checks the version of its data
+  before it starts.** An install that began on `postgres:latest`
+  (8.0.5124 until 18.1.0) holds the data of PostgreSQL 17 or 18, which the
+  pinned 15 cannot run, and its pod crash-looped after the upgrade. Now an
+  init container, `check-data-version`, stops the pod in `Init:Error` first,
+  with the `postgresql.image.tag` to set, and leaves the data as it was. With
+  CloudNativePG, `helm upgrade` refuses a `postgresOperator.cnpg.imageName` of
+  an older major version than the cluster runs, names the image to keep, and
+  changes nothing. Keep the data's major version before you upgrade, as
+  [PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810)
+  says.
 - **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
   this upgrade**, and with `clickhouseOperator.altinity` its pods and
   ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as

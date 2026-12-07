@@ -216,7 +216,9 @@ postgresql:
     tag: "17"
 ```
 
-CloudNativePG에서는 클러스터의 프라이머리에서 `psql`로 `SHOW server_version;`을 실행하면 버전이 나오며, `ghcr.io/cloudnative-pg/postgresql:18`처럼 `postgresOperator.cnpg.imageName`으로 그 버전을 유지합니다. 먼저 업그레이드했는데 PostgreSQL이 시작하지 않으면, 로그에 데이터를 만든 버전이 나옵니다. 태그를 그 버전으로 설정하고 `helm upgrade`를 다시 실행하십시오. PostgreSQL은 시작하지 않은 데이터는 아무것도 바꾸지 않습니다.
+먼저 업그레이드했다면 PostgreSQL Pod는 PostgreSQL이 시작하기 전에 `Init:Error`에서 멈추고, `kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version`에 설정할 태그가 나옵니다. 그 태그를 설정하고 `helm upgrade`를 다시 실행하십시오. 데이터는 아무것도 바뀌지 않습니다.
+
+CloudNativePG에서는 클러스터의 프라이머리에서 `psql`로 `SHOW server_version;`을 실행하면 버전이 나오며, `ghcr.io/cloudnative-pg/postgresql:18`처럼 `postgresOperator.cnpg.imageName`으로 그 버전을 유지합니다. `helm upgrade`는 더 오래된 버전을 거부하고, 유지할 이미지를 알려 주며, 아무것도 바꾸지 않습니다.
 
 #### 직접 운영하는 데이터 저장소
 

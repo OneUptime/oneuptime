@@ -216,7 +216,9 @@ postgresql:
     tag: "17"
 ```
 
-使用 CloudNativePG 时，在集群主节点上的 `psql` 中运行 `SHOW server_version;` 可以查看版本，并用 `postgresOperator.cnpg.imageName` 保留它，例如 `ghcr.io/cloudnative-pg/postgresql:18`。如果你已经先升级了，而 PostgreSQL 无法启动，它的日志会指出生成这些数据的版本：把标签设为该版本，然后再次运行 `helm upgrade`。PostgreSQL 不会更改它无法在其上启动的数据。
+如果你已经先升级了，PostgreSQL Pod 会在 PostgreSQL 启动之前停在 `Init:Error`，而 `kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` 会指出要设置的标签：设置它，然后再次运行 `helm upgrade`。数据不会有任何变化。
+
+使用 CloudNativePG 时，在集群主节点上的 `psql` 中运行 `SHOW server_version;` 可以查看版本，并用 `postgresOperator.cnpg.imageName` 保留它，例如 `ghcr.io/cloudnative-pg/postgresql:18`：`helm upgrade` 会拒绝更旧的版本，指出应保留的镜像，并且不做任何更改。
 
 #### 你自己的数据存储
 
