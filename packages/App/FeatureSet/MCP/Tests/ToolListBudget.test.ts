@@ -184,9 +184,14 @@ import ModelType from "../Types/ModelType";
  * `get_ai_investigation` without duplication) joined the `closed-loop` (alias
  * `ai`) toolset (8,682 bytes), taking `?toolsets=all` (506 tools) from 411,355
  * to 420,037 bytes while the default `core` profile stayed unchanged at 60
- * tools under 64,000 bytes.
+ * tools under 64,000 bytes. 424,500 on 2026-12-07 (#13203): 2 external PR
+ * production-verification tools (`watch_pull_request_in_production` and
+ * `get_pull_request_production_verdict`) joined `closed-loop` (with the
+ * read-only verdict tool also in `sre`, 3,336 bytes total), taking
+ * `?toolsets=all` (508 tools) from 420,037 to 423,373 bytes while the default
+ * `core` profile stayed unchanged at 60 tools under 64,000 bytes.
  */
-const MAX_TOOLS_LIST_BYTES: number = 421_000;
+const MAX_TOOLS_LIST_BYTES: number = 424_500;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000

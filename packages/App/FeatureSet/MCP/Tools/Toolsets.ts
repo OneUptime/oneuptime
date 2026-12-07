@@ -59,12 +59,12 @@ export const MCP_TOOLSET_DEFINITIONS: ReadonlyArray<McpToolsetDefinition> = [
   {
     name: "sre",
     description:
-      "Curated read-only AI SRE & Analytics intelligence tools (also aliased as 'intelligence'): trace waterfalls, metric anomaly detection, top exceptions, log histograms, continuous profiling, recent deploys/changes, code correlation, SLOs, timelines, AI investigations, insights, code tasks, auto-remediation suggestions, and AI outcomes.",
+      "Curated read-only AI SRE & Analytics intelligence tools (also aliased as 'intelligence'): trace waterfalls, metric anomaly detection, top exceptions, log histograms, continuous profiling, recent deploys/changes, code correlation, SLOs, timelines, AI investigations, insights, code tasks, PR production verdicts, auto-remediation suggestions, and AI outcomes.",
   },
   {
     name: "closed-loop",
     description:
-      "Curated Closed-Loop AI SRE & Automation tools (also aliased as 'ai'): read AI investigations, AI Insights, Code Tasks, Auto-Remediation suggestions, and AI outcomes, plus record deployments, confirm/dismiss insights, start Code Tasks, and trigger Runbooks or Workflows.",
+      "Curated Closed-Loop AI SRE & Automation tools (also aliased as 'ai'): read AI investigations, AI Insights, Code Tasks, Auto-Remediation suggestions, PR production verdicts, and AI outcomes, plus record deployments, confirm/dismiss insights, start Code Tasks, watch PRs in production, and trigger Runbooks or Workflows.",
   },
   {
     name: "incidents",
