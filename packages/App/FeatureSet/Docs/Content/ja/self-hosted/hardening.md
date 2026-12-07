@@ -102,7 +102,7 @@ app:
 chmod 600 config.env
 ```
 
-- `npm start`、`npm run update`、`npm run doctor`、`npm run backup` は、`config.env` を所有するユーザーか root として実行してください。ほかのユーザーは非公開の `config.env` を読めません: `npm start` と `npm run doctor` は止まり、誰のファイルか、何を実行すべきかを伝えます。インストールを別のユーザーに引き渡すには、`sudo chown <user> config.env` でファイルを渡します。
+- `npm start`、`npm run update`、`npm run doctor`、`npm run backup` は、`config.env` を所有するユーザーか root として実行してください。ほかのユーザーは非公開の `config.env` を読めません: `npm start`、`npm run update`、`npm run doctor` は止まり、誰のファイルか、何を実行すべきかを伝えます。インストールを別のユーザーに引き渡すには、`sudo chown <user> config.env` でファイルを渡します。
 - `config.env` を読むコンテナーはありません: `npm start` がその設定を Docker Compose に渡します。`config.env` を非公開にしても、OneUptime 自体には何も変わりません。
 
 シークレットを `config.env` から完全に外すには、Docker シークレットとしてアプリに渡します。`ENCRYPTION_SECRET` の場合:

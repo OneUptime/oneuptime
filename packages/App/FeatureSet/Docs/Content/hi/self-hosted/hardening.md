@@ -102,7 +102,7 @@ A status page draws its biggest crowd while something is down, when the app is b
 chmod 600 config.env
 ```
 
-- `npm start`, `npm run update`, `npm run doctor` और `npm run backup` उस उपयोगकर्ता के रूप में चलाएँ जो `config.env` का मालिक है, या root के रूप में। कोई दूसरा उपयोगकर्ता निजी `config.env` नहीं पढ़ सकता: `npm start` और `npm run doctor` रुक जाते हैं, और बताते हैं कि वह किसका है और क्या चलाना है। इंस्टॉलेशन किसी दूसरे उपयोगकर्ता को सौंपने के लिए, उसे `sudo chown <user> config.env` से फ़ाइल दें।
+- `npm start`, `npm run update`, `npm run doctor` और `npm run backup` उस उपयोगकर्ता के रूप में चलाएँ जो `config.env` का मालिक है, या root के रूप में। कोई दूसरा उपयोगकर्ता निजी `config.env` नहीं पढ़ सकता: `npm start`, `npm run update` और `npm run doctor` रुक जाते हैं, और बताते हैं कि वह किसका है और क्या चलाना है। इंस्टॉलेशन किसी दूसरे उपयोगकर्ता को सौंपने के लिए, उसे `sudo chown <user> config.env` से फ़ाइल दें।
 - कोई कंटेनर `config.env` नहीं पढ़ता: `npm start` उसकी सेटिंग्स Docker Compose को सौंपता है। निजी `config.env` से खुद OneUptime के लिए कुछ नहीं बदलता।
 
 किसी सीक्रेट को `config.env` से पूरी तरह बाहर रखने के लिए, उसे ऐप को Docker सीक्रेट के रूप में दें। `ENCRYPTION_SECRET` के लिए:

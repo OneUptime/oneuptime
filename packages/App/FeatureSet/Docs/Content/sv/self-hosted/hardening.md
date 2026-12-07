@@ -102,7 +102,7 @@ När både `NAME` och `NAME_FILE` är angivna vinner filen. När OneUptime start
 chmod 600 config.env
 ```
 
-- Kör `npm start`, `npm run update`, `npm run doctor` och `npm run backup` som användaren som äger `config.env`, eller som root. En annan användare kan inte läsa en privat `config.env`: `npm start` och `npm run doctor` avbryts, och säger vems den är och vad du ska köra. För att lämna över installationen till en annan användare ger du den användaren filen med `sudo chown <user> config.env`.
+- Kör `npm start`, `npm run update`, `npm run doctor` och `npm run backup` som användaren som äger `config.env`, eller som root. En annan användare kan inte läsa en privat `config.env`: `npm start`, `npm run update` och `npm run doctor` avbryts, och säger vems den är och vad du ska köra. För att lämna över installationen till en annan användare ger du den användaren filen med `sudo chown <user> config.env`.
 - Ingen container läser `config.env`: `npm start` lämnar dess inställningar till Docker Compose. En privat `config.env` ändrar inget för OneUptime självt.
 
 För att hålla en hemlighet helt utanför `config.env` ger du den till appen som en Docker-hemlighet. För `ENCRYPTION_SECRET`:
