@@ -99,6 +99,32 @@ export interface ComponentProps {
    */
   isMirroredRightToLeft?: boolean | undefined;
 }
+/*
+ * Unprefixed base Tailwind dimension utilities on an Icon's className.
+ * Token-bounded so substrings like "min-h-0", "text-yellow-500" or "shadow-sm"
+ * are not mistaken for explicit height/width, and responsive-only variants
+ * like "sm:h-5" still keep a base size below the breakpoint.
+ */
+const EXPLICIT_HEIGHT_CLASS_REGEX: RegExp =
+  /(?:^|\s)!?h-(?:\d+(?:\.\d+)?|\d+\/\d+|px|full|auto|screen|svh|lvh|dvh|min|max|fit|\[[^\]]+\])(?=\s|$)/;
+const EXPLICIT_WIDTH_CLASS_REGEX: RegExp =
+  /(?:^|\s)!?w-(?:\d+(?:\.\d+)?|\d+\/\d+|px|full|auto|screen|svw|lvw|dvw|min|max|fit|\[[^\]]+\])(?=\s|$)/;
+const EXPLICIT_SIZE_CLASS_REGEX: RegExp =
+  /(?:^|\s)!?size-(?:\d+(?:\.\d+)?|\d+\/\d+|px|full|auto|min|max|fit|\[[^\]]+\])(?=\s|$)/;
+
+const SIZE_PROP_CLASSES: Readonly<
+  Record<SizeProp, { height: string; width: string }>
+> = {
+  [SizeProp.ExtraSmall]: { height: "h-1", width: "w-1" },
+  [SizeProp.Smaller]: { height: "h-2", width: "w-2" },
+  [SizeProp.Small]: { height: "h-3", width: "w-3" },
+  [SizeProp.Regular]: { height: "h-4", width: "w-4" },
+  [SizeProp.Five]: { height: "h-5", width: "w-5" },
+  [SizeProp.Large]: { height: "h-6", width: "w-6" },
+  [SizeProp.Larger]: { height: "h-8", width: "w-8" },
+  [SizeProp.ExtraLarge]: { height: "h-10", width: "w-10" },
+};
+
 const Icon: FunctionComponent<ComponentProps> = ({
   size = SizeProp.Regular,
   icon,
@@ -112,26 +138,32 @@ const Icon: FunctionComponent<ComponentProps> = ({
   "data-testid": dataTestId,
   isMirroredRightToLeft,
 }: ComponentProps): ReactElement => {
-  let sizeClassName: string = "";
-  if (className && !(className?.includes("h-") && className?.includes("w-"))) {
-    if (size === SizeProp.Large) {
-      sizeClassName = "h-6 w-6";
-    } else if (size === SizeProp.Larger) {
-      sizeClassName = "h-8 w-8";
-    } else if (size === SizeProp.ExtraLarge) {
-      sizeClassName = "h-10 w-10";
-    } else if (size === SizeProp.ExtraSmall) {
-      sizeClassName = "h-1 w-1";
-    } else if (size === SizeProp.Small) {
-      sizeClassName = "h-3 w-3";
-    } else if (size === SizeProp.Smaller) {
-      sizeClassName = "h-2 w-2";
-    } else if (size === SizeProp.Five) {
-      sizeClassName = "h-5 w-5";
-    } else if (size === SizeProp.Regular) {
-      sizeClassName = "h-4 w-4";
-    }
+  const trimmedClassName: string = className?.trim() || "";
+  const hasExplicitSizeClass: boolean =
+    EXPLICIT_SIZE_CLASS_REGEX.test(trimmedClassName);
+  const hasExplicitHeight: boolean =
+    hasExplicitSizeClass ||
+    EXPLICIT_HEIGHT_CLASS_REGEX.test(trimmedClassName) ||
+    style?.height !== undefined;
+  const hasExplicitWidth: boolean =
+    hasExplicitSizeClass ||
+    EXPLICIT_WIDTH_CLASS_REGEX.test(trimmedClassName) ||
+    style?.width !== undefined;
+
+  const sizeDimensions: { height: string; width: string } =
+    SIZE_PROP_CLASSES[size] || SIZE_PROP_CLASSES[SizeProp.Regular];
+
+  const sizeClassParts: Array<string> = [];
+
+  if (!hasExplicitHeight) {
+    sizeClassParts.push(sizeDimensions.height);
   }
+
+  if (!hasExplicitWidth) {
+    sizeClassParts.push(sizeDimensions.width);
+  }
+
+  const sizeClassName: string = sizeClassParts.join(" ");
 
   let strokeWidth: string = "";
 
@@ -176,6 +208,18 @@ const Icon: FunctionComponent<ComponentProps> = ({
         }
       | undefined,
   ): ReactElement => {
+    const svgClassName: string = [
+      textColor,
+      sizeClassName,
+      strokeWidth,
+      trimmedClassName,
+      isIconMirroredRightToLeft({ icon, isMirroredRightToLeft })
+        ? ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     return (
       <div
         role={ariaLabel ? "img" : undefined}
@@ -187,11 +231,7 @@ const Icon: FunctionComponent<ComponentProps> = ({
               onClick();
             }
           }}
-          className={`${textColor} ${sizeClassName} ${strokeWidth} ${className}${
-            isIconMirroredRightToLeft({ icon, isMirroredRightToLeft })
-              ? ` ${ICON_MIRRORED_RIGHT_TO_LEFT_CLASS_NAME}`
-              : ""
-          }`}
+          className={svgClassName}
           style={color ? { color: color.toString(), ...style } : { ...style }}
           xmlns="http://www.w3.org/2000/svg"
           fill="none"
@@ -668,6 +708,7 @@ const Icon: FunctionComponent<ComponentProps> = ({
         strokeLinecap="round"
         strokeLinejoin="round"
       ></path>,
+      { viewBox: "0 0 48 48" },
     );
   } else if (icon === IconProp.Alert) {
     return getSvgWrapper(
