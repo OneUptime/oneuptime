@@ -13,9 +13,7 @@ import {
   useInMemoryTable,
 } from "Common/Tests/Server/TestingUtils/InMemoryRepository";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
-import {
-  HELP_AND_SUPPORT_SEED_VARIABLES,
-} from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
+import { HELP_AND_SUPPORT_SEED_VARIABLES } from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
 import FakeEnterpriseModule, {
   installFakeEnterpriseModule,
   uninstallEnterpriseModule,

@@ -104,27 +104,24 @@ afterEach(() => {
 describe("EnterpriseEdition.getHelpAndSupportSettings across every edition and license state", () => {
   const cases: Array<EditionStateCase> = createEditionStateCases();
 
-  test.each(cases)(
-    "$label",
-    async (stateCase: EditionStateCase) => {
-      const fake: FakeEnterpriseModule | null = stateCase.apply();
+  test.each(cases)("$label", async (stateCase: EditionStateCase) => {
+    const fake: FakeEnterpriseModule | null = stateCase.apply();
 
-      if (fake) {
-        fake.helpAndSupportSettings = CUSTOM_SETTINGS;
-      }
+    if (fake) {
+      fake.helpAndSupportSettings = CUSTOM_SETTINGS;
+    }
 
-      const settings: HelpAndSupportSettings =
-        await EnterpriseEdition.getHelpAndSupportSettings();
+    const settings: HelpAndSupportSettings =
+      await EnterpriseEdition.getHelpAndSupportSettings();
 
-      if (stateCase.isActive) {
-        expect(settings).toEqual(CUSTOM_SETTINGS);
-        expect(fake?.helpAndSupportSettingsReads).toBe(1);
-      } else {
-        expect(settings).toEqual(getDefaultHelpAndSupportSettings());
-        expect(fake?.helpAndSupportSettingsReads ?? 0).toBe(0);
-      }
-    },
-  );
+    if (stateCase.isActive) {
+      expect(settings).toEqual(CUSTOM_SETTINGS);
+      expect(fake?.helpAndSupportSettingsReads).toBe(1);
+    } else {
+      expect(settings).toEqual(getDefaultHelpAndSupportSettings());
+      expect(fake?.helpAndSupportSettingsReads ?? 0).toBe(0);
+    }
+  });
 
   test("sanitizes unsafe values returned by the enterprise module", async () => {
     const unsafe: HelpAndSupportSettings = {
@@ -227,20 +224,17 @@ describe("HelpAndSupportServerSettings core facade", () => {
 describe("EnterpriseEdition.seedHelpAndSupportFromConfiguration", () => {
   const cases: Array<EditionStateCase> = createEditionStateCases();
 
-  test.each(cases)(
-    "$label",
-    async (stateCase: EditionStateCase) => {
-      const fake: FakeEnterpriseModule | null = stateCase.apply();
+  test.each(cases)("$label", async (stateCase: EditionStateCase) => {
+    const fake: FakeEnterpriseModule | null = stateCase.apply();
 
-      await EnterpriseEdition.seedHelpAndSupportFromConfiguration();
+    await EnterpriseEdition.seedHelpAndSupportFromConfiguration();
 
-      if (stateCase.isActive) {
-        expect(fake?.seedHelpAndSupportCount).toBe(1);
-      } else {
-        expect(fake?.seedHelpAndSupportCount ?? 0).toBe(0);
-      }
-    },
-  );
+    if (stateCase.isActive) {
+      expect(fake?.seedHelpAndSupportCount).toBe(1);
+    } else {
+      expect(fake?.seedHelpAndSupportCount ?? 0).toBe(0);
+    }
+  });
 
   test("never throws if seeding fails", async () => {
     const fake: FakeEnterpriseModule = installFakeEnterpriseModule();

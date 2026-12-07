@@ -50,7 +50,8 @@ const MOVED_MODULES: ReadonlyArray<MovedModule> = [
     eePath: "ee/Server/License/EnterpriseLicenseSync.ts",
   },
   {
-    corePath: "packages/Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding",
+    corePath:
+      "packages/Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding",
     eePath: "ee/Server/HelpAndSupport/HelpAndSupportSeeding.ts",
   },
 ];

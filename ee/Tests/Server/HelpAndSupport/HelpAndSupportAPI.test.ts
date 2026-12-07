@@ -3,7 +3,12 @@ import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import { EnterpriseServerModuleShape } from "Common/Server/Enterprise/EnterpriseServerModule";
 import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
-import { ExpressRouter } from "Common/Server/Utils/Express";
+import {
+  ExpressApplication,
+  ExpressJson,
+  ExpressRouter,
+  createExpressApp,
+} from "Common/Server/Utils/Express";
 import { expressErrorHandler } from "Common/Server/Utils/StartServer";
 import {
   createLicenseSnapshot,
@@ -39,7 +44,6 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
 import { createHelpAndSupportRouter } from "../../../Server/HelpAndSupport/API/HelpAndSupportAPI";
@@ -230,8 +234,8 @@ describe("help and support, over HTTP", () => {
   let save: ReturnType<typeof jest.spyOn>;
 
   beforeAll(async () => {
-    const app: express.Express = express();
-    app.use(express.json());
+    const app: ExpressApplication = createExpressApp();
+    app.use(ExpressJson());
     app.use("/api", createHelpAndSupportRouter());
     app.use(expressErrorHandler);
 
@@ -428,7 +432,10 @@ describe("help and support, over HTTP", () => {
 
     test.each([
       ["expired license", createLicenseSnapshotWithStatus("expired")],
-      ["missing license after trial", createLicenseSnapshotWithStatus("missing")],
+      [
+        "missing license after trial",
+        createLicenseSnapshotWithStatus("missing"),
+      ],
       ["invalid license", createLicenseSnapshotWithStatus("invalid")],
       [
         "license without HelpAndSupport",
@@ -436,7 +443,10 @@ describe("help and support, over HTTP", () => {
       ],
     ])(
       "returns 402 Payment Required and saves nothing with %s",
-      async (_label: string, snapshot: ReturnType<typeof createLicenseSnapshot>) => {
+      async (
+        _label: string,
+        snapshot: ReturnType<typeof createLicenseSnapshot>,
+      ) => {
         installFakeEnterpriseModule({ snapshot });
         signedInAs(true);
 

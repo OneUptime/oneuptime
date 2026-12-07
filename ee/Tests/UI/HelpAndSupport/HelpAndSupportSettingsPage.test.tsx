@@ -35,33 +35,33 @@ import getJestMockFunction, { MockFunction } from "Common/Tests/MockType";
 let mockLicenseMode: string = "editable";
 const mockLicenseFeatureCalls: Array<unknown> = [];
 
-jest.mock("../../../Dashboard/Identity/License/UseEnterpriseLicenseMode", () => {
-  return {
-    __esModule: true,
-    default: (feature: unknown): string => {
-      mockLicenseFeatureCalls.push(feature);
-      return mockLicenseMode;
-    },
-  };
-});
-
-const mockFetch: MockFunction = getJestMockFunction();
-const mockPost: MockFunction = getJestMockFunction();
-
 jest.mock(
-  "../../../AdminDashboard/HelpAndSupport/HelpAndSupportApi",
+  "../../../Dashboard/Identity/License/UseEnterpriseLicenseMode",
   () => {
     return {
       __esModule: true,
-      fetchHelpAndSupport: (...args: Array<unknown>): unknown => {
-        return mockFetch(...args);
-      },
-      postHelpItemChange: (...args: Array<unknown>): unknown => {
-        return mockPost(...args);
+      default: (feature: unknown): string => {
+        mockLicenseFeatureCalls.push(feature);
+        return mockLicenseMode;
       },
     };
   },
 );
+
+const mockFetch: MockFunction = getJestMockFunction();
+const mockPost: MockFunction = getJestMockFunction();
+
+jest.mock("../../../AdminDashboard/HelpAndSupport/HelpAndSupportApi", () => {
+  return {
+    __esModule: true,
+    fetchHelpAndSupport: (...args: Array<unknown>): unknown => {
+      return mockFetch(...args);
+    },
+    postHelpItemChange: (...args: Array<unknown>): unknown => {
+      return mockPost(...args);
+    },
+  };
+});
 
 interface MockPageProps {
   title?: string | undefined;
@@ -81,22 +81,22 @@ jest.mock("Common/UI/Components/Page/Page", () => {
   };
 });
 
-jest.mock(
-  "@oneuptime/admin-dashboard/Pages/Settings/SideMenu",
-  () => {
-    return {
-      __esModule: true,
-      default: (): null => {
-        return null;
-      },
-    };
-  },
-);
+jest.mock("@oneuptime/admin-dashboard/Pages/Settings/SideMenu", () => {
+  return {
+    __esModule: true,
+    default: (): null => {
+      return null;
+    },
+  };
+});
 
 import SettingsHelpAndSupport from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportSettingsPage";
 import { HELP_AND_SUPPORT_SETTINGS_PAGE_PATH } from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportPaths";
 import { getEnterpriseSettingsPageRoute } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
-import { EnterpriseLicenseMode, LicensedFeature } from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
+import {
+  EnterpriseLicenseMode,
+  LicensedFeature,
+} from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
 import {
   HELP_AND_SUPPORT_FROM_CONFIGURATION_TEST_ID,
   HELP_AND_SUPPORT_PAGE_TEST_ID,
@@ -272,7 +272,9 @@ describe("the page", () => {
     await renderPage();
 
     expect(
-      getEnterpriseSettingsPageRoute(HELP_AND_SUPPORT_SETTINGS_PAGE_PATH).toString(),
+      getEnterpriseSettingsPageRoute(
+        HELP_AND_SUPPORT_SETTINGS_PAGE_PATH,
+      ).toString(),
     ).toBe("/admin/settings/help-and-support");
 
     const trail: Array<string> = (
@@ -1205,10 +1207,14 @@ describe("Enterprise license modes on Settings > Help and Support (#13014)", () 
 
     expect(mockLicenseFeatureCalls).toContain(LicensedFeature.HelpAndSupport);
     expect(
-      screen.queryByTestId("enterprise-setting-license-read-only-notice-help-and-support"),
+      screen.queryByTestId(
+        "enterprise-setting-license-read-only-notice-help-and-support",
+      ),
     ).toBeNull();
     expect(
-      screen.queryByTestId("enterprise-setting-license-grace-notice-help-and-support"),
+      screen.queryByTestId(
+        "enterprise-setting-license-grace-notice-help-and-support",
+      ),
     ).toBeNull();
   });
 
@@ -1218,7 +1224,9 @@ describe("Enterprise license modes on Settings > Help and Support (#13014)", () 
     await renderPage();
 
     expect(
-      screen.getByTestId("enterprise-setting-license-grace-notice-help-and-support"),
+      screen.getByTestId(
+        "enterprise-setting-license-grace-notice-help-and-support",
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByTestId(`${getHelpItemTestId(HelpItem.SupportEmail)}-change`),
