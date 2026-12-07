@@ -977,7 +977,7 @@ describe("config.env", () => {
         healthyConfig([
           "ENCRYPTION_SECRET=please-change-this-to-random-value",
           "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
-          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY=not-a-base64-pem-key",
           "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
         ]).split("\n"),
       ),
@@ -1005,12 +1005,12 @@ describe("config.env", () => {
     );
   });
 
-  test("the same placeholders, with no file named, are still said", () => {
+  test("the same values, with no file named, are still said", () => {
     const messages = configFindings(
       settingsOf(
         healthyConfig([
           "ENCRYPTION_SECRET=please-change-this-to-random-value",
-          "LETS_ENCRYPT_ACCOUNT_KEY=",
+          "LETS_ENCRYPT_ACCOUNT_KEY=not-a-base64-pem-key",
         ]).split("\n"),
       ),
       {},
@@ -1022,8 +1022,22 @@ describe("config.env", () => {
       "ENCRYPTION_SECRET in config.env is still the placeholder config.example.env ships, which everybody knows.",
     );
     expect(messages).toContain(
-      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is empty, so Let's Encrypt certificate orders cannot reuse a pinned account key across restarts.",
+      "PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in config.env is not a valid base64-encoded PEM private key.",
     );
+  });
+
+  /*
+   * Left empty, as config.example.env ships it, the server makes its own
+   * account key on first use and keeps it (#13112): nothing to fix, and
+   * nothing for --fix to write over the key it kept.
+   */
+  test("an empty LETS_ENCRYPT_ACCOUNT_KEY is no fault: OneUptime makes its own account key and keeps it", () => {
+    const findings = configFindings(
+      settingsOf(healthyConfig(["LETS_ENCRYPT_ACCOUNT_KEY="]).split("\n")),
+      {},
+    );
+
+    expect(findings).toEqual([]);
   });
 });
 
@@ -4796,20 +4810,50 @@ describe("npm run doctor", () => {
     expect(lines.join("\n")).not.toContain("Unrelated later log line");
   });
 
-  test("sslConfigFindings flags blank/invalid LETS_ENCRYPT_ACCOUNT_KEY as fix and blank/example email as warn", () => {
-    const missing = sslConfigFindings(
-      settingsOf([
+  /*
+   * An empty LETS_ENCRYPT_ACCOUNT_KEY is no fault (#13112): the server makes
+   * its own account key on first use and keeps it, as npm start's check
+   * (Preflight.js) knows. A key that is set must be one.
+   */
+  test("sslConfigFindings flags a malformed LETS_ENCRYPT_ACCOUNT_KEY as fix, an empty one not at all, and a blank or example email as warn", () => {
+    const levelsOf = (lines) => {
+      return sslConfigFindings(settingsOf(lines)).map((entry) => {
+        return [entry.id, entry.level];
+      });
+    };
+
+    expect(
+      levelsOf([
         "PROVISION_SSL=true",
         "LETS_ENCRYPT_ACCOUNT_KEY=",
         "LETS_ENCRYPT_NOTIFICATION_EMAIL=notifications@example.com",
       ]),
-    );
+    ).toEqual([["lets-encrypt-email-invalid", "warn"]]);
+    expect(
+      levelsOf([
+        "PROVISION_SSL=true",
+        "LETS_ENCRYPT_ACCOUNT_KEY=",
+        "LETS_ENCRYPT_NOTIFICATION_EMAIL=",
+      ]),
+    ).toEqual([["lets-encrypt-email-missing", "warn"]]);
 
-    expect(missing).toHaveLength(2);
-    expect(missing[0].level).toBe("fix");
-    expect(missing[0].message).toContain("LETS_ENCRYPT_ACCOUNT_KEY");
-    expect(missing[1].level).toBe("warn");
-    expect(missing[1].message).toContain("LETS_ENCRYPT_NOTIFICATION_EMAIL");
+    for (const malformed of [
+      "not-a-base64-pem-key",
+      Buffer.from("no key here").toString("base64"),
+      "please-change-this-to-random-value",
+    ]) {
+      expect({
+        malformed,
+        found: levelsOf([
+          "PROVISION_SSL=true",
+          `LETS_ENCRYPT_ACCOUNT_KEY=${malformed}`,
+          "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.io",
+        ]),
+      }).toEqual({
+        malformed,
+        found: [["lets-encrypt-account-key-invalid", "fix"]],
+      });
+    }
 
     expect(
       sslConfigFindings(
@@ -4820,6 +4864,17 @@ describe("npm run doctor", () => {
         ]),
       ),
     ).toEqual([]);
+  });
+
+  // It made npm run doctor exit 1, and npm run upgrade stop before it changed anything (#13112).
+  test("an install with PROVISION_SSL=true and an empty LETS_ENCRYPT_ACCOUNT_KEY has nothing to fix, and exits 0", async () => {
+    const result = await runDoctor({
+      config: healthyConfig(["LETS_ENCRYPT_ACCOUNT_KEY="]),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("Everything looks right.");
+    expect(result.output).not.toContain("LETS_ENCRYPT_ACCOUNT_KEY");
   });
 
   test("warnings alone exit 0", async () => {
