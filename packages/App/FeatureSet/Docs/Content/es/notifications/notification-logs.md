@@ -7,7 +7,7 @@ Los registros de notificación listan cada mensaje que OneUptime envió para tu 
 - [SMS](#sms): Enviando, luego Enviado, luego Entregados, según informa el operador.
 - [Llamadas](#llamadas): Llamando, y luego cómo terminó la llamada.
 - [WhatsApp y Telegram](#whatsapp-y-telegram): Lo que informa cada aplicación después de aceptar un mensaje.
-- [Email, push, webhooks and workspaces](#correo-push-webhooks-y-espacios-de-trabajo): Success, or Error and why, and whether an email bounced.
+- [Correo, push, webhooks y espacios de trabajo](#correo-push-webhooks-y-espacios-de-trabajo): Éxito, o Error y el motivo, y si un correo rebotó.
 - [Cuando un SMS se queda en Enviado](#cuando-un-sms-se-queda-en-enviado): Operadores que nunca responden, e informes que nunca llegan.
 :::
 
