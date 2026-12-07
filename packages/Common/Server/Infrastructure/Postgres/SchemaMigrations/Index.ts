@@ -1334,6 +1334,7 @@ import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexData
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
 import { AddExternalMcpServerToolCallTimeout1809189530000 } from "./1809189530000-AddExternalMcpServerToolCallTimeout";
 import { AddTelemetryInsightSwitches1809189540000 } from "./1809189540000-AddTelemetryInsightSwitches";
+import { AddIncidentPostmortemActionItemLink1809189550000 } from "./1809189550000-AddIncidentPostmortemActionItemLink";
 
 export default [
   InitialMigration,
@@ -2672,4 +2673,5 @@ export default [
   AddScheduleOnCallHours1809189520000,
   AddExternalMcpServerToolCallTimeout1809189530000,
   AddTelemetryInsightSwitches1809189540000,
+  AddIncidentPostmortemActionItemLink1809189550000,
 ];

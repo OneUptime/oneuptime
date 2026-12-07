@@ -1,6 +1,7 @@
 import PostmortemNoteActionItems, {
   ACTION_ITEM_HEADING_SUBSTRINGS,
   ACTION_ITEM_HEADING_WORDS,
+  MAX_ACTION_ITEM_LINK_LENGTH,
   MAX_ACTION_ITEM_TITLE_LENGTH,
   MAX_NOTE_ACTION_ITEMS,
   PostmortemNoteActionItem,
@@ -545,5 +546,102 @@ describe("the items not tracked yet", () => {
         ],
       }),
     ).toEqual([]);
+  });
+});
+
+describe("the link an action names", () => {
+  test("a Markdown link's address is kept, its words stay in the title", () => {
+    const note: string = `## Action Items
+- [OPS-12](https://tracker.example.com/browse/OPS-12) Alert on pool usage
+- [ ] [OPS-13](https://tracker.example.com/browse/OPS-13 "the task") Write the pool runbook`;
+
+    expect(PostmortemNoteActionItems.read(note)).toEqual([
+      {
+        title: "OPS-12 Alert on pool usage",
+        isDone: false,
+        linkUrl: "https://tracker.example.com/browse/OPS-12",
+      },
+      {
+        title: "OPS-13 Write the pool runbook",
+        isDone: false,
+        linkUrl: "https://tracker.example.com/browse/OPS-13",
+      },
+    ]);
+  });
+
+  test("in a table, the link of the action's column, not of another", () => {
+    const note: string = `## Action Items
+| Owner | Action | Due |
+|---|---|---|
+| [Ana](https://people.example.com/ana) | [MOB-97](https://tracker.example.com/browse/MOB-97) Retry the config load | 2027-01-10 |
+| [Kim](https://people.example.com/kim) | Add a canary for the deploy | 2027-01-12 |`;
+
+    expect(PostmortemNoteActionItems.read(note)).toEqual([
+      {
+        title: "MOB-97 Retry the config load",
+        isDone: false,
+        ownerText: "Ana",
+        dueDay: "2027-01-10",
+        linkUrl: "https://tracker.example.com/browse/MOB-97",
+      },
+      {
+        title: "Add a canary for the deploy",
+        isDone: false,
+        ownerText: "Kim",
+        dueDay: "2027-01-12",
+      },
+    ]);
+  });
+
+  test("an autolink counts, and of several links the first is kept", () => {
+    const note: string = `## Action Items
+- Follow <https://wiki.example.com/runbooks/pool> on the next drill
+- First [OPS-1](https://a.example.com/OPS-1), then [OPS-2](https://b.example.com/OPS-2)`;
+
+    expect(
+      PostmortemNoteActionItems.read(note).map(
+        (item: PostmortemNoteActionItem): string | undefined => {
+          return item.linkUrl;
+        },
+      ),
+    ).toEqual([
+      "https://wiki.example.com/runbooks/pool",
+      "https://a.example.com/OPS-1",
+    ]);
+  });
+
+  test("only a web address: an image, a relative link or another scheme is no link", () => {
+    const note: string = `## Action Items
+- ![chart](https://img.example.com/pool.png) Add the pool panel
+- [the runbook](/runbooks/pool) Rehearse the runbook
+- [on-call](mailto:oncall@example.com) Tell the on-call team
+- [run](javascript:alert(1)) Never follow this
+- Nothing linked here`;
+
+    const items: Array<PostmortemNoteActionItem> =
+      PostmortemNoteActionItems.read(note);
+
+    expect(items).toHaveLength(5);
+
+    for (const item of items) {
+      expect(Object.keys(item)).not.toContain("linkUrl");
+    }
+  });
+
+  test(`an address longer than ${MAX_ACTION_ITEM_LINK_LENGTH} characters is not kept`, () => {
+    const prefix: string = "https://tracker.example.com/";
+    const atLimit: string =
+      prefix + "a".repeat(MAX_ACTION_ITEM_LINK_LENGTH - prefix.length);
+    const overLimit: string = `${atLimit}b`;
+
+    expect(atLimit).toHaveLength(MAX_ACTION_ITEM_LINK_LENGTH);
+
+    const items: Array<PostmortemNoteActionItem> =
+      PostmortemNoteActionItems.read(`## Action Items
+- [at the limit](${atLimit}) Keep this one
+- [over the limit](${overLimit}) Not this one`);
+
+    expect(items[0]!.linkUrl).toBe(atLimit);
+    expect(items[1]!.linkUrl).toBeUndefined();
   });
 });

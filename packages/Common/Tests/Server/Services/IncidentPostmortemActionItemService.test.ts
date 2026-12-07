@@ -18,6 +18,7 @@ import IncidentPostmortemActionItemService, {
   readActionItemStatus,
   TRACKED_FROM_NOTE_FLAG,
   TrackedFromNote,
+  toTrackedActionItemLink,
 } from "../../../Server/Services/IncidentPostmortemActionItemService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import MonitorService from "../../../Server/Services/MonitorService";
@@ -767,6 +768,42 @@ The pool ran out.
     expect(created[0]!.data.dueDate).toBeUndefined();
   });
 
+  test("the link its action names becomes the item's link", async () => {
+    note = `## Action Items
+- [ ] [OPS-12](https://tracker.example.com/browse/OPS-12) Alert on pool usage
+- [ ] Add a regression test`;
+
+    await IncidentPostmortemActionItemService.trackFromPostmortemNote({
+      incidentId: INCIDENT_ID,
+      props: MAYA,
+    });
+
+    expect(
+      created.map((entry: { data: IncidentPostmortemActionItem }) => {
+        return entry.data.title;
+      }),
+    ).toEqual(["OPS-12 Alert on pool usage", "Add a regression test"]);
+    expect(created[0]!.data.link?.toString()).toBe(
+      "https://tracker.example.com/browse/OPS-12",
+    );
+    expect(created[1]!.data.link).toBeUndefined();
+  });
+
+  test("an address URL refuses: the item is tracked all the same, without a link", async () => {
+    note = `## Action Items
+- [ ] [OPS-12](https://bad_host!/browse/OPS-12) Alert on pool usage`;
+
+    const result: TrackedFromNote =
+      await IncidentPostmortemActionItemService.trackFromPostmortemNote({
+        incidentId: INCIDENT_ID,
+        props: MAYA,
+      });
+
+    expect(result.trackedItems).toHaveLength(1);
+    expect(created[0]!.data.title).toBe("OPS-12 Alert on pool usage");
+    expect(created[0]!.data.link).toBeUndefined();
+  });
+
   test("said in one feed line", async () => {
     await IncidentPostmortemActionItemService.trackFromPostmortemNote({
       incidentId: INCIDENT_ID,
@@ -838,5 +875,20 @@ The pool ran out.
       "The incident was not found, or you cannot read it. Open the incident again, then track its action items.",
     );
     expect(created).toEqual([]);
+  });
+});
+
+describe("the link a tracked item keeps", () => {
+  test("an address URL takes, as that URL; none, or one it refuses, as no link", () => {
+    expect(toTrackedActionItemLink(undefined)).toBeUndefined();
+    expect(toTrackedActionItemLink("")).toBeUndefined();
+    expect(
+      toTrackedActionItemLink(
+        "https://tracker.example.com/browse/OPS-12",
+      )?.toString(),
+    ).toBe("https://tracker.example.com/browse/OPS-12");
+    expect(
+      toTrackedActionItemLink("https://bad_host!/browse/OPS-12"),
+    ).toBeUndefined();
   });
 });

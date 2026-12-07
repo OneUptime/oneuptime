@@ -52,10 +52,31 @@ export interface PostmortemNoteActionItem {
    * time zone, as the Due Date picker does (toDueDate).
    */
   dueDay?: string | undefined;
+  /*
+   * The first web address the action links to, as written: the issue or task
+   * it is tracked in ("[OPS-12](https://...) Alert on pool usage"). Its title
+   * keeps only the link's words, so this is where the address is kept.
+   */
+  linkUrl?: string | undefined;
 }
 
 // The longest action item title kept: the title column's length.
 export const MAX_ACTION_ITEM_TITLE_LENGTH: number = 500;
+
+// The longest link address an action item keeps.
+export const MAX_ACTION_ITEM_LINK_LENGTH: number = 2048;
+
+/*
+ * The first link an action names: a Markdown link that is not an image,
+ * "[OPS-12](https://... "title")", or an autolink, "<https://...>", to an
+ * http or https address. Every quantifier is bounded, so a long line cannot
+ * make it backtrack (AGENTS.md, "Megabyte-long values"); a longer address
+ * is not read as a link.
+ */
+const ACTION_LINK_REGEX: RegExp = new RegExp(
+  `(?<!!)\\[[^\\]\\n]{0,1000}\\]\\(\\s{0,10}(https?:\\/\\/[^\\s()<>]{1,${MAX_ACTION_ITEM_LINK_LENGTH}})(?:\\s{1,10}"[^"\\n]{0,500}")?\\s{0,10}\\)|<(https?:\\/\\/[^\\s<>]{1,${MAX_ACTION_ITEM_LINK_LENGTH}})>`,
+  "i",
+);
 
 // The most items one note is read for: a section longer than this is not a list of actions.
 export const MAX_NOTE_ACTION_ITEMS: number = 50;
@@ -549,6 +570,9 @@ export default class PostmortemNoteActionItems {
     ownerText?: string | undefined;
     dueText?: string | undefined;
   }): PostmortemNoteActionItem | null {
+    const linkUrl: string | undefined = PostmortemNoteActionItems.toLinkUrl(
+      data.text,
+    );
     let title: string = PostmortemNoteActionItems.toPlainText(data.text);
     let ownerText: string = PostmortemNoteActionItems.toPlainText(
       data.ownerText || "",
@@ -603,7 +627,27 @@ export default class PostmortemNoteActionItems {
       item.dueDay = dueDay;
     }
 
+    if (linkUrl) {
+      item.linkUrl = linkUrl;
+    }
+
     return item;
+  }
+
+  // The first http or https address the action links to, if any.
+  private static toLinkUrl(markdown: string): string | undefined {
+    const match: RegExpMatchArray | null = markdown.match(ACTION_LINK_REGEX);
+
+    const address: string | undefined = match
+      ? match[1] || match[2]
+      : undefined;
+
+    // The pattern counts what follows the scheme; the limit is the whole address.
+    if (!address || address.length > MAX_ACTION_ITEM_LINK_LENGTH) {
+      return undefined;
+    }
+
+    return address;
   }
 
   /*
