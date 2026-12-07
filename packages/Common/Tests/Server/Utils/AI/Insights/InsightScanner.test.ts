@@ -344,7 +344,17 @@ describe("InsightScanner.scanProjectForInsights — detectors and the store", ()
     expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId,
-        candidates: [survivorCandidate],
+        candidates: [
+          expect.objectContaining({
+            ...survivorCandidate,
+            evidence: expect.objectContaining({
+              ...survivorCandidate.evidence,
+              impactPriority: expect.objectContaining({
+                score: expect.any(Number),
+              }),
+            }),
+          }),
+        ],
         now: expect.any(Date),
       }),
     );

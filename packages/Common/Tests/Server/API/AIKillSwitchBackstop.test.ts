@@ -483,12 +483,13 @@ type CallSite = {
  * reach that caller's user.
  */
 const KNOWN_CALL_SITES: Array<CallSite> = [
+  /*
+   * Shared bounded agentic runner used by Runbook AI steps (AIStepExecutor)
+   * and Workflow AI components (GenerateText). Both callers catch exceptions
+   * and surface the refusal to the step's errorMessage / Error port.
+   */
   {
-    file: "App/FeatureSet/Runbook/Services/AIStepExecutor.ts",
-    delivery: "throw",
-  },
-  {
-    file: "Common/Server/Types/Workflow/Components/AI/GenerateText.ts",
+    file: "Common/Server/Utils/AI/AgenticStepRunner.ts",
     delivery: "throw",
   },
   {

@@ -108,7 +108,12 @@ export default class ExceptionSpikeDetector implements InsightDetector {
   public static evaluateSpike(
     recentCount: number,
     priorWindowCount: number,
+    sensitivityMultiplier: number = 1,
   ): ExceptionSpikeDecision {
+    const effectiveSensitivity: number =
+      Number.isFinite(sensitivityMultiplier) && sensitivityMultiplier > 1
+        ? sensitivityMultiplier
+        : 1;
     const baselineHourlyAverage: number =
       priorWindowCount / EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS;
     const effectiveBaseline: number = Math.max(baselineHourlyAverage, 1);
@@ -116,7 +121,7 @@ export default class ExceptionSpikeDetector implements InsightDetector {
 
     const isSpike: boolean =
       recentCount >= EXCEPTION_SPIKE_MIN_RECENT_COUNT &&
-      multiplier >= EXCEPTION_SPIKE_MIN_MULTIPLIER;
+      multiplier >= EXCEPTION_SPIKE_MIN_MULTIPLIER * effectiveSensitivity;
 
     return {
       isSpike,
@@ -323,7 +328,11 @@ export default class ExceptionSpikeDetector implements InsightDetector {
       }
 
       const decision: ExceptionSpikeDecision =
-        ExceptionSpikeDetector.evaluateSpike(recentCount, priorCount);
+        ExceptionSpikeDetector.evaluateSpike(
+          recentCount,
+          priorCount,
+          context.sensitivityMultiplier,
+        );
 
       if (!decision.isSpike) {
         continue;

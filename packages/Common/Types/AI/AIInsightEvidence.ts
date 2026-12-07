@@ -536,6 +536,63 @@ export interface MetricInsightEvidence {
   sentMetricCount?: number | undefined;
 }
 
+export interface AIInsightImpactPriorityFactorEvidence {
+  key: string;
+  label: string;
+  rawScore: number;
+  normalizedWeight: number;
+  contribution: number;
+  summary?: string | undefined;
+}
+
+/*
+ * Cross-cutting business and user impact priority computed deterministically
+ * by ImpactPriorityScorer / InsightPriorityRanker and persisted inside the
+ * existing AIInsight.evidence JSONB column. Present alongside whichever
+ * per-type section above matches the insight's AIInsightType.
+ */
+export interface AIInsightImpactPriorityEvidence {
+  score: number;
+  band: string;
+  explanation: string;
+  explanationSentences?: Array<string> | undefined;
+  availableFactorCount: number;
+  totalFactorCount: number;
+  factors: Array<AIInsightImpactPriorityFactorEvidence>;
+  affectedUsers?: number | undefined;
+  sloBurnRate?: number | undefined;
+  serviceTier?: string | undefined;
+  connectedServiceCount?: number | undefined;
+  dependentServiceCount?: number | undefined;
+  rumFrustratedSessionRatePercent?: number | undefined;
+  rumConversionDropPercent?: number | undefined;
+  dailyCostIncreaseUsd?: number | undefined;
+  costIncreasePercent?: number | undefined;
+  scoredAt: string;
+}
+
+// One file matched in CODEOWNERS for an insight's broken or slow code.
+export interface CodeOwnersMatchedFileEvidence {
+  filePath: string;
+  owners: Array<string>;
+}
+
+/*
+ * Code-owner routing resolved from a connected repository's CODEOWNERS file
+ * during insight triage (#13184): tells engineers, AI triage, and downstream
+ * notifications which teams and handles own the code behind the finding.
+ */
+export interface CodeOwnersInsightEvidence {
+  codeRepositoryId?: string | undefined;
+  repositoryFullName: string;
+  codeOwnersPath: string;
+  owners: Array<string>;
+  userHandles: Array<string>;
+  teamHandles: Array<string>;
+  emails: Array<string>;
+  matchedFiles: Array<CodeOwnersMatchedFileEvidence>;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -548,6 +605,8 @@ export interface AIInsightEvidence {
   exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;
   log?: LogInsightEvidence | undefined;
   metric?: MetricInsightEvidence | undefined;
+  impactPriority?: AIInsightImpactPriorityEvidence | undefined;
+  codeOwners?: CodeOwnersInsightEvidence | undefined;
 }
 
 export default AIInsightEvidence;
