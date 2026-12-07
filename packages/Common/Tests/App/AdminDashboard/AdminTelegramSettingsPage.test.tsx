@@ -241,6 +241,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
 });
 
 describe("Admin Dashboard > Settings > Telegram", () => {
@@ -742,6 +743,20 @@ describe("Admin Dashboard > Settings > Telegram", () => {
       });
       await waitFor(() => {
         expect(mockToastSuccess).toHaveBeenCalledWith("Webhook secret saved.");
+      });
+    });
+
+    test("opens the More settings fold automatically when navigated to #incoming-messages", async () => {
+      window.history.replaceState(null, "", "#incoming-messages");
+
+      await renderPage();
+
+      await waitFor(() => {
+        const fold: HTMLElement = screen.getByTestId("telegram-more-settings");
+        const toggleButton: HTMLElement | null = fold.querySelector(
+          "button[aria-expanded]",
+        );
+        expect(toggleButton).toHaveAttribute("aria-expanded", "true");
       });
     });
   });

@@ -186,6 +186,7 @@ const GUIDES: Array<Guide> = [
     build: (translator: Translator): string => {
       return buildWhatsAppSetupMarkdown(translator);
     },
+    openButtonKey: "Setup Guide",
   },
 ];
 
