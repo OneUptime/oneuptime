@@ -51,5 +51,6 @@
     "[Incident] {{title}}"
   ],
   "ar": ["Valkey"],
+  "ja": ["Valkey"],
   "zh-CN": ["Valkey"]
 }
