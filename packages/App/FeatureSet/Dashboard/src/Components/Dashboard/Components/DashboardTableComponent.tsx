@@ -165,6 +165,8 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchText, setSearchText] = useState<string>("");
+  const searchInputRef: React.RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   const [searchFocused, setSearchFocused] = useState<boolean>(false);
 
   const args: DashboardTableComponent["arguments"] =
@@ -836,20 +838,28 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
               }`}
             >
               <span
-                className={`absolute left-2.5 inline-flex h-3.5 w-3.5 items-center justify-center pointer-events-none ${
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 transition-colors duration-150 ${
                   searchFocused || searchText
-                    ? "text-indigo-400"
-                    : "text-gray-300"
+                    ? "text-indigo-500"
+                    : "text-gray-400"
                 }`}
               >
                 <Icon icon={IconProp.MagnifyingGlass} className="h-3.5 w-3.5" />
               </span>
               <input
+                ref={searchInputRef}
                 data-unsaved-changes-ignore
                 type="text"
                 value={searchText}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>): void => {
                   setSearchText(e.target.value);
+                }}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>): void => {
+                  if (e.key === "Escape" && searchText) {
+                    e.preventDefault();
+                    setSearchText("");
+                  }
                 }}
                 onFocus={(): void => {
                   setSearchFocused(true);
@@ -859,21 +869,25 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                 }}
                 placeholder={translator.translateText("Search rows…")}
                 aria-label={translator.translateText("Search rows")}
-                className="w-full h-8 pl-8 pr-7 text-xs rounded-md border border-gray-200 bg-white text-gray-700 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:border-indigo-400 hover:border-gray-300"
+                className={`w-full h-8 ps-8 text-xs rounded-md border border-gray-200 bg-white text-gray-700 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:border-indigo-400 hover:border-gray-300 ${
+                  searchText.length > 0 ? "pe-7" : "pe-2.5"
+                }`}
               />
               {searchText.length > 0 && (
                 <button
                   type="button"
+                  onMouseDown={(e: React.MouseEvent<HTMLButtonElement>): void => {
+                    e.preventDefault();
+                  }}
                   onClick={(): void => {
                     setSearchText("");
+                    searchInputRef.current?.focus();
                   }}
                   aria-label={translator.translateText("Clear search")}
                   title={translator.translateText("Clear search")}
-                  className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-gray-300 hover:text-gray-600 hover:bg-gray-100"
+                  className="absolute inset-y-0 end-1.5 my-auto inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-600 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
-                  <span className="h-3 w-3">
-                    <Icon icon={IconProp.XMark} className="h-3 w-3" />
-                  </span>
+                  <Icon icon={IconProp.XMark} className="h-3 w-3" />
                 </button>
               )}
             </div>
