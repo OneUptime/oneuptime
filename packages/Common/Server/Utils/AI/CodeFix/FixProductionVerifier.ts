@@ -72,6 +72,7 @@ import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixL
 import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import FixRegressionFollowUp from "./FixRegressionFollowUp";
+import CodeRepositoryLessonStore from "./CodeRepositoryLessonStore";
 import {
   CHECK_EVERY_MINUTES,
   FIX_PRODUCTION_THRESHOLDS,
@@ -1908,6 +1909,31 @@ export default class FixProductionVerifier {
         );
       }
     }
+
+    /*
+     * Capture a ProductionRegression lesson into repository PR learning memory
+     * (Issue #13190) when a merged AI fix PR transitions to Regressed so
+     * future runs avoid repeating the same mistake. Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      verdict.status === FixProductionStatus.Regressed
+    ) {
+      try {
+        await CodeRepositoryLessonStore.captureFromProductionRegression({
+          fix,
+          productionSummary: verdict.summary || fix.productionSummary || "",
+          deployedVersion: deploy?.deployedVersion || fix.deployedVersion,
+          deployedCommitSha: deploy?.deployedCommitSha || fix.deployedCommitSha,
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: production regression lesson capture failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+    }
   }
 
   /*
@@ -1954,6 +1980,7 @@ export default class FixProductionVerifier {
     delete select["baseRefName"];
     delete select["carriedIncidentIds"];
     delete select["carriedAlertIds"];
+    delete select["securityCaseId"];
 
     return select as never;
   }
@@ -1970,6 +1997,7 @@ export default class FixProductionVerifier {
       baseRefName: true,
       carriedIncidentIds: true,
       carriedAlertIds: true,
+      securityCaseId: true,
       mergeCommitSha: true,
       mergedAt: true,
       productionStatus: true,
