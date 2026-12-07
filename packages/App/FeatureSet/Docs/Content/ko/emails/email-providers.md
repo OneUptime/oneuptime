@@ -280,37 +280,37 @@ App 레플리카에 대한 알림은 레플리카의 이름, 프로브에 작업
 
 카드의 선택 항목 아래에는 알리는 모든 것, 마지막으로 알린 시각, 다음 메시지가 갈 곳이 나열됩니다. 푸시가 닿는 기기 수를 알려 주며, 이메일이 멈췄을 때 아무도 알림을 받지 못하게 되면 경고합니다. **테스트 보내기**는 고른 모든 방법으로 테스트를 보내고 각 방법의 결과를 알려 줍니다.
 
-### A weekly summary
+### 주간 요약
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+매주 월요일 아침 서버 시간 08:00에서 09:00 사이에 각 마스터 관리자와 **관리자 알림 이메일**은 한 주 동안의 OneUptime 상태를 요약한 이메일 한 통을 받습니다:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- 날마다의 상태 점수: 고칠 것이 없었던 검사의 비율;
+- 아직 열려 있는 것과 그 주에 열렸다가 해결된 것: 먼저 고쳐야 할 것부터, 그다음 가장 오래 이어진 것 순으로 다섯 개를 각각 고치는 페이지 링크와 함께 보여 주고, 나머지는 OneUptime 상태 링크로 안내합니다;
+- 지금 속도라면 30일 안에 바닥나는 것(예: ClickHouse 디스크나 Valkey의 메모리);
+- 새 OneUptime 릴리스가 나왔을 때는 그 릴리스.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+알릴 것이 있을 때만 보냅니다. 열려 있는 것도, 열리거나 해결된 것도, 바닥나는 것도 없는 주에는 아무것도 보내지 않습니다. 받지 않으려면 **중단 알림** 카드에서 **주간 상태 다이제스트**를 끄세요. 마스터 관리자가 고르기 전까지는 자체 호스팅 서버에서는 켜져 있고 OneUptime Cloud에서는 꺼져 있습니다.
 
-### Send them somewhere else too
+### 다른 곳에도 보내기
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+**중단 알림** 카드 아래의 **경고 대상**에서 모든 중단 알림이 함께 갈 곳을 최대 10개까지 추가하세요. 그러면 OneUptime을 관리하는 사람들이 이미 일하는 곳에서 소식을 듣습니다:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **웹훅**: 각 이벤트를 공유 시크릿으로 서명해 JSON으로 URL에 게시합니다. [웹훅 이벤트](#웹훅-이벤트)를 참고하세요.
+- **Slack**과 **Microsoft Teams**: 채널의 수신 웹훅, 또는 채널에 게시하는 Teams 워크플로의 URL입니다. 메시지는 이메일과 같은 내용을 전하며, OneUptime 상태와 가이드 링크가 함께 있습니다.
+- **PagerDuty**: US 또는 EU 지역에 있는 서비스의 Events API v2 통합 키입니다. 항목마다 인시던트를 하나 열고, 끝나면 해결합니다.
+- **Opsgenie**: US 또는 EU 지역에 있는 팀의 API 통합 키입니다. 항목마다 경고를 하나 열고, 끝나면 닫습니다.
+- **다른 OneUptime 또는 OneUptime Cloud**: 그 URL과, 경고를 열 프로젝트의 API 키입니다.
+- **이 서버의 프로젝트**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+이 서버의 프로젝트보다 다른 OneUptime이나 OneUptime Cloud를 사용하세요. 이 서버가 다운되면 그 위의 프로젝트도 다운되며, 그 프로젝트는 이 서버 자체의 이메일, SMS, 전화, 푸시로 온콜 담당자를 호출합니다. 그래서 이 서버의 프로젝트에는 호출을 멈추게 할 수 있는 것에 관한 메시지를 절대 보내지 않습니다. 이 서버의 이메일, SMS, 전화, 푸시, WhatsApp, Telegram, 사용자 지정 알림 채널, 백그라운드 작업, Valkey나 PostgreSQL 연결이 그렇습니다.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+OneUptime 프로젝트는 항목마다 프로젝트의 가장 심각한 경고 심각도로 `oneuptime-server` 레이블이 붙은 경고를 받으므로, 프로젝트의 경고 온콜 규칙이 그 레이블에 지정한 사람을 호출할 수 있습니다. 온콜 정책의 ID를 주면 그 정책도 호출합니다. 항목이 끝나면 경고가 해결됩니다.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+어느 대상이 메시지를 받지 못해도 다른 대상은 메시지를 받습니다. 한 대상이라도 메시지를 받았으면 마스터 관리자 자신의 이메일로는 보내지 않습니다. 대상이 받지 못한 해결 메시지는 5분 뒤에 다시 보냅니다. 대상 행의 **테스트 보내기**는 그 대상에 테스트를 보내고(인시던트나 경고가 열리는 곳에서는 바로 해결됨), 도착했는지, 도착하지 않았다면 수신 측이 무엇이라고 답했는지 알려 줍니다.
 
-#### A webhook's events
+#### 웹훅 이벤트
 
-Each event is a `POST` of JSON:
+각 이벤트는 JSON의 `POST`입니다:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event`는 `opened`, `reminder`(항목이 이어지는 동안 하루에 한 번), `cleared`, `test` 중 하나입니다.
+- `findingKey`는 항목을 가리킵니다. OneUptime 상태의 발견 사항이거나, `outage:` 뒤에 멈춘 것을 붙인 값(예: `outage:email`)입니다.
+- `level`은 `fix` 또는 `warn`입니다. `fix`는 할 일을 알려 주며, `words`가 이미 말하면 비어 있습니다.
+- `adminUrl`은 항목을 고치는 페이지나 OneUptime 상태를 엽니다. `guideUrl`은 그 가이드를 열거나 `null`입니다.
+- `X-OneUptime-Event` 헤더도 `server-alert.opened`처럼 이벤트를 알려 줍니다.
+- `X-OneUptime-Signature` 헤더는 `sha256=` 뒤에 공유 시크릿을 키로 한 본문의 HMAC-SHA256을 16진수로 붙인 값입니다. 이벤트를 처리하기 전에 도착한 그대로의 본문으로 확인하세요:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+이벤트를 받으면 2xx로 응답하세요. 429나 5xx로 응답한 수신 측에는 1초 뒤, 그다음 2초 뒤로 최대 두 번 다시 보내며, `Retry-After`를 주면 그 시간 뒤(최대 5초)에 보냅니다.
 
 ## 문제 해결
 
