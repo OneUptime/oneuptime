@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-아직 `npm start`를 실행하지 마세요. 처음 시작할 때 `config.env`의 비밀번호로 데이터베이스가 만들어집니다. `HOST`는 그대로 두세요. 이메일의 링크, 상태 페이지, 프로브, 에이전트가 모두 이 주소를 씁니다. OneUptime이 파일에서 읽는 키([파일에서 시크릿 읽기](/docs/self-hosted/hardening#파일에서-시크릿-읽기) 참고)는 `config.env`에 없으므로, 그 파일과 `docker-compose.override.yml`도 같은 경로로 복사하세요.
+아직 `npm start`를 실행하지 마세요. 처음 시작할 때 `config.env`의 비밀번호로 데이터베이스가 만들어집니다. `HOST`는 그대로 두세요. 이메일의 링크, 상태 페이지, 프로브, 에이전트가 모두 이 주소를 씁니다. OneUptime이 파일에서 읽는 키([파일에서 시크릿 읽기](/docs/self-hosted/hardening#read-secrets-from-files) 참고)는 `config.env`에 없으므로, 그 파일과 `docker-compose.override.yml`도 같은 경로로 복사하세요.
 
 ### 기존 서버 업데이트하기
 
