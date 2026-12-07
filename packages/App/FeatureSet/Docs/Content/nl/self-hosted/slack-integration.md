@@ -263,7 +263,7 @@ De instellingen van de Slack-app zijn die van de server, dus wanneer ze niet mee
 | Slack weigert de client-ID of het clientgeheim van de Slack-app | Slack antwoordde op een verbinding met `invalid_client_id` of `bad_client_secret`, dus geen enkel project kan Slack koppelen en niemand kan ermee inloggen. Kopieer de **Client ID** en het **Client Secret** opnieuw (het nieuwe, als u het opnieuw hebt gegenereerd), stel `SLACK_APP_CLIENT_ID` en `SLACK_APP_CLIENT_SECRET` in en pas de configuratie toe. De bevinding verdwijnt bij de volgende verbinding die wordt voltooid. |
 | De Slack-app is maar gedeeltelijk ingesteld | Sommige van de drie instellingen zijn ingesteld en andere niet. Stel alle drie in, zoals in [Omgevingsvariabelen](#omgevingsvariabelen). |
 
-Totdat Slack de server een verzoek stuurt, zoals een druk op een knop, zegt Serverinstelling dat de app nog niet is gecontroleerd, en een wijziging van de instellingen start de controle opnieuw. Een verzoek met een ontbrekende, ongeldige of verouderde handtekening wordt net als voorheen geweigerd en nooit meegeteld.
+Totdat Slack de server een verzoek stuurt, zoals een druk op een knop, zegt Serverinstelling dat de app nog niet is gecontroleerd, en een wijziging van de instellingen start de controle opnieuw. Een verzoek met een ontbrekende, ongeldige of verouderde handtekening wordt net als voorheen geweigerd en nooit meegeteld. Een verzoek waarvan de handtekening niet overeenkomt, telt alleen mee als het bedoeld is voor een Slack-workspace of -organisatie waarmee een project op deze server verbonden is: iedereen kan de server zo'n verzoek sturen.
 
 ### Andere problemen
 

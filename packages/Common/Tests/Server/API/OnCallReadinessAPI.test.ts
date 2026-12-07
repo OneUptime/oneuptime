@@ -11,6 +11,7 @@ import OnCallReadinessService, {
   UserReadiness,
 } from "../../../Server/Services/OnCallReadinessService";
 import AlertSeverityService from "../../../Server/Services/AlertSeverityService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import IncidentSeverityService from "../../../Server/Services/IncidentSeverityService";
 import OnCallDutyPolicyEscalationRuleScheduleService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleScheduleService";
 import OnCallDutyPolicyEscalationRuleTeamService from "../../../Server/Services/OnCallDutyPolicyEscalationRuleTeamService";
@@ -861,6 +862,102 @@ describe("GET /on-call-readiness/policy/:policyId", () => {
     ]);
   });
 
+  /*
+   * Two more fields on a method, each only when it is so (#13084): an
+   * administrator added the number, and this server pages it before its owner
+   * verifies it (#11265). Neither carries the number. Without them the
+   * Dashboard left such a number out of what reaches the responder, while the
+   * status the server worked out counted it.
+   */
+  test("a number an administrator added, paged before it is verified, says so, and no other method does", async () => {
+    const summary: ReadinessSummary = stubSummary();
+    const smsMethodId: ObjectID = ObjectID.generate();
+    const callMethodId: ObjectID = ObjectID.generate();
+
+    summary.users[0]!.methods.push(
+      {
+        methodId: smsMethodId,
+        methodType: ReadinessMethodType.SMS,
+        maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 4821`,
+        isVerified: false,
+        isAddedByAdmin: true,
+        isUsableUnverified: true,
+      },
+      {
+        methodId: callMethodId,
+        methodType: ReadinessMethodType.Call,
+        maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 9999`,
+        isVerified: true,
+        isAddedByAdmin: false,
+        isUsableUnverified: false,
+      },
+    );
+    policySpy.mockResolvedValue(summary as never);
+
+    await callGetRoute({
+      uri: POLICY_ROUTE,
+      params: { policyId: policyId.toString() },
+    });
+
+    const users: Array<Record<string, unknown>> = jsonPayload()[
+      "users"
+    ] as Array<Record<string, unknown>>;
+    const methods: Array<Record<string, unknown>> = users[0]![
+      "methods"
+    ] as Array<Record<string, unknown>>;
+
+    expect(methods).toHaveLength(3);
+    expect(methods[1]).toEqual({
+      methodId: smsMethodId.toString(),
+      methodType: ReadinessMethodType.SMS,
+      maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 4821`,
+      isVerified: false,
+      isAddedByAdmin: true,
+      isUsableUnverified: true,
+    });
+
+    // False is not sent: every other method reads as it always did.
+    for (const method of [methods[0]!, methods[2]!]) {
+      expect(Object.keys(method).sort()).toEqual([
+        "isVerified",
+        "maskedIdentifier",
+        "methodId",
+        "methodType",
+      ]);
+    }
+  });
+
+  /*
+   * The project asks people on call for a phone method (#7449), and this
+   * responder has none (#13084): said only when it is so, as the Readiness
+   * page's "No phone method" pill and the setup reminder read it.
+   */
+  test("a responder without the phone method the project asks for says so, and nobody else does", async () => {
+    const summary: ReadinessSummary = stubSummary();
+
+    summary.users[0]!.isMissingPhoneMethod = true;
+    summary.users.push({
+      ...summary.users[0]!,
+      userId: ObjectID.generate(),
+      userName: "Grace Hopper",
+      isMissingPhoneMethod: false,
+    });
+    policySpy.mockResolvedValue(summary as never);
+
+    await callGetRoute({
+      uri: POLICY_ROUTE,
+      params: { policyId: policyId.toString() },
+    });
+
+    const users: Array<Record<string, unknown>> = jsonPayload()[
+      "users"
+    ] as Array<Record<string, unknown>>;
+
+    expect(users).toHaveLength(2);
+    expect(users[0]!["isMissingPhoneMethod"]).toBe(true);
+    expect(users[1]!).not.toHaveProperty("isMissingPhoneMethod");
+  });
+
   test("a coverage cell carries its severity id as a string, and undefined when it has none", async () => {
     await callGetRoute({
       uri: POLICY_ROUTE,
@@ -1418,6 +1515,45 @@ describe("GET /on-call-readiness/user/:userId", () => {
     expect(payload).not.toHaveProperty("users");
   });
 
+  /*
+   * What the notification bell and a member's On-Call page read here
+   * (#13084): that the project asks this person for a phone method they do
+   * not have, and which of their numbers an administrator added and this
+   * server pages before it is verified.
+   */
+  test("says the person lacks the phone method the project asks for, and which number an administrator added", async () => {
+    const readiness: UserReadiness = stubUserReadiness();
+    const smsMethodId: ObjectID = ObjectID.generate();
+
+    readiness.isMissingPhoneMethod = true;
+    readiness.methods.push({
+      methodId: smsMethodId,
+      methodType: ReadinessMethodType.SMS,
+      maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 4821`,
+      isVerified: false,
+      isAddedByAdmin: true,
+      isUsableUnverified: true,
+    });
+    userSpy.mockResolvedValue(readiness as never);
+
+    await callGetRoute({
+      uri: USER_ROUTE,
+      params: { userId: subjectUserId.toString() },
+    });
+
+    const payload: Record<string, unknown> = jsonPayload();
+
+    expect(payload["isMissingPhoneMethod"]).toBe(true);
+    expect((payload["methods"] as Array<Record<string, unknown>>)[1]).toEqual({
+      methodId: smsMethodId.toString(),
+      methodType: ReadinessMethodType.SMS,
+      maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 4821`,
+      isVerified: false,
+      isAddedByAdmin: true,
+      isUsableUnverified: true,
+    });
+  });
+
   test("the membership check names the path's user, in the caller's project, as root", async () => {
     await callGetRoute({
       uri: USER_ROUTE,
@@ -1918,6 +2054,42 @@ describe("GET /on-call-readiness/user/:userId - identifier masking", () => {
         "methodType",
       ]);
     }
+  });
+
+  /*
+   * From the rows to the wire (#13084): a number an administrator added, on a
+   * server that pages such numbers before their owner verifies them (#11265),
+   * says both - and still not the number.
+   */
+  test("a number an administrator added, paged before it is verified, says so on the wire, and not the number", async () => {
+    jest
+      .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+      .mockResolvedValue(true);
+
+    const sms: UserSMS = new UserSMS();
+    sms.id = SMS_METHOD_ID;
+    sms.userId = subjectUserId;
+    sms.phone = new Phone(RAW_SMS);
+    sms.isVerified = false;
+    sms.isAddedByAdmin = true;
+    userSmsFindBy.mockResolvedValue([sms] as never);
+
+    const payload: Record<string, unknown> = await readUser();
+    const smsOnTheWire: Record<string, unknown> | undefined = methodsOf(
+      payload,
+    ).find((method: Record<string, unknown>): boolean => {
+      return method["methodType"] === ReadinessMethodType.SMS;
+    });
+
+    expect(smsOnTheWire).toEqual({
+      methodId: SMS_METHOD_ID.toString(),
+      methodType: ReadinessMethodType.SMS,
+      maskedIdentifier: expect.stringContaining(IDENTIFIER_MASK),
+      isVerified: false,
+      isAddedByAdmin: true,
+      isUsableUnverified: true,
+    });
+    expect(JSON.stringify(payload)).not.toContain(RAW_SMS);
   });
 
   test("not one raw identifier appears anywhere in the response body", async () => {

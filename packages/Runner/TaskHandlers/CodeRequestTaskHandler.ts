@@ -190,6 +190,7 @@ export default class CodeRequestTaskHandler extends BaseTaskHandler {
         prompt: prompt,
         // No timeoutMs: the agent keeps to the run's time limit, which the server gives it.
         allowQuestions: true,
+        ...(details.memoryBrief ? { memoryBrief: details.memoryBrief } : {}),
       };
 
       const agentResult: CodeAgentResult = await agent.executeTask(agentTask);
@@ -349,6 +350,14 @@ export default class CodeRequestTaskHandler extends BaseTaskHandler {
         CodeRequestTaskHandler.buildPullRequestBody(details, summary) +
         BuildVerification.buildPullRequestBodySection(verification);
 
+      const changedFilePaths: Array<string> = filesChanged.flatMap(
+        (file: CodeTaskFileChange): Array<string> => {
+          return file.previousPath
+            ? [file.path, file.previousPath]
+            : [file.path];
+        },
+      );
+
       /*
        * Opened by OneUptime where the token's answer says so - the token
        * may only push - or with the token, by an older server's rules.
@@ -361,6 +370,8 @@ export default class CodeRequestTaskHandler extends BaseTaskHandler {
         title: CodeRequestTaskHandler.buildPullRequestTitle(details),
         body: prBody,
         verification,
+        changedFiles: changedFilePaths,
+        repositoryPath: cloneResult.repositoryPath,
       });
 
       await this.log(context, `Pull request opened: ${prResult.htmlUrl}`);

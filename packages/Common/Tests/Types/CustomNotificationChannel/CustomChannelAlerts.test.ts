@@ -36,8 +36,8 @@ import { describe, expect, test } from "@jest/globals";
  *     does and one has delivered; nothing to say while no channel is on,
  *     or none has delivered or failed, so what was told stands;
  *   - told by the rules of every subject: only a change, the first look
- *     only noted, at most once an hour, through push, SMS and the Admin
- *     Notification Email;
+ *     only noted, at most once an hour but for the all-clear, on the next
+ *     look (#13065), through push, SMS and the Admin Notification Email;
  *   - in words that name the channel and why ("HTTP 503"), never its URL.
  */
 
@@ -369,14 +369,17 @@ describe("as an Outage Notifications subject", () => {
       }).messages,
     ).toEqual([]);
 
-    // Delivered again within the hour: said once the hour is up.
+    // Delivered again within the hour: said on that look (#13065).
     expect(
       plan({
         state: told,
         customChannels: working,
         now: new Date(NOW.getTime() + 10 * MINUTE),
-      }).messages,
-    ).toEqual([]);
+      }).messages[0],
+    ).toMatchObject({
+      subject: ServerAlertSubject.CustomChannels,
+      condition: ServerAlertCondition.Working,
+    });
 
     expect(
       plan({

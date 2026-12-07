@@ -106,6 +106,9 @@ const compactAgeOf: (ms: number) => CompactDuration = (
 
 // A step's name, as the page calls it.
 const PHASE_WORDS: Record<MigrationRunPhase, string> = {
+  // A run that failed here was refused, and migrated nothing (#13116).
+  [MigrationRunPhase.MajorVersionCheck]:
+    "The check for a skipped major version",
   [MigrationRunPhase.PreUpgradeBackup]: "The backup before the upgrade",
   [MigrationRunPhase.PostgresSchema]: "PostgreSQL schema migrations",
   [MigrationRunPhase.ClickhouseSchema]: "ClickHouse tables and views",

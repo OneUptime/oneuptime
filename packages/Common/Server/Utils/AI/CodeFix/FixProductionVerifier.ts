@@ -12,6 +12,8 @@ import {
 import AIInsightStatus from "../../../../Types/AI/AIInsightStatus";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
 import FixProductionBaseline, {
+  ExternalPullRequestWatchMetadata,
+  ExternalPullRequestWatchMode,
   MissingStackTraceFixBaseline,
   OperationFailureFixBaseline,
 } from "../../../../Types/AI/FixProductionBaseline";
@@ -63,14 +65,21 @@ import {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
 } from "../../CodeRepository/CodeHost/CodeHostHttp";
+import McpEventBroadcaster from "../../Mcp/McpEventBroadcaster";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixLive";
-import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
+import FixProductionSideEffectGuard, {
+  GuardedFixProductionVerdict,
+} from "./FixProductionSideEffectGuard";
+import { CHANGE_IMPACT_THRESHOLDS } from "../SRE/ChangeImpact";
 import FixProductionTelemetry from "./FixProductionTelemetry";
+import FixRegressionFollowUp from "./FixRegressionFollowUp";
+import AutoMergeEligibilityGate from "./AutoMergeEligibilityGate";
+import CodeRepositoryLessonStore from "./CodeRepositoryLessonStore";
 import {
   CHECK_EVERY_MINUTES,
   FIX_PRODUCTION_THRESHOLDS,
@@ -80,6 +89,7 @@ import {
   MissingStackTraceMeasure,
   OPERATION_FAILURE_FIX_THRESHOLDS,
   OperationFailureMeasure,
+  capitalize,
   decideDeployWait,
   decideMissingStackTraceBaseline,
   decideMissingStackTraceVerdict,
@@ -88,16 +98,20 @@ import {
   decideWatchVerdict,
   deployContainsFix,
   describeDeploy,
+  describeDuration,
   fitVerdict,
   isMeasureDue,
   quoteName,
   watchedMilliseconds,
 } from "./FixProductionVerdict";
+import CostOptimizationFixWatch from "./CostOptimizationFixWatch";
+import LlmQualityFixWatch from "./LlmQualityFixWatch";
 import LogFixWatch from "./LogFixWatch";
 import MetricFixWatch from "./MetricFixWatch";
 import PerformanceFixWatch from "./PerformanceFixWatch";
 import ProfileFixWatch from "./ProfileFixWatch";
 import RecurrenceFixWatch from "./RecurrenceFixWatch";
+import RumUxFixWatch from "./RumUxFixWatch";
 import StoreConfigurationFixWatch from "./StoreConfigurationFixWatch";
 import TelemetryFixWatch from "./TelemetryFixWatch";
 import TelemetryLeakFixWatch from "./TelemetryLeakFixWatch";
@@ -384,6 +398,13 @@ export default class FixProductionVerifier {
       return;
     }
 
+    if (
+      fix.productionBaseline?.externalWatch?.mode ===
+      ExternalPullRequestWatchMode.DeployGuardrail
+    ) {
+      return FixProductionVerifier.verifyExternalDeployGuardrail(fix, run);
+    }
+
     switch (check) {
       case FixProductionCheck.Exception:
         return FixProductionVerifier.verifyExceptionFix(fix, run);
@@ -403,6 +424,12 @@ export default class FixProductionVerifier {
         return LogFixWatch.verify(fix, run);
       case FixProductionCheck.MetricHealth:
         return MetricFixWatch.verify(fix, run);
+      case FixProductionCheck.RumUx:
+        return RumUxFixWatch.verify(fix, run);
+      case FixProductionCheck.CostOptimization:
+        return CostOptimizationFixWatch.verify(fix, run);
+      case FixProductionCheck.LlmQuality:
+        return LlmQualityFixWatch.verify(fix, run);
       default:
         // A check a newer server wrote: left for that server.
         logger.debug(
@@ -428,6 +455,8 @@ export default class FixProductionVerifier {
         return LogFixWatch.verify(fix, run);
       case FixProductionCheck.MetricHealth:
         return MetricFixWatch.verify(fix, run);
+      case FixProductionCheck.RumUx:
+        return RumUxFixWatch.verify(fix, run);
       default:
         logger.debug(
           `Fix verification: linked fix pull request ${fix.id?.toString()} has no check this server follows (${String(fix.productionCheck)}).`,
@@ -450,14 +479,29 @@ export default class FixProductionVerifier {
     }
 
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
 
-    if (
-      !aiRun?.triggeredByTelemetryExceptionId &&
-      aiRun?.triggeredByAiInsightId
-    ) {
+    const insightId: ObjectID | undefined =
+      aiRun?.triggeredByAiInsightId ||
+      (!aiRun &&
+      externalWatch?.targetInsightId &&
+      ObjectID.isValidUUID(externalWatch.targetInsightId)
+        ? new ObjectID(externalWatch.targetInsightId)
+        : undefined);
+
+    let exceptionId: ObjectID | undefined =
+      aiRun?.triggeredByTelemetryExceptionId ||
+      (!aiRun &&
+      externalWatch?.targetExceptionId &&
+      ObjectID.isValidUUID(externalWatch.targetExceptionId)
+        ? new ObjectID(externalWatch.targetExceptionId)
+        : undefined);
+
+    if (!exceptionId && insightId) {
       const insight: AIInsight | null = await AIInsightService.findOneBy({
         query: {
-          _id: aiRun.triggeredByAiInsightId.toString(),
+          _id: insightId.toString(),
           projectId: fix.projectId!,
         },
         select: {
@@ -488,15 +532,29 @@ export default class FixProductionVerifier {
       }
 
       if (insight?.telemetryExceptionId) {
-        aiRun.triggeredByTelemetryExceptionId = insight.telemetryExceptionId;
+        exceptionId = insight.telemetryExceptionId;
       }
     }
 
-    const exception: TelemetryException | null =
-      aiRun?.triggeredByTelemetryExceptionId
+    const exception: TelemetryException | null = exceptionId
+      ? await TelemetryExceptionService.findOneBy({
+          query: {
+            _id: exceptionId.toString(),
+            projectId: fix.projectId!,
+          },
+          select: {
+            _id: true,
+            projectId: true,
+            fingerprint: true,
+            primaryEntityId: true,
+            isResolved: true,
+          },
+          props: { isRoot: true },
+        })
+      : !aiRun && externalWatch?.targetExceptionFingerprint
         ? await TelemetryExceptionService.findOneBy({
             query: {
-              _id: aiRun.triggeredByTelemetryExceptionId.toString(),
+              fingerprint: externalWatch.targetExceptionFingerprint,
               projectId: fix.projectId!,
             },
             select: {
@@ -519,12 +577,20 @@ export default class FixProductionVerifier {
       return;
     }
 
+    const watchServiceId: ObjectID | undefined =
+      exception.primaryEntityId ||
+      (!aiRun &&
+      externalWatch?.targetServiceId &&
+      ObjectID.isValidUUID(externalWatch.targetServiceId)
+        ? new ObjectID(externalWatch.targetServiceId)
+        : undefined);
+
     const mergedAt: Date = FixProductionVerifier.mergedAtOf(fix, run);
 
     const shipped: ShippedFix | null = await FixProductionVerifier.awaitDeploy({
       fix,
       run,
-      serviceId: exception.primaryEntityId,
+      serviceId: watchServiceId,
       mergedAt,
     });
 
@@ -554,6 +620,9 @@ export default class FixProductionVerifier {
           deployedAt: shipped.deployedAt,
           deployedVersion: shipped.deployedVersion,
           now: run.now,
+          ...(watchServiceId && !exception.primaryEntityId
+            ? { serviceId: watchServiceId }
+            : {}),
         }),
         FixProductionVerifier.countOccurrences({
           exception,
@@ -579,7 +648,7 @@ export default class FixProductionVerifier {
       await FixProductionSideEffectGuard.guardVerdict({
         verdict: targetVerdict,
         projectId: fix.projectId!,
-        serviceId: exception.primaryEntityId,
+        serviceId: watchServiceId,
         shipped,
         now: run.now,
         excludeExceptionFingerprints: fingerprints,
@@ -594,23 +663,147 @@ export default class FixProductionVerifier {
 
     if (verdict.status === FixProductionStatus.Verified) {
       await FixProductionVerifier.markException(exception, true, run.now);
-      if (aiRun?.triggeredByAiInsightId) {
+      if (insightId) {
         await FixProductionVerifier.markInsight({
           fix,
-          insightId: aiRun.triggeredByAiInsightId,
+          insightId,
           status: verdict.status,
         });
       }
     } else if (verdict.status === FixProductionStatus.Regressed) {
       await FixProductionVerifier.markException(exception, false, run.now);
-      if (aiRun?.triggeredByAiInsightId) {
+      if (insightId) {
         await FixProductionVerifier.markInsight({
           fix,
-          insightId: aiRun.triggeredByAiInsightId,
+          insightId,
           status: verdict.status,
         });
       }
     }
+  }
+
+  /*
+   * General deploy-guardrail watch for externally registered pull requests
+   * (Issue #13203): waits for a deploy containing the PR's merge commit, then
+   * watches service-wide error rate, p99 latency, exception rate, new
+   * exception types, and SLO error-budget burn rate via
+   * FixProductionSideEffectGuard until either a regression is caught or the
+   * watch window passes cleanly.
+   */
+  public static async verifyExternalDeployGuardrail(
+    fix: AIAgentTaskPullRequest,
+    run: VerifierRun,
+  ): Promise<void> {
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
+    const serviceId: ObjectID | undefined =
+      externalWatch?.targetServiceId &&
+      ObjectID.isValidUUID(externalWatch.targetServiceId)
+        ? new ObjectID(externalWatch.targetServiceId)
+        : undefined;
+    const monitorIds: Array<ObjectID> = (externalWatch?.targetMonitorIds || [])
+      .filter((id: string): boolean => {
+        return ObjectID.isValidUUID(id);
+      })
+      .map((id: string): ObjectID => {
+        return new ObjectID(id);
+      });
+
+    if (!serviceId && monitorIds.length === 0) {
+      await FixProductionVerifier.settle(fix, run, {
+        status: FixProductionStatus.Unverifiable,
+        summary:
+          "This watched pull request names no service or monitor scope for deploy guardrail verification.",
+      });
+      return;
+    }
+
+    const mergedAt: Date = FixProductionVerifier.mergedAtOf(fix, run);
+    const shipped: ShippedFix | null = await FixProductionVerifier.awaitDeploy({
+      fix,
+      run,
+      serviceId,
+      mergedAt,
+    });
+
+    if (!shipped) {
+      return;
+    }
+
+    const deployLabel: string = FixProductionVerifier.deployLabelOf(shipped);
+    const watchHours: number =
+      typeof externalWatch?.guardrailWatchHours === "number" &&
+      Number.isFinite(externalWatch.guardrailWatchHours)
+        ? Math.max(
+            1,
+            Math.min(168, Math.round(externalWatch.guardrailWatchHours)),
+          )
+        : FIX_PRODUCTION_THRESHOLDS.minWatchHours;
+    const watched: number = watchedMilliseconds({
+      deployedAt: shipped.deployedAt,
+      now: run.now,
+      rolloutGraceMinutes: FIX_PRODUCTION_THRESHOLDS.rolloutGraceMinutes,
+    });
+    const minWatchMs: number = watchHours * HOUR_IN_MS;
+    const minProbeMs: number =
+      CHANGE_IMPACT_THRESHOLDS.minAfterWindowMinutes * 60 * 1000;
+
+    let verdict: FixProductionVerdict;
+
+    if (watched >= minWatchMs) {
+      const candidate: FixProductionVerdict = {
+        status: FixProductionStatus.Verified,
+        summary: `No service-wide error, latency, exception, or SLO regression detected in the ${describeDuration(
+          watched,
+        )} since ${deployLabel} shipped this pull request.`,
+      };
+
+      verdict = await FixProductionSideEffectGuard.guardVerdict({
+        verdict: candidate,
+        projectId: fix.projectId!,
+        serviceId,
+        monitorIds: monitorIds.length > 0 ? monitorIds : undefined,
+        shipped,
+        now: run.now,
+      });
+    } else {
+      let earlyRegression: GuardedFixProductionVerdict | null = null;
+
+      if (watched >= minProbeMs) {
+        const probe: GuardedFixProductionVerdict =
+          await FixProductionSideEffectGuard.guardVerdict({
+            verdict: {
+              status: FixProductionStatus.Verified,
+              summary: "",
+            },
+            projectId: fix.projectId!,
+            serviceId,
+            monitorIds: monitorIds.length > 0 ? monitorIds : undefined,
+            shipped,
+            now: run.now,
+          });
+
+        if (probe.status === FixProductionStatus.Regressed) {
+          earlyRegression = probe;
+        }
+      }
+
+      verdict = earlyRegression || {
+        status: FixProductionStatus.Watching,
+        summary: `${capitalize(
+          deployLabel,
+        )} shipped this pull request; watching service-wide error rate, latency, exceptions, and SLO burn for ${describeDuration(
+          minWatchMs,
+        )}.`,
+      };
+    }
+
+    await FixProductionVerifier.settle(
+      fix,
+      run,
+      verdict,
+      shipped.isNew ? shipped : undefined,
+    );
   }
 
   // Watches a TraceFailingOperation fix by comparing operation span failure rates before merge vs after deploy.
@@ -1253,11 +1446,42 @@ export default class FixProductionVerifier {
     fix: FollowedFix,
     baseline: FixProductionBaseline,
   ): Promise<void> {
+    const existing: FixProductionBaseline | undefined = fix.productionBaseline;
+    const preserved: FixProductionBaseline = {};
+
+    if (existing?.reproduction && !baseline.reproduction) {
+      preserved.reproduction = existing.reproduction;
+    }
+
+    if (existing?.externalWatch && !baseline.externalWatch) {
+      preserved.externalWatch = existing.externalWatch;
+    }
+
+    if (existing?.verdictComment && !baseline.verdictComment) {
+      preserved.verdictComment = existing.verdictComment;
+    }
+
+    if (existing?.revert && !baseline.revert) {
+      preserved.revert = existing.revert;
+    }
+
+    if (existing?.round2FollowUp && !baseline.round2FollowUp) {
+      preserved.round2FollowUp = existing.round2FollowUp;
+    }
+
+    const mergedBaseline: FixProductionBaseline =
+      Object.keys(preserved).length > 0
+        ? {
+            ...preserved,
+            ...baseline,
+          }
+        : baseline;
+
     await FixProductionVerifier.writeFix(fix, {
-      productionBaseline: baseline,
+      productionBaseline: mergedBaseline,
     });
 
-    fix.productionBaseline = baseline;
+    fix.productionBaseline = mergedBaseline;
   }
 
   /*
@@ -1442,11 +1666,12 @@ export default class FixProductionVerifier {
     deployedAt: Date;
     deployedVersion?: string | undefined;
     now: Date;
+    serviceId?: ObjectID | undefined;
   }): Promise<number> {
     const version: string | undefined =
       await FixProductionVerifier.versionToRead({
         projectId: data.exception.projectId!,
-        serviceId: data.exception.primaryEntityId,
+        serviceId: data.serviceId || data.exception.primaryEntityId,
         shipped: {
           deployedAt: data.deployedAt,
           deployedVersion: data.deployedVersion,
@@ -1860,6 +2085,123 @@ export default class FixProductionVerifier {
           }
         : {}),
     });
+
+    fix.productionStatus = verdict.status;
+    fix.productionSummary = verdict.summary;
+
+    if (deploy) {
+      fix.deployedAt = deploy.deployedAt;
+      if (deploy.deployedVersion) {
+        fix.deployedVersion = deploy.deployedVersion;
+      }
+      if (deploy.deployedCommitSha) {
+        fix.deployedCommitSha = deploy.deployedCommitSha;
+      }
+    }
+
+    /*
+     * Close the outer verification-to-action loop on terminal Verified or
+     * Regressed transitions for OneUptime AI fix pull requests (Issue #13180):
+     * post a concise verdict comment back on the merged PR and, when opted in,
+     * queue a bounded Round-2 code fix on Regressed. Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      try {
+        await FixRegressionFollowUp.onVerdictSettled({
+          fix,
+          verdict,
+          deploy,
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: follow-up handling failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+    }
+
+    /*
+     * Capture a ProductionRegression lesson into repository PR learning memory
+     * (Issue #13190) when a merged AI fix PR transitions to Regressed so
+     * future runs avoid repeating the same mistake. Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      verdict.status === FixProductionStatus.Regressed
+    ) {
+      try {
+        await CodeRepositoryLessonStore.captureFromProductionRegression({
+          fix,
+          productionSummary: verdict.summary || fix.productionSummary || "",
+          deployedVersion: deploy?.deployedVersion || fix.deployedVersion,
+          deployedCommitSha: deploy?.deployedCommitSha || fix.deployedCommitSha,
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: production regression lesson capture failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+
+      /*
+       * Immediately demote earned autonomy back to Level 2 for this
+       * (project, repository, taskType) tuple on any Regressed verdict
+       * (Issue #13221). Best-effort: never throws.
+       */
+      try {
+        await AutoMergeEligibilityGate.recordRegressionDemotionForFix({
+          fix,
+          productionSummary: verdict.summary || fix.productionSummary || "",
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: autonomy regression demotion failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+    }
+
+    /*
+     * Stream live fix.verified / fix.regressed events to subscribed MCP SSE
+     * clients and outbound agent webhooks (Issue #13204). Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      fix.projectId &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      void McpEventBroadcaster.publishFixVerdict({
+        projectId: fix.projectId,
+        status: verdict.status,
+        pullRequestRecordId: fix.id || undefined,
+        pullRequestNumber: fix.pullRequestNumber,
+        pullRequestUrl: fix.pullRequestUrl?.toString(),
+        aiRunId: fix.aiRunId,
+        codeRepositoryId: fix.codeRepositoryId,
+        summary: verdict.summary || fix.productionSummary || "",
+        details: {
+          ...(deploy?.deployedVersion || fix.deployedVersion
+            ? {
+                deployedVersion: deploy?.deployedVersion || fix.deployedVersion,
+              }
+            : {}),
+          ...(deploy?.deployedCommitSha || fix.deployedCommitSha
+            ? {
+                deployedCommitSha:
+                  deploy?.deployedCommitSha || fix.deployedCommitSha,
+              }
+            : {}),
+        },
+      });
+    }
   }
 
   /*
@@ -1901,6 +2243,12 @@ export default class FixProductionVerifier {
     };
 
     delete select["aiRunId"];
+    delete select["title"];
+    delete select["headRefName"];
+    delete select["baseRefName"];
+    delete select["carriedIncidentIds"];
+    delete select["carriedAlertIds"];
+    delete select["securityCaseId"];
 
     return select as never;
   }
@@ -1910,7 +2258,14 @@ export default class FixProductionVerifier {
       _id: true,
       projectId: true,
       aiRunId: true,
+      codeRepositoryId: true,
       createdAt: true,
+      title: true,
+      headRefName: true,
+      baseRefName: true,
+      carriedIncidentIds: true,
+      carriedAlertIds: true,
+      securityCaseId: true,
       mergeCommitSha: true,
       mergedAt: true,
       productionStatus: true,
@@ -1937,6 +2292,9 @@ export default class FixProductionVerifier {
         gitLabProjectId: true,
         gitHubAppInstallationId: true,
         codeRepositoryConnectionId: true,
+        isProductionReviewEnabled: true,
+        productionReviewPullRequestContent: true,
+        maxOpenFixPullRequests: true,
       },
     } as never;
   }

@@ -159,6 +159,60 @@ describe("when a waiting job could first have run", () => {
     ).toBe(NOW - MINUTE);
   });
 
+  /*
+   * #13072: a job promoted before its delay ran out - a new record's
+   * follow-up job, handed over once its first steps are done - or after a
+   * delay that was put back, says when in its data, and waits from then.
+   */
+  test("a job made ready early, or late, waits from when its data says it was made ready", () => {
+    const added: number = NOW - 3 * MINUTE;
+    const lease: string = JSON.stringify({ delay: 45_000 });
+
+    // Handed over 2 seconds after it was added: its lease had not run out.
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(added),
+        opts: lease,
+        processedOn: null,
+        data: JSON.stringify({ readyAt: added + 2_000 }),
+      }),
+    ).toBe(added + 2_000);
+    // Handed over after first steps that ran 2 minutes, the lease put back.
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(added),
+        opts: lease,
+        processedOn: null,
+        data: JSON.stringify({ readyAt: added + 2 * MINUTE }),
+      }),
+    ).toBe(added + 2 * MINUTE);
+    // Back after a failed attempt: from that attempt at the earliest.
+    expect(
+      getWaitingSinceMs({
+        timestamp: String(added),
+        opts: lease,
+        processedOn: String(NOW - 10_000),
+        data: JSON.stringify({ readyAt: added + 2_000 }),
+      }),
+    ).toBe(NOW - 10_000);
+    // Data that says nothing of it: from its delay, as before.
+    for (const data of [
+      null,
+      "{not json",
+      JSON.stringify({ readyAt: "soon" }),
+      JSON.stringify([1, 2]),
+    ]) {
+      expect(
+        getWaitingSinceMs({
+          timestamp: String(added),
+          opts: lease,
+          processedOn: null,
+          data: data,
+        }),
+      ).toBe(added + 45_000);
+    }
+  });
+
   test("a hash that is gone, or garbled options, is read as well as it can be", () => {
     expect(
       getWaitingSinceMs({ timestamp: null, opts: null, processedOn: null }),
@@ -328,8 +382,68 @@ describe("the queues", () => {
       { queue: "Worker", oldestWaitingMs: null },
       { queue: "WorkerCritical", oldestWaitingMs: 0 },
       { queue: "WorkerNotifications", oldestWaitingMs: 0 },
+      { queue: "TelemetryMonitorEvaluation", oldestWaitingMs: 0 },
+      { queue: "RecordCreatedFollowUp", oldestWaitingMs: 0 },
     ]);
     expect(getQueue).toHaveBeenCalledTimes(INSTANCE_CAPACITY_QUEUES.length);
+  });
+
+  /*
+   * #13072: a new record's follow-up job is added with its lease as its
+   * delay, which its first steps put back, and promoted once they are done.
+   * It says when in its data, which is read for that queue alone: never a
+   * telemetry job's, which is its whole batch.
+   */
+  test("a new record's follow-up job waits from when it was handed over, read from its data; no other queue's data is read", async () => {
+    const followUp: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [["handed-over"]],
+      hashes: {
+        "bull:Test:handed-over": {
+          // Added 3 minutes ago with its 45-second lease, handed over a minute ago.
+          timestamp: String(NOW - 3 * MINUTE),
+          opts: JSON.stringify({ delay: 45_000, priority: 1 }),
+          data: JSON.stringify({ stage: "Rest", readyAt: NOW - MINUTE }),
+        },
+      },
+    });
+    const telemetry: ReturnType<typeof fakeQueue> = fakeQueue({
+      ids: [["t"]],
+      hashes: {
+        "bull:Test:t": {
+          timestamp: String(NOW - 2 * MINUTE),
+          opts: "{}",
+          data: JSON.stringify({ readyAt: NOW }),
+        },
+      },
+    });
+
+    useQueues({
+      [QueueName.RecordCreatedFollowUp]: followUp,
+      [QueueName.Telemetry]: telemetry,
+    });
+
+    const readings: Array<InstanceCapacityQueueReading> =
+      await readQueueWaits(NOW);
+
+    expect(readings).toContainEqual({
+      queue: "RecordCreatedFollowUp",
+      oldestWaitingMs: MINUTE,
+    });
+    expect(readings).toContainEqual({
+      queue: "Telemetry",
+      oldestWaitingMs: 2 * MINUTE,
+    });
+    expect(followUp.hmget.mock.calls[0]!.slice(1)).toEqual([
+      "timestamp",
+      "opts",
+      "processedOn",
+      "data",
+    ]);
+    expect(telemetry.hmget.mock.calls[0]!.slice(1)).toEqual([
+      "timestamp",
+      "opts",
+      "processedOn",
+    ]);
   });
 
   // OneUptime Health's doctor reads every queue, not only Capacity's (#12931).
@@ -363,7 +477,11 @@ describe("the queues", () => {
           return reading.oldestWaitingMs;
         },
       ),
-    ).toEqual([null, null, null, null, null]);
+    ).toEqual(
+      INSTANCE_CAPACITY_QUEUES.map((): null => {
+        return null;
+      }),
+    );
     expect(getQueue).not.toHaveBeenCalled();
   });
 

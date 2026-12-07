@@ -23,6 +23,8 @@ import TelemetryAiAPI from "Common/Server/API/TelemetryAiAPI";
 import AIInvestigationConversationAPI from "Common/Server/API/AIInvestigationConversationAPI";
 import AIInsightAPI from "Common/Server/API/AIInsightAPI";
 import AutoRemediationAPI from "Common/Server/API/AutoRemediationAPI";
+import UnifiedApprovalAPI from "Common/Server/API/UnifiedApprovalAPI";
+import CanaryGateAPI from "Common/Server/API/CanaryGateAPI";
 import AiFirstResponderAPI from "Common/Server/API/AiFirstResponderAPI";
 import ScrubRuleReadersAPI from "Common/Server/API/ScrubRuleReadersAPI";
 import ScrubRuleAddressesAPI from "Common/Server/API/ScrubRuleAddressesAPI";
@@ -5892,6 +5894,8 @@ const BaseAPIFeatureSet: FeatureSet = {
      * win the match.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AutoRemediationAPI);
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, UnifiedApprovalAPI);
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, CanaryGateAPI);
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AiFirstResponderAPI);
 
     /*

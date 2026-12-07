@@ -231,6 +231,37 @@ describe("DatastoreWait.connect", () => {
       expect(DatastoreWait.getWaitingFor()).toBeNull();
     });
 
+    // #13078: a round that failed is over once the next one is under way.
+    test("says it connects while a round is under way, not why the round before it failed", async () => {
+      let rounds: number = 0;
+
+      void DatastoreWait.connect({
+        datastore: Datastore.Postgres,
+        target: "postgres:5432",
+        attempt: (): Promise<string> => {
+          rounds++;
+
+          // Then PostgreSQL answers, and what follows the connect takes its time.
+          return rounds === 1
+            ? Promise.reject(refused())
+            : new Promise<string>(() => {});
+        },
+      });
+
+      for (let tick: number = 0; tick < 20 && rounds < 2; tick++) {
+        await Promise.resolve();
+      }
+
+      expect(rounds).toBe(2);
+      expect(DatastoreWait.getWaitingFor()).toEqual({
+        datastore: Datastore.Postgres,
+        name: "PostgreSQL",
+        target: "postgres:5432",
+        reason: "connecting",
+        since: expect.any(Date),
+      });
+    });
+
     test("a failure waiting cannot help - a failed migration, a bug - still ends the boot after three retries", async () => {
       const attempt: ReturnType<typeof failing> = failing(10, () => {
         return Object.assign(new Error('relation "Monitor" does not exist'), {

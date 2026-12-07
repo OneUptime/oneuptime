@@ -551,4 +551,102 @@ describeWithHelm("the chart's scheduled doctor", () => {
       ).toEqual([]);
     }
   });
+
+  /*
+   * #13114: OneUptime's pods read the cluster key from the file
+   * ONEUPTIME_SECRET_FILE names, which wins over ONEUPTIME_SECRET (#12881).
+   * The chart hands the doctor that entry of the top-level extraEnv, with
+   * the mount that holds the file, and the doctor reads the key there too.
+   */
+  test("with the cluster key in the file ONEUPTIME_SECRET_FILE names, it presents that key, and says when it cannot read the file", async () => {
+    const { cronJob } = rendered({
+      extraVolumes: [
+        {
+          name: "oneuptime-secrets",
+          csi: {
+            driver: "secrets-store.csi.k8s.io",
+            readOnly: true,
+            volumeAttributes: { secretProviderClass: "oneuptime-secrets" },
+          },
+        },
+      ],
+      extraVolumeMounts: [
+        {
+          name: "oneuptime-secrets",
+          mountPath: "/mnt/secrets",
+          readOnly: true,
+        },
+      ],
+      extraEnv: [
+        {
+          name: "ONEUPTIME_SECRET_FILE",
+          value: "/mnt/secrets/oneuptime-secret",
+        },
+      ],
+    });
+    const posts = (app) => {
+      return app.requests.filter((request) => {
+        return request.method === "POST";
+      });
+    };
+
+    expect(envOf(cronJob).ONEUPTIME_SECRET_FILE).toBe(
+      "/mnt/secrets/oneuptime-secret",
+    );
+
+    // The file, where the test can write it, with the line break a secret store's file ends with.
+    const file = path.join(workDir, "oneuptime-secret");
+    fs.writeFileSync(file, `${CLUSTER_KEY}\n`);
+
+    const app = await started(standInApp());
+    const read = await runPod(cronJob, {
+      ONEUPTIME_DOCTOR_APP_URL: app.url,
+      ONEUPTIME_SECRET: "the-chart-s-own-key",
+      ONEUPTIME_SECRET_FILE: file,
+    });
+
+    expect({ code: read.code, output: read.output }).toEqual({
+      code: 0,
+      output: expect.stringContaining(
+        "✓ OneUptime Health was told what the cluster's doctor found",
+      ),
+    });
+    expect(
+      posts(app).map((request) => {
+        return request.headers.clusterkey;
+      }),
+    ).toEqual([encodeURIComponent(CLUSTER_KEY)]);
+
+    // A file it cannot read: said, and ONEUPTIME_SECRET is not presented in its place, as the app would not read it.
+    const missing = path.join(workDir, "no-such-key-file");
+    const unread = await started(standInApp());
+    const notRead = await runPod(cronJob, {
+      ONEUPTIME_DOCTOR_APP_URL: unread.url,
+      ONEUPTIME_SECRET: CLUSTER_KEY,
+      ONEUPTIME_SECRET_FILE: missing,
+    });
+
+    expect(notRead.code).toBe(1);
+    expect(notRead.output).toContain(
+      `the cluster key's file, ${missing} (ONEUPTIME_SECRET_FILE), could not be read`,
+    );
+    expect(posts(unread)).toEqual([]);
+
+    // A key in the file that the app refuses: every OneUptime pod is restarted, as each reads the file as it starts.
+    fs.writeFileSync(file, "a-key-rotated-in-the-store\n");
+    const refusing = await started(standInApp());
+    const refused = await runPod(cronJob, {
+      ONEUPTIME_DOCTOR_APP_URL: refusing.url,
+      ONEUPTIME_SECRET: CLUSTER_KEY,
+      ONEUPTIME_SECRET_FILE: file,
+    });
+
+    expect(refused.code).toBe(1);
+    expect(refused.output).toContain(
+      `it did not accept the cluster key this pod read from ${file} (ONEUPTIME_SECRET_FILE)`,
+    );
+    expect(refused.output).toContain(
+      `kubectl rollout restart deployment --namespace ${NAMESPACE}`,
+    );
+  });
 });

@@ -5,6 +5,7 @@ import TwilioSendFailure, {
   readTwilioCode,
 } from "Common/Types/CallAndSMS/TwilioSendFailure";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
+import Phone from "Common/Types/Phone";
 import {
   ServerExtendedSendingChannel,
   ServerSendingChannel,
@@ -30,7 +31,8 @@ import WhatsAppStatus from "Common/Types/WhatsAppStatus";
  *
  *   - delivered (an SMS delivered, a call answered, busy or rung out, a
  *     WhatsApp message delivered or read): the failures before it on its
- *     way are over;
+ *     way are over, but for an SMS those of the carriers of another calling
+ *     code than the one it reached (#13031);
  *   - not delivered: whose it is by the provider's code - one number's
  *     (kept with it), the sending number's or the account's, or unclear -
  *     in OneUptime's words for the code (TWILIO_ERROR_CODE_MEANINGS),
@@ -74,10 +76,14 @@ export default class ServerDeliveryReports {
   }): Promise<void> {
     const path: string | undefined = readNumber(data.from);
     const recipient: string | undefined = readNumber(data.to);
+    // Where it was going: the calling code of its number (#13031).
+    const destination: string | undefined =
+      Phone.getCallingCode(recipient) || undefined;
 
     if (data.status === SmsStatus.Delivered) {
       await ServerSendingOutcomes.recordDelivered(ServerSendingChannel.SMS, {
         path: path,
+        destination: destination,
         recipient: recipient,
       });
       return;
@@ -96,6 +102,13 @@ export default class ServerDeliveryReports {
       {
         kind: TwilioSendFailure.getDeliveryKind(data.errorCode),
         path: path,
+        /*
+         * Only a refusal of the carriers where it was going keeps where
+         * that was: one of the number or the account is every SMS's.
+         */
+        destination: TwilioSendFailure.isBoundToDestination(data.errorCode)
+          ? destination
+          : undefined,
         recipient: recipient,
       },
     );

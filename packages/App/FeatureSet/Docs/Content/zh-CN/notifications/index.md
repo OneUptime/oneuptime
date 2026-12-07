@@ -93,7 +93,7 @@ flowchart TB
 
 呼叫可能以你没有规则的类型和严重级别送达你，例如在你加入后新增的严重级别。OneUptime 仍然会通过你已验证的方式呼叫你：
 
-1. 你拥有的所有免费方式：推送设备、邮箱地址、Slack、Microsoft Teams 和 Mattermost。
+1. 你拥有的所有免费方式：推送设备、邮箱地址、Slack、Microsoft Teams 和 Mattermost。Slack 和 Microsoft Teams 仅在项目与它们的连接正常时才会使用。
 2. 如果这些都没有，则按以下顺序选择一种付费方式：短信、电话、WhatsApp、Telegram。它是你已验证、且位于项目已开启渠道上的第一种。
 3. 如果这些也都没有，则使用 Webhook。
 

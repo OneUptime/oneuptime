@@ -11,6 +11,7 @@ import Label from "../../../../Models/DatabaseModels/Label";
 import Project from "../../../../Models/DatabaseModels/Project";
 import Service from "../../../../Models/DatabaseModels/Service";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
+import ServiceTier from "../../../../Types/Service/ServiceTier";
 import {
   TELEMETRY_AI_LANES,
   TELEMETRY_AI_LANE_LIST,
@@ -77,6 +78,7 @@ export interface TelemetryAiRuleService {
   id: string;
   name: string;
   labelIds: Array<string>;
+  serviceTier?: ServiceTier | undefined;
 }
 
 function readId(value: unknown): string {
@@ -359,7 +361,12 @@ export default class TelemetryAiRules {
         projectId: data.projectId,
         _id: QueryHelper.any(ids),
       },
-      select: { _id: true, name: true, labels: { _id: true } },
+      select: {
+        _id: true,
+        name: true,
+        serviceTier: true,
+        labels: { _id: true },
+      },
       limit: ids.length,
       skip: 0,
       props: { isRoot: true },
@@ -382,6 +389,7 @@ export default class TelemetryAiRules {
           .filter((labelId: string): boolean => {
             return labelId.length > 0;
           }),
+        ...(row.serviceTier ? { serviceTier: row.serviceTier } : {}),
       });
     }
 

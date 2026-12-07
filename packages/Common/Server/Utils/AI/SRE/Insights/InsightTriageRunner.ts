@@ -22,6 +22,7 @@ import {
 } from "../../Chat/ObservabilityAssistant";
 import ToolResultSerializer from "../../Toolbox/Serializer";
 import logger from "../../../Logger";
+import McpEventBroadcaster from "../../../Mcp/McpEventBroadcaster";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import { findLabelledValues } from "../../LabelledAnswerLines";
 import ToolOutputPager from "../../Chat/ToolOutputPager";
@@ -42,6 +43,12 @@ import {
 } from "../../../../../Types/CodeRepository/CodeRepositoryAllowance";
 import ReadAudienceReader from "../../../ReadAudience/ReadAudienceReader";
 import ReadAudience from "../../../../../Types/BaseDatabase/ReadAudience";
+import ReadAudiencePermission from "../../../../Types/Database/Permissions/ReadAudiencePermission";
+import CodeOwnersTriageContext, {
+  CodeOwnersTriageRouting,
+  formatCodeOwnersForTriageContext,
+  toInsightCodeOwnersEvidence,
+} from "../../../CodeRepository/CodeOwnersTriageContext";
 
 // What a telemetry lane's problem is triaged with (getTelemetryAiScope).
 interface TelemetryAiTriageScope {
@@ -313,6 +320,77 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - unknown: the evidence does not support a confident verdict.
 user-error and expected-denial do not apply to observability findings: do not use them.`;
 
+const LLM_BAD_ANSWER_TRIAGE_FRAMING: string = `IMPORTANT — this is AI APP QUALITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read aggregate OpenTelemetry gen_ai.* span counts for this service and found a sharp jump in bad AI answers (failed calls, refusals, cut-off token limits, empty answers, or failing evaluations) compared with its prior baseline. Your job:
+- Identify what changed (recent deploy, prompt/model/parameter update, provider error rate, or max_tokens limit) using aggregate telemetry, recent changes, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on aggregate counts, finish reasons, error types, model names, and code — never quote raw end-user prompts, completions, or PII.
+- Recommend ONE concrete engineering action (e.g., raise max_tokens, pin/roll back the model or prompt template, fix upstream retries/guardrails).
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's prompt, model configuration, max_tokens limit, tool schema, or response handling caused the bad answers.
+- infrastructure: the upstream LLM provider, rate limit, gateway, or network outage caused the bad answers.
+- expected-denial: safety/content-filter refusals are expected policy enforcement on disallowed inputs.
+- user-error: callers sent malformed or invalid requests.
+- unknown: the evidence does not support a confident verdict.`;
+
+const LLM_TOOL_LOOP_TRIAGE_FRAMING: string = `IMPORTANT — this is AI AGENT RELIABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found an AI agent service exhibiting repeated identical tool calls in conversations and/or a sharp spike in turns per conversation compared with its baseline. Your job:
+- Identify why the agent is looping on the named tool or running excessive turns (missing stop condition, unclear tool error response, missing max-iterations cap, or prompt/tool-schema regression) using aggregate traces, recent deploys, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on tool names, aggregate counts, redacted signature hashes, and code — never quote raw user prompts, completions, or raw tool arguments.
+- Recommend ONE concrete engineering fix (e.g., add a per-conversation tool-call dedupe/circuit breaker, cap agent iterations, or fix the looping tool's error/schema handling).
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the agent loop, tool handler, prompt, or missing iteration/circuit-breaker guard in application code caused the loop.
+- infrastructure: an external dependency or tool backend failure caused repeated retries.
+- unknown: the evidence does not support a confident verdict.`;
+
+const LLM_COST_REGRESSION_TRIAGE_FRAMING: string = `IMPORTANT — this is AI APP COST TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found a sharp increase in average LLM tokens or USD cost per call or per conversation compared with this service's baseline (or following a recent deploy). Your job:
+- Identify what drove the token or USD jump (prompt/context bloat, missing prompt caching, higher-priced model switch, unbounded history replay, or extra agent turns) using aggregate telemetry, recent deploys, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on aggregate token/cost metrics, model/operation names, deploy metadata, and code — never quote raw user prompts, completions, or PII.
+- Recommend ONE concrete engineering fix to bring cost/tokens back to baseline.
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a prompt, context-window, model selection, caching, or agent-loop change in application code drove the cost/token increase.
+- infrastructure: provider pricing, gateway routing, or upstream retries outside application code drove the increase.
+- unknown: the evidence does not support a confident verdict.`;
+
+const RUM_FRUSTRATION_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a user frustration spike (rage clicks, dead clicks, error clicks, refresh rage, or custom frustration signals) on a RUM application route against its 24-hour baseline. Your job:
+- Correlate the frustration spike with browser exceptions, failed or slow backend API calls, recent deploys/releases, and affected routes using the read-only telemetry and RUM tools.
+- Identify the likely UI interaction or backend failure causing users to rage-click, dead-click, or hit error clicks.
+- Suggest concrete, specific frontend/backend remediation steps (e.g., fix broken handler, resolve failing API endpoint, revert bad release).
+Cite the evidence for every factual claim. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.`;
+
+const RUM_WEB_VITALS_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a Core Web Vitals p75 regression (LCP, INP, or CLS) on a RUM application or route against its prior baseline. Your job:
+- Check the application's web vitals, backend API latency (TTFB/traces), recent deploys/releases, and route breakdown using the read-only telemetry and RUM tools.
+- Distinguish frontend rendering/layout/main-thread regressions (large assets, blocking scripts, layout shifts) from backend API latency regressions.
+- Suggest concrete, specific steps to restore Core Web Vitals to Good.
+Cite the evidence for every factual claim. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.`;
+
+const PRODUCT_FUNNEL_DROP_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a sharp conversion drop at a step of a product analytics funnel, with deterministic correlation against client errors, browser network latency/errors, and recent releases. Your job:
+- Inspect the correlated client errors, failing/slow backend endpoints, and recent deploys/releases around the drop window using the read-only telemetry and RUM tools.
+- Determine whether the funnel drop is caused by a product/code bug, a broken API dependency, or a non-bug traffic shift.
+- Suggest concrete next steps to restore step conversion.
+Cite the evidence for every factual claim. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.`;
+
 // The framing an insight's triage is given, by what kind of finding it is.
 const TRIAGE_FRAMING_BY_TYPE: Partial<Record<AIInsightType, string>> = {
   [AIInsightType.ProfileHotspot]: PROFILE_TRIAGE_FRAMING,
@@ -329,6 +407,12 @@ const TRIAGE_FRAMING_BY_TYPE: Partial<Record<AIInsightType, string>> = {
   [AIInsightType.MetricMissingMetrics]: METRIC_MISSING_TRIAGE_FRAMING,
   [AIInsightType.MetricMissingRequestMetrics]:
     METRIC_MISSING_REQUEST_TRIAGE_FRAMING,
+  [AIInsightType.LlmBadAnswerSpike]: LLM_BAD_ANSWER_TRIAGE_FRAMING,
+  [AIInsightType.LlmToolLoop]: LLM_TOOL_LOOP_TRIAGE_FRAMING,
+  [AIInsightType.LlmCostRegression]: LLM_COST_REGRESSION_TRIAGE_FRAMING,
+  [AIInsightType.RumFrustrationSpike]: RUM_FRUSTRATION_TRIAGE_FRAMING,
+  [AIInsightType.RumWebVitalsRegression]: RUM_WEB_VITALS_TRIAGE_FRAMING,
+  [AIInsightType.ProductFunnelDrop]: PRODUCT_FUNNEL_DROP_TRIAGE_FRAMING,
 };
 
 export default class InsightTriageRunner {
@@ -350,6 +434,7 @@ export default class InsightTriageRunner {
     let contextSummary: string;
     let insight: AIInsight | null = null;
     let scope: TelemetryAiTriageScope | null = null;
+    let codeOwnersRouting: CodeOwnersTriageRouting | null = null;
     /*
      * Who reads the triage: everyone who may see the insight - who may read
      * the service it is about, or the whole project for an insight about
@@ -392,12 +477,27 @@ export default class InsightTriageRunner {
         aiInsightId: sentinelInsightId,
       });
 
-      contextSummary = this.buildInsightSummary(insight);
       scope = await InsightTriageRunner.getTelemetryAiScope({
         insight,
         projectId,
         aiRunId,
       });
+
+      // Best-effort CODEOWNERS routing context (strictly within readAudience and repository allowance).
+      try {
+        codeOwnersRouting = await CodeOwnersTriageContext.resolveForInsight({
+          projectId,
+          insight,
+          props: ReadAudiencePermission.getReadProps(readAudience),
+          codeRepositoryAllowance: scope?.codeRepositoryAllowance,
+        });
+      } catch (codeOwnersError) {
+        logger.debug(
+          `AI insights: could not resolve CODEOWNERS for insight ${sentinelInsightId.toString()}: ${codeOwnersError}`,
+        );
+      }
+
+      contextSummary = this.buildInsightSummary(insight, codeOwnersRouting);
     } catch (error) {
       /*
        * Context assembly failed — the run is claimed, so hand it to the
@@ -458,6 +558,15 @@ export default class InsightTriageRunner {
                 triageSummaryMarkdown: postData.analysisMarkdown,
                 triageCompletedAt: OneUptimeDate.getCurrentDate(),
                 classification: classification,
+                ...(codeOwnersRouting
+                  ? {
+                      evidence: {
+                        ...(insight!.evidence || {}),
+                        codeOwners:
+                          toInsightCodeOwnersEvidence(codeOwnersRouting),
+                      },
+                    }
+                  : {}),
               },
               props: { isRoot: true },
             });
@@ -751,6 +860,27 @@ export default class InsightTriageRunner {
       insight.insightType !== AIInsightType.DeployRegression &&
       !isFixedByTelemetryLane;
 
+    if (classification === ExceptionAIClassification.CodeFault) {
+      void McpEventBroadcaster.publishCodeFaultInsight({
+        projectId: insight.projectId,
+        insightId: insight.id,
+        ...(insight.insightType ? { insightType: insight.insightType } : {}),
+        ...(insight.severity ? { severity: insight.severity } : {}),
+        ...(insight.telemetryServiceId
+          ? { serviceId: insight.telemetryServiceId }
+          : {}),
+        ...(insight.serviceName ? { serviceName: insight.serviceName } : {}),
+        ...(insight.title ? { title: insight.title } : {}),
+        ...(insight.telemetryExceptionId
+          ? { telemetryExceptionId: insight.telemetryExceptionId }
+          : {}),
+        ...(insight.traceId ? { traceId: insight.traceId } : {}),
+        ...(insight.occurrenceCount !== undefined
+          ? { occurrenceCount: insight.occurrenceCount }
+          : {}),
+      });
+    }
+
     if (
       classification === ExceptionAIClassification.CodeFault &&
       isVerdictGatedInsight
@@ -804,7 +934,10 @@ export default class InsightTriageRunner {
   }
 
   // Build the compact insight record that seeds the triage.
-  private static buildInsightSummary(insight: AIInsight): string {
+  private static buildInsightSummary(
+    insight: AIInsight,
+    codeOwnersRouting?: CodeOwnersTriageRouting | null | undefined,
+  ): string {
     const lines: Array<string> = [];
 
     lines.push(
@@ -855,6 +988,16 @@ export default class InsightTriageRunner {
       lines.push(renderedEvidence);
     }
 
+    if (codeOwnersRouting) {
+      const codeOwnersSection: string =
+        formatCodeOwnersForTriageContext(codeOwnersRouting);
+
+      if (codeOwnersSection) {
+        lines.push("");
+        lines.push(codeOwnersSection);
+      }
+    }
+
     /*
      * Detector detailMarkdown and evidence quote raw exception messages —
      * sweep secrets/PII before the text reaches the LLM provider. (The
@@ -889,6 +1032,14 @@ export default class InsightTriageRunner {
       "exceptionStackTrace",
       "log",
       "metric",
+      "llmBadAnswer",
+      "llmToolLoop",
+      "llmCostRegression",
+      "rumFrustration",
+      "rumWebVitals",
+      "productFunnel",
+      "codeOwners",
+      "correlation",
     ];
 
     for (const section of sections) {

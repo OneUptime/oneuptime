@@ -33,9 +33,14 @@ import AccessTokenAuthenticator, {
   AccessTokenAuthentication,
 } from "./AccessTokenAuthenticator";
 import BearerChallengeBuilder, { BearerChallenge } from "./BearerChallenge";
+import {
+  isClosedLoopTool,
+  isReadOnlyClosedLoopTool,
+} from "../Tools/ClosedLoopTools";
 import { isDocsTool } from "../Tools/DocsTools";
 import { isHelperTool } from "../Tools/HelperTools";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
+import { isSreIntelligenceTool } from "../Tools/SreIntelligenceTools";
 import { isReadOnlyWorkflowTool, isWorkflowTool } from "../Tools/WorkflowTools";
 import McpCredentialUtil, {
   McpCredential,
@@ -241,6 +246,16 @@ export default class RequestGate {
 
     if (isWorkflowTool(toolName)) {
       return isReadOnlyWorkflowTool(toolName)
+        ? McpToolAccess.Read
+        : McpToolAccess.Write;
+    }
+
+    if (isSreIntelligenceTool(toolName)) {
+      return McpToolAccess.Read;
+    }
+
+    if (isClosedLoopTool(toolName)) {
+      return isReadOnlyClosedLoopTool(toolName)
         ? McpToolAccess.Read
         : McpToolAccess.Write;
     }

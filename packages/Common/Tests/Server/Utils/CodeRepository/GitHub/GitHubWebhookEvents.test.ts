@@ -3,10 +3,13 @@ import { JSONObject } from "../../../../../Types/JSON";
 import GitHubWebhookEvents, {
   DEFAULT_GITHUB_TRIGGER_LABEL,
   GitHubWebhookCheckFailure,
+  GitHubWebhookDeploymentStatus,
   GitHubWebhookEvent,
+  GitHubWebhookReleaseEvent,
   GitHubWebhookRepository,
   GitHubWebhookSender,
 } from "../../../../../Server/Utils/CodeRepository/GitHub/GitHubWebhookEvents";
+import type { ParsedChangeEventEntry } from "../../../../../Server/Utils/Telemetry/ChangeEventRow";
 
 /*
  * These readers are the boundary where a raw, attacker-influenced webhook
@@ -298,6 +301,8 @@ describe("GitHubWebhookEvents contract", () => {
       "check_run",
       // A fix pull request's CI finishing (#12612).
       "check_suite",
+      // Deployment status updates for first-class release lifecycle (#13213).
+      "deployment_status",
       "installation",
       "installation_repositories",
       "issue_comment",
@@ -305,6 +310,8 @@ describe("GitHubWebhookEvents contract", () => {
       "pull_request",
       "pull_request_review",
       "pull_request_review_comment",
+      // Published / released GitHub Releases (#13213).
+      "release",
       "workflow_run",
     ]);
   });
@@ -588,6 +595,240 @@ describe("GitHubWebhookEvents.getWorkflowRunFailure", () => {
   ])("returns null for %s", (_name: string, overrides: Partial<JSONObject>) => {
     expect(
       GitHubWebhookEvents.getWorkflowRunFailure(buildPayload(overrides)),
+    ).toBeNull();
+  });
+});
+
+describe("GitHubWebhookEvents.getDeploymentStatus", () => {
+  const SHA: string = "0123456789abcdef0123456789abcdef01234567";
+  const PREV_SHA: string = "fedcba9876543210fedcba9876543210fedcba98";
+
+  function buildPayload(overrides?: Partial<JSONObject>): JSONObject {
+    return {
+      action: "created",
+      deployment_status: {
+        id: 9001,
+        state: "success",
+        description: "Deployed release v2.4.0 (PR #108)",
+        environment: "production",
+        environment_url: "https://app.example.com",
+        target_url: "https://github.com/acme/checkout/actions/runs/9001",
+        created_at: "2026-10-19T10:20:00.000Z",
+      },
+      deployment: {
+        id: 5001,
+        sha: SHA,
+        ref: "main",
+        task: "deploy",
+        environment: "production",
+        description: "Deploy #109",
+        payload: {
+          version: "2.4.0",
+          previous_sha: PREV_SHA,
+          pull_requests: [108, { number: 110 }],
+        },
+      },
+      repository: {
+        full_name: "acme/checkout",
+        html_url: "https://github.com/acme/checkout",
+      },
+      ...overrides,
+    };
+  }
+
+  test("parses a successful deployment_status with SHA, environment, PR numbers, and URLs", () => {
+    const parsed: GitHubWebhookDeploymentStatus | null =
+      GitHubWebhookEvents.getDeploymentStatus(buildPayload());
+
+    expect(parsed).toEqual({
+      state: "success",
+      commitSha: SHA,
+      previousCommitSha: PREV_SHA,
+      ref: "main",
+      version: "2.4.0",
+      environment: "production",
+      task: "deploy",
+      description: "Deployed release v2.4.0 (PR #108)",
+      deploymentId: 5001,
+      deploymentStatusId: 9001,
+      targetUrl: "https://github.com/acme/checkout/actions/runs/9001",
+      environmentUrl: "https://app.example.com",
+      repositoryUrl: "https://github.com/acme/checkout",
+      pullRequestNumbers: [108, 110, 109],
+      isRollback: false,
+      createdAt: new Date("2026-10-19T10:20:00.000Z"),
+    });
+  });
+
+  test.each(["success", "failure", "error", "inactive"])(
+    "accepts terminal state %j",
+    (state: string) => {
+      const payload: JSONObject = buildPayload();
+      (payload["deployment_status"] as JSONObject)["state"] = state;
+
+      expect(GitHubWebhookEvents.getDeploymentStatus(payload)?.state).toBe(
+        state,
+      );
+    },
+  );
+
+  test("detects rollback from deployment payload or task", () => {
+    const payload: JSONObject = buildPayload();
+    ((payload["deployment"] as JSONObject)["payload"] as JSONObject)[
+      "is_rollback"
+    ] = true;
+
+    const parsed: GitHubWebhookDeploymentStatus | null =
+      GitHubWebhookEvents.getDeploymentStatus(payload);
+
+    expect(parsed?.isRollback).toBe(true);
+
+    const entry: ParsedChangeEventEntry =
+      GitHubWebhookEvents.buildDeploymentStatusChangeEntry({
+        repository: { organizationName: "acme", repositoryName: "checkout" },
+        deploymentStatus: parsed!,
+        deliveryId: "del-1",
+        fallbackTime: new Date("2026-10-19T10:00:00.000Z"),
+      });
+
+    expect(entry.eventType).toBe("rollback");
+    expect(entry.title).toBe("Rolled back checkout to 2.4.0 in production");
+    expect(entry.attributes["oneuptime.change.is_rollback"]).toBe("true");
+    expect(entry.attributes["vcs.change.id"]).toBe("108,110,109");
+    expect(entry.attributes["vcs.ref.head.revision"]).toBe(SHA);
+    expect(entry.attributes["oneuptime.change.previous_commit_sha"]).toBe(
+      PREV_SHA,
+    );
+  });
+
+  test.each([
+    ["pending state", { deployment_status: { id: 1, state: "pending" } }],
+    ["queued state", { deployment_status: { id: 1, state: "queued" } }],
+    [
+      "in_progress state",
+      { deployment_status: { id: 1, state: "in_progress" } },
+    ],
+    ["wrong action", { action: "edited" }],
+    ["missing deployment", { deployment: null }],
+    [
+      "invalid commit SHA",
+      { deployment: { id: 1, sha: "not-hex!", ref: "main" } },
+    ],
+  ])("returns null for %s", (_name: string, overrides: Partial<JSONObject>) => {
+    expect(
+      GitHubWebhookEvents.getDeploymentStatus(buildPayload(overrides)),
+    ).toBeNull();
+  });
+});
+
+describe("GitHubWebhookEvents.getReleaseEvent", () => {
+  function buildPayload(overrides?: Partial<JSONObject>): JSONObject {
+    return {
+      action: "published",
+      release: {
+        id: 77701,
+        tag_name: "v3.1.0",
+        name: "Release v3.1.0",
+        target_commitish: "main",
+        body: "Fixes timeout in https://github.com/acme/checkout/pull/201 and retry (#202)",
+        draft: false,
+        prerelease: false,
+        html_url: "https://github.com/acme/checkout/releases/tag/v3.1.0",
+        published_at: "2026-10-19T11:00:00.000Z",
+      },
+      repository: {
+        full_name: "acme/checkout",
+        html_url: "https://github.com/acme/checkout",
+      },
+      ...overrides,
+    };
+  }
+
+  test("parses a published release with tag, branch, URL, and linked PRs", () => {
+    const parsed: GitHubWebhookReleaseEvent | null =
+      GitHubWebhookEvents.getReleaseEvent(buildPayload());
+
+    expect(parsed).toEqual({
+      action: "published",
+      tagName: "v3.1.0",
+      name: "Release v3.1.0",
+      body: "Fixes timeout in https://github.com/acme/checkout/pull/201 and retry (#202)",
+      prerelease: false,
+      targetCommitish: "main",
+      branch: "main",
+      releaseId: 77701,
+      htmlUrl: "https://github.com/acme/checkout/releases/tag/v3.1.0",
+      repositoryUrl: "https://github.com/acme/checkout",
+      pullRequestNumbers: [201, 202],
+      publishedAt: new Date("2026-10-19T11:00:00.000Z"),
+    });
+
+    const entry: ParsedChangeEventEntry =
+      GitHubWebhookEvents.buildReleaseChangeEntry({
+        repository: { organizationName: "acme", repositoryName: "checkout" },
+        release: parsed!,
+        deliveryId: "del-rel-1",
+        fallbackTime: new Date("2026-10-19T10:00:00.000Z"),
+      });
+
+    expect(entry.eventType).toBe("deployment");
+    expect(entry.title).toBe("Released checkout v3.1.0");
+    expect(entry.attributes).toMatchObject({
+      "oneuptime.change.source": "github",
+      "oneuptime.change.status": "succeeded",
+      "service.version": "v3.1.0",
+      "oneuptime.release.tag": "v3.1.0",
+      "vcs.ref.head.name": "main",
+      "vcs.change.id": "201,202",
+      "oneuptime.release.url":
+        "https://github.com/acme/checkout/releases/tag/v3.1.0",
+      "oneuptime.github.release_id": "77701",
+      "oneuptime.github.delivery_id": "del-rel-1",
+    });
+  });
+
+  test("treats a 40-char target_commitish as commitSha instead of branch", () => {
+    const sha: string = "1234567890abcdef1234567890abcdef12345678";
+    const payload: JSONObject = buildPayload();
+    (payload["release"] as JSONObject)["target_commitish"] = sha;
+    payload["action"] = "released";
+
+    const parsed: GitHubWebhookReleaseEvent | null =
+      GitHubWebhookEvents.getReleaseEvent(payload);
+
+    expect(parsed?.action).toBe("released");
+    expect(parsed?.commitSha).toBe(sha);
+    expect(parsed?.branch).toBeUndefined();
+  });
+
+  test.each([
+    ["created action", { action: "created" }],
+    ["edited action", { action: "edited" }],
+    ["deleted action", { action: "deleted" }],
+    [
+      "draft release",
+      {
+        release: {
+          id: 77701,
+          tag_name: "v3.1.0",
+          draft: true,
+        },
+      },
+    ],
+    [
+      "missing tag_name",
+      {
+        release: {
+          id: 77701,
+          tag_name: "   ",
+          draft: false,
+        },
+      },
+    ],
+    ["missing release object", { release: null }],
+  ])("returns null for %s", (_name: string, overrides: Partial<JSONObject>) => {
+    expect(
+      GitHubWebhookEvents.getReleaseEvent(buildPayload(overrides)),
     ).toBeNull();
   });
 });

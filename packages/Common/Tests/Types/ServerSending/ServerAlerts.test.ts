@@ -33,12 +33,13 @@ import { describe, expect, test } from "@jest/globals";
  *
  * The rules the job follows: only a change is told - working to failing,
  * failing to working again - and the first look only notes where things
- * stand; at most one message about a thing an hour, a change in that hour
- * said once it is over and only if it still holds; never through the
- * channel the message is about, nor one the server cannot send through
- * now; a change no channel can carry waits, and nothing is thrown. Where
- * it goes is the master admins' choice, and OneUptime Cloud sends nothing
- * until its operator chooses.
+ * stand; the all-clear after a failing message on the next look, and
+ * anything else at most an hour after the last message about a thing, a
+ * change in that hour said once it is over and only if it still holds
+ * (#13065); never through the channel the message is about, nor one the
+ * server cannot send through now; a change no channel can carry waits,
+ * and nothing is thrown. Where it goes is the master admins' choice, and
+ * OneUptime Cloud sends nothing until its operator chooses.
  */
 
 const NOW: Date = new Date("2026-11-18T10:00:00.000Z");
@@ -346,12 +347,15 @@ describe("only a change is told", () => {
 });
 
 describe("at most one message about a thing an hour", () => {
-  test("a change within the hour of the last message waits", () => {
+  test("a thing that stops again within the hour of the last message waits", () => {
+    // Told it works again ten minutes ago; it fails again now.
     const plan: ServerAlertPlan = planOf({
-      answer: answer(),
+      answer: answer({
+        [ServerSendingChannel.Email]: ServerSendingState.Failing,
+      }),
       state: {
         ...WORKING_STATE,
-        [ServerAlertSubject.Email]: told(ServerAlertCondition.Failing, 10, 10),
+        [ServerAlertSubject.Email]: told(ServerAlertCondition.Working, 10, 10),
       },
     });
 
@@ -360,11 +364,13 @@ describe("at most one message about a thing an hour", () => {
 
   test("and is told once the hour is over, if it still holds", () => {
     const plan: ServerAlertPlan = planOf({
-      answer: answer(),
+      answer: answer({
+        [ServerSendingChannel.Email]: ServerSendingState.Failing,
+      }),
       state: {
         ...WORKING_STATE,
         [ServerAlertSubject.Email]: told(
-          ServerAlertCondition.Failing,
+          ServerAlertCondition.Working,
           SERVER_ALERT_MIN_INTERVAL_MS / 60000,
           SERVER_ALERT_MIN_INTERVAL_MS / 60000,
         ),
@@ -372,6 +378,7 @@ describe("at most one message about a thing an hour", () => {
     });
 
     expect(plan.messages).toHaveLength(1);
+    expect(plan.messages[0]!.condition).toBe(ServerAlertCondition.Failing);
   });
 
   test("email that flaps back within the hour says nothing more: what was told still holds", () => {
@@ -450,6 +457,165 @@ describe("at most one message about a thing an hour", () => {
       // When they were first told it stopped, for its reminders (#12788).
       since: NOW.toISOString(),
     });
+  });
+});
+
+/*
+ * THE ALL-CLEAR GOES OUT ON THE NEXT LOOK (#13065).
+ *
+ * The hour is for a thing that flaps, so it is told in the state it
+ * settled on. It held back the all-clear of one that failed once and
+ * recovered too: a global Runner told stopped at 10:00 that heartbeated at
+ * 10:05 was told back at 11:00, and the PagerDuty and Opsgenie incidents,
+ * and the OneUptime project's alert, its message opened stayed open and
+ * escalating until then. The first all-clear after a failing message goes
+ * out on the next look; the hour holds for what follows it.
+ */
+describe("the all-clear goes out on the next look after the failing message (#13065)", () => {
+  test("email told failing five minutes ago that works again is told so now, not an hour after", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: answer(),
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.Email]: told(ServerAlertCondition.Failing, 5, 5),
+      },
+    });
+
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.Email,
+        condition: ServerAlertCondition.Working,
+        channels: [ServerAlertChannel.Push, ServerAlertChannel.SMS],
+      },
+    ]);
+  });
+
+  test("so does the all-clear right after a reminder", () => {
+    const plan: ServerAlertPlan = planOf({
+      answer: answer(),
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.Email]: {
+          ...told(ServerAlertCondition.Failing, 2, 2)!,
+          since: minutesAgo(60 * 24 + 2),
+        },
+      },
+    });
+
+    expect(
+      plan.messages.map((message: ServerAlertMessage): string => {
+        return `${message.subject}:${message.condition}`;
+      }),
+    ).toEqual([`${ServerAlertSubject.Email}:${ServerAlertCondition.Working}`]);
+  });
+
+  test("a thing that flaps is told at most a couple of times an hour: what follows the all-clear waits for the hour", () => {
+    const failing: ServerSendingStatusAnswer = answer({
+      [ServerSendingChannel.Email]: ServerSendingState.Failing,
+    });
+    const at: (minutes: number) => Date = (minutes: number): Date => {
+      return new Date(NOW.getTime() + minutes * 60 * 1000);
+    };
+    let state: ServerAlertState = WORKING_STATE;
+    const sent: Array<string> = [];
+
+    // Email fails at 10:00, works at 10:05, and keeps flapping every 5 minutes.
+    for (let minutes: number = 0; minutes <= 125; minutes += 5) {
+      const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+        answer: (minutes / 5) % 2 === 0 ? failing : answer(),
+        state: state,
+        settings: EVERYWHERE,
+        now: at(minutes),
+      });
+
+      state = plan.state;
+
+      for (const message of plan.messages) {
+        sent.push(`${minutes}:${message.condition}`);
+        state = ServerAlertsUtil.afterSending({
+          state: state,
+          message: message,
+          sentThrough: [ServerAlertChannel.Push],
+          now: at(minutes),
+        });
+      }
+    }
+
+    // Failing at once, back on the next look, failing again an hour after that.
+    expect(sent).toEqual([
+      `0:${ServerAlertCondition.Failing}`,
+      `5:${ServerAlertCondition.Working}`,
+      `70:${ServerAlertCondition.Failing}`,
+      `75:${ServerAlertCondition.Working}`,
+    ]);
+  });
+
+  test("an all-clear no channel took is tried again an hour later, not on every look", () => {
+    const state: ServerAlertState = ServerAlertsUtil.afterSending({
+      state: {
+        ...WORKING_STATE,
+        [ServerAlertSubject.Email]: told(ServerAlertCondition.Failing, 10, 10),
+      },
+      message: {
+        subject: ServerAlertSubject.Email,
+        condition: ServerAlertCondition.Working,
+        channels: [ServerAlertChannel.Push],
+      },
+      sentThrough: [],
+      now: NOW,
+    });
+
+    const planAt: (minutes: number) => ServerAlertPlan = (
+      minutes: number,
+    ): ServerAlertPlan => {
+      return ServerAlertsUtil.plan({
+        answer: answer(),
+        state: state,
+        settings: EVERYWHERE,
+        now: new Date(NOW.getTime() + minutes * 60 * 1000),
+      });
+    };
+
+    expect(planAt(5).messages).toEqual([]);
+    expect(planAt(SERVER_ALERT_MIN_INTERVAL_MS / 60000).messages).toHaveLength(
+      1,
+    );
+  });
+
+  test("a thing only noted failing at the first look, which nobody was told of, is due as before", () => {
+    // Noted failing, never told, never tried: told it works, as before.
+    expect(
+      ServerAlertsUtil.isMessageDue(
+        told(ServerAlertCondition.Failing)!,
+        ServerAlertCondition.Working,
+        NOW,
+      ),
+    ).toBe(true);
+    // Tried and not taken ten minutes ago: an hour after that try.
+    expect(
+      ServerAlertsUtil.isMessageDue(
+        told(ServerAlertCondition.Failing, null, 10)!,
+        ServerAlertCondition.Working,
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
+  test("a change to failing, and a reminder, still wait for the hour", () => {
+    expect(
+      ServerAlertsUtil.isMessageDue(
+        told(ServerAlertCondition.Working, 10, 10)!,
+        ServerAlertCondition.Failing,
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      ServerAlertsUtil.isMessageDue(
+        told(ServerAlertCondition.Failing, 10, 10)!,
+        ServerAlertCondition.Failing,
+        NOW,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -811,7 +977,7 @@ describe("a global probe behind", () => {
     expect(plan.messages).toEqual([]);
   });
 
-  test("at most once an hour: catching up within the hour of the last message waits", () => {
+  test("catching up is told on the next look, and falling behind again within the hour of that waits (#13065)", () => {
     expect(
       behindMessages(
         behindPlan({
@@ -820,6 +986,23 @@ describe("a global probe behind", () => {
             ...WORKING_STATE,
             [ServerAlertSubject.GlobalProbesBehind]: told(
               ServerAlertCondition.Failing,
+              20,
+              20,
+            ),
+          },
+        }),
+      ).map((message: ServerAlertMessage): ServerAlertCondition => {
+        return message.condition;
+      }),
+    ).toEqual([ServerAlertCondition.Working]);
+    expect(
+      behindMessages(
+        behindPlan({
+          behind: BEHIND_ON_MONITORS,
+          state: {
+            ...WORKING_STATE,
+            [ServerAlertSubject.GlobalProbesBehind]: told(
+              ServerAlertCondition.Working,
               20,
               20,
             ),
@@ -1368,7 +1551,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
     }
   });
 
-  test("failing -> working recovery respects the 1-hour rate limit and sends recovery text", () => {
+  test("failing -> working recovery goes out on the next look, however recently the failing message went, and sends recovery text (#13065)", () => {
     const recentFailing: ServerAlertState = {
       ...WORKING_STATE,
       [ServerAlertSubject.ValkeyPressure]: told(
@@ -1381,7 +1564,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       ),
       [ServerAlertSubject.ClickhouseBackpressure]: told(
         ServerAlertCondition.Failing,
-        61,
+        5,
       ),
     };
 
@@ -1393,19 +1576,20 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
       clusterSignals: HEALTHY_SIGNALS,
     });
 
-    // ValkeyPressure waited (<1h); PostgresConnections and ClickhouseBackpressure recovered (>1h).
+    // Each told it is back now: twenty minutes, an hour and five minutes after it was told it stopped.
     expect(
       plan.messages.map((m: ServerAlertMessage): ServerAlertSubject => {
         return m.subject;
       }),
     ).toEqual([
+      ServerAlertSubject.ValkeyPressure,
       ServerAlertSubject.PostgresConnections,
       ServerAlertSubject.ClickhouseBackpressure,
     ]);
 
     const pgRecovery: { title: string; body: string } =
       ServerAlertsUtil.getText({
-        message: plan.messages[0]!,
+        message: plan.messages[1]!,
         serverName: "oneuptime.acme.io",
         probes: null,
         clusterSignals: HEALTHY_SIGNALS,
@@ -1414,7 +1598,7 @@ describe("Day 2 cluster outage alerts (#12025)", () => {
 
     const chRecovery: { title: string; body: string } =
       ServerAlertsUtil.getText({
-        message: plan.messages[1]!,
+        message: plan.messages[2]!,
         serverName: "oneuptime.acme.io",
         probes: null,
         clusterSignals: HEALTHY_SIGNALS,

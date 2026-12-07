@@ -41,6 +41,7 @@ import OpenPullRequestCap from "../../../../../Server/Utils/AI/CodeFix/OpenPullR
 import CodeTaskAccess from "../../../../../Server/Utils/AI/CodeTask/CodeTaskAccess";
 import CodeTaskGate from "../../../../../Server/Utils/AI/CodeTask/CodeTaskGate";
 import CodeTaskRuns from "../../../../../Server/Utils/AI/CodeTask/CodeTaskRuns";
+import CodeTaskThread from "../../../../../Server/Utils/AI/CodeTask/CodeTaskThread";
 import ChangeRollback, {
   KubernetesRollbackProposalResult,
 } from "../../../../../Server/Utils/AI/Remediation/ChangeRollback";
@@ -71,6 +72,7 @@ import ProductionReviewHosts, {
   PolledReviewHost,
   ProductionReviewHost,
 } from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewHost";
+import McpEventBroadcaster from "../../../../../Server/Utils/Mcp/McpEventBroadcaster";
 
 /*
  * DeployRegressionResponder: routes DeployRegressionDetector findings to
@@ -480,6 +482,42 @@ describe("DeployRegressionResponder pure helpers", () => {
     expect(comment).not.toContain("www.evil.example");
   });
 
+  test("composeDeployRegressionComment writes its lists as Markdown bullets, each value escaped once", () => {
+    const comment: string = composeDeployRegressionComment({
+      evidence: makeEvidence({
+        reasons: ["error_rate rose *sharply*", "p99 latency rose to 1.8 s"],
+        newExceptionTypes: [
+          { exceptionType: "NullPointerException", occurrenceCount: 1240 },
+        ],
+      }),
+      serviceName: "checkout",
+      insightUrl: "https://oneuptime.com/dashboard/p/ai/insights/i",
+      productName: "OneUptime",
+      posting: ProductionReviewPosting.Review,
+      pullRequestTerm: "pull request",
+      commitSha: CURRENT_SHA,
+      rollbackProposal: {
+        status: "Proposed",
+        namespace: "prod",
+        deploymentName: "checkout",
+        command: "kubectl rollout undo deployment/checkout -n prod",
+        gitOpsWarning: "Argo CD may sync it back.",
+      },
+      isPublicRepository: false,
+    });
+
+    // Once: a "*" gets one backslash, and "_" inside a word starts nothing.
+    expect(comment).toContain(
+      "**What moved**\n- error_rate rose \\*sharply\\*\n- p99 latency rose to 1.8 s",
+    );
+    expect(comment).toContain(
+      "**New exception types**\n- `NullPointerException` (1,240)",
+    );
+    expect(comment).toContain(
+      "**Remediation**\n- A Kubernetes rollback (`kubectl rollout undo deployment/checkout -n prod`) for `prod/checkout` is waiting for approval in OneUptime.\n- GitOps note: Argo CD may sync it back.",
+    );
+  });
+
   test("composeDeployRegressionComment link-only mode hides all production telemetry on public/unknown repos", () => {
     const comment: string = composeDeployRegressionComment({
       evidence: makeEvidence(),
@@ -786,6 +824,9 @@ describe("DeployRegressionResponder.respond", () => {
       jest
         .spyOn(CodeTaskRuns, "startForOneUptime")
         .mockResolvedValue(createdRun);
+    const publishDeploySpy: SpyInstance<
+      typeof McpEventBroadcaster.publishDeployRegression
+    > = jest.spyOn(McpEventBroadcaster, "publishDeployRegression");
 
     const result: DeployRegressionResponseResult =
       await DeployRegressionResponder.respond({
@@ -793,6 +834,13 @@ describe("DeployRegressionResponder.respond", () => {
         project: makeProject({ enableInsightFixTasks: true }),
       });
 
+    expect(publishDeploySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        insightId: INSIGHT_ID,
+        repositoryFullName: "acme/checkout",
+      }),
+    );
     expect(result.fixAiRunId).toEqual(RUN_ID);
     expect(result.response?.gitRevert?.status).toBe("Queued");
     expect(result.response?.gitRevert?.aiRunId).toBe(RUN_ID.toString());
@@ -1430,6 +1478,10 @@ describe("DeployRegressionResponder.createRevertPullRequestForInsight (one-click
     jest
       .spyOn(TelemetryAiFix, "findActiveTaskIdForInsight")
       .mockResolvedValue(null);
+    // The task already asked is read as its own page reads it: none hidden.
+    jest
+      .spyOn(CodeTaskThread, "findTasksHiddenFrom")
+      .mockResolvedValue(new Set<string>());
     jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
     jest.spyOn(AIInsightService, "updateOneBy").mockResolvedValue(1);
   });
@@ -1522,6 +1574,52 @@ describe("DeployRegressionResponder.createRevertPullRequestForInsight (one-click
       });
 
     expect(result).toEqual({ aiRunId: RUN_ID, alreadyExisted: true });
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  test("a revert task on its way is answered as the person's task page reads it: its id, or, hidden from them, nothing of it", async () => {
+    jest.spyOn(AIInsightService, "findOneBy").mockResolvedValue(makeInsight());
+    jest
+      .spyOn(TelemetryAiFix, "findActiveTaskIdForInsight")
+      .mockResolvedValue(RUN_ID.toString());
+    const hiddenSpy: SpyInstance<typeof CodeTaskThread.findTasksHiddenFrom> =
+      jest
+        .spyOn(CodeTaskThread, "findTasksHiddenFrom")
+        .mockResolvedValue(new Set<string>());
+    const startSpy: SpyInstance<typeof CodeTaskRuns.start> = jest.spyOn(
+      CodeTaskRuns,
+      "start",
+    );
+
+    await expect(
+      DeployRegressionResponder.createRevertPullRequestForInsight({
+        projectId: PROJECT_ID,
+        insightId: INSIGHT_ID,
+        userId: USER_ID,
+        props: userProps,
+      }),
+    ).resolves.toEqual({ aiRunId: RUN_ID, alreadyExisted: true });
+    expect(hiddenSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      taskIds: [RUN_ID.toString()],
+      reader: userProps,
+    });
+
+    // A reply carried a private incident into it, which this person does not see.
+    hiddenSpy.mockResolvedValue(
+      new Set<string>([RUN_ID.toString().toLowerCase()]),
+    );
+
+    await expect(
+      DeployRegressionResponder.createRevertPullRequestForInsight({
+        projectId: PROJECT_ID,
+        insightId: INSIGHT_ID,
+        userId: USER_ID,
+        props: userProps,
+      }),
+    ).rejects.toThrow(
+      "A Git revert pull request was already asked for this deploy regression.",
+    );
     expect(startSpy).not.toHaveBeenCalled();
   });
 

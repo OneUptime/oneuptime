@@ -3,6 +3,7 @@ import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMS
 import TwilioAccountAvailability from "../../../Server/Utils/TwilioAccountAvailability";
 import {
   GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+  GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
   GLOBAL_TWILIO_CONFIG_SELECT,
 } from "../../../Server/Utils/TwilioConfigSelect";
 import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
@@ -252,6 +253,7 @@ describe("the one read of the settings row", () => {
     expect(call.select).toEqual({
       ...GLOBAL_TWILIO_CONFIG_SELECT,
       ...GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+      ...GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
     });
     // Every column of both lists, none left out.
     for (const column of [

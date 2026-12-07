@@ -3,7 +3,10 @@ import AIInsight from "../../../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import { ProfileInsightEvidence } from "../../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
-import { ProfileFixBaseline } from "../../../../Types/AI/FixProductionBaseline";
+import {
+  ExternalPullRequestWatchMetadata,
+  ProfileFixBaseline,
+} from "../../../../Types/AI/FixProductionBaseline";
 import FixProductionStatus from "../../../../Types/AI/FixProductionStatus";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
@@ -56,7 +59,7 @@ interface ProfileTarget {
   fileName: string;
   profileType: string;
   category: string;
-  insightId: ObjectID;
+  insightId?: ObjectID | undefined;
 }
 
 export default class ProfileFixWatch {
@@ -111,7 +114,7 @@ export default class ProfileFixWatch {
         fileName: target.fileName,
         profileType: target.profileType,
         category: target.category,
-        insightId: target.insightId.toString(),
+        ...(target.insightId ? { insightId: target.insightId.toString() } : {}),
         ownShare: measure.ownShare,
         windowSampleCount: measure.windowSampleCount,
         functionSampleCount: measure.functionSampleCount,
@@ -299,8 +302,43 @@ export default class ProfileFixWatch {
     fix: AIAgentTaskPullRequest,
   ): Promise<ProfileTarget | FixProductionVerdict> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
 
-    if (!aiRun) {
+    if (!aiRun && externalWatch) {
+      if (
+        externalWatch.targetServiceId &&
+        ObjectID.isValidUUID(externalWatch.targetServiceId) &&
+        externalWatch.targetFunctionName
+      ) {
+        const profileType: string = externalWatch.targetProfileType || "cpu";
+
+        return {
+          serviceId: new ObjectID(externalWatch.targetServiceId),
+          functionName: externalWatch.targetFunctionName,
+          fileName: externalWatch.targetFileName || "",
+          profileType,
+          category: profileType,
+          ...(externalWatch.targetInsightId &&
+          ObjectID.isValidUUID(externalWatch.targetInsightId)
+            ? { insightId: new ObjectID(externalWatch.targetInsightId) }
+            : {}),
+        };
+      }
+
+      if (
+        !externalWatch.targetInsightId ||
+        !ObjectID.isValidUUID(externalWatch.targetInsightId)
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no service and function to measure in profiles.",
+        };
+      }
+    }
+
+    if (!aiRun && !externalWatch) {
       return {
         status: FixProductionStatus.Unverifiable,
         summary:
@@ -308,7 +346,14 @@ export default class ProfileFixWatch {
       };
     }
 
-    if (!aiRun.triggeredByAiInsightId) {
+    const insightId: ObjectID | undefined =
+      aiRun?.triggeredByAiInsightId ||
+      (externalWatch?.targetInsightId &&
+      ObjectID.isValidUUID(externalWatch.targetInsightId)
+        ? new ObjectID(externalWatch.targetInsightId)
+        : undefined);
+
+    if (!insightId) {
       return {
         status: FixProductionStatus.Unverifiable,
         summary:
@@ -318,7 +363,7 @@ export default class ProfileFixWatch {
 
     const insight: AIInsight | null = await AIInsightService.findOneBy({
       query: {
-        _id: aiRun.triggeredByAiInsightId.toString(),
+        _id: insightId.toString(),
         projectId: fix.projectId!,
       },
       select: {

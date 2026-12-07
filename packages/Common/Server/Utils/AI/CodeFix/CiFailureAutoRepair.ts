@@ -7,6 +7,9 @@ import AIRunStatus, {
   AIRunStatusHelper,
 } from "../../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../../Types/AI/AIRunType";
+import CarriedRecords, {
+  CarriedRecordIds,
+} from "../../../../Types/AI/CarriedRecords";
 import CodeFixTaskContext, {
   CiFailureAutoRepairTaskContext,
   CiFailureRepairTriggerSource,
@@ -52,6 +55,7 @@ import GitHubWebhookEvents, {
   GitHubWebhookRepository,
 } from "../../CodeRepository/GitHub/GitHubWebhookEvents";
 import logger from "../../Logger";
+import McpEventBroadcaster from "../../Mcp/McpEventBroadcaster";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import CiFailureLogSanitizer, {
   CiFailureSection,
@@ -951,8 +955,11 @@ export default class CiFailureAutoRepair {
           select: {
             _id: true,
             codeFixTaskType: true,
+            codeTaskId: true,
             triggeredByIncidentId: true,
             triggeredByAlertId: true,
+            carriedIncidentIds: true,
+            carriedAlertIds: true,
             llmProviderId: true,
           },
           props: { isRoot: true },
@@ -1045,6 +1052,33 @@ export default class CiFailureAutoRepair {
       logger.debug(
         `Skipping CI failure auto-repair for PR #${pullRequest.pullRequestNumber} (${gateDecision.outcome}): ${gateDecision.reason}`,
       );
+
+      if (
+        gateDecision.outcome === CiFailureAutoRepairOutcome.MaxAttemptsReached
+      ) {
+        const repoFullName: string | undefined =
+          codeRepository.organizationName && codeRepository.repositoryName
+            ? `${codeRepository.organizationName}/${codeRepository.repositoryName}`
+            : undefined;
+
+        void McpEventBroadcaster.publishCiFailure({
+          projectId,
+          pullRequestNumber: pullRequest.pullRequestNumber,
+          ...(pullRequest.pullRequestUrl
+            ? { pullRequestUrl: pullRequest.pullRequestUrl.toString() }
+            : {}),
+          pullRequestRecordId: pullRequest.id,
+          codeRepositoryId: codeRepository.id,
+          ...(repoFullName ? { repositoryFullName: repoFullName } : {}),
+          ...(data.headSha ? { headSha: data.headSha } : {}),
+          ...(data.webhookFailure?.name
+            ? { failingCheckNames: [data.webhookFailure.name] }
+            : {}),
+          attemptNumber: existingSummary.priorRepairAttempts,
+          maxAttempts: MAX_CI_REPAIR_ATTEMPTS,
+        });
+      }
+
       return {
         enqueued: false,
         outcome: gateDecision.outcome,
@@ -1209,6 +1243,18 @@ export default class CiFailureAutoRepair {
         run.triggeredByAlertId = originatingRun.triggeredByAlertId;
       }
 
+      /*
+       * And every record the pull request it revises carries (#9186), so
+       * the repair is read by no one that pull request is hidden from.
+       */
+      const carried: CarriedRecordIds =
+        await CiFailureAutoRepair.readWhatThePullRequestCarries({
+          pullRequest,
+          originatingRun,
+        });
+
+      CarriedRecords.writeTo(run, carried);
+
       if (originatingRun?.llmProviderId) {
         run.llmProviderId = originatingRun.llmProviderId;
       }
@@ -1241,6 +1287,29 @@ export default class CiFailureAutoRepair {
         }
       }
 
+      // Best-effort closed-loop MCP event wakeup for external coding agents.
+      const repoFullName: string | undefined =
+        codeRepository.organizationName && codeRepository.repositoryName
+          ? `${codeRepository.organizationName}/${codeRepository.repositoryName}`
+          : undefined;
+
+      void McpEventBroadcaster.publishCiFailure({
+        projectId,
+        pullRequestNumber: pullRequest.pullRequestNumber,
+        ...(pullRequest.pullRequestUrl
+          ? { pullRequestUrl: pullRequest.pullRequestUrl.toString() }
+          : {}),
+        pullRequestRecordId: pullRequest.id,
+        ...(createdRun.id ? { aiRunId: createdRun.id } : {}),
+        codeRepositoryId: codeRepository.id,
+        ...(repoFullName ? { repositoryFullName: repoFullName } : {}),
+        failingCheckNames,
+        ...(resolvedHeadSha ? { headSha: resolvedHeadSha } : {}),
+        attemptNumber,
+        maxAttempts: MAX_CI_REPAIR_ATTEMPTS,
+        failureSummary,
+      });
+
       return {
         enqueued: true,
         outcome: CiFailureAutoRepairOutcome.Enqueued,
@@ -1251,6 +1320,55 @@ export default class CiFailureAutoRepair {
       await CiFailureAutoRepair.releaseLock(lockKey);
       throw error;
     }
+  }
+
+  /*
+   * Every incident and alert a OneUptime pull request is read by (#9186):
+   * what its own record carries - one a chat opened, which names no run -
+   * and what the run that opened it carries. A run that was a reply in a
+   * Code task is read as its task is (AIRunOutputReadFilter), so what the
+   * task carries is too, the record its fix is of included. Read as
+   * OneUptime, for the repair run alone.
+   */
+  private static async readWhatThePullRequestCarries(data: {
+    pullRequest: AIAgentTaskPullRequest;
+    originatingRun: AIRun | null;
+  }): Promise<CarriedRecordIds> {
+    const record: AIAgentTaskPullRequest | null = data.pullRequest.id
+      ? await AIAgentTaskPullRequestService.findOneById({
+          id: data.pullRequest.id,
+          select: {
+            _id: true,
+            carriedIncidentIds: true,
+            carriedAlertIds: true,
+          },
+          props: { isRoot: true },
+        })
+      : null;
+
+    const task: AIRun | null = data.originatingRun?.codeTaskId
+      ? await AIRunService.findOneById({
+          id: data.originatingRun.codeTaskId,
+          select: {
+            _id: true,
+            triggeredByIncidentId: true,
+            triggeredByAlertId: true,
+            carriedIncidentIds: true,
+            carriedAlertIds: true,
+          },
+          props: { isRoot: true },
+        })
+      : null;
+
+    return CarriedRecords.merge(
+      CarriedRecords.ofRow(record),
+      CarriedRecords.ofRow(data.originatingRun),
+      CarriedRecords.ofRow(task),
+      CarriedRecords.of({
+        incidentIds: [task?.triggeredByIncidentId],
+        alertIds: [task?.triggeredByAlertId],
+      }),
+    );
   }
 
   private static async collectFailureEvidence(data: {

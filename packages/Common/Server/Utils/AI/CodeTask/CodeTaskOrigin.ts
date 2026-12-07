@@ -12,9 +12,13 @@ import Incident from "../../../../Models/DatabaseModels/Incident";
 import SecurityCase from "../../../../Models/DatabaseModels/SecurityCase";
 import TelemetryException from "../../../../Models/DatabaseModels/TelemetryException";
 import CodeFixTaskContext, {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
+  getLlmQualityFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
+  LlmQualityFixTaskContext,
   TelemetryLeakFixTaskContext,
   CodeHostPullRequestTaskContext,
   getCodeHostPullRequestTaskContext,
@@ -443,6 +447,63 @@ export default class CodeTaskOrigin {
         ...(ObjectID.isValidUUID(firstIssueId)
           ? { recordId: firstIssueId }
           : {}),
+      };
+    }
+
+    const costOptimizationFix: CostOptimizationFixTaskContext | null =
+      getCostOptimizationFixTaskContext(data.taskContext?.costOptimizationFix);
+
+    if (costOptimizationFix) {
+      if (
+        costOptimizationFix.serviceId &&
+        ObjectID.isValidUUID(costOptimizationFix.serviceId)
+      ) {
+        return {
+          type: CodeTaskOriginType.Service,
+          label: CodeTaskOrigin.shorten(
+            costOptimizationFix.serviceName ||
+              costOptimizationFix.resourceName ||
+              costOptimizationFix.title,
+          ),
+          recordId: costOptimizationFix.serviceId,
+        };
+      }
+
+      return {
+        type: CodeTaskOriginType.Unknown,
+        label: CodeTaskOrigin.shorten(
+          costOptimizationFix.title || costOptimizationFix.resourceName,
+        ),
+      };
+    }
+
+    const llmQualityFix: LlmQualityFixTaskContext | null =
+      getLlmQualityFixTaskContext(data.taskContext?.llmQualityFix);
+
+    if (llmQualityFix) {
+      if (
+        llmQualityFix.serviceId &&
+        ObjectID.isValidUUID(llmQualityFix.serviceId)
+      ) {
+        return {
+          type: CodeTaskOriginType.Service,
+          label: CodeTaskOrigin.shorten(
+            llmQualityFix.serviceName ||
+              llmQualityFix.model ||
+              llmQualityFix.title,
+          ),
+          recordId: llmQualityFix.serviceId,
+        };
+      }
+
+      return {
+        type: CodeTaskOriginType.Unknown,
+        label: CodeTaskOrigin.shorten(
+          llmQualityFix.title ||
+            llmQualityFix.serviceName ||
+            llmQualityFix.model ||
+            "AI quality fix",
+        ),
       };
     }
 

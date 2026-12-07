@@ -8,6 +8,7 @@ import {
 } from "../../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
 import {
+  ExternalPullRequestWatchMetadata,
   MetricHealthFixBaseline,
   MetricHealthFixKind,
   TelemetryFixSignal,
@@ -72,7 +73,7 @@ interface MetricTarget {
   namePattern?: string | undefined;
   bucketProblem?: string | undefined;
   targetValue?: number | undefined;
-  insightId: ObjectID;
+  insightId?: ObjectID | undefined;
 }
 
 export default class MetricFixWatch {
@@ -134,7 +135,7 @@ export default class MetricFixWatch {
       baseline = {
         kind: target.kind,
         ...(target.serviceId ? { serviceId: target.serviceId.toString() } : {}),
-        insightId: target.insightId.toString(),
+        ...(target.insightId ? { insightId: target.insightId.toString() } : {}),
         ...(target.metricName ? { metricName: target.metricName } : {}),
         ...(target.attributeKey ? { attributeKey: target.attributeKey } : {}),
         ...(target.namePattern ? { namePattern: target.namePattern } : {}),
@@ -474,8 +475,100 @@ export default class MetricFixWatch {
     fix: AIAgentTaskPullRequest,
   ): Promise<MetricTarget | FixProductionVerdict> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
 
-    if (!aiRun) {
+    if (!aiRun && externalWatch && !externalWatch.targetInsightId) {
+      const kind: MetricHealthFixKind | undefined =
+        externalWatch.targetMetricKind;
+      const serviceId: ObjectID | undefined =
+        externalWatch.targetServiceId &&
+        ObjectID.isValidUUID(externalWatch.targetServiceId)
+          ? new ObjectID(externalWatch.targetServiceId)
+          : undefined;
+
+      if (!kind) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no metric health check kind to verify in production.",
+        };
+      }
+
+      const service: Service | null = serviceId
+        ? await ServiceService.findOneBy({
+            query: { _id: serviceId.toString(), projectId: fix.projectId! },
+            select: { _id: true, name: true },
+            props: { isRoot: true },
+          })
+        : null;
+
+      if (kind !== MetricHealthFixKind.MetricDrift && !serviceId) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no service for the requested metric check.",
+        };
+      }
+
+      if (
+        kind === MetricHealthFixKind.HighCardinalityAttribute &&
+        (!externalWatch.targetMetricName ||
+          !externalWatch.targetMetricAttributeKey)
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no metric or attribute key for high-cardinality verification.",
+        };
+      }
+
+      if (
+        kind === MetricHealthFixKind.HighCardinalityName &&
+        !externalWatch.targetMetricNamePattern
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no metric name pattern for high-cardinality verification.",
+        };
+      }
+
+      if (
+        (kind === MetricHealthFixKind.HistogramBuckets ||
+          kind === MetricHealthFixKind.MetricDrift) &&
+        !externalWatch.targetMetricName
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no metric name for production verification.",
+        };
+      }
+
+      return {
+        kind,
+        ...(serviceId ? { serviceId } : {}),
+        ...(service?.name ? { serviceName: service.name } : {}),
+        ...(externalWatch.targetMetricName
+          ? { metricName: externalWatch.targetMetricName }
+          : {}),
+        ...(externalWatch.targetMetricAttributeKey
+          ? { attributeKey: externalWatch.targetMetricAttributeKey }
+          : {}),
+        ...(externalWatch.targetMetricNamePattern
+          ? { namePattern: externalWatch.targetMetricNamePattern }
+          : {}),
+        ...(externalWatch.targetMetricBucketProblem
+          ? { bucketProblem: externalWatch.targetMetricBucketProblem }
+          : {}),
+        ...(externalWatch.targetMetricTargetValue !== undefined
+          ? { targetValue: externalWatch.targetMetricTargetValue }
+          : {}),
+      };
+    }
+
+    if (!aiRun && !externalWatch) {
       return {
         status: FixProductionStatus.Unverifiable,
         summary:
@@ -483,7 +576,14 @@ export default class MetricFixWatch {
       };
     }
 
-    if (!aiRun.triggeredByAiInsightId) {
+    const insightId: ObjectID | undefined =
+      aiRun?.triggeredByAiInsightId ||
+      (externalWatch?.targetInsightId &&
+      ObjectID.isValidUUID(externalWatch.targetInsightId)
+        ? new ObjectID(externalWatch.targetInsightId)
+        : undefined);
+
+    if (!insightId) {
       return {
         status: FixProductionStatus.Unverifiable,
         summary:
@@ -493,7 +593,7 @@ export default class MetricFixWatch {
 
     const insight: AIInsight | null = await AIInsightService.findOneBy({
       query: {
-        _id: aiRun.triggeredByAiInsightId.toString(),
+        _id: insightId.toString(),
         projectId: fix.projectId!,
       },
       select: {

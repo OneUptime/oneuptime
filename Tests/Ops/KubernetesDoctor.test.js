@@ -13,6 +13,7 @@ const { spawnSync } = require("child_process");
 const {
   DOCTOR_COMMAND,
   addressFromHereFindings,
+  appExecFailureOf,
   autoscalingFindings,
   chartFindingsOf,
   chartVersionOf,
@@ -417,6 +418,72 @@ describe("OneUptime's own findings, said as on Docker Compose (#12819)", () => {
     );
   });
 
+  /*
+   * #13101: a check of OneUptime's own that could not run - here whether
+   * the queues have workers, as Valkey does not list its connections - is
+   * no clean pass: it exits 2, as diagnose.sh does, unless something is to
+   * fix. A check whose own read failed is a finding of its own, a warning.
+   */
+  test("exits 2 when only checks of OneUptime's own could not run, each skipped in --json", async () => {
+    const answer = Object.assign({}, HEALTHY_ANSWER, {
+      checked: ["postgres", "clickhouse", "valkey", "migrations"],
+      unchecked: [
+        {
+          check: "queue-workers",
+          title: "Queue workers",
+          sentence:
+            "Could not be checked: Valkey did not list its connections.",
+        },
+      ],
+    });
+    const uncheckedCluster = () => {
+      return clusterOf({
+        exec: () => {
+          return answered({ status: 200, body: JSON.stringify(answer) });
+        },
+      });
+    };
+    const { code, report } = await reportOf(uncheckedCluster());
+
+    expect(code).toBe(2);
+    expect(report.exitCode).toBe(2);
+    expect(report.skipped).toEqual([
+      {
+        id: "queue-workers",
+        source: "server",
+        component: "Queue workers",
+        title: "Could not be checked: Valkey did not list its connections.",
+        fix: null,
+      },
+    ]);
+    expect(report.summary).toBe(
+      "Nothing wrong found in 4 of the server's 5 checks; 1 could not run.",
+    );
+
+    const printed = await runAgainst(uncheckedCluster());
+
+    expect(printed.code).toBe(2);
+    expect(printed.output).toContain(
+      "  • Queue workers: Could not be checked: Valkey did not list its connections.",
+    );
+
+    // Something to fix still exits 1.
+    const withAFix = await runAgainst(
+      clusterOf({
+        exec: () => {
+          return answered({
+            status: 200,
+            body: JSON.stringify(
+              Object.assign({}, answer, { findings: EMAIL_ANSWER.findings }),
+            ),
+          });
+        },
+      }),
+    );
+
+    expect(withAFix.code).toBe(1);
+  });
+
   test("an old server's 404 says to upgrade, as npm run doctor says to update", async () => {
     const { report } = await reportOf(
       clusterOf({
@@ -457,6 +524,71 @@ describe("OneUptime's own findings, said as on Docker Compose (#12819)", () => {
 
     expect(entry.level).toBe("warn");
     expect(entry.fix).toContain("Set oneuptimeSecret in your Helm values");
+  });
+
+  /*
+   * #13114: the app pod reads its key from the file ONEUPTIME_SECRET_FILE
+   * names, which wins over oneuptimeSecret (#12881), and only as it starts.
+   * The script in the pod reads the same file, and its answer names it: a
+   * key in it the app refuses is a file that changed since, not pods with
+   * different values of oneuptimeSecret.
+   */
+  test("a key the app refuses, read from ONEUPTIME_SECRET_FILE, says to restart OneUptime's pods, and names the file", async () => {
+    const { report } = await reportOf(
+      clusterOf({
+        exec: () => {
+          return answered({
+            keyFile: "/mnt/secrets/oneuptime-secret",
+            status: 400,
+            body: '{"message":"Invalid cluster key provided"}',
+          });
+        },
+      }),
+    );
+    const entry = report.findings.find((each) => {
+      return each.id === "server-key-refused";
+    });
+
+    expect(entry.level).toBe("warn");
+    expect(entry.title).toBe(
+      "OneUptime did not accept ONEUPTIME_SECRET, read from /mnt/secrets/oneuptime-secret (ONEUPTIME_SECRET_FILE) where it runs, so the doctor cannot ask it how it is: OneUptime reads that file only as it starts, and it held another key then.",
+    );
+    expect(entry.fix).toBe(
+      `Restart OneUptime's pods, so that each reads the file again: kubectl -n oneuptime rollout restart deployment. Then run ${DOCTOR_COMMAND} again.`,
+    );
+  });
+
+  test("a key file the app pod cannot read is server-key-file-unreadable, naming the file and why", async () => {
+    const { report } = await reportOf(
+      clusterOf({
+        exec: () => {
+          return answered({
+            keyFile: "/mnt/secrets/oneuptime-secret",
+            skipped: true,
+            keyFileError: "EACCES",
+          });
+        },
+      }),
+    );
+    const entry = report.findings.find((each) => {
+      return each.id === "server-key-file-unreadable";
+    });
+
+    expect(entry.level).toBe("warn");
+    expect(entry.title).toBe(
+      "Could not ask OneUptime how it is: ONEUPTIME_SECRET_FILE names /mnt/secrets/oneuptime-secret, which could not be read where OneUptime runs (EACCES).",
+    );
+    expect(entry.fix).toContain(
+      "make it readable by the user OneUptime runs as",
+    );
+    expect(entry.fix).toContain(
+      "kubectl -n oneuptime rollout restart deployment",
+    );
+    expect(
+      report.findings.some((each) => {
+        return each.id === "server-key-placeholder";
+      }),
+    ).toBe(false);
   });
 
   test("an app that does not answer in time is server-not-answering, to fix", async () => {
@@ -543,6 +675,117 @@ describe("what Kubernetes does not let it do", () => {
         return entry.id;
       }),
     ).toEqual(["access-exec-refused"]);
+  });
+
+  /*
+   * #13099: an exec Kubernetes did not refuse failed for another reason,
+   * which the finding says, in diagnose.sh's words: never the exec
+   * permission, which the doctor has.
+   */
+  describe("an exec that fails for another reason", () => {
+    const APP = APP_POD.metadata.name;
+    const uncheckedOf = async (stderr) => {
+      const { code, report } = await reportOf(
+        clusterOf({
+          exec: () => {
+            return failed(stderr);
+          },
+        }),
+      );
+
+      expect(code).toBe(2);
+      return report.skipped.find((entry) => {
+        return entry.id === "server-unchecked";
+      });
+    };
+
+    test("the app container is not running, past kubectl's notice of the container it chose", async () => {
+      const entry = await uncheckedOf(
+        [
+          'Defaulted container "oneuptime-app" out of: oneuptime-app, wait-for-postgres (init)',
+          'error: unable to upgrade connection: container not found ("oneuptime-app")',
+        ].join("\n"),
+      );
+
+      expect(entry).toEqual({
+        id: "server-unchecked",
+        source: "host",
+        component: "app",
+        title: `Could not run node in the app pod ${APP}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        fix: `Read why the app container is not running or not ready: kubectl -n oneuptime describe pod ${APP}, and its log, kubectl -n oneuptime logs ${APP} -c oneuptime-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run ${DOCTOR_COMMAND} again.`,
+      });
+    });
+
+    test("its node does not answer: the node, by name", async () => {
+      const entry = await uncheckedOf(
+        "Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused",
+      );
+
+      expect(entry.title).toBe(
+        `Could not run node in the app pod ${APP}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
+      );
+      expect(entry.fix).toBe(
+        `Check that node: kubectl get node node-1, then kubectl describe node node-1. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run ${DOCTOR_COMMAND} again.`,
+      );
+    });
+
+    test("node ends printing nothing, killed for its memory: how it ended, and to run it again", async () => {
+      const entry = await uncheckedOf("command terminated with exit code 137");
+
+      expect(entry.title).toBe(
+        `Could not run node in the app pod ${APP} (node printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
+      );
+      expect(entry.fix).toBe(
+        `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
+      );
+    });
+
+    test("from the pod's state when kubectl's words do not say: a container waiting to restart, or a pod not Ready", () => {
+      const pod = (containerState, ready) => {
+        return {
+          metadata: { name: "oneuptime-app-5d9f-abcde" },
+          spec: { nodeName: "node-1" },
+          status: {
+            phase: "Running",
+            conditions: [{ type: "Ready", status: ready }],
+            containerStatuses: [
+              { name: "oneuptime-app", state: containerState },
+            ],
+          },
+        };
+      };
+      const timedOut = failed("error: Timeout occurred");
+
+      expect(
+        appExecFailureOf(
+          pod({ waiting: { reason: "CrashLoopBackOff" } }, "False"),
+          "oneuptime",
+          "oneuptime",
+          timedOut,
+        ).cause,
+      ).toBe(
+        ", whose app container is in CrashLoopBackOff (error: Timeout occurred)",
+      );
+      expect(
+        appExecFailureOf(
+          pod({ running: {} }, "False"),
+          "oneuptime",
+          "oneuptime",
+          timedOut,
+        ).cause,
+      ).toBe(", which is not Ready (error: Timeout occurred)");
+      expect(
+        appExecFailureOf(
+          pod({ running: {} }, "True"),
+          "oneuptime",
+          "oneuptime",
+          timedOut,
+        ),
+      ).toEqual({
+        cause: " (error: Timeout occurred)",
+        fix: `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
+      });
+    });
   });
 
   test.each([

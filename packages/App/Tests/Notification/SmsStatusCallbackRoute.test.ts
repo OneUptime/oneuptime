@@ -1518,20 +1518,20 @@ describe("what the server's SMS channel is told", () => {
     ServerSendingOutcomes.register(null);
   });
 
-  test("delivered: told so, on the number it went out from, to the number it went to", async () => {
+  test("delivered: told so, on the number it went out from, to the number it went to and its calling code (#13031)", async () => {
     await callback(twilio("delivered", { From: SENT_FROM }));
 
     expect(outcomes).toEqual([
       {
         channel: ServerSendingChannel.SMS,
         succeeded: true,
-        delivery: { path: SENT_FROM },
+        delivery: { path: SENT_FROM, destination: "+1" },
         recipient: TO_NUMBER,
       },
     ]);
   });
 
-  test("undelivered with 30034: the sending number's, in what 30034 means - never Twilio's words", async () => {
+  test("undelivered with 30034: the sending number's, refused by the carriers of its calling code (#13031), in what 30034 means - never Twilio's words", async () => {
     await callback(
       twilio("undelivered", { ErrorCode: "30034", From: SENT_FROM }),
     );
@@ -1542,10 +1542,26 @@ describe("what the server's SMS channel is told", () => {
         succeeded: false,
         reason:
           "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
-        delivery: { kind: ServerDeliveryFailureKind.Sender, path: SENT_FROM },
+        delivery: {
+          kind: ServerDeliveryFailureKind.Sender,
+          path: SENT_FROM,
+          destination: "+1",
+        },
         recipient: TO_NUMBER,
       },
     ]);
+  });
+
+  test("undelivered with 30002: the account's as a whole, told with no calling code (#13031)", async () => {
+    await callback(
+      twilio("undelivered", { ErrorCode: "30002", From: SENT_FROM }),
+    );
+
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]!.delivery).toEqual({
+      kind: ServerDeliveryFailureKind.Sender,
+      path: SENT_FROM,
+    });
   });
 
   test("undelivered with 30003: that number's", async () => {
