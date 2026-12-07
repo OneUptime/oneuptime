@@ -1,4 +1,5 @@
 import { IncidentAlertAiSubjectKind } from "./IncidentAlertAiLogs";
+import FixProductionStatus from "./FixProductionStatus";
 
 /*
  * What a merged fix's production check measured before the fix
@@ -312,6 +313,48 @@ export interface MissingStackTraceFixBaseline {
   to: string;
 }
 
+/*
+ * Production verdict comment posted back on the merged pull request once
+ * FixProductionVerifier settles a terminal Verified or Regressed verdict
+ * (Issue #13180). Persisted inside productionBaseline JSONB so comments are
+ * deduplicated (and edited in place if Verified later becomes Regressed)
+ * without Postgres schema changes.
+ */
+export interface FixProductionVerdictCommentEvidence {
+  status: FixProductionStatus;
+  commentId: number;
+  commentUrl?: string | undefined;
+  posting: "Review" | "Link";
+  postedAt: string;
+}
+
+/*
+ * Git revert pull request opened directly via CodeHostWriter or queued via
+ * CodeTaskRuns for a regressed merged fix (Issue #13180).
+ */
+export interface FixProductionRevertEvidence {
+  mode: "Opened" | "Queued";
+  branchName?: string | undefined;
+  pullRequestUrl?: string | undefined;
+  pullRequestNumber?: number | undefined;
+  commitSha?: string | undefined;
+  aiRunId?: string | undefined;
+  triggeredByUserId?: string | undefined;
+  createdAt: string;
+}
+
+/*
+ * Bounded Round-2 code-fix run queued after a merged fix regressed in
+ * production (Issue #13180). Automatic follow-ups are capped at 1 per
+ * original fix.
+ */
+export interface FixProductionFollowUpEvidence {
+  aiRunId: string;
+  trigger: "automatic" | "manual";
+  triggeredByUserId?: string | undefined;
+  queuedAt: string;
+}
+
 export interface FixProductionBaseline {
   performance?: PerformanceFixBaseline | undefined;
   recurrence?: RecurrenceFixBaseline | undefined;
@@ -323,6 +366,9 @@ export interface FixProductionBaseline {
   metricHealth?: MetricHealthFixBaseline | undefined;
   operationFailure?: OperationFailureFixBaseline | undefined;
   missingStackTrace?: MissingStackTraceFixBaseline | undefined;
+  verdictComment?: FixProductionVerdictCommentEvidence | undefined;
+  revert?: FixProductionRevertEvidence | undefined;
+  round2FollowUp?: FixProductionFollowUpEvidence | undefined;
 }
 
 export default FixProductionBaseline;
