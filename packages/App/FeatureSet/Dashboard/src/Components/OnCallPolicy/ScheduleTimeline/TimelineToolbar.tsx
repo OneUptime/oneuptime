@@ -510,14 +510,16 @@ export const FilterBar: FunctionComponent<FilterBarProps> = (
 
   return (
     <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
-      <label className="relative block w-full md:w-80">
+      <label className="group relative block w-full md:w-80">
         <span className="sr-only">
           {translator.translateText("Search schedules, teams or people")}
         </span>
-        <Icon
-          icon={IconProp.Search}
-          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
-        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+        >
+          <Icon icon={IconProp.Search} className="h-4 w-4" />
+        </span>
         <input
           type="search"
           data-testid="timeline-search"
@@ -531,7 +533,7 @@ export const FilterBar: FunctionComponent<FilterBarProps> = (
           placeholder={translator.translateText(
             "Search schedules, teams or people",
           )}
-          className="block h-9 w-full rounded-lg border border-gray-200 bg-white pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+          className="block h-9 w-full rounded-lg border border-gray-200 bg-white ps-9 pe-3 text-sm text-gray-900 placeholder:text-gray-400 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
         />
       </label>
 
