@@ -46,9 +46,10 @@
 # stack-trace support every start command requires first
 # (Common/Server/Utils/TsNode/PrecompiledSourceMaps.js) and, for the
 # Enterprise Edition, from ee/'s entry, which the Enterprise loader requires,
-# and from Migrate.ts, which the Helm chart's migrate job runs (npm run
-# migrate). Tests/Ops/ContainerImageHardening.test.js holds the stages to
-# this.
+# from Migrate.ts, which the Helm chart's migrate job runs (npm run
+# migrate), and from RotateEncryptionSecret.ts, which npm run
+# rotate-encryption-secret and the chart's rotation Job run (#12875).
+# Tests/Ops/ContainerImageHardening.test.js holds the stages to this.
 
 # Pull base image nodejs image.
 # Floating on the 26.x patch + alpine3.24 so each rebuild picks up the latest
@@ -291,15 +292,30 @@ COPY ./agents/ProxmoxAgent /usr/src/agents/ProxmoxAgent
 COPY ./agents/StorageArrayAgent /usr/src/agents/StorageArrayAgent
 COPY ./agents/VMwareAgent /usr/src/agents/VMwareAgent
 COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
-# .dockerignore leaves HelmChart/ out of the context except these two files.
+# .dockerignore leaves HelmChart/ out of the context except these three files.
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 # The air-gapped image bundle script, served at /install/air-gapped.
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
+# The diagnostic script of a Helm install, served at /install/diagnose.
+COPY ./HelmChart/Public/diagnose.sh /usr/src/HelmChart/Public/diagnose.sh
 # The CLI, Probe, and Runner installers, served at /install/cli, /install/probe,
 # and /install/runner.
 COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
 COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
 COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
+# The quickstart's doctor, which compose.quickstart.yml's doctor service runs
+# with this image's node (#12818), and the modules it shares with npm run
+# doctor, the renderer of OneUptime's answer among them (ServerFindings.js,
+# #12819): plain CommonJS that needs nothing else. Each keeps its repository
+# path under /usr/src, root-owned; .dockerignore lets exactly these through,
+# and Tests/Ops/QuickstartDoctor.test.js fails while one it requires is not here.
+COPY ./Scripts/Install/QuickstartDoctor.js /usr/src/Scripts/Install/QuickstartDoctor.js
+COPY ./Scripts/Install/DoctorFinding.js /usr/src/Scripts/Install/DoctorFinding.js
+COPY ./Scripts/Install/DoctorOutput.js /usr/src/Scripts/Install/DoctorOutput.js
+COPY ./Scripts/Install/DoctorReport.js /usr/src/Scripts/Install/DoctorReport.js
+COPY ./Scripts/Install/ServerFindings.js /usr/src/Scripts/Install/ServerFindings.js
+COPY ./Scripts/Install/StartOutput.js /usr/src/Scripts/Install/StartOutput.js
+COPY ./Scripts/Install/UncheckedChecks.js /usr/src/Scripts/Install/UncheckedChecks.js
 
 # ---------------------------------------------------------------------------
 # enterprise-build: community-build plus ee/.
@@ -433,6 +449,7 @@ COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
+        --entry /usr/src/app/RotateEncryptionSecret.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
@@ -528,6 +545,7 @@ COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
         --entry /usr/src/app/Migrate.ts \
+        --entry /usr/src/app/RotateEncryptionSecret.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \

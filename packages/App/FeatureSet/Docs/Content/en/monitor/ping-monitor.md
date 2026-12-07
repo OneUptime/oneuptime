@@ -139,6 +139,8 @@ To alert only when latency stays high, turn on **Evaluate this criteria over a p
 
 :::details The host is up, but the monitor says offline
 The host, or a firewall in front of it, does not answer ICMP echo requests from the probe. Many servers and cloud networks drop ping by default. Allow ICMP echo requests from the probes, or watch a service on the host with a [Port monitor](/docs/monitor/port-monitor) instead. **Network Path at Time of Failure**, on the failed check, shows how far the route got.
+
+If the check's result shows **Checked With**, the probe could not send pings and checked TCP port `80` instead, so a host that answers pings but has nothing on port `80`, such as a router, reads offline. Run the monitor on a probe that can send pings.
 :::
 
 :::details The check fails with "This probe could not resolve" the host
@@ -147,6 +149,8 @@ The probe's DNS server does not know the host name. Check the name, or enter the
 
 :::details Packet loss and jitter are empty
 The probe that ran the check cannot send pings, so it checked TCP port `80` instead, which measures neither. Run the monitor on a probe that is allowed to send ICMP.
+
+The check's result says so under **Checked With**, with the probe's reason. To give a [custom probe](/docs/probe/custom-probe) back its pings, grant its container `CAP_NET_RAW` or set `net.ipv4.ping_group_range`, then restart it; where its network blocks ICMP, allow outbound ICMP from it. The probe's page shows under **Self-Checks** whether it can send pings.
 :::
 
 ## Next steps

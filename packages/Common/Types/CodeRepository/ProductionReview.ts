@@ -343,6 +343,61 @@ export interface ProductionReviewDataImpactJSON {
   staging?: ProductionReviewDataStagingJSON | null | undefined;
 }
 
+/*
+ * Active SLO error-budget status for the services a pull request changes
+ * (P4.6). Everything here is aggregate: SLO id/name, active policy tier name,
+ * deploy-gate status (deploymentsAllowed), error budget remaining percentage,
+ * burn rate, and whether the pull request is classified as a reliability,
+ * fix, security, or revert change exempted from the deploy freeze.
+ *
+ * Public-repo privacy rule: on a public repository (where `posting === Link`),
+ * none of these internal SLO names, service names, tier names, burn rates, or
+ * budget percentages appear in the pull request comment or check summary —
+ * only a safe aggregate/link notice pointing project members into OneUptime.
+ */
+export interface ProductionReviewFrozenSloJSON {
+  sloId: string;
+  sloName: string;
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  deploymentsAllowed: boolean;
+  policyTierName?: string | undefined;
+  errorBudgetRemainingPercentage?: number | undefined;
+  currentBurnRate?: number | undefined;
+  frozenAt?: string | undefined;
+}
+
+export type ProductionReviewSloFreezeCheckEnforcement =
+  | "none"
+  | "action_required"
+  | "failure";
+
+export type ProductionReviewPullRequestClassification =
+  | "reliability_fix"
+  | "revert"
+  | "security_fix"
+  | "feature_or_standard";
+
+export interface ProductionReviewSloBudgetJSON {
+  evaluatedSloCount: number;
+  deploymentsAllowed: boolean;
+  isFrozen: boolean;
+  isBurnRateElevated: boolean;
+  isBurnRateCritical: boolean;
+  activePolicyTierName?: string | undefined;
+  highestBurnRate?: number | undefined;
+  frozenSlos: Array<ProductionReviewFrozenSloJSON>;
+  burningSlos?: Array<ProductionReviewFrozenSloJSON> | undefined;
+  isExemptPullRequest: boolean;
+  exemptionClassification?:
+    | ProductionReviewPullRequestClassification
+    | undefined;
+  exemptionReason?: string | undefined;
+  flaggedAsFeatureDuringFreeze: boolean;
+  checkEnforcement?: ProductionReviewSloFreezeCheckEnforcement | undefined;
+  escalatesCheck?: boolean | undefined;
+}
+
 export interface ProductionReviewPointJSON {
   text: string;
   /*
@@ -411,6 +466,12 @@ export interface ProductionReviewReport {
    * existed.
    */
   sensitiveData?: ProductionReviewSensitiveDataJSON | undefined;
+  /*
+   * Active SLO error-budget deploy-freeze / burn-rate status for the services
+   * this pull request changes (P4.6). Unset when no SLOs are configured for
+   * the repository's services or when all linked SLOs are healthy.
+   */
+  sloErrorBudget?: ProductionReviewSloBudgetJSON | undefined;
   // What OneUptime AI says to watch; empty without an AI read.
   points: Array<ProductionReviewPointJSON>;
   aiNote?: ProductionReviewAiNote | undefined;
@@ -452,6 +513,7 @@ export interface ProductionReviewSummaryJSON {
   // The Sensitive data section's points, and whether the check failed on one.
   sensitiveDataCount?: number | undefined;
   failsCheck?: boolean | undefined;
+  sloDeploymentsFrozen?: boolean | undefined;
   headSha: string;
   reviewedAt: string;
   posting: ProductionReviewPosting;
@@ -618,9 +680,24 @@ export class ProductionReviewUtil {
   }
 
   /*
+   * Whether linked SLO error budgets have an active deploy freeze or elevated
+   * burn rate worth surfacing on this pull request (P4.6).
+   */
+  public static hasSloBudgetSignal(
+    report: Pick<ProductionReviewReport, "sloErrorBudget">,
+  ): boolean {
+    return Boolean(
+      report.sloErrorBudget &&
+        (report.sloErrorBudget.isFrozen ||
+          report.sloErrorBudget.isBurnRateElevated),
+    );
+  }
+
+  /*
    * Whether the review says something about this change: what production
-   * says of it (hasProductionSignal), or sensitive data the change itself
-   * writes to telemetry, exposes in a store or adds a column for. How busy
+   * says of it (hasProductionSignal), sensitive data the change itself
+   * writes to telemetry, exposes in a store or adds a column for, or an
+   * active SLO error-budget freeze/burn spike on its services. How busy
    * a service is, on its own, is not: every change to a service would be
    * commented on.
    */
@@ -634,12 +711,14 @@ export class ProductionReviewUtil {
       | "suspectDeploys"
       | "dataImpact"
       | "sensitiveData"
+      | "sloErrorBudget"
     >,
   ): boolean {
     return (
       ProductionReviewUtil.hasProductionSignal(report) ||
       ProductionReviewSensitiveDataUtil.getPoints(report.sensitiveData).length >
-        0
+        0 ||
+      ProductionReviewUtil.hasSloBudgetSignal(report)
     );
   }
 
@@ -883,9 +962,15 @@ export class ProductionReviewUtil {
       sensitiveDataCount: ProductionReviewSensitiveDataUtil.getPoints(
         report.sensitiveData,
       ).length,
-      failsCheck: ProductionReviewSensitiveDataUtil.failsCheck(
-        report.sensitiveData,
-      ),
+      failsCheck:
+        ProductionReviewSensitiveDataUtil.failsCheck(report.sensitiveData) ||
+        Boolean(
+          report.sloErrorBudget?.escalatesCheck &&
+            report.sloErrorBudget.checkEnforcement === "failure",
+        ),
+      ...(report.sloErrorBudget?.isFrozen
+        ? { sloDeploymentsFrozen: true }
+        : {}),
       headSha: report.pullRequest.headSha,
       reviewedAt: report.reviewedAt,
       posting: report.posting,

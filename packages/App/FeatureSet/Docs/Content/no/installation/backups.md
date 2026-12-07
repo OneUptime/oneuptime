@@ -22,9 +22,10 @@ flowchart TB
 
 - **Konsistent.** PostgreSQL dumpes i én transaksjon, så dumpen er databasen slik den var i ett øyeblikk, mens OneUptime fortsetter å kjøre. ClickHouse sikkerhetskopierer hver tabell slik den var da det leste tabellens parts.
 - **Rett til målet.** Utdataene fra `pg_dump` strømmes til lagringen mens de skrives, og ClickHouse skriver sin egen sikkerhetskopi til lagringen. Ingenting skrives til serverens disk, uansett hvor store dataene er.
-- **Kontrollert.** Før sikkerhetskopien teller, leser `pg_restore` dumpen tilbake fra målet, og ClickHouses egen oppføring av sikkerhetskopien sin finnes der. Dumpens SHA-256 lagres sammen med sikkerhetskopien, og en gjenoppretting kontrollerer den før den erstatter noe. En sikkerhetskopi som mislykkes eller avbrytes, sletter det den har skrevet, så målet bare inneholder hele sikkerhetskopier.
+- **Kontrollert.** Før en sikkerhetskopi teller, må dumpen i målet ha størrelsen som ble skrevet, `pg_restore` må lese dumpens innholdsfortegnelse tilbake fra målet, og ClickHouses registrering av sikkerhetskopien sin må være der. Dette viser at dumpen er et helt `pg_dump`-arkiv, ikke at dataene kan gjenopprettes: Det viser en [gjenopprettingsøvelse](#gjenopprettingsøvelser). Dumpens SHA-256 lagres sammen med sikkerhetskopien, og en gjenoppretting kontrollerer den før den erstatter noe. En sikkerhetskopi som mislykkes eller avbrytes, sletter det den skrev, så målet inneholder bare hele sikkerhetskopier.
 - **Kryptert.** Sikkerhetskopier sendes til lagringen over HTTPS, med mindre du angir et `http://`-endepunkt. Amazon S3, Google Cloud Storage, Azure Blob Storage og Cloudflare R2 krypterer alt de lagrer; på annen lagring slår du på bucketens kryptering av lagrede data. Målets påloggingsinformasjon lagres kryptert og vises aldri igjen.
-- **Én om gangen.** Bare én sikkerhetskopi eller gjenoppretting kjører om gangen på hele installasjonen. De andre venter på tur.
+- **Én om gangen.** Én sikkerhetskopi, gjenoppretting eller gjenopprettingsøvelse kjører på hele installasjonen om gangen. De andre venter på tur: En planlagt sikkerhetskopi som forfaller mens en annen kjører, starter når den er ferdig.
+- **Kjøres på nytt etter en omstart.** Når OneUptime starter på nytt under en planlagt sikkerhetskopi, slik en oppgradering gjør, slettes det sikkerhetskopien hadde skrevet, og sikkerhetskopien kjører på nytt 10 minutter senere. Den kjører på nytt én gang: Blir også den kjøringen avbrutt, kjører den neste sikkerhetskopien etter tidsplanen.
 
 Hver sikkerhetskopi er en egen mappe i målets mappe (`oneuptime/backups/` med mindre du velger en annen), oppkalt etter tidspunktet den startet, i UTC:
 
@@ -161,8 +162,11 @@ For Ceph, DigitalOcean Spaces, Hetzner Object Storage og all lagring med et S3 A
 | **Ukedag** | Dagen ukentlige sikkerhetskopier kjører. |
 | **Behold sikkerhetskopier i (dager)** | Fra 1 til 3650 dager. 30 med mindre du endrer det. |
 | **Sikkerhetskopier ClickHouse også** | På med mindre du slår det av. PostgreSQL sikkerhetskopieres alltid. |
+| **Ukentlig gjenopprettingsøvelse** | Under **Flere felt**. Av med mindre du slår den på. Se [Gjenopprettingsøvelser](#gjenopprettingsøvelser). |
 
 Etter hver sikkerhetskopi slettes sikkerhetskopiene som startet for mer enn **Behold sikkerhetskopier i (dager)** siden, i målet og fra listen, unntatt den nyeste vellykkede sikkerhetskopien, som beholdes uansett hvor gammel den er. Å slå av sikkerhetskopier, eller en lisens som utløper, etterlater deg derfor aldri uten en sikkerhetskopi å gjenopprette.
+
+Med planlagte sikkerhetskopier slått på tar en oppgradering som har databasemigreringer å kjøre, først en sikkerhetskopi av PostgreSQL, oppført som **Før en oppgradering**: se [Sikkerhetskopien som tas før en oppgradering](/docs/installation/upgrading#sikkerhetskopien-som-tas-før-en-oppgradering). Den nyeste av disse beholdes også, uansett hvor gammel den er, til sikkerhetskopien ved neste oppgradering lykkes.
 
 **Slå av planlagte sikkerhetskopier** i statuskortets meny stopper tidsplanen. **Sikkerhetskopier nå** fungerer fortsatt, og ingen sikkerhetskopi slettes. **Slå på** starter tidsplanen igjen.
 
@@ -205,12 +209,35 @@ En gjenoppretting kjører trinn for trinn, og siden viser hvert av dem:
 OneUptime kjører videre på de nåværende dataene til byttet, og ingenting den bruker, endres før det. En gjenoppretting som mislykkes eller avbrytes før byttet, lar alt være som det var, og en som mislykkes under byttet, legger tilbake det den la til side. Telemetri som kommer mens ClickHouse gjenopprettes, lagres ikke. Etter at PostgreSQL er gjenopprettet, kan du bli logget ut: logg på med en konto som finnes i sikkerhetskopien.
 
 :::details Gjenopprettingen sier at sikkerhetskopien ble laget med en annen ENCRYPTION_SECRET
-Påloggingsinformasjonen OneUptime lagrer, som nøkkelen til et mål, er kryptert med `ENCRYPTION_SECRET`. Angi `ENCRYPTION_SECRET` som sikkerhetskopien ble laget med, før du gjenoppretter, ellers kan ikke den påloggingsinformasjonen leses etterpå.
+Påloggingsinformasjonen OneUptime lagrer, som nøkkelen til et mål, er kryptert med `ENCRYPTION_SECRET`. Angi `ENCRYPTION_SECRET` som sikkerhetskopien ble laget med, før du gjenoppretter, ellers kan ikke den påloggingsinformasjonen leses etterpå, pålogging med passord mislykkes, og OneUptime starter kanskje ikke igjen før du gjør det. For å gjenopprette den likevel krysser du av i boksen som sier det, i gjenopprettingsdialogen.
 :::
+
+## Gjenopprettingsøvelser
+
+En sikkerhetskopi som er skrevet, er ennå ikke en sikkerhetskopi som kan gjenopprettes. Slå på **Ukentlig gjenopprettingsøvelse**, under **Flere felt** der du velger når sikkerhetskopier kjører, så gjenoppretter OneUptime én gang i uken den nyeste vellykkede sikkerhetskopien, slik en gjenoppretting ville gjort, men til midlertidige databaser ved siden av de aktive. Ingenting OneUptime bruker, endres, og de midlertidige databasene slettes enten øvelsen består eller mislykkes.
+
+| Trinn | Hva som skjer |
+| --- | --- |
+| **Kontroller sikkerhetskopien** | Den nyeste vellykkede sikkerhetskopien ligger i målet, uendret, og denne installasjonen kan gjenopprette den. |
+| **Gjenopprett PostgreSQL** | Dumpen gjenopprettes til en midlertidig database, SHA-256 kontrolleres, og prosjektene, brukerne, monitorene og statussidene telles mot sikkerhetskopiens. |
+| **Gjenopprett ClickHouse** | Telemetrien gjenopprettes til en midlertidig database, og tabellene og radene telles. |
+| **Rydd opp** | De midlertidige databasene slettes. |
+
+Øvelsen kjører på sikkerhetskopienes tidspunkt på deres **Ukedag**, søndag med mindre du setter ukentlige sikkerhetskopier til en annen dag. Den venter på sikkerhetskopien som kjører da, så den gjenoppretter den sikkerhetskopien. Siden Sikkerhetskopier viser når øvelsen kjører, ved siden av tidsplanen.
+
+En øvelse trenger plass til en kopi til av dataene. Den midlertidige databasen til PostgreSQL tar like mye disk på PostgreSQL-serveren som databasen gjør. ClickHouse gjenopprettes bare når disken har omtrent 1.25 ganger sikkerhetskopiens størrelse ledig. Ellers sier trinnet hvorfor, og øvelsen gjenoppretter og kontrollerer bare PostgreSQL.
+
+Statuskortet viser hvordan den siste øvelsen gikk, **Gjenopprettingsøvelser** lister opp hver øvelse, og **Vis trinn** viser hva hvert trinn fant. En øvelse som mislykkes, sendes på e-post til hver hovedadministrator. Serveroppsett i Admin Dashboard viser når en øvelse sist besto, og hvor lang tid gjenopprettingen tok. Med øvelser slått på og ingen bestått på 30 dager sier den at sikkerhetskopiene ikke er bevist gjenopprettbare, og OneUptime-tilstand advarer.
+
+En øvelse trenger en lisens som inkluderer sikkerhetskopier, slik en ny sikkerhetskopi gjør. Når OneUptime starter på nytt under en øvelse, slettes de midlertidige databasene, og den neste øvelsen kjører en uke senere. En slik øvelse sier at den ikke kunne kjøre, slik en øvelse gjør som ikke fant noen sikkerhetskopi å gjenopprette eller ikke kunne lage den midlertidige databasen sin: Den sier ingenting om sikkerhetskopien, og Serveroppsett teller den ikke som en mislykket gjenoppretting.
 
 ## Flytt til en ny server
 
 :::steps
+### Sett ENCRYPTION_SECRET først
+
+Før den nye serveren starter for første gang, gir du den den gamle installasjonens `ENCRYPTION_SECRET` og de andre nøklene: i `config.env` på Docker Compose, i chartets values på Kubernetes, slik [Flytt OneUptime](/docs/installation/move) sier. En sikkerhetskopi kan gjenopprettes på begge, så dette flytter også en installasjon fra Docker Compose til Helm-chartet. Uten den gamle `ENCRYPTION_SECRET` kan ikke påloggingsinformasjonen i sikkerhetskopien leses, pålogging med passord mislykkes, og OneUptime starter kanskje ikke på de gjenopprettede dataene.
+
 ### Installer OneUptime på den nye serveren
 
 Installer Enterprise Edition, i versjonen som laget sikkerhetskopiene eller en nyere.
@@ -226,7 +253,7 @@ Gjenopprett den som ovenfor. En sikkerhetskopi som en eldre versjon av OneUptime
 
 ## Når en sikkerhetskopi mislykkes
 
-Statuskortet viser **Den siste sikkerhetskopien mislyktes** med feilen, og **Vis trinn** viser trinnet den stoppet på, og hvorfor. Hver hovedadministrator får også en e-post, høyst én gang hver 12. time så lenge sikkerhetskopier fortsetter å mislykkes. En gjenoppretting som mislykkes, varsles alltid på e-post.
+Statuskortet sier **Den siste sikkerhetskopien mislyktes**, med feilen, og **Vis trinn** viser trinnet den stoppet på, og hvorfor. Hver hovedadministrator får også en e-post, høyst én gang hver 12. time så lenge sikkerhetskopiene fortsetter å mislykkes. En mislykket gjenoppretting eller gjenopprettingsøvelse sendes alltid på e-post.
 
 ## Feilsøking
 
@@ -239,7 +266,7 @@ Enterprise-bildet inneholder `pg_dump` og `pg_restore` 16, 17 og 18, som sikkerh
 :::
 
 :::details Gjenoppretting av PostgreSQL krever én endring
-En gjenoppretting oppretter en database, noe OneUptimes databasebruker må ha lov til. Kjør dette på PostgreSQL som superbruker, med din `DATABASE_USERNAME` i stedet for `oneuptime`, og gjenopprett deretter på nytt:
+En gjenoppretting, og en gjenopprettingsøvelse, oppretter en database, noe OneUptimes databasebruker må ha lov til. Kjør dette på PostgreSQL som superbruker, med din `DATABASE_USERNAME` i stedet for `oneuptime`, og gjenopprett deretter på nytt:
 
 ```sql
 ALTER USER oneuptime CREATEDB;
@@ -256,4 +283,5 @@ Når du har endret mål, blir sikkerhetskopiene som ble laget i det gamle, ståe
 - [Enterprise Edition](/docs/self-hosted/enterprise): Lisenser, og hva Enterprise Edition legger til.
 - [Oppgradering](/docs/installation/upgrading): Ta en sikkerhetskopi før hver oppgradering.
 - [Docker Compose](/docs/installation/docker-compose): Kjør OneUptime på én server.
+- [Katastrofegjenoppretting](/docs/installation/disaster-recovery): Hva hver sikkerhetskopi kan miste, og hvordan du øver på en gjenoppretting.
 :::

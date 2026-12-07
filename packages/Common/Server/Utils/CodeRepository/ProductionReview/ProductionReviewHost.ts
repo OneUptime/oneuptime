@@ -291,6 +291,10 @@ export function fromGitHubPullRequest(data: {
     changedFilesCount: pullRequest.changedFilesCount,
     changedLineCount: pullRequest.additions + pullRequest.deletions,
     updatedAt: "",
+    ...(pullRequest.labels && pullRequest.labels.length > 0
+      ? { labels: pullRequest.labels }
+      : {}),
+    ...(pullRequest.body ? { body: pullRequest.body } : {}),
   };
 }
 

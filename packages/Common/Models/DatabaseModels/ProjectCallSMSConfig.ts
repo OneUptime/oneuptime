@@ -17,6 +17,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
@@ -27,6 +28,11 @@ import {
   TwilioConfigUse,
   USED_FOR_TITLE,
 } from "../../Types/CallAndSMS/TwilioConfigUse";
+import {
+  CALL_AND_SMS_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+  DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
@@ -791,4 +797,175 @@ export default class ProjectCallSMSConfig extends BaseModel {
     default: false,
   })
   public isProjectDefaultForCalls?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.ShortText,
+    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    canReadOnRelationQuery: true,
+    title: "Provider Type",
+    description:
+      "The SMS or voice call provider used by this configuration (for example Twilio, Telnyx, Vonage, AWS End User Messaging, SMPP, HTTP Template, or SIP Voice Gateway).",
+    defaultValue: DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
+    example: CallAndSmsProviderType.Twilio,
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: false,
+    unique: false,
+    default: DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
+  })
+  public providerType?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Provider Configuration",
+    description:
+      "Non-secret settings for the selected SMS or voice provider (such as region, host, port, endpoint URL, sender ID, or HTTP template).",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public providerConfig?: JSONObject = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    secret: true,
+    title: "Provider Secrets",
+    description:
+      "Write-only encrypted JSON credentials for the selected SMS or voice provider (such as API keys, passwords, or private keys). Never returned by API reads.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+    unique: false,
+  })
+  public providerSecrets?: string = undefined;
+
+  /*
+   * HOW THE SMS AND CALLS SENT THROUGH IT WENT (#12937), a part at a time -
+   * its SMS, its calls, and its account, which Twilio can refuse as a whole
+   * (Types/ProjectSending/ProjectSendingHealth): when one last went out,
+   * since when they have been failing and what Twilio said. Written by the
+   * Notification service as it sends, at most once an hour while nothing
+   * changes, and started again when the account, the auth token, the
+   * numbers or what the config is used for are saved.
+   *
+   * Twilio's words are read by the roles that read the auth token - the
+   * project's owners and admins, and whoever is granted Read Call and SMS -
+   * never by the broad read-only roles: a member is told only whether an
+   * SMS or a call can reach them (ProjectCanSend).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Sending Health",
+    description:
+      "How the SMS and calls sent through this Twilio config went: when one last went out, since when they have been failing and what Twilio said. Written by OneUptime, and started again when the account, the auth token, the phone numbers or what the config is used for are saved.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public sendingHealth?: JSONObject = undefined;
+
+  /*
+   * Whether the project's owners were emailed that this config fails, once
+   * a time it starts failing (#12937): claimed in one statement, so two
+   * servers never both email, and put back once a send goes out again.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Boolean,
+    title: "Failing Notice Sent to Owners",
+    description:
+      "Whether the Project Owners were emailed that this Twilio config stopped sending, since it last worked.",
+    defaultValue: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public failingNoticeSentToOwners?: boolean = undefined;
 }

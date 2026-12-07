@@ -67,8 +67,6 @@ const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
     DUE_SUBSCRIBER_NOTIFICATIONS,
   "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenance/SendSubscriberRemindersOnEventScheduled.ts":
     DUE_SUBSCRIBER_NOTIFICATIONS,
-  "packages/App/FeatureSet/Workers/Jobs/InstanceHealth/EvaluateClickhouseCapacity.ts":
-    "Its whole-table read is of the instance's master admins - a few - to tell them ClickHouse is running short; nothing per tenant.",
   "packages/App/FeatureSet/Workers/Jobs/NetworkDeviceDiscovery/RequeueRecurringScans.ts":
     "Reads only the discovery scans that are due: stranded In Progress past two hours, or recurring and due again. A read of what is due, not of every tenant.",
   "packages/App/FeatureSet/Workers/Jobs/Probe/UpdateBehind.ts":
@@ -79,8 +77,6 @@ const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
     "Its LIMIT_MAX read is of the pins of one page of sessions already read from ClickHouse, bounded by that page, not a read of every tenant.",
   "packages/App/FeatureSet/Workers/Jobs/Rum/ProcessSessionErasureRequests.ts":
     "Its LIMIT_MAX is a delete of one erasure request's session pins, bounded by that request; the job has a 60-minute limit of its own.",
-  "packages/App/FeatureSet/Workers/Jobs/ServerAlerts/TellMasterAdmins.ts":
-    "Its whole-table reads are of the instance's master admins and their push devices - a few - to tell them the server needs them; nothing per tenant.",
   "ee/Server/Billing/Jobs/PopulatePlanNameInProject.ts":
     "Weekly, on hosted billing only: the projects with no plan name yet, a backfill that shrinks to nothing. A run cannot meet its next a week later.",
   "ee/Server/Billing/Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue.ts":

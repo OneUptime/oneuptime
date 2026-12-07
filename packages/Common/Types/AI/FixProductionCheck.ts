@@ -42,6 +42,10 @@ import CodeFixTaskType from "./CodeFixTaskType";
  *     MetricMissingRequestMetrics, MetricDrift). Cardinality falls,
  *     histogram buckets fit, missing metrics arrive, or drift recovers in
  *     the deployed fix.
+ *   - CostOptimization: a FinOps-to-Code right-sizing pull request
+ *     (FixCostOptimization, #13211) updating Terraform, Helm, Kustomize, or
+ *     Kubernetes manifests. Verifies BOTH realized cost/request reduction AND
+ *     zero OOMKill, CPU-throttling, or p99-latency regression after deploy.
  *
  * Which check a CodeRequest pull request is watched with is read from its
  * task, not its recipe alone: a request in Code is watched when it names a
@@ -64,6 +68,7 @@ enum FixProductionCheck {
   Profile = "Profile",
   LogPattern = "LogPattern",
   MetricHealth = "MetricHealth",
+  CostOptimization = "CostOptimization",
 }
 
 export class FixProductionCheckHelper {
@@ -93,6 +98,9 @@ export class FixProductionCheckHelper {
       // A service's telemetry leaks, fixed in its code (#10367).
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
         return FixProductionCheck.TelemetryLeak;
+      // IaC / Kubernetes right-sizing pull request (#13211).
+      case CodeFixTaskType.FixCostOptimization:
+        return FixProductionCheck.CostOptimization;
       default:
         return null;
     }

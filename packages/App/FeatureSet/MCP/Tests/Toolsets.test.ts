@@ -159,6 +159,19 @@ describe("MCP Toolsets", () => {
       });
     });
 
+    it("normalizes the ai alias to closed-loop and deduplicates", () => {
+      expect(parseToolsetsQuery("ai")).toEqual({
+        explicit: true,
+        toolsets: ["closed-loop"],
+        invalid: [],
+      });
+      expect(parseToolsetsQuery("CLOSED-LOOP, ai")).toEqual({
+        explicit: true,
+        toolsets: ["closed-loop"],
+        invalid: [],
+      });
+    });
+
     it("reports unknown toolsets cleanly", () => {
       const parsed: ParsedToolsets = parseToolsetsQuery(
         "core,not-a-toolset,also-fake",
@@ -214,6 +227,8 @@ describe("MCP Toolsets", () => {
 
       expect(names.has("list_workflows")).toBe(true);
       expect(names.has("list_runbooks")).toBe(true);
+      expect(names.has("trigger_runbook")).toBe(true);
+      expect(names.has("trigger_workflow")).toBe(true);
       expect(names.has("scrub_data_security_finding")).toBe(false);
       expect(names.has("acknowledge_incident")).toBe(false);
       expect(names.has("invite_people")).toBe(false);
@@ -333,12 +348,61 @@ describe("MCP Toolsets", () => {
       expect(sreNames).toContain("recent_changes");
       expect(sreNames).toContain("find_code_for_exception");
       expect(sreNames).toContain("query_slos");
+      expect(sreNames).toContain("get_ai_investigation");
+      expect(sreNames).toContain("list_ai_insights");
+      expect(sreNames).toContain("list_code_tasks");
+      expect(sreNames).toContain("list_auto_remediation_suggestions");
+      expect(sreNames).toContain("get_ai_outcomes");
       expect(sreNames).not.toContain("create_incident");
+      expect(sreNames).not.toContain("record_deployment");
+      expect(sreNames).not.toContain("trigger_runbook");
+      expect(sreNames).not.toContain("trigger_workflow");
+      expect(sreNames).not.toContain("confirm_or_dismiss_insight");
+      expect(sreNames).not.toContain("start_code_task");
 
       for (const tool of sreRes.json.result.tools) {
         expect(tool.annotations?.readOnlyHint).toBe(true);
         expect(tool.annotations?.destructiveHint).toBe(false);
       }
+    });
+
+    it("POST /mcp?toolsets=closed-loop and ?toolsets=ai return the closed-loop AI SRE and automation tools", async () => {
+      const closedLoopRes: { status: number; json: any } = await postToolsList(
+        "?toolsets=closed-loop",
+      );
+      const aiRes: { status: number; json: any } =
+        await postToolsList("?toolsets=ai");
+
+      expect(closedLoopRes.status).toBe(200);
+      expect(aiRes.status).toBe(200);
+
+      const closedLoopNames: string[] = closedLoopRes.json.result.tools.map(
+        (t: { name: string }) => {
+          return t.name;
+        },
+      );
+      const aiNames: string[] = aiRes.json.result.tools.map(
+        (t: { name: string }) => {
+          return t.name;
+        },
+      );
+
+      expect(closedLoopNames).toEqual(aiNames);
+      for (const expected of [
+        "get_ai_investigation",
+        "list_ai_insights",
+        "list_code_tasks",
+        "list_auto_remediation_suggestions",
+        "get_ai_outcomes",
+        "record_deployment",
+        "trigger_runbook",
+        "trigger_workflow",
+        "confirm_or_dismiss_insight",
+        "start_code_task",
+      ]) {
+        expect(closedLoopNames).toContain(expected);
+      }
+      expect(closedLoopNames).not.toContain("create_incident");
     });
 
     it("POST /mcp?toolsets=invalid returns 400 listing valid toolsets", async () => {

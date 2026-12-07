@@ -46,6 +46,7 @@ import {
 import RequestBodyParser from "Common/Server/Middleware/RequestBodyParser";
 import { getRequestBodyLimit } from "Common/Server/Utils/RequestBodyLimit";
 import { createMCPServerInstance, McpServer } from "../Server/MCPServer";
+import { setupMcpEventsRoutes } from "./McpEventsRouteHandler";
 import { registerToolHandlers } from "./ToolHandler";
 import { BearerChallenge } from "../OAuth/BearerChallenge";
 import { setupMcpOAuthRoutes } from "../OAuth/OAuthRoutes";
@@ -286,6 +287,16 @@ function setupRoutesForPrefix(
       res.status(200).end();
     },
   );
+
+  // Live closed-loop event SSE stream and outbound agent webhook routes
+  setupMcpEventsRoutes({
+    app,
+    prefix,
+    corsMiddleware: mcpCorsMiddleware,
+    rateLimitMiddleware: mcpRateLimitMiddleware,
+    readJsonBody: readJsonRpcBody,
+    sendChallenge,
+  });
 
   // List tools endpoint (REST API)
   setupToolsEndpoint(app, prefix, tools);

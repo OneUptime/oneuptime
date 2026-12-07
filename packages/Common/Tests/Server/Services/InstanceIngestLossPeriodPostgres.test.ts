@@ -27,7 +27,9 @@ import Entities from "../../../Models/DatabaseModels/Index";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import InstanceIngestLossPeriodService, {
   IngestLossPeriod,
+  IngestLossStretch,
 } from "../../../Server/Services/InstanceIngestLossPeriodService";
+import { TelemetryIngestLossReason } from "../../../Types/Telemetry/TelemetryIngestLossReason";
 import { RECEIVING_PERIOD_RETENTION_IN_DAYS } from "../../../Server/Services/InstanceReceivingPeriodService";
 import ReceivingCoverage, {
   TelemetryEvaluationPlan,
@@ -69,7 +71,16 @@ import { DataSource } from "typeorm";
  *   - an arrival in the future (a worker's clock ahead) is read as now;
  *   - reading a window returns the stretches overlapping it, oldest first;
  *   - pruning removes only stretches older than the retention;
- *   - ReceivingCoverage reads a stretch as time OneUptime was not receiving.
+ *   - ReceivingCoverage reads a stretch as time OneUptime was not receiving;
+ *   - a stretch keeps how many batches were lost in it and why, added up
+ *     by every write to it; one begun before they were kept keeps no count
+ *     of its batches (#12761);
+ *   - before the migration that adds them, a loss is still recorded and
+ *     stretches are still read, without them;
+ *   - a loss of the queue's Valkey names the queues that held jobs then,
+ *     the most each was seen to hold by any process that saw it, and before
+ *     the migration that adds them, the stretch is recorded naming none
+ *     (#12773).
  */
 const describePostgres: typeof describe.skip =
   process.env["RUN_POSTGRES_INSTANCE_INGEST_LOSS_TESTS"] === "true"
@@ -340,5 +351,387 @@ describePostgres("The ingest-loss ledger on Postgres", () => {
 
     expect(plan.evaluate).toBe(false);
     expect(plan.deferredBecause).toBe(ReceivingGapReason.NotReceiving);
+  });
+
+  async function readCounts(): Promise<
+    Array<{ lostBatches: string | null; reasons: unknown }>
+  > {
+    return await database.query(
+      `SELECT "lostBatches", "reasons" FROM "${schema}"."InstanceIngestLossPeriod" ORDER BY "startedAt" ASC`,
+    );
+  }
+
+  test("a stretch keeps how many batches were lost in it and why, added up by every write to it (#12761)", async () => {
+    const now: Date = await databaseNow();
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - 10 * MINUTE),
+      {
+        lostBatches: 3,
+        reasons: { [TelemetryIngestLossReason.StorageRefused]: 3 },
+      },
+    );
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - 5 * MINUTE),
+      {
+        lostBatches: 2,
+        reasons: {
+          [TelemetryIngestLossReason.StorageRefused]: 1,
+          [TelemetryIngestLossReason.BodyExpired]: 1,
+          [TelemetryIngestLossReason.QueueLost]: 1,
+        },
+      },
+    );
+    // A process still running the earlier version adds nothing, and takes nothing away.
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+    );
+
+    const rows: Array<{ lostBatches: string | null; reasons: unknown }> =
+      await readCounts();
+
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0]!.lostBatches)).toBe(5);
+    expect(rows[0]!.reasons).toEqual({
+      [TelemetryIngestLossReason.StorageRefused]: 4,
+      [TelemetryIngestLossReason.BodyExpired]: 1,
+      [TelemetryIngestLossReason.QueueLost]: 1,
+    });
+
+    const [stretch] = await InstanceIngestLossPeriodService.readLossStretches({
+      startsAt: new Date(now.getTime() - HOUR),
+      endsAt: now,
+    });
+
+    expect(stretch!.lostBatches).toBe(5);
+    expect(stretch!.reasons).toEqual({
+      [TelemetryIngestLossReason.StorageRefused]: 4,
+      [TelemetryIngestLossReason.BodyExpired]: 1,
+      [TelemetryIngestLossReason.QueueLost]: 1,
+    });
+  });
+
+  test("many workers adding to one stretch at once lose none of each other's counts", async () => {
+    const now: Date = await databaseNow();
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - 10 * MINUTE),
+      {
+        lostBatches: 1,
+        reasons: { [TelemetryIngestLossReason.StorageRefused]: 1 },
+      },
+    );
+
+    await Promise.all(
+      Array.from({ length: 12 }, (_: unknown, index: number) => {
+        return InstanceIngestLossPeriodService.recordLoss(
+          new Date(now.getTime() - (index + 1) * MINUTE),
+          {
+            lostBatches: 2,
+            reasons: { [TelemetryIngestLossReason.StorageRefused]: 2 },
+          },
+        );
+      }),
+    );
+
+    const rows: Array<{ lostBatches: string | null; reasons: unknown }> =
+      await readCounts();
+
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0]!.lostBatches)).toBe(25);
+    expect(rows[0]!.reasons).toEqual({
+      [TelemetryIngestLossReason.StorageRefused]: 25,
+    });
+  });
+
+  test("a stretch begun before the counts were kept keeps no count of its batches, as any would leave out what it lost before; its reasons are added", async () => {
+    await seedStretches([[20 * MINUTE, 30 * SECOND]]);
+    const now: Date = await databaseNow();
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+      {
+        lostBatches: 7,
+        reasons: { [TelemetryIngestLossReason.StorageRefused]: 7 },
+      },
+    );
+
+    const rows: Array<{ lostBatches: string | null; reasons: unknown }> =
+      await readCounts();
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.lostBatches).toBe(null);
+    expect(rows[0]!.reasons).toEqual({
+      [TelemetryIngestLossReason.StorageRefused]: 7,
+    });
+
+    const [stretch] = await InstanceIngestLossPeriodService.readLossStretches({
+      startsAt: new Date(now.getTime() - HOUR),
+      endsAt: now,
+    });
+
+    expect(stretch!.lostBatches).toBe(null);
+  });
+
+  test("a count kept as anything but a whole number is left out when added to, and a count never passes the most", async () => {
+    const now: Date = await databaseNow();
+    await database.query(
+      `INSERT INTO "${schema}"."InstanceIngestLossPeriod" ("startedAt", "lastLostAt", "lostBatches", "reasons", "version")
+       VALUES (now() - interval '5 minutes', now() - interval '30 seconds', 999999999999999999, '{"storage-refused": "x", "body-expired": 999999999999999999}'::jsonb, 1)`,
+    );
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+      {
+        lostBatches: 5,
+        reasons: {
+          [TelemetryIngestLossReason.StorageRefused]: 5,
+          [TelemetryIngestLossReason.BodyExpired]: 5,
+        },
+      },
+    );
+
+    const rows: Array<{ lostBatches: string | null; reasons: unknown }> =
+      await readCounts();
+
+    // The most a stretch counts: 10^15, which a JavaScript number reads exactly.
+    expect(rows[0]!.lostBatches).toBe("1000000000000000");
+    expect(rows[0]!.reasons).toEqual({
+      [TelemetryIngestLossReason.StorageRefused]: 5,
+      [TelemetryIngestLossReason.BodyExpired]: 5,
+    });
+  });
+
+  test("a window reads the stretches with their counts, oldest first", async () => {
+    await seedStretches([[5 * HOUR, 4 * HOUR]]);
+    const now: Date = await databaseNow();
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - 3 * MINUTE),
+      {
+        lostBatches: 1,
+        reasons: { [TelemetryIngestLossReason.BodyExpired]: 1 },
+      },
+    );
+
+    const read: Array<IngestLossStretch> =
+      await InstanceIngestLossPeriodService.readLossStretches({
+        startsAt: new Date(now.getTime() - 6 * HOUR),
+        endsAt: now,
+      });
+
+    expect(read).toHaveLength(2);
+    expectNear(read[0]!.startedAt, new Date(now.getTime() - 5 * HOUR));
+    expect(read[0]!.lostBatches).toBe(null);
+    expect(read[0]!.reasons).toBe(null);
+    expect(read[1]!.lostBatches).toBe(1);
+    expect(read[1]!.reasons).toEqual({
+      [TelemetryIngestLossReason.BodyExpired]: 1,
+    });
+  });
+
+  test("before the migration that adds the counts, a loss is still recorded and the stretches are still read", async () => {
+    await database.query(
+      `ALTER TABLE "${schema}"."InstanceIngestLossPeriod" DROP COLUMN "lostBatches", DROP COLUMN "reasons"`,
+    );
+
+    try {
+      const now: Date = await databaseNow();
+
+      expect(
+        await InstanceIngestLossPeriodService.recordLoss(
+          new Date(now.getTime() - 2 * MINUTE),
+          {
+            lostBatches: 1,
+            reasons: { [TelemetryIngestLossReason.StorageRefused]: 1 },
+          },
+        ),
+      ).toBe(true);
+
+      expect(await allStretches()).toHaveLength(1);
+
+      const read: Array<IngestLossStretch> =
+        await InstanceIngestLossPeriodService.readLossStretches({
+          startsAt: new Date(now.getTime() - HOUR),
+          endsAt: now,
+        });
+
+      expect(read).toHaveLength(1);
+      expect(read[0]!.lostBatches).toBe(null);
+      expect(read[0]!.reasons).toBe(null);
+
+      // What ReceivingCoverage reads never asked for them.
+      expect(
+        await InstanceIngestLossPeriodService.readLossPeriods({
+          startsAt: new Date(now.getTime() - HOUR),
+          endsAt: now,
+        }),
+      ).toHaveLength(1);
+    } finally {
+      await database.query(
+        `ALTER TABLE "${schema}"."InstanceIngestLossPeriod" ADD "lostBatches" bigint, ADD "reasons" jsonb`,
+      );
+    }
+  });
+
+  async function readLostQueues(): Promise<Array<unknown>> {
+    const rows: Array<{ lostQueues: unknown }> = await database.query(
+      `SELECT "lostQueues" FROM "${schema}"."InstanceIngestLossPeriod" ORDER BY "startedAt" ASC`,
+    );
+    return rows.map((row: { lostQueues: unknown }) => {
+      return row.lostQueues;
+    });
+  }
+
+  test("a loss of the queue's Valkey names the queues that held jobs then, the most each was seen to hold (#12773)", async () => {
+    const now: Date = await databaseNow();
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+      {
+        lostBatches: 0,
+        reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+        lostQueues: { WorkerNotifications: 42, Workflow: 3 },
+      },
+    );
+    // Another process saw the same loss, from a look a moment apart.
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - 2 * MINUTE),
+      {
+        lostBatches: 0,
+        reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+        lostQueues: { WorkerNotifications: 40, Runbook: 2 },
+      },
+    );
+
+    expect(await readLostQueues()).toEqual([
+      { WorkerNotifications: 42, Workflow: 3, Runbook: 2 },
+    ]);
+
+    const [stretch] = await InstanceIngestLossPeriodService.readLossStretches({
+      startsAt: new Date(now.getTime() - HOUR),
+      endsAt: now,
+    });
+
+    expect(stretch!.lostQueues).toEqual({
+      WorkerNotifications: 42,
+      Workflow: 3,
+      Runbook: 2,
+    });
+    expect(stretch!.reasons).toEqual({
+      [TelemetryIngestLossReason.QueueLost]: 2,
+    });
+  });
+
+  test("many processes naming the queues at once keep the most each saw", async () => {
+    const now: Date = await databaseNow();
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+      {
+        lostBatches: 0,
+        reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+      },
+    );
+
+    await Promise.all(
+      Array.from({ length: 12 }, (_: unknown, index: number) => {
+        return InstanceIngestLossPeriodService.recordLoss(
+          new Date(now.getTime() - MINUTE),
+          {
+            lostBatches: 0,
+            reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+            lostQueues: {
+              WorkerNotifications: 30 + index,
+              [`Queue${index}`]: 1,
+            },
+          },
+        );
+      }),
+    );
+
+    const [lostQueues] = await readLostQueues();
+
+    expect(lostQueues).toEqual({
+      WorkerNotifications: 41,
+      ...Object.fromEntries(
+        Array.from({ length: 12 }, (_: unknown, index: number) => {
+          return [`Queue${index}`, 1];
+        }),
+      ),
+    });
+  });
+
+  test("what a stretch names already that is no count is left out when it is named again, and a count never passes the most", async () => {
+    await database.query(
+      `INSERT INTO "${schema}"."InstanceIngestLossPeriod" ("startedAt", "lastLostAt", "lostQueues", "version")
+       VALUES (now() - interval '5 minutes', now() - interval '30 seconds', '{"Workflow": "x", "Worker": 9999999999999999, "Runbook": -2}'::jsonb, 1)`,
+    );
+    const now: Date = await databaseNow();
+
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+      {
+        lostBatches: 0,
+        reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+        lostQueues: { Workflow: 2 },
+      },
+    );
+
+    expect(await readLostQueues()).toEqual([
+      { Workflow: 2, Worker: 1_000_000_000_000_000 },
+    ]);
+
+    // Kept as anything but an object, it is read as naming none.
+    await database.query(
+      `UPDATE "${schema}"."InstanceIngestLossPeriod" SET "lostQueues" = '[1, 2]'::jsonb`,
+    );
+    await InstanceIngestLossPeriodService.recordLoss(
+      new Date(now.getTime() - MINUTE),
+      {
+        lostBatches: 0,
+        reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+        lostQueues: { Telemetry: 7 },
+      },
+    );
+
+    expect(await readLostQueues()).toEqual([{ Telemetry: 7 }]);
+  });
+
+  test("before the migration that adds the queues, a loss is still recorded and the stretches are still read with their counts", async () => {
+    await database.query(
+      `ALTER TABLE "${schema}"."InstanceIngestLossPeriod" DROP COLUMN "lostQueues"`,
+    );
+
+    try {
+      const now: Date = await databaseNow();
+
+      expect(
+        await InstanceIngestLossPeriodService.recordLoss(
+          new Date(now.getTime() - 2 * MINUTE),
+          {
+            lostBatches: 1,
+            reasons: { [TelemetryIngestLossReason.QueueLost]: 1 },
+            lostQueues: { WorkerNotifications: 42 },
+          },
+        ),
+      ).toBe(true);
+
+      const read: Array<IngestLossStretch> =
+        await InstanceIngestLossPeriodService.readLossStretches({
+          startsAt: new Date(now.getTime() - HOUR),
+          endsAt: now,
+        });
+
+      expect(read).toHaveLength(1);
+      expect(read[0]!.lostBatches).toBe(1);
+      expect(read[0]!.reasons).toEqual({
+        [TelemetryIngestLossReason.QueueLost]: 1,
+      });
+      expect(read[0]).not.toHaveProperty("lostQueues");
+    } finally {
+      await database.query(
+        `ALTER TABLE "${schema}"."InstanceIngestLossPeriod" ADD "lostQueues" jsonb`,
+      );
+    }
   });
 });

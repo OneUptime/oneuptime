@@ -1,5 +1,5 @@
 import DatabaseConfig from "../../DatabaseConfig";
-import { LetsEncryptAccountKey } from "../../EnvironmentConfig";
+import { issuesFreeCustomDomainCertificates } from "../../EnvironmentConfig";
 import Protocol from "../../../Types/API/Protocol";
 
 /*
@@ -11,10 +11,13 @@ import Protocol from "../../../Types/API/Protocol";
  *
  *   - a domain with the free certificate in place, first;
  *   - else one with its own certificate, once its record is found;
- *   - else, on an installation that issues no free certificates (no Let's
- *     Encrypt account key: the operator's own proxy ends TLS), one whose
- *     record is found;
+ *   - else, on an installation that issues no free certificates
+ *     (issuesFreeCustomDomainCertificates: the operator's own proxy ends
+ *     TLS), one whose record is found;
  *   - else none: the page's address on OneUptime's own domain.
+ *
+ * Where free certificates are issued, a domain with only its record found is
+ * still waiting for its certificate, and a link to it would not open yet.
  *
  * A domain with a certificate is known to answer over HTTPS; one with only
  * its record found answers over the installation's own protocol, so an
@@ -34,7 +37,7 @@ export default class UsableCustomDomain {
     data?: { issuesFreeCertificates?: boolean | undefined },
   ): T | null {
     const issuesFreeCertificates: boolean =
-      data?.issuesFreeCertificates ?? Boolean(LetsEncryptAccountKey);
+      data?.issuesFreeCertificates ?? issuesFreeCustomDomainCertificates();
 
     const named: Array<T> = domains.filter((domain: T): boolean => {
       return Boolean(domain.fullDomain);

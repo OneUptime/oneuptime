@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **自托管：** 使用 `YOUR-ONEUPTIME-HOST:443`。自托管的 OneUptime 只接受通过 TLS 的 OTLP/gRPC：参见 [基于 gRPC 的 OTLP](/docs/telemetry/open-telemetry#基于-grpc-的-otlp)。
+- **自托管：** 如果你的 OneUptime 自己提供 HTTPS，请使用 `YOUR-ONEUPTIME-HOST:443`；如果它接受不带 TLS 的 OTLP/gRPC，请使用 `YOUR-ONEUPTIME-HOST:4317` 并加上 `--insecure true`：参见 [基于 gRPC 的 OTLP](/docs/telemetry/open-telemetry#基于-grpc-的-otlp)。
 - **属性仍由应用设置。** 代理会向每个应用注入它自己的 `OTEL_EXPORTER_OTLP_ENDPOINT` 和 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`，因此请在应用中去掉这两项，保留 `OTEL_SERVICE_NAME` 和 `OTEL_RESOURCE_ATTRIBUTES`。代理会转发应用发送的内容，因此 `cloud.*` 和副本 ID 仍然来自每个应用。
 - **你的 `OTEL_RESOURCE_ATTRIBUTES` 优先。** 代理也会设置 `OTEL_RESOURCE_ATTRIBUTES`，而应用上设置的值会替换它：请在你的值中包含容器应用名称和副本 ID，或在代码中设置它们。
 

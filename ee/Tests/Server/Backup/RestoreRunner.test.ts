@@ -578,6 +578,50 @@ describe("RestoreRunner", () => {
       expect(clickhouse.calls).not.toContain("renameDatabase");
     });
 
+    describe("a backup made with another ENCRYPTION_SECRET (#12874)", () => {
+      beforeEach(() => {
+        const name: string = String(tables.runs.get(backup.id!)!["name"]);
+        const key: string = getBackupManifestKey(FOLDER, name);
+        const manifest: JSONObject = JSON.parse(
+          storage.objects.get(key)!.body.toString("utf8"),
+        ) as JSONObject;
+
+        // Encrypted with a key this installation does not have.
+        manifest["encryptionCheck"] = "U2FsdGVkX19vdGhlcnNlY3JldA==";
+        storage.write(key, JSON.stringify(manifest));
+      });
+
+      test("is not restored when the run was not queued acknowledging it, and nothing is touched", async () => {
+        const restore: BackupRun = queueRestore();
+
+        expect(await restoreRunner.run({ run: restore })).toBe(false);
+
+        const row: StoredRow = tables.runs.get(restore.id!)!;
+
+        expect(stepOf(row, BackupStepKey.CheckBackup)?.status).toBe(
+          BackupStepStatus.Failed,
+        );
+        expect(row["error"]).toContain(
+          "This backup was made with another ENCRYPTION_SECRET.",
+        );
+        expect(row["error"]).toContain("The restore was not acknowledged");
+        expect(postgres.calls).not.toContain("createDatabase");
+        expect(projectNames()).toContain("Made after the backup");
+      });
+
+      test("is restored when it was acknowledged", async () => {
+        const restore: BackupRun = queueRestore({
+          runnerState: {
+            takeBackupFirst: true,
+            acknowledgedWarnings: ["encryption-secret-differs"],
+          },
+        });
+
+        expect(await restoreRunner.run({ run: restore })).toBe(true);
+        expect(projectNames()).toEqual(["Acme", "Globex"]);
+      });
+    });
+
     test("when the backup row is gone: says so", async () => {
       const restore: BackupRun = queueRestore({
         restoredBackupRunId: ObjectID.generate().toString(),
@@ -632,6 +676,13 @@ describe("RestoreRunner", () => {
   test("the state a run records reads back as it was written, and nothing else", () => {
     const state: RestoreRunnerState = readRestoreRunnerState({
       takeBackupFirst: true,
+      // Only the warnings that need acknowledging, each once.
+      acknowledgedWarnings: [
+        "encryption-secret-differs",
+        "older-version",
+        "encryption-secret-differs",
+        3,
+      ],
       postgresRestoreDatabase: "db_restore_1",
       postgresSetAsideDatabase: "db_before_restore_1",
       postgresSwitched: true,
@@ -643,6 +694,7 @@ describe("RestoreRunner", () => {
 
     expect(state).toEqual({
       takeBackupFirst: true,
+      acknowledgedWarnings: ["encryption-secret-differs"],
       postgresRestoreDatabase: "db_restore_1",
       postgresSetAsideDatabase: "db_before_restore_1",
       postgresSwitched: true,

@@ -59,8 +59,17 @@ export default class ProbeConnectionDowntimeGrace {
 
   private readonly graceInSeconds: number;
 
-  public constructor(graceInMinutes: number) {
+  /*
+   * Where the grace keeps its keys: the probes' own by default. Another job
+   * that marks things offline when they go silent passes its own (Workers
+   * Runner:UpdateLiveStatus, "runner-connection-status", #12963), so its
+   * grace starts from a gap in its own ticks and runs for its own length.
+   */
+  private readonly cacheNamespace: string;
+
+  public constructor(graceInMinutes: number, cacheNamespace?: string) {
     this.graceInSeconds = graceInMinutes * 60;
+    this.cacheNamespace = cacheNamespace || CACHE_NAMESPACE;
   }
 
   /*
@@ -74,14 +83,19 @@ export default class ProbeConnectionDowntimeGrace {
   public async canMarkProbesDisconnected(): Promise<boolean> {
     try {
       const tickedRecently: string | null = await GlobalCache.getString(
-        CACHE_NAMESPACE,
+        this.cacheNamespace,
         TICKED_RECENTLY_KEY,
       );
 
-      await GlobalCache.setString(CACHE_NAMESPACE, TICKED_RECENTLY_KEY, "1", {
-        expiresInSeconds:
-          ProbeConnectionDowntimeGrace.MISSED_TICK_THRESHOLD_IN_SECONDS,
-      });
+      await GlobalCache.setString(
+        this.cacheNamespace,
+        TICKED_RECENTLY_KEY,
+        "1",
+        {
+          expiresInSeconds:
+            ProbeConnectionDowntimeGrace.MISSED_TICK_THRESHOLD_IN_SECONDS,
+        },
+      );
 
       if (tickedRecently === null) {
         /*
@@ -90,13 +104,13 @@ export default class ProbeConnectionDowntimeGrace {
          * the grace and no probe would ever be marked Disconnected.
          */
         const graceStartedRecently: string | null = await GlobalCache.getString(
-          CACHE_NAMESPACE,
+          this.cacheNamespace,
           GRACE_COOLDOWN_KEY,
         );
 
         if (graceStartedRecently === null) {
           await GlobalCache.setString(
-            CACHE_NAMESPACE,
+            this.cacheNamespace,
             DISCONNECT_GRACE_KEY,
             "1",
             {
@@ -105,7 +119,7 @@ export default class ProbeConnectionDowntimeGrace {
           );
 
           await GlobalCache.setString(
-            CACHE_NAMESPACE,
+            this.cacheNamespace,
             GRACE_COOLDOWN_KEY,
             "1",
             {
@@ -121,14 +135,14 @@ export default class ProbeConnectionDowntimeGrace {
       }
 
       const graceRunning: string | null = await GlobalCache.getString(
-        CACHE_NAMESPACE,
+        this.cacheNamespace,
         DISCONNECT_GRACE_KEY,
       );
 
       return graceRunning === null;
     } catch (err) {
       logger.error(
-        "Probe connection downtime grace: cache unavailable, marking stale probes Disconnected without a grace period",
+        `Connection downtime grace (${this.cacheNamespace}): cache unavailable, marking silent ones Disconnected without a grace period`,
         { service: "workers" },
       );
       logger.error(err, { service: "workers" });

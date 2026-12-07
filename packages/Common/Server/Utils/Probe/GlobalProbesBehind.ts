@@ -17,7 +17,10 @@ import {
 import {
   ProbeReplicaDiagnostics,
   getProbeConfigEnvPrefix,
+  getProbeHelmDeployment,
 } from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import { ProbeHelmDeployment } from "../../../Types/Probe/ProbeDeployment";
+import { ProbeHelmDeploymentRunning } from "../../../Types/InstallationHealth/ProbeFixOnDeployment";
 import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
 import ProbeDevicePollCapacityReader, {
   LIVE_COPY_WITHIN_MS,
@@ -52,6 +55,11 @@ const CHANNEL_WORDS: Record<ServerAlertChannel, string> = {
   [ServerAlertChannel.Push]: "push",
   [ServerAlertChannel.SMS]: "SMS",
   [ServerAlertChannel.Email]: "the Admin Notification Email",
+  // A webhook, Slack, Teams, PagerDuty, Opsgenie or a OneUptime project (#12789).
+  [ServerAlertChannel.Destinations]: "the alert destinations",
+  // Tried last, only when nothing else took it (#12787).
+  [ServerAlertChannel.MasterAdmins]:
+    "their own email when nothing else takes it",
 };
 
 /*
@@ -67,9 +75,10 @@ const CHANNEL_WORDS: Record<ServerAlertChannel, string> = {
  * #9500): one reader, so the two never disagree about which probe is
  * behind.
  *
- * A probe that is not connected is never behind - Disconnected says more,
- * and the job keeps nothing for it. Global probes are few, so every
- * connected one is read and judged here rather than narrowed in SQL.
+ * A probe that is not connected is never behind - Disconnected says more
+ * (GlobalProbesDisconnectedReader, #12953), and the job keeps nothing for
+ * it. Global probes are few, so every connected one is read and judged
+ * here rather than narrowed in SQL.
  *
  * One behind for GLOBAL_PROBES_BEHIND_ALARM_AFTER_MS raises an alarm in the
  * server log too (alarmText, ProbeAlarmLog), each time ServerAlerts looks
@@ -145,6 +154,10 @@ export default class GlobalProbesBehind {
    * cannot tell: OneUptime Health's fix then names both probes' settings,
    * each with the name it goes with. One read a probe, however many kinds
    * of work it is behind on; the store never throws.
+   *
+   * And how the Helm chart runs it, with how many copies were heard from
+   * (getProbeHelmDeployment, #12962): null when they say it is not the
+   * chart's, or not alike; left out when none was heard from.
    */
   public static async withConfigEnvPrefixes(data: {
     behind: Array<InstallationHealthProbeBehind>;
@@ -154,6 +167,8 @@ export default class GlobalProbesBehind {
       string,
       string | null
     >();
+    const helms: Map<string, ProbeHelmDeploymentRunning | null | undefined> =
+      new Map<string, ProbeHelmDeploymentRunning | null | undefined>();
 
     for (const entry of data.behind) {
       if (prefixes.has(entry.id)) {
@@ -174,13 +189,36 @@ export default class GlobalProbesBehind {
           withinMs: LIVE_COPY_WITHIN_MS,
         }),
       );
+
+      const heard: {
+        helm: ProbeHelmDeployment | null;
+        running: number;
+      } | null = getProbeHelmDeployment({
+        replicas: replicas,
+        now: data.now,
+        withinMs: LIVE_COPY_WITHIN_MS,
+      });
+
+      helms.set(
+        entry.id,
+        heard
+          ? heard.helm
+            ? { ...heard.helm, running: heard.running }
+            : null
+          : undefined,
+      );
     }
 
     return data.behind.map(
       (entry: InstallationHealthProbeBehind): InstallationHealthProbeBehind => {
         const prefix: string | null = prefixes.get(entry.id) || null;
+        const helm: ProbeHelmDeploymentRunning | null | undefined = helms.get(
+          entry.id,
+        );
+        const withHelm: InstallationHealthProbeBehind =
+          helm === undefined ? entry : { ...entry, helm: helm };
 
-        return prefix ? { ...entry, configEnvPrefix: prefix } : entry;
+        return prefix ? { ...withHelm, configEnvPrefix: prefix } : withHelm;
       },
     );
   }

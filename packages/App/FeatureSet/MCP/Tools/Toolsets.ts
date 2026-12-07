@@ -16,6 +16,10 @@
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import { McpToolInfo } from "../Types/McpTypes";
 import {
+  CLOSED_LOOP_TOOLSET_TOOL_NAMES,
+  getClosedLoopToolsForDomainToolset,
+} from "./ClosedLoopTools";
+import {
   CORE_SRE_INTELLIGENCE_TOOL_NAMES,
   getSreIntelligenceToolsForDomainToolset,
   SRE_INTELLIGENCE_TOOL_NAMES,
@@ -24,6 +28,7 @@ import {
 export type McpToolsetName =
   | "core"
   | "sre"
+  | "closed-loop"
   | "incidents"
   | "alerts"
   | "monitors"
@@ -54,7 +59,12 @@ export const MCP_TOOLSET_DEFINITIONS: ReadonlyArray<McpToolsetDefinition> = [
   {
     name: "sre",
     description:
-      "Curated read-only AI SRE & Analytics intelligence tools (also aliased as 'intelligence'): trace waterfalls, metric anomaly detection, top exceptions, log histograms, continuous profiling, recent deploys/changes, code correlation, SLOs, timelines, and AI investigations.",
+      "Curated read-only AI SRE & Analytics intelligence tools (also aliased as 'intelligence'): trace waterfalls, metric anomaly detection, top exceptions, log histograms, continuous profiling, recent deploys/changes, code correlation, SLOs, timelines, AI investigations, insights, code tasks, auto-remediation suggestions, and AI outcomes.",
+  },
+  {
+    name: "closed-loop",
+    description:
+      "Curated Closed-Loop AI SRE & Automation tools (also aliased as 'ai'): read AI investigations, AI Insights, Code Tasks, Auto-Remediation suggestions, and AI outcomes, plus record deployments, confirm/dismiss insights, start Code Tasks, and trigger Runbooks or Workflows.",
   },
   {
     name: "incidents",
@@ -143,6 +153,7 @@ const VALID_TOOLSET_SET: ReadonlySet<string> = new Set<string>(
  */
 export const TOOLSET_ALIASES: Readonly<Record<string, McpToolsetName>> = {
   intelligence: "sre",
+  ai: "closed-loop",
 };
 
 /**
@@ -274,7 +285,14 @@ const DOMAIN_TOOLSET_RULES: Record<
 > = {
   sre: {
     tables: new Set(),
-    tools: new Set(SRE_INTELLIGENCE_TOOL_NAMES),
+    tools: new Set([
+      ...SRE_INTELLIGENCE_TOOL_NAMES,
+      ...getClosedLoopToolsForDomainToolset("sre"),
+    ]),
+  },
+  "closed-loop": {
+    tables: new Set(),
+    tools: new Set(CLOSED_LOOP_TOOLSET_TOOL_NAMES),
   },
   incidents: {
     tables: new Set([
@@ -297,6 +315,7 @@ const DOMAIN_TOOLSET_RULES: Record<
       "add_incident_note",
       "oneuptime_move_in_list",
       ...getSreIntelligenceToolsForDomainToolset("incidents"),
+      ...getClosedLoopToolsForDomainToolset("incidents"),
     ]),
   },
   alerts: {
@@ -315,6 +334,7 @@ const DOMAIN_TOOLSET_RULES: Record<
       "add_alert_note",
       "oneuptime_move_in_list",
       ...getSreIntelligenceToolsForDomainToolset("alerts"),
+      ...getClosedLoopToolsForDomainToolset("alerts"),
     ]),
   },
   monitors: {
@@ -349,6 +369,7 @@ const DOMAIN_TOOLSET_RULES: Record<
     tools: new Set([
       "set_up_service_monitor",
       ...getSreIntelligenceToolsForDomainToolset("telemetry"),
+      ...getClosedLoopToolsForDomainToolset("telemetry"),
     ]),
   },
   "on-call": {
@@ -390,7 +411,10 @@ const DOMAIN_TOOLSET_RULES: Record<
   },
   workflows: {
     tables: new Set(["Workflow", "Runbook", "Label"]),
-    tools: new Set([...getSreIntelligenceToolsForDomainToolset("workflows")]),
+    tools: new Set([
+      ...getSreIntelligenceToolsForDomainToolset("workflows"),
+      ...getClosedLoopToolsForDomainToolset("workflows"),
+    ]),
   },
   infrastructure: {
     tables: new Set([

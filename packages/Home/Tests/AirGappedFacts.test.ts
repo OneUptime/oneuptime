@@ -66,6 +66,8 @@ const UPDATE_CHECK_JOB: string =
   "packages/App/FeatureSet/Workers/Jobs/InstanceUpdate/CheckForNewVersion.ts";
 const CHECK_IN_JOB: string =
   "packages/App/FeatureSet/Workers/Jobs/InstanceCheckIn/CheckIn.ts";
+// Where the check-in goes, which the Network check asks too (#12982).
+const CHECK_IN_URL: string = "packages/Common/Server/Utils/InstanceCheckIn.ts";
 const SIGN_UP_API: string =
   "packages/App/FeatureSet/Identity/API/Authentication.ts";
 const REGISTER_PAGE: string =
@@ -418,13 +420,18 @@ describe("step 1: mirror the images", () => {
       "clamav:\n  # Run ClamAV in the cluster (a Deployment and a Service) and scan with it.\n  enabled: false\n",
     );
     expectFileToSay(CHART_VALUES, "keda:\n  enabled: false\n");
+    /*
+     * The database operators' enabled is left unset (#12872): off, unless
+     * highAvailability - false in a stock install - turns them on.
+     */
+    expectFileToSay(CHART_VALUES, "\nhighAvailability: false\n");
     expectFileToSay(
       CHART_VALUES,
-      "postgresOperator:\n  cnpg:\n    enabled: false\n",
+      "postgresOperator:\n  cnpg:\n    # true or false decides. Deliberately NOT set here: unset, it is off, unless\n    # highAvailability (above) turns it on for a new install.",
     );
     expectFileToSay(
       CHART_VALUES,
-      "clickhouseOperator:\n  altinity:\n    enabled: false\n",
+      "clickhouseOperator:\n  altinity:\n    # true or false decides. Deliberately NOT set here: unset, it is off, unless\n    # highAvailability (top of this file) turns it on for a new install.",
     );
     // Once one is on, its image is named like any other: image.overrides.
     expectFileToSay(
@@ -499,9 +506,10 @@ describe("step 3: point the install inward", () => {
       CHART_HELPERS,
       "- name: DISABLE_UPDATE_CHECK\n  value: {{ default false $.Values.updateCheck.disabled | squote }}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns it off.
     expectFileToSay(
       ENVIRONMENT_CONFIG,
-      'process.env["DISABLE_UPDATE_CHECK"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_UPDATE_CHECK",\n  false,\n);',
     );
     expectFileToSay(UPDATE_CHECK_JOB, "if (DisableUpdateCheck) {");
   });
@@ -511,9 +519,10 @@ describe("step 3: point the install inward", () => {
       CHART_HELPERS,
       "- name: DISABLE_INSTANCE_CHECK_IN\n  value: {{ default false (($.Values.instanceCheckIn).disabled) | squote }}",
     );
+    // Read by the shared parser since #12876: true, in any case, turns it off.
     expectFileToSay(
       ENVIRONMENT_CONFIG,
-      'process.env["DISABLE_INSTANCE_CHECK_IN"] === "true"',
+      'parseBooleanEnvVar(\n  "DISABLE_INSTANCE_CHECK_IN",\n  false,\n);',
     );
     expectFileToSay(CHECK_IN_JOB, "if (DisableInstanceCheckIn) {");
   });
@@ -712,7 +721,7 @@ describe("what runs inside the network", () => {
     );
   });
 
-  test("telemetry comes in over OpenTelemetry on HTTP, Fluentd and Fluent Bit, syslog and agents", () => {
+  test("telemetry comes in over OpenTelemetry on HTTP and gRPC, Fluentd and Fluent Bit, syslog and agents", () => {
     expectFileToSay(
       CHART_VALUES,
       "# metrics / logs / profiles (HTTP + gRPC), Fluentd logs, Syslog logs, and",
@@ -721,23 +730,21 @@ describe("what runs inside the network", () => {
       docsPagePath("self-hosted/architecture"),
       'Senders["Telemetry senders:<br/>OpenTelemetry,<br/>Fluent Bit,<br/>syslog, agents"]',
     );
-    expect(capability("telemetry")).toContain("OpenTelemetry over HTTP,");
+    expect(capability("telemetry")).toContain(
+      "OpenTelemetry over HTTP and gRPC,",
+    );
   });
 
-  test("gRPC is left off the page: it needs an ingress that ends TLS itself, which uses Let's Encrypt", () => {
+  test("gRPC needs no certificate: OTLP over gRPC comes in without TLS on port 4317, on Docker Compose and Kubernetes (#12977)", () => {
     expectFileToSay(
       docsPagePath("installation/docker-compose"),
-      "Behind your own proxy, send telemetry over OTLP/HTTP (`/otlp`). OTLP over gRPC reaches OneUptime only when its own ingress ends TLS (`PROVISION_SSL=true`).",
+      "The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default",
     );
     expectFileToSay(
       docsPagePath("telemetry/open-telemetry"),
-      "On a self-hosted installation, gRPC reaches OneUptime only over HTTPS: a plain-HTTP (h2c) connection is refused.",
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default",
     );
-    expectFileToSay(
-      "config.example.env",
-      "This requires port 80/443 to be reachable for Let's Encrypt validation",
-    );
-    expect(capability("telemetry")).not.toContain("gRPC");
+    expectFileToSay(CHART_VALUES, "# OTLP over gRPC without TLS (#12977)");
   });
 
   test("Mattermost and IRC are workflow steps, and webhooks reach private addresses when allowed", () => {
@@ -842,7 +849,11 @@ describe("what reaches out, and how it is stopped", () => {
     const address: string =
       "https://oneuptime.com/api/open-source-deployment/check-in";
 
-    expectFileToSay(CHECK_IN_JOB, `"${address}"`);
+    expectFileToSay(CHECK_IN_URL, `"${address}"`);
+    expectFileToSay(
+      CHECK_IN_JOB,
+      "url: URL.fromString(INSTANCE_CHECK_IN_URL),",
+    );
     expect(new URL(address).host).toBe(
       plainText(connection("instance-check-in").destination),
     );
@@ -1366,6 +1377,12 @@ const ARCHITECTURE_ROWS: Record<string, DocsRowOnPage> = {
   "Let's Encrypt": "certificates",
   "ClamAV's signature updates, from `database.clamav.net`":
     "malware-signatures",
+  // #12784: off until a heartbeat URL is set, and sent only to it.
+  "The heartbeat URL you set, such as an Incoming Request monitor's on OneUptime Cloud":
+    {
+      leftOut:
+        "Sent only once you set a heartbeat URL, and only to that URL: inside a gap, a monitor inside your network.",
+    },
 };
 
 const GUIDE_ROWS: Record<string, DocsRowOnPage> = {
@@ -1657,6 +1674,31 @@ describe("step 1 carries a release across with the bundle script", () => {
     expect(repoPathExists("Tests/Ops/AirGapBundleScript.test.js")).toBe(true);
     expect(AirGappedSteps[0]!.link!.href).toBe(AirGappedDocs.installation);
   });
+
+  test("every image includes the kubectl Jobs', which render only against a cluster, and none is a floating tag", () => {
+    /*
+     * The hook that grows a data volume and the one-pass Job never show in
+     * `helm template` (#12862). They run the image the cleanup CronJobs run,
+     * so the script renders those alone, turned on, to list it.
+     */
+    expect(AirGappedSteps[0]!.description).toContain(
+      "writes every image a release's chart runs",
+    );
+    expectFileToSay(SCRIPT, "--set cronJobs.cleanup.enabled=true \\");
+    expectFileToSay(SCRIPT, "--show-only templates/cleanup-cron-job.yaml");
+    // That image is the release's own Runner, pinned and signed with it.
+    expectFileToSay(
+      `${CHART}/templates/_kubectl.tpl`,
+      '{{- include "oneuptime.image" (dict "Values" .Values "ServiceName" "runner") -}}',
+    );
+    expectFileToSay(
+      `${CHART}/templates/storage-grow.yaml`,
+      'image: {{ include "oneuptime.kubectlImage" . | quote }}',
+    );
+    // Held for every image the chart can run, and to a tag that is not latest.
+    expect(repoPathExists("Tests/Ops/AirGapImagesComplete.test.js")).toBe(true);
+    expect(repoPathExists(`${CHART}/tests/image-tags_test.yaml`)).toBe(true);
+  });
 });
 
 describe("the evidence a security review gets", () => {
@@ -1772,8 +1814,16 @@ describe("the evidence a security review gets", () => {
 });
 
 describe("the questions buyers ask", () => {
-  test("Docker Compose names Docker Hub's images and pulls them when it updates", () => {
-    expectFileToSay("docker-compose.yml", "image: oneuptime/app:${APP_TAG}");
+  test("Docker Compose pulls every image from the registry IMAGE_REGISTRY names, and pulls them when it updates", () => {
+    expectFileToSay(
+      "docker-compose.yml",
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}",
+    );
+    expectFileToSay(
+      "docker-compose.base.yml",
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}postgres:${POSTGRES_VERSION:-15}",
+    );
+    expectFileToSay("config.example.env", "\nIMAGE_REGISTRY=\n");
 
     const scripts: Record<string, string> = JSON.parse(
       repoFile("package.json"),
@@ -1786,7 +1836,29 @@ describe("the questions buyers ask", () => {
     );
     expect(scripts["start"]).not.toContain("docker compose pull");
     expect(faqAnswer("Can we run it with Docker Compose?")).toContain(
-      "Docker Compose names its images as Docker Hub does and pulls them when it updates",
+      "Set IMAGE_REGISTRY in config.env and Docker Compose pulls every image, the databases' too, from your own registry",
+    );
+  });
+
+  test("a Docker Compose install takes each release across in a bundle, and npm run update takes the next one from it (#12978)", () => {
+    expectFileToSay(
+      "HelmChart/AirGap/install.sh",
+      "air-gap.sh save   --version VERSION [--compose] [options]",
+    );
+    expectFileToSay(
+      "HelmChart/AirGap/install.sh",
+      "air-gap.sh load   --bundle FOLDER [--install FOLDER]",
+    );
+    expectFileToSay(
+      "Scripts/Install/Update.js",
+      "environment.ONEUPTIME_UPDATE_BUNDLE",
+    );
+    expectFileToSay(
+      docsPagePath("installation/air-gapped"),
+      "ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update",
+    );
+    expect(faqAnswer("Can we run it with Docker Compose?")).toContain(
+      "`air-gap.sh save --compose` saves its images and files, `air-gap.sh load` installs it, and `npm run update` updates to the next release from its folder.",
     );
   });
 

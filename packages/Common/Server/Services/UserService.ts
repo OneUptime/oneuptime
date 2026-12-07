@@ -114,6 +114,7 @@ import EmailChangeConfirmation, {
 } from "../Utils/EmailChange/EmailChangeConfirmation";
 import EmailAddressChangedNotice from "../Utils/EmailChange/EmailAddressChangedNotice";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
+import FirstAdminSetupToken from "../Utils/FirstAdmin/FirstAdminSetupToken";
 import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
 import {
   EMAIL_ADDRESS_CHANGED_BY_KEY,
@@ -2267,11 +2268,18 @@ export class Service extends DatabaseService<Model> {
    * rather than honoured (signup creates with `isRoot: true`, which bypasses
    * the column's empty `create: []` access control). For the same reason it
    * refuses a user that already carries an `_id`.
+   *
+   * The first account of a self-hosted server is created only with the
+   * server's setup token (`setupToken`, FirstAdminSetupToken, #12837), which
+   * only the person who installed the server has. Without it the signup is
+   * refused and nothing is created. Once the server has an account the
+   * token is not asked for, and is ignored.
    */
   @CaptureSpan()
   public async createUserOnSignup(data: {
     user: Model;
     props: DatabaseCommonInteractionProps;
+    setupToken?: string | undefined;
   }): Promise<Model> {
     /*
      * A signup is always a new row. TypeORM's save() turns an entity carrying
@@ -2301,20 +2309,96 @@ export class Service extends DatabaseService<Model> {
       });
     }
 
-    /*
-     * Self-hosted: the first user to sign up bootstraps the instance as Master
-     * Admin. The eligibility check reads the User table and the create writes to
-     * it, which is a read-then-write and therefore not atomic on its own — two
-     * signups landing together both counted zero users and both became Master
-     * Admin (GHSA-3qqq-hprx-g2jw). Serialize the check and the insert
-     * instance-wide so the second request observes the first one's row.
-     *
-     * The mutex is the Redis one every other cross-process critical section in
-     * this codebase uses (Semaphore), not a Postgres advisory lock. It holds no
-     * database connection and no open transaction, so serializing signups
-     * cannot pin a pooled backend `idle in transaction`, and it is unaffected
-     * by how PgBouncer is pooling.
-     */
+    // Self-hosted: the first user to sign up bootstraps the instance as Master Admin.
+    return await this.runFirstMasterAdminElection(async (): Promise<Model> => {
+      const isFirstAccount: boolean = await this.isInstanceAwaitingFirstUser();
+
+      /*
+       * The first account becomes the server's admin, so only the person who
+       * installed the server may create it: with the server's setup token
+       * (#12837). Without the token nothing is created at all - an ordinary
+       * account would end this election for good, and nobody could become the
+       * admin. Checked under the mutex, with the count it depends on.
+       */
+      if (isFirstAccount) {
+        FirstAdminSetupToken.assertMatches(data.setupToken);
+      }
+
+      data.user.isMasterAdmin = isFirstAccount;
+
+      return await this.create({
+        data: data.user,
+        props: data.props,
+      });
+    });
+  }
+
+  /**
+   * The first admin account, created by the server itself from its own
+   * configuration rather than by a signup: ONEUPTIME_FIRST_ADMIN_EMAIL and
+   * ONEUPTIME_FIRST_ADMIN_PASSWORD, or firstAdmin in the Helm chart
+   * (Utils/FirstAdmin/FirstAdminFromConfiguration, #1358). Only the operator
+   * sets those, so no setup token is asked for.
+   *
+   * It runs the election a signup runs, under the same mutex: the account is
+   * created only while the server has none, as its Master Admin, with its
+   * address taken as verified. Returns null, having created nothing, once
+   * the server has an account, and always on OneUptime Cloud, which has no
+   * first-user bootstrap.
+   */
+  @CaptureSpan()
+  public async createFirstAdmin(data: { user: Model }): Promise<Model | null> {
+    // A new row, never an UPDATE of the row an `_id` names (see createUserOnSignup).
+    if (data.user._id) {
+      throw new BadDataException(
+        "An id cannot be supplied for the first admin account.",
+      );
+    }
+
+    if (IsBillingEnabled) {
+      return null;
+    }
+
+    return await this.runFirstMasterAdminElection(
+      async (): Promise<Model | null> => {
+        if (!(await this.isInstanceAwaitingFirstUser())) {
+          return null;
+        }
+
+        data.user.isMasterAdmin = true;
+        data.user.isPasswordGenerated = false;
+        data.user.isEmailVerified = true;
+
+        return await this.create({
+          data: data.user,
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    );
+  }
+
+  /*
+   * Runs `elect` - the check whether the next account is the instance's first
+   * Master Admin, and the insert of that account - under the instance-wide
+   * election mutex.
+   *
+   * The eligibility check reads the User table and the create writes to it,
+   * which is a read-then-write and therefore not atomic on its own — two
+   * signups landing together both counted zero users and both became Master
+   * Admin (GHSA-3qqq-hprx-g2jw). Serialize the check and the insert
+   * instance-wide so the second request observes the first one's row.
+   *
+   * The mutex is the Redis one every other cross-process critical section in
+   * this codebase uses (Semaphore), not a Postgres advisory lock. It holds no
+   * database connection and no open transaction, so serializing signups
+   * cannot pin a pooled backend `idle in transaction`, and it is unaffected
+   * by how PgBouncer is pooling.
+   */
+  private async runFirstMasterAdminElection<T>(
+    elect: () => Promise<T>,
+  ): Promise<T> {
     let mutex: SemaphoreMutex;
 
     try {
@@ -2331,7 +2415,7 @@ export class Service extends DatabaseService<Model> {
        * election — the fallback is the vulnerability.
        */
       logger.error(
-        "Refusing to create a signup: could not acquire the first-Master-Admin election lock.",
+        "Refusing to create an account: could not acquire the first-Master-Admin election lock.",
       );
       logger.error(err);
 
@@ -2347,12 +2431,7 @@ export class Service extends DatabaseService<Model> {
      * blocking every other signup until lockTimeout elapses.
      */
     try {
-      data.user.isMasterAdmin = await this.isInstanceAwaitingFirstUser();
-
-      return await this.create({
-        data: data.user,
-        props: data.props,
-      });
+      return await elect();
     } finally {
       try {
         await Semaphore.release(mutex);

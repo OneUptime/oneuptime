@@ -136,7 +136,7 @@ outboundConnections:
 
 Denne indstilling gælder ikke for en global LLM-udbyder, som en administrator konfigurerer i stedet for et projekt (med variablerne `GLOBAL_LLM_PROVIDER_*`, Helm-chartets værdi `vllm.globalProvider` eller i Admin-dashboard under **Indstillinger** > **Globale LLM-udbydere**): En sådan udbyder kan stadig nå private adresser, selv om loopback og link-local også forbliver afvist for den.
 
-Kun den præcise værdi `true` slår den til. På en instans med `BILLING_ENABLED=true` er den altid slået til, uanset hvad du sætter. Den ændrer ikke, hvilke mål webhook-indstillingerne ovenfor eller sondeindstillingen nedenfor tillader; hver port konfigureres for sig. Den ændrer derimod, hvordan afvisninger formuleres, også for webhooks og arbejdsgangsforespørgsler: Når den er slået til, rapporteres et afvist værtsnavn uden at sige, hvad det blev slået op til (se [Bekræft, at det virker](#bekræft-at-det-virker)).
+`true` slår den til, skrevet med store eller små bogstaver; enhver anden værdi lader den være slået fra, og OneUptime logger en advarsel, der nævner værdien. På en instans med `BILLING_ENABLED=true` er den altid slået til, uanset hvad du sætter. Den ændrer ikke, hvilke mål webhook-indstillingerne ovenfor eller sondeindstillingen nedenfor tillader; hver port konfigureres for sig. Den ændrer derimod, hvordan afvisninger formuleres, også for webhooks og arbejdsgangsforespørgsler: Når den er slået til, rapporteres et afvist værtsnavn uden at sige, hvad det blev slået op til (se [Bekræft, at det virker](#bekræft-at-det-virker)).
 
 På Docker Compose har `config.env` en linje `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (tilføj den, hvis din `config.env` er ældre). Ret den linje til `true` i stedet for at tilføje en linje mere, og kør så `npm run start`, så containerne genskabes med den nye værdi; `docker compose restart` læser ikke `config.env` igen. På Kubernetes sætter du den i din values-fil og opgraderer releasen; chartet giver den videre til app- og worker-podsene.
 
@@ -144,9 +144,59 @@ Når den er slået til, rapporteres et afvist værtsnavn uden at sige, hvad det 
 
 Bag en udgående proxy går forbindelserne over HTTP gennem den, ligesom webhooks: datakilder og forbindelser til sikkerhedshændelser, der læses over HTTP, threat intel-feeds, LLM-udbydere, OAuth-token-URL'er, single sign-on med OIDC, eksterne kalendere, MCP-servere, sikkerhedskopier, verificering af egne domæner, HTTP-trin i runbooks og Grafana OnCall-importen bruger proxyen angivet i `HTTPS_PROXY`, `HTTP_PROXY` eller `ALL_PROXY`, uanset om den er angivet med en adresse eller et værtsnavn. Et brugernavn eller en adgangskode med et tegn, som en URL reserverer, såsom `@`, `:` eller `%`, skrives procentkodet, som i `http://user:p%40ss@proxy.internal:3128` for adgangskoden `p@ss`, og OneUptime logger ind med den afkodede værdi. OneUptime kontrollerer stadig adressen først og følger aldrig en omdirigering, men det er proxyen, der slår navnet op og opretter forbindelsen, så afvis link-local-destinationer på selve proxyen, især `169.254.169.254`. Serverens egne forespørgsler til de tjenester, den arbejder med, går også gennem proxyen: e-mail via Amazon SES, Mailgun, Postmark, Resend, SendGrid og Microsoft Graph, SMS og opkald via Twilio, pushnotifikationer til mobilappen og til browsere, login med Google og med Microsoft, møder i Zoom, Google Meet og Microsoft Teams, Google SecOps, cloud-markedspladserne og AWS STS til serverens egen AWS-rolle. Microsoft Teams-botten går også gennem proxyen: når den henter de nøgler, den kontrollerer hver besked fra Teams med, når den får sine tokens fra Microsoft, og når den svarer. Når proxyen afviser en forespørgsel, siger fejlen det, med proxyens svar (`407`, når den ikke tog imod brugernavnet og adgangskoden), og nævner aldrig proxyen. En vært i `NO_PROXY` forbindes direkte, på den adresse, OneUptime kontrollerede, hvor den kontrollerer en: angiv dine interne værter der, med navn, med et suffiks som `.corp.example` eller med et adresseområde som `10.0.0.0/8`. Twilios egen klient læste kun `HTTP_PROXY`: når det er den eneste proxy, der er angivet, går SMS og opkald stadig gennem den, og serveren logger én gang, at dens øvrige HTTPS-forespørgsler går direkte. EC2's tjeneste til instansmetadata og agenterne for ECS og EKS Pod Identity, der giver serveren dens egne AWS-legitimationsoplysninger, svarer kun denne maskine, så de spørges altid direkte. Database- og SMTP-forbindelser og Git-servere forbinder altid direkte, uden proxy.
 
+## Bag en udgående proxy
+
+Angiv proxyen ét sted:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+På Docker Compose tager appen og den globale Runner dem, og det gør workeren, den kritiske worker og telemetriskriveren i skaleringsoverlayet også. Sonden tager `GLOBAL_PROBE_1_HTTPS_PROXY_URL` og indstillingerne ved siden af den, og Docker-dæmonen en proxy for sig selv: se [Bag en udgående proxy](/docs/installation/docker-compose#bag-en-udgående-proxy). Kør `npm start`, når du har ændret dem. På Kubernetes sætter chartet dem på hver pod, der kører OneUptimes kode, den globale Runner og sonderne medregnet: se [Bag en udgående proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) i chartets reference.
+
+OneUptimes egne tjenester nås altid direkte, uanset hvad `NO_PROXY` siger, så du skal ikke angive dem der. Det er de værter, som `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` og `TELEMETRY_WRITER_URL` nævner, og hver Kubernetes-Service: et navn, der ender på `.svc` eller på `.svc.cluster.local` (`.svc.` og din klynges domæne, når den har et andet). Denne maskine (`localhost`, `127.0.0.1` og `::1`) nås også direkte, medmindre proxyen kører på den. Angiv dine andre interne værter i `NO_PROXY`, for eksempel et API, som en webhook eller et HTTP-trin i en runbook kalder.
+
+Du kan se, hvad serveren bruger, ved at åbne supportpakken i Admin Dashboard. Dens `outboundProxy` nævner proxyen ved vært og port, aldrig ved dens brugernavn eller adgangskode, og angiver de værter, der nås direkte, uanset hvad `NO_PROXY` siger.
+
+Du kan se, hvad der slipper igennem, ved at åbne **Netværk og domæner** under **OneUptime-tilstand** i Admin Dashboard og vælge **Kør igen**. Kortet **Udgående** forbinder til hver tjeneste, dine indstillinger bruger, på samme måde som OneUptimes egne forespørgsler, og siger for hver, om forbindelsen gik direkte eller gennem proxyen, og hvad der stoppede den: et navn, der ikke kan slås op, en firewall, der afviser eller dropper forbindelsen, proxyen, der afviser tunnelen (`407`, når den ikke tog imod brugernavnet og adgangskoden), eller et certifikat underskrevet af en udsteder, som serveren ikke stoler på.
+
+## Stol på din egen certifikatudsteder
+
+OneUptime afviser en server, hvis certifikat din egen certifikatudsteder har underskrevet, indtil den stoler på udstederen: en intern webhook, et SMTP-relæ, en SSO-udbyder, et websted, som en sonde overvåger, eller en proxy, der inspicerer TLS. Giv den udstederens certifikat i PEM-format med én indstilling:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+På Docker Compose ligger filen på serveren, og Docker Compose monterer den i hver container, der kører OneUptimes kode: se [Stol på din egen certifikatudsteder](/docs/installation/docker-compose#stol-på-din-egen-certifikatudsteder). Kør `npm start`, når du har sat den. På Kubernetes monterer chartet ConfigMap'en, eller den Secret, som `existingSecret` nævner, i hver pod, der kører OneUptimes kode, den globale Runner og sonderne medregnet. `pem` tager i stedet selve certifikaterne: se [Stol på din egen certifikatudsteder](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) i chartets reference. Uanset hvad stoler OneUptime på dine certifikatudstedere ud over de offentlige, og det gør browserne i syntetiske monitorer også.
+
+`NODE_EXTRA_CA_CERTS` i `config.env` når ingen container. Slår du certifikattjek fra med `NODE_TLS_REJECT_UNAUTHORIZED=0` eller chartets `ssl.skipVerification`, kan alle på netværket læse og ændre det, OneUptime sender. **OneUptime-tilstand** i Admin Dashboard markerer det og nævner indstillingen ovenfor for din installation.
+
 ## Sonder og monitorer
 
-Fire monitortyper er berørt: **API**, **Websted**, **Ekstern statusside** og **Brugerdefineret JavaScript-kode**. På en standardsonde kan de nå offentlige HTTP(S)-mål, men afviser privat adresserum. Monitorer af typen API, Website og Ekstern statusside validerer og fastlåser DNS-resultater for hver forbindelse og validerer hver omdirigering igen; Brugerdefineret JavaScript-kode anvender den samme adressepolitik i broen til sin sandkasse.
+Fem monitortyper er berørt: **API**, **Websted**, **Ekstern statusside**, **Brugerdefineret JavaScript-kode** og **Syntetisk monitor**. På en standardsonde kan de nå offentlige HTTP(S)-mål, men afviser privat adresserum. Monitorer af typen API, Websted og Ekstern statusside validerer og fastlåser DNS-resultater for hver forbindelse og validerer hver omdirigering igen; Brugerdefineret JavaScript-kode anvender den samme adressepolitik i broen til sin sandkasse; en syntetisk monitors browser og dens scripts HTTP-forespørgsler går alle ud gennem en proxy på sonden, der anvender politikken på hver side, forespørgsel, WebSocket og omdirigering og kun forbinder til den adresse, den har kontrolleret; en navigation, som proxyen afviser, fejler med årsagen som scriptets fejl og nævnes i kørslens log.
 
 Kontakten læses af **sondeprocessen fra dens eget miljø**, ikke fra API-serverens, og hver sonde læser den: dem, der følger med Docker Compose, dem, Helm-chartet udruller, og enhver [egen sonde](/docs/probe/custom-probe), du selv kører. Den, der udruller en sonde, styrer dens miljø og ved, hvilket netværk sonden kan se – en egen sonde er som regel en anden maskine, ofte drevet af en anden person, og den læser aldrig API-serverens konfiguration.
 
@@ -173,12 +223,14 @@ De medfølgende sonder er **globale sonder**: De registrerer sig med instansens 
 
 Der er én undtagelse. En sonde, der registrerer sig med `REGISTER_PROBE_KEY` og har `BILLING_ENABLED=true` i sit eget miljø – en global sonde i det hostede produkt med åben tilmelding, hvor alle kan oprette sig, og alle projekter deler de globale sonder – forbliver kun offentlig, selv med kontakten slået til, og logger ved opstart en advarsel om, at den ser bort fra den. De sonder, der følger med Docker Compose og Helm-chartet, får automatisk instansens `BILLING_ENABLED`; giv den til enhver anden `REGISTER_PROBE_KEY`-sonde, du kører for en sådan instans. En sonde kan ikke på anden måde vide, at den er global, så en global sonde, der er oprettet i Admin-dashboard og køres med `PROBE_ID` og `PROBE_KEY`, respekterer kontakten som en privat: Slå den ikke til dér, hvis projekter ikke må dele den sondes netværk. En privat sonde respekterer kontakten på enhver instans.
 
-Hver sonde logger ved opstart sin gældende politik for private netværk: om overvågning af private netværk er slået til eller fra, og hvorfor. En værdi, der ses bort fra, og en global sonde, som kontakten åbner for alle projekter, logges som advarsler på ethvert `LOG_LEVEL`. Den almindelige linje til eller fra og JSON'en "Probe environment", der registrerer den samme beslutning under `privateNetworkMonitors`, logges ved `LOG_LEVEL=INFO`, Helm-chartets standard; Docker Compose leveres med `LOG_LEVEL=ERROR`, så sæt `LOG_LEVEL=INFO` for at se dem dér. Tjek den log først, når en monitor på en sonde, du lige har ændret, stadig afvises.
+Hver sonde logger ved opstart sin gældende politik for private netværk: om overvågning af private netværk er slået til eller fra, og hvorfor. En værdi, der ses bort fra, og en global sonde, som kontakten åbner for alle projekter, logges som advarsler på ethvert `LOG_LEVEL`. Den almindelige linje til eller fra og JSON'en "Probe environment", der registrerer den samme beslutning under `privateNetworkMonitors`, logges ved `LOG_LEVEL=INFO`, standarden for Docker Compose og Helm-chartet. En Docker Compose-installation, der er lavet før den standard, kører måske stadig med `LOG_LEVEL=ERROR`, som ikke udskriver dem: sæt `LOG_LEVEL=INFO` for at se dem dér. Tjek den log først, når en monitor på en sonde, du lige har ændret, stadig afvises.
 
 At slå den til åbner **ikke** loopback, link-local eller cloud-metadata-endpointet. De forbliver afvist på alle sonder, hvilket betyder mest for sonder, der kører i et netværk, som monitorens forfatter ikke ejer.
 
 > [!WARNING]
 > Lad den være slået fra på sonder, du driver på vegne af andre.
+
+Bag en udgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde sine monitorers HTTP-anmodninger gennem den, bortset fra de værter, dens `NO_PROXY` nævner, og en proxy uden for dit netværk kan som regel ikke nå en privat adresse. Angiv de værter i sondens `NO_PROXY`, som du angiver dem for serveren: ved navn, ved et suffiks som `.corp.example` eller ved et adresseområde som `10.0.0.0/8`. Et område matcher en monitor, hvis URL indeholder en adresse i det, ikke et værtsnavn, der slås op til en adresse i det. Alle monitorer på sonden læser listen på samme måde: se [Forbind gennem en proxy](/docs/probe/custom-probe#forbind-gennem-en-proxy).
 
 ## Bekræft, at det virker
 

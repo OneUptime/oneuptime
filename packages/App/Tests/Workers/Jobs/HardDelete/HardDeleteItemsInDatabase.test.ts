@@ -57,7 +57,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
  * database.
  */
 
-type CronHandler = (deadline?: unknown) => Promise<void>;
+type CronHandler = (deadline?: unknown, report?: unknown) => Promise<void>;
 
 type CapturedOptions = {
   schedule: string;
@@ -148,6 +148,7 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
  * above those `let`/`const`s would touch them in their temporal dead zone.
  */
 import "../../../../FeatureSet/Workers/Jobs/HardDelete/HardDeleteItemsInDatabase";
+import CronRunReport from "../../../../FeatureSet/Workers/Utils/CronRunReport";
 import DatabaseService, {
   ServerLogRetentionOfTable,
 } from "Common/Server/Services/DatabaseService";
@@ -282,8 +283,12 @@ function holdingLogs(
   return service;
 }
 
-function runSweep(jobName: string, deadline?: JobDeadline): Promise<void> {
-  return mockCapturedJobs[jobName]!.run(deadline);
+function runSweep(
+  jobName: string,
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+): Promise<void> {
+  return mockCapturedJobs[jobName]!.run(deadline, report);
 }
 
 type DeleteCall = {
@@ -849,16 +854,37 @@ describe("how much the soft-delete purge does in a run", () => {
     });
     mockServices.push(failing, healthy);
 
-    await expect(runSweep(SOFT_DELETE_SWEEP)).resolves.toBeUndefined();
+    const report: CronRunReport = new CronRunReport();
+
+    await expect(
+      runSweep(SOFT_DELETE_SWEEP, undefined, report),
+    ).resolves.toBeUndefined();
 
     expect(healthy.hardDeleteBy).toHaveBeenCalledTimes(2);
     expect(errorLogs()[0]).toBe(
       "Soft-deleted rows: deleting the AlertLabelRule rows deleted more than 30 days ago failed. They are tried again next run.",
     );
     expect((errorLogs()[1] as Error).message).toBe("boom");
-    expect(infoLogs()).toEqual([
+    // At error, so Compose's stock LOG_LEVEL=ERROR shows it (#12930).
+    expect(errorLogs()[2]).toBe(
       "Soft-deleted rows: deleted 4 rows for good that were deleted more than 30 days ago (WhatsAppLog: 4); 1 tables failed and are tried again next run.",
-    ]);
+    );
+    expect(infoLogs()).toEqual([]);
+    // The run ends as failed once every table was worked on.
+    expect(report.getFailure()?.message).toBe("1 of 2 tables failed");
+  });
+
+  test("a run in which no table failed reports nothing", async () => {
+    mockServices.push(
+      fakeService({ modelType: asModel(WhatsAppLog), deletedPerCall: [4, 0] }),
+    );
+
+    const report: CronRunReport = new CronRunReport();
+
+    await runSweep(SOFT_DELETE_SWEEP, undefined, report);
+
+    expect(infoLogs()).toHaveLength(1);
+    expect(report.hasFailed()).toBe(false);
   });
 
   test("a run that had nothing to purge logs nothing", async () => {
@@ -873,17 +899,19 @@ describe("how much the soft-delete purge does in a run", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  test("a purge that throws is logged, never thrown at the queue", async () => {
+  test("a purge that throws is logged, and fails the run at the queue (#12930)", async () => {
     jest
       .spyOn(SoftDeletedRowsPurge, "run")
       .mockRejectedValue(new Error("Postgres is down"));
 
-    await expect(runSweep(SOFT_DELETE_SWEEP)).resolves.toBeUndefined();
-
-    expect(errorLogs()[0]).toBe(
-      "Soft-deleted rows: deleting the rows deleted more than 30 days ago failed.",
+    await expect(runSweep(SOFT_DELETE_SWEEP)).rejects.toThrow(
+      "Postgres is down",
     );
-    expect((errorLogs()[1] as Error).message).toBe("Postgres is down");
+
+    // The queue logs the error itself, once the run fails.
+    expect(errorLogs()).toEqual([
+      "Soft-deleted rows: deleting the rows deleted more than 30 days ago failed.",
+    ]);
   });
 
   test("it hands the purge the services, the billing flag and its deadline", async () => {
@@ -1143,17 +1171,17 @@ describe("the per-model retention sweep", () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  test("a purge that throws is logged, never thrown at the queue", async () => {
+  test("a purge that throws is logged, and fails the run at the queue (#12930)", async () => {
     jest
       .spyOn(OlderRowsPurge, "run")
       .mockRejectedValue(new Error("Postgres is down"));
 
-    await expect(runSweep(RETENTION_SWEEP)).resolves.toBeUndefined();
+    await expect(runSweep(RETENTION_SWEEP)).rejects.toThrow("Postgres is down");
 
-    expect(errorLogs()[0]).toBe(
+    // The queue logs the error itself, once the run fails.
+    expect(errorLogs()).toEqual([
       "Retention: deleting the rows older than their table keeps them failed.",
-    );
-    expect((errorLogs()[1] as Error).message).toBe("Postgres is down");
+    ]);
   });
 
   test("it hands the purge the services and its deadline", async () => {
@@ -1239,15 +1267,23 @@ describe("the per-model retention sweep", () => {
     });
     mockServices.push(failing, healthy);
 
-    await expect(runSweep(RETENTION_SWEEP)).resolves.toBeUndefined();
+    const report: CronRunReport = new CronRunReport();
+
+    await expect(
+      runSweep(RETENTION_SWEEP, undefined, report),
+    ).resolves.toBeUndefined();
     expect(healthy.hardDeleteBy).toHaveBeenCalledTimes(2);
     expect(errorLogs()[0]).toBe(
       "Retention: deleting the AlertLabelRule rows older than 30 days failed. They are tried again next run.",
     );
     expect((errorLogs()[1] as Error).message).toBe("boom");
-    expect(infoLogs()).toEqual([
+    // At error, so Compose's stock LOG_LEVEL=ERROR shows it (#12930).
+    expect(errorLogs()[2]).toBe(
       "Retention: deleted 4 rows for good that were older than their table keeps them (WhatsAppLog: 4); 1 tables failed and are tried again next run.",
-    ]);
+    );
+    expect(infoLogs()).toEqual([]);
+    // The run ends as failed once every table was worked on.
+    expect(report.getFailure()?.message).toBe("1 of 2 tables failed");
   });
 
   /*

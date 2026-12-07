@@ -1,5 +1,6 @@
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import Redis from "Common/Server/Infrastructure/Redis";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import {
   ClickhouseAppInstance,
   ClickhouseIngestInstance,
@@ -8,8 +9,12 @@ import {
 import RunDatabaseMigrations from "./FeatureSet/Workers/Utils/DataMigration";
 import RunStartupMigrations from "./FeatureSet/Workers/Utils/StartupMigration";
 import AnalyticsTableManagement from "./FeatureSet/Workers/Utils/AnalyticsDatabase/TableManegement";
+import ClickhouseSchemaSync from "./FeatureSet/Workers/Utils/AnalyticsDatabase/ClickhouseSchemaSync";
 import logger from "Common/Server/Utils/Logger";
+import MigratedVersion from "Common/Server/Utils/Database/MigratedVersion";
+import MigrationRunRecorder from "Common/Server/Utils/Database/MigrationRunRecorder";
 import Telemetry from "Common/Server/Utils/Telemetry";
+import { MigrationRunPhase } from "Common/Types/Database/MigrationRun";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 
 /*
@@ -20,7 +25,9 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
  * which keeps boot DDL off the pooled runtime connections. Runners that do
  * start together take turns: the schema step, the startup migrations and the
  * data migrations each hold a Postgres advisory lock (see
- * Workers/Utils/DataMigration.ts).
+ * Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts and
+ * Workers/Utils/DataMigration.ts). The schema step's is taken only while it
+ * applies migrations, and given up before the data migrations.
  *
  * Connect to the backend DIRECTLY (the chart points this Job at the real
  * database, bypassing PgBouncer) so migrations never depend on the pooler.
@@ -32,6 +39,26 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
   Telemetry.init({
     serviceName: APP_NAME,
   });
+
+  /*
+   * One major version at a time (#12864): refuse an upgrade that skips one
+   * from the version this database is migrated to, before anything is
+   * migrated, unless ONEUPTIME_ALLOW_MAJOR_SKIP (migrate.allowMajorSkip) is
+   * set. The old pods keep running meanwhile; the new ones wait for the
+   * schema migrations this refuses.
+   */
+  await MigratedVersion.refuseMajorVersionSkip({
+    options: PostgresAppInstance.getDatasourceOptions(),
+  });
+
+  /*
+   * One run in MigrationRun for every step below, kept up to date while it
+   * goes, with a heartbeat (#12883): while the new release's pods wait for
+   * this Job, the old release's pods answer OneUptime Health, and read
+   * there which migration it is on, or why it stopped. A refusal above
+   * begins none: nothing was migrated, and the Job's log says why.
+   */
+  MigrationRunRecorder.beginJob();
 
   logger.debug(
     `${APP_NAME}: connecting to Postgres (applies schema migrations)`,
@@ -45,6 +72,19 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * delays the migration instead of the migration blocking the table.
    */
   await PostgresAppInstance.connect();
+
+  // The pool the schema step wrote the run through, for the steps after it.
+  MigrationRunRecorder.useDataSource(PostgresAppInstance.getDataSource());
+
+  /*
+   * Before a data migration reads or writes a stored credential: whether
+   * ENCRYPTION_SECRET is the key this database was encrypted with (#12874).
+   * A key check it does not read stops the Job here, with a line naming
+   * ENCRYPTION_SECRET, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true: what
+   * the migrations would encrypt with the wrong key would leave the database
+   * under two keys once the right one is back.
+   */
+  await InstanceEncryptionKeyCheckService.checkAtBoot();
 
   /*
    * Data migrations write through the Service layer, which emits realtime
@@ -75,10 +115,12 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * Both are idempotent (CREATE ... IF NOT EXISTS), so this is safe on upgrades.
    */
   logger.debug(`${APP_NAME}: ensuring ClickHouse tables + materialized views`);
-  await AnalyticsTableManagement.createTables();
-  await AnalyticsTableManagement.createMaterializedViews();
+  MigrationRunRecorder.enterPhase(MigrationRunPhase.ClickhouseSchema);
+  // With what it could not do, kept for the Migrations page (#12891).
+  await ClickhouseSchemaSync.run();
 
   logger.debug(`${APP_NAME}: running data migrations`);
+  MigrationRunRecorder.enterPhase(MigrationRunPhase.DataMigration);
   await RunDatabaseMigrations();
 
   /*
@@ -97,6 +139,7 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * migrate Job / deploy over them either.
    */
   logger.debug(`${APP_NAME}: running startup migrations`);
+  MigrationRunRecorder.enterPhase(MigrationRunPhase.StartupMigration);
   try {
     await RunStartupMigrations();
   } catch (err) {
@@ -105,6 +148,7 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
   }
 
   logger.debug(`${APP_NAME}: migrations complete`);
+  await MigrationRunRecorder.finishJob();
 };
 
 migrate()
@@ -115,6 +159,8 @@ migrate()
   .catch(async (err: Error) => {
     logger.error("Migrate failed:");
     logger.error(err);
+    // The run's row says why, after the Job and its log are gone (#12883).
+    await MigrationRunRecorder.fail(err);
     await Telemetry.shutdown();
     return process.exit(1);
   });

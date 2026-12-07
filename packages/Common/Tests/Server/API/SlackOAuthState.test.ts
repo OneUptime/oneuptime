@@ -524,6 +524,8 @@ describe("Slack OAuth state", () => {
       );
       expect(projectWrite["workspaceType"]).toBe(WorkspaceType.Slack);
       expect(projectWrite["workspaceProjectId"]).toBe(SLACK_TEAM_ID);
+      // Connected again: what Slack refused before is forgotten (#12939).
+      expect(projectWrite["isConnecting"]).toBe(true);
 
       expect(refreshUserAuth).toHaveBeenCalledTimes(1);
       const userWrite: JSONObject = refreshUserAuth.mock

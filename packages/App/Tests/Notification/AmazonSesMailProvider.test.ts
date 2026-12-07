@@ -668,7 +668,7 @@ function podIdentityChain(keys: Array<FakeAmazonSesKeys>): PodIdentityChain {
 }
 
 // A send's failure, to look at what it says.
-async function failureOf(send: Promise<void>): Promise<Error> {
+async function failureOf(send: Promise<unknown>): Promise<Error> {
   try {
     await send;
   } catch (error) {

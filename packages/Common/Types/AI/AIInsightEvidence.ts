@@ -536,6 +536,156 @@ export interface MetricInsightEvidence {
   sentMetricCount?: number | undefined;
 }
 
+// Per-issue counts for an LLM bad-answer spike (always aggregate counts, never content).
+export interface LlmBadAnswerIssueBreakdownEvidence {
+  failed: number;
+  refused: number;
+  cutOff: number;
+  empty: number;
+  flagged: number;
+}
+
+// One sanitized finish reason and its count in the bad-answer window.
+export interface LlmFinishReasonCountEvidence {
+  reason: string;
+  count: number;
+}
+
+/*
+ * Evidence for LlmBadAnswerSpike insights: aggregate bad-answer counts,
+ * rates, issue breakdown, and sanitized finish reasons for one
+ * (service, model, operation) slice over OpenTelemetry gen_ai.* spans.
+ * Strictly privacy-safe: never stores prompts, completions, or user PII.
+ */
+export interface LlmBadAnswerInsightEvidence {
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  model?: string | undefined;
+  operationName?: string | undefined;
+  provider?: string | undefined;
+  // ISO-8601: the recent spike window and its prior baseline window.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime: string;
+  baselineEndTime: string;
+  recentCallCount: number;
+  recentBadAnswerCount: number;
+  // 0-100.
+  recentBadAnswerRatePercent: number;
+  baselineCallCount: number;
+  baselineBadAnswerCount: number;
+  // 0-100.
+  baselineBadAnswerRatePercent: number;
+  // Finite recent / baseline rate ratio (using a continuity floor when baseline is 0%).
+  rateMultiplier: number;
+  // Percentage-point jump: recentBadAnswerRatePercent - baselineBadAnswerRatePercent.
+  rateDeltaPercentagePoints: number;
+  issueBreakdown: LlmBadAnswerIssueBreakdownEvidence;
+  topIssue?: string | undefined;
+  topFinishReasons?: Array<LlmFinishReasonCountEvidence> | undefined;
+  sampleTraceId?: string | undefined;
+}
+
+// One tool caught in a repeated-call loop (redacted signature hash only, never raw arguments).
+export interface LlmLoopedToolEvidence {
+  toolName: string;
+  // Privacy-safe deterministic hash of (toolName, arguments); never raw argument values.
+  signatureHash?: string | undefined;
+  maxConsecutiveRepeats: number;
+  maxRepeatedCallsInConversation: number;
+  affectedConversationCount: number;
+  totalLoopToolCalls: number;
+}
+
+/*
+ * Evidence for LlmToolLoop insights: repeated identical tool calls within
+ * agent conversations and/or a turns-per-conversation spike above baseline.
+ * Strictly privacy-safe: never stores prompts, completions, raw tool args,
+ * conversation titles, or user PII.
+ */
+export interface LlmToolLoopInsightEvidence {
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  agentName?: string | undefined;
+  model?: string | undefined;
+  provider?: string | undefined;
+  detectionMode: "repeated_tool_call" | "turns_spike" | "both";
+  // ISO-8601.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime?: string | undefined;
+  baselineEndTime?: string | undefined;
+  // Repeated-tool-call evidence (present when detectionMode is repeated_tool_call or both).
+  loopedToolName?: string | undefined;
+  loopedSignatureHash?: string | undefined;
+  maxConsecutiveRepeats?: number | undefined;
+  maxRepeatedCallsInConversation?: number | undefined;
+  affectedConversationCount?: number | undefined;
+  totalLoopToolCalls?: number | undefined;
+  topLoopedTools?: Array<LlmLoopedToolEvidence> | undefined;
+  // Turns-per-conversation spike evidence (present when detectionMode is turns_spike or both).
+  recentConversationCount?: number | undefined;
+  recentAvgTurnsPerConversation?: number | undefined;
+  recentMaxTurnsPerConversation?: number | undefined;
+  baselineConversationCount?: number | undefined;
+  baselineAvgTurnsPerConversation?: number | undefined;
+  turnsMultiplier?: number | undefined;
+  sampleTraceId?: string | undefined;
+}
+
+/*
+ * Evidence for LlmCostRegression insights: average USD cost and token usage
+ * per call and per conversation compared against the prior 24h/7d baseline
+ * or a recent deploy. Strictly privacy-safe: aggregate metrics only.
+ */
+export interface LlmCostRegressionInsightEvidence {
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  model?: string | undefined;
+  operationName?: string | undefined;
+  provider?: string | undefined;
+  regressionDriver:
+    | "cost_per_call"
+    | "tokens_per_call"
+    | "cost_per_conversation"
+    | "tokens_per_conversation";
+  baselineKind: "prior_24h" | "prior_7d" | "post_deploy";
+  // ISO-8601.
+  windowStartTime: string;
+  windowEndTime: string;
+  baselineStartTime: string;
+  baselineEndTime: string;
+  recentCallCount: number;
+  baselineCallCount: number;
+  recentConversationCount?: number | undefined;
+  baselineConversationCount?: number | undefined;
+  recentTotalCostUsd: number;
+  baselineTotalCostUsd: number;
+  recentAvgCostPerCallUsd: number;
+  baselineAvgCostPerCallUsd: number;
+  costPerCallMultiplier: number;
+  recentAvgTokensPerCall: number;
+  baselineAvgTokensPerCall: number;
+  tokensPerCallMultiplier: number;
+  recentAvgInputTokensPerCall: number;
+  recentAvgOutputTokensPerCall: number;
+  baselineAvgInputTokensPerCall: number;
+  baselineAvgOutputTokensPerCall: number;
+  recentAvgCostPerConversationUsd?: number | undefined;
+  baselineAvgCostPerConversationUsd?: number | undefined;
+  costPerConversationMultiplier?: number | undefined;
+  recentAvgTokensPerConversation?: number | undefined;
+  baselineAvgTokensPerConversation?: number | undefined;
+  tokensPerConversationMultiplier?: number | undefined;
+  estimatedDailyCostIncreaseUsd?: number | undefined;
+  costIncreasePercent?: number | undefined;
+  // Populated when a recent ChangeEvent deploy on the service precedes the regression.
+  deployChangeId?: string | undefined;
+  deployVersion?: string | undefined;
+  deployCommitSha?: string | undefined;
+  deployTime?: string | undefined;
+}
+
 export interface AIInsightImpactPriorityFactorEvidence {
   key: string;
   label: string;
@@ -784,6 +934,45 @@ export interface AIInsightCorrelationEvidence {
   correlatedAt?: string | undefined;
 }
 
+/*
+ * One variant's measured telemetry within a FeatureFlagRegression insight.
+ */
+export interface FeatureFlagVariantEvidence {
+  variant: string;
+  spanCount: number;
+  errorSpanCount: number;
+  errorRatePercent: number;
+  p99LatencyMs: number;
+  exceptionCount: number;
+  exceptionRatePercent: number;
+  rumSessionCount?: number | undefined;
+  rumErrorSessionCount?: number | undefined;
+}
+
+/*
+ * Evidence for FeatureFlagRegression insights: the OTel feature flag key,
+ * provider, suspect variant vs baseline/control cohort over the detection
+ * window, and the exact signals that regressed.
+ */
+export interface FeatureFlagRegressionInsightEvidence {
+  serviceId: string;
+  flagKey: string;
+  providerName?: string | undefined;
+  suspectVariant: string;
+  baselineVariant: string;
+  // ISO-8601: the window read.
+  windowStartTime: string;
+  windowEndTime: string;
+  // Which statistical gates fired ("error_rate", "p99_latency", "exception_rate", "rum_error_rate").
+  signals: Array<string>;
+  // Human-readable deterministic explanation sentences.
+  reasons: Array<string>;
+  suspect: FeatureFlagVariantEvidence;
+  baseline: FeatureFlagVariantEvidence;
+  sampleTraceId?: string | undefined;
+  variantCount: number;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -791,11 +980,15 @@ export interface AIInsightEvidence {
   metricDrift?: MetricDriftInsightEvidence | undefined;
   dataDrift?: DataDriftInsightEvidence | undefined;
   deployRegression?: DeployRegressionInsightEvidence | undefined;
+  featureFlagRegression?: FeatureFlagRegressionInsightEvidence | undefined;
   profile?: ProfileInsightEvidence | undefined;
   trace?: TraceInsightEvidence | undefined;
   exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;
   log?: LogInsightEvidence | undefined;
   metric?: MetricInsightEvidence | undefined;
+  llmBadAnswer?: LlmBadAnswerInsightEvidence | undefined;
+  llmToolLoop?: LlmToolLoopInsightEvidence | undefined;
+  llmCostRegression?: LlmCostRegressionInsightEvidence | undefined;
   rumFrustration?: RumFrustrationInsightEvidence | undefined;
   rumWebVitals?: RumWebVitalsInsightEvidence | undefined;
   productFunnel?: ProductFunnelDropInsightEvidence | undefined;

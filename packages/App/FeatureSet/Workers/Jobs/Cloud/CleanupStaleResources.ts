@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import CloudResourceService from "Common/Server/Services/CloudResourceService";
 import CloudResourceInstanceService, {
@@ -218,7 +219,11 @@ async function linkAppsToTheirCloudResources(
 RunCron(
   JOB_NAME,
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await CloudResourceService.markDisconnectedResources();
@@ -226,6 +231,7 @@ RunCron(
         logger.error(
           `${JOB_NAME}: markDisconnectedResources failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       try {
@@ -234,6 +240,7 @@ RunCron(
         logger.error(
           `${JOB_NAME}: markUnreportedMonitoredResources failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       try {
@@ -250,6 +257,7 @@ RunCron(
         logger.error(
           `${JOB_NAME}: cloud resource auto-archive failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       // Steps 5 and 6, once an hour, each in its own try block like the others.
@@ -260,6 +268,7 @@ RunCron(
           logger.error(
             `${JOB_NAME}: app prune failed: ${err instanceof Error ? err.message : String(err)}`,
           );
+          report.failed(err);
         }
 
         try {
@@ -268,6 +277,7 @@ RunCron(
           logger.error(
             `${JOB_NAME}: tying apps to the cloud resources they run as failed: ${err instanceof Error ? err.message : String(err)}`,
           );
+          report.failed(err);
         }
       }
 
@@ -328,6 +338,7 @@ RunCron(
           logger.error(
             `${JOB_NAME}: deleteStaleForResources failed for ${cutoffs.length} cloud environment(s): ${err instanceof Error ? err.message : String(err)}`,
           );
+          report.failed(err);
         }
 
         const lastId: string | undefined =
@@ -349,6 +360,7 @@ RunCron(
       logger.error(
         `${JOB_NAME} cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

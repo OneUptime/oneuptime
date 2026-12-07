@@ -1,0 +1,180 @@
+{{- /*
+  The scheduled doctor (#12820): every doctor.schedule.everyMinutes,
+  files/scheduled-doctor.js downloads the release's own diagnose.sh from the
+  app, runs it with --scheduled --json, and posts what it found to the app's
+  POST /api/admin/health/host-checks with the cluster key. OneUptime Health
+  lists it under "Seen from the cluster" and tells master admins of a new
+  finding to fix, once; when no report comes for twice the schedule, it says
+  so.
+
+  Its Role reads the pods, events, Jobs, Deployments, ReplicaSets,
+  PersistentVolumeClaims and HorizontalPodAutoscalers of the release's
+  namespace, and nothing else: no Secret, no exec, no pod log, and nothing
+  it may change. The pod runs the Runner image, which has the node, bash and
+  kubectl it needs, with no privileges.
+
+  Its resources, when doctor.schedule.resources is empty: what one run of
+  kubectl and node takes, with the memory limit a Node.js container's heap
+  is sized to, and, under a scale profile, a CPU limit, as every profile
+  gives each Node.js container (Tests/Ops/HelmStockResources.test.js).
+*/ -}}
+{{- $schedule := (($.Values.doctor).schedule) | default dict }}
+{{- if and (ne (toString $schedule.enabled) "false") $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $name := printf "%s-doctor" $.Release.Name }}
+{{- $domain := $.Values.global.clusterDomain | default "cluster.local" }}
+{{- $every := int ($schedule.everyMinutes | default 15) }}
+{{- $limits := dict "memory" "512Mi" }}
+{{- if include "oneuptime.scale" (dict "Values" $.Values) }}
+{{- $limits = dict "cpu" "500m" "memory" "512Mi" }}
+{{- end }}
+{{- $resources := $schedule.resources | default (dict "requests" (dict "cpu" "50m" "memory" "128Mi") "limits" $limits) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    appname: oneuptime
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: doctor
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    appname: oneuptime
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: doctor
+rules:
+  # What diagnose.sh --scheduled reads, read-only: no Secret, no pods/exec,
+  # no pods/log.
+  - apiGroups: [""]
+    resources: ["pods", "events", "persistentvolumeclaims"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    appname: oneuptime
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: doctor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    appname: oneuptime
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: doctor
+spec:
+  # Every hour on the hour, or every N minutes from the hour.
+  schedule: {{ ternary "0 * * * *" (printf "*/%d * * * *" $every) (eq $every 60) | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    metadata:
+      labels:
+        appname: oneuptime
+        app.kubernetes.io/part-of: oneuptime
+        app.kubernetes.io/component: doctor
+    spec:
+      # A run that fails is said by the next one, or, when none comes, by
+      # OneUptime Health after twice the schedule.
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            appname: oneuptime
+            app.kubernetes.io/part-of: oneuptime
+            app.kubernetes.io/component: doctor
+        spec:
+          serviceAccountName: {{ $name }}
+          restartPolicy: Never
+          {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "User" "node" "Indent" 10) }}
+          nodeSelector:
+            {{- include "oneuptime.nodeSelector" $.Values.nodeSelector | nindent 12 }}
+          {{- with $.Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml $.Values.imagePullSecrets | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: doctor
+              image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "doctor" "ImageName" "runner") }}
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Indent" 14) }}
+              resources:
+                {{- toYaml $resources | nindent 16 }}
+              env:
+                - name: ONEUPTIME_DOCTOR_APP_URL
+                  value: {{ printf "http://%s-app.%s.svc.%s:%v" $.Release.Name $.Release.Namespace $domain $.Values.app.ports.http | quote }}
+                - name: ONEUPTIME_DOCTOR_NAMESPACE
+                  value: {{ $.Release.Namespace | quote }}
+                - name: ONEUPTIME_DOCTOR_RELEASE
+                  value: {{ $.Release.Name | quote }}
+                - name: ONEUPTIME_DOCTOR_EVERY_MINUTES
+                  value: {{ $every | quote }}
+                # kubectl's cache and diagnose.sh's files, on the pod's own disk.
+                - name: HOME
+                  value: /tmp
+                - name: TMPDIR
+                  value: /tmp
+                {{- include "oneuptime.env.oneuptimeSecret" $ | nindent 16 }}
+                {{- with include "oneuptime.keyFile.env" $ }}
+                {{- . | nindent 16 }}
+                {{- end }}
+              command: ["node", "-e"]
+              args:
+                - |
+                  {{- $.Files.Get "files/scheduled-doctor.js" | nindent 18 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                {{- with include "oneuptime.keyFile.volumeMounts" $ }}
+                {{- . | nindent 16 }}
+                {{- end }}
+          volumes:
+            - name: tmp
+              emptyDir: {}
+            {{- with include "oneuptime.keyFile.volumes" $ }}
+            {{- . | nindent 12 }}
+            {{- end }}
+{{- end }}

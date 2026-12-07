@@ -312,7 +312,7 @@ export const AirGappedCapabilities: Array<AirGappedCapability> = [
     key: "telemetry",
     title: "Logs, metrics and traces",
     description:
-      "OpenTelemetry over HTTP, Fluentd and Fluent Bit, syslog and OneUptime's agents send to your install, and ClickHouse in your cluster keeps it all.",
+      "OpenTelemetry over HTTP and gRPC, Fluentd and Fluent Bit, syslog and OneUptime's agents send to your install, and ClickHouse in your cluster keeps it all.",
     link: {
       label: "Architecture",
       href: "/docs/self-hosted/architecture",
@@ -340,6 +340,14 @@ export const AirGappedCapabilities: Array<AirGappedCapability> = [
   },
 ];
 
+/*
+ * "Every image a release's chart runs" includes the image of the chart's
+ * kubectl Jobs (the release's Runner), which the hook that grows a data
+ * volume runs and which `helm template` never shows (#12862): air-gap.sh
+ * lists it from a render of the cleanup CronJobs, which run it too.
+ * Tests/AirGappedFacts.test.ts and Tests/Ops/AirGapImagesComplete.test.js
+ * hold the list to every image the chart can run.
+ */
 export const AirGappedSteps: Array<AirGappedStep> = [
   {
     key: "mirror-images",
@@ -659,7 +667,7 @@ export const AirGappedFaqs: Array<AirGappedFaq> = [
   {
     question: "Can we run it with Docker Compose?",
     answer:
-      "The Helm chart is the way to run OneUptime air-gapped: it reads every image from your own registry. Docker Compose names its images as Docker Hub does and pulls them when it updates, so it suits a single host that can reach Docker Hub, or one you load the images onto yourself.",
+      "Yes, on a single host. Set IMAGE_REGISTRY in config.env and Docker Compose pulls every image, the databases' too, from your own registry, under the names Docker Hub gives them. Or carry each release across in one folder: `air-gap.sh save --compose` saves its images and files, `air-gap.sh load` installs it, and `npm run update` updates to the next release from its folder. The Helm chart runs OneUptime across a cluster, from the same registry.",
   },
   {
     question: "How do we check what we bring across the gap?",

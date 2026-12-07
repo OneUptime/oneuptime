@@ -36,7 +36,7 @@ import {
  * No mocks: both modules under test are pure and import nothing but the enum.
  */
 describe("NotificationEmailRollupPolicy - the two sets partition the enum", () => {
-  test("the enum still has exactly 77 members, split 11 / 66", () => {
+  test("the enum still has exactly 78 members, split 11 / 67", () => {
     const allEventTypes: Array<NotificationSettingEventType> = Object.values(
       NotificationSettingEventType,
     );
@@ -79,13 +79,16 @@ describe("NotificationEmailRollupPolicy - the two sets partition the enum", () =
      * notices: it is told days ahead, so a few minutes' wait costs nothing.
      * 77 with being mentioned in a postmortem (#12074), which rolls up with
      * the incident's emails: the postmortem is written after the incident.
+     * 78 with a Runner going offline and coming back (#12963), which rolls
+     * up with the runbooks' emails, as a probe's status changes roll up
+     * with the probes': twenty Runners lost at once are one email.
      */
-    expect(allEventTypes.length).toBe(77);
+    expect(allEventTypes.length).toBe(78);
     expect(NEVER_ROLLED_UP_EVENT_TYPES.size).toBe(11);
-    expect(ROLLUP_ELIGIBLE_EVENT_TYPES.size).toBe(66);
+    expect(ROLLUP_ELIGIBLE_EVENT_TYPES.size).toBe(67);
   });
 
-  test("their union is exactly the enum, so a 78th member fails CI until classified", () => {
+  test("their union is exactly the enum, so a 79th member fails CI until classified", () => {
     const allEventTypes: Array<NotificationSettingEventType> = Object.values(
       NotificationSettingEventType,
     );
@@ -400,6 +403,11 @@ describe("NotificationEmailRollupCategory", () => {
       ],
       [
         NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION,
+        RollupCategory.DashboardsAndAutomation,
+      ],
+      // #12963: a Runner going offline, and coming back, with its other notices.
+      [
+        NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION,
         RollupCategory.DashboardsAndAutomation,
       ],
     ];

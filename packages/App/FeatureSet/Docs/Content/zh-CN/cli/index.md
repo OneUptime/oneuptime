@@ -100,7 +100,7 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | 验证并将 API 密钥和地址保存为上下文 | [认证](/docs/cli/authentication#登录) |
 | `oneuptime context list`, `use`, `current`, `delete` | 列出、切换、显示和删除已保存的上下文 | [认证](/docs/cli/authentication#上下文) |
 | `oneuptime whoami` | 显示下一条命令将使用的 URL 和 API 密钥，加上 `--check` 时还显示 OneUptime 是否接受该密钥 | [认证](/docs/cli/authentication#检查-cli-将使用什么) |
-| `oneuptime doctor` | 检查凭据、服务器可达性、CLI 版本匹配以及管理员健康状态 | [命令参考](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | 检查凭据、服务器可达性和 CLI 版本匹配，并在使用主 API 密钥时列出服务器自身的检查发现了什么 | [命令参考](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | 按服务、严重级别或时间筛选查询或实时跟踪应用日志 | [命令参考](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | 输出适用于 `bash`、`zsh` 或 `fish` 的 Shell 补全脚本 | [命令参考](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 为图表和 OneUptime AI 记录一次部署或其他变更 | [部署与变更](/docs/telemetry/change-events) |

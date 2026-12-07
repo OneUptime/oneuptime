@@ -581,7 +581,10 @@ describe("the shared Runner is gone from Docker Compose", () => {
 
     expect(composeServices("docker-compose.yml")).toContain("global-runner");
     expect(
-      countOf(source("docker-compose.yml"), "image: oneuptime/runner:"),
+      countOf(
+        source("docker-compose.yml"),
+        "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:",
+      ),
     ).toBe(1);
     expect(
       countOf(
@@ -614,7 +617,7 @@ describe("the shared Runner is gone from Docker Compose", () => {
       "scripts"
     ] as JSONObject;
 
-    expect(String(scripts["update"])).toMatch(/&& npm run start$/);
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
     expect(String(scripts["start"])).toContain(
       "docker compose up --remove-orphans -d",
     );
@@ -622,7 +625,7 @@ describe("the shared Runner is gone from Docker Compose", () => {
 });
 
 describe("the shared Runner is gone from the Helm chart", () => {
-  it("no template deploys it, and only NOTES.txt reads its values, to say they are ignored", () => {
+  it("no template deploys it, and only NOTES.txt and the chart's findings read its values, to say they are ignored", () => {
     const templates: Map<string, string> = chartTemplates();
 
     expect(templates.has("runner.yaml")).toBe(false);
@@ -635,9 +638,19 @@ describe("the shared Runner is gone from the Helm chart", () => {
         return name;
       });
 
-    expect(readers).toEqual(["NOTES.txt"]);
+    /*
+     * The chart's findings (#12860) say the same as NOTES.txt, for the
+     * Health page and the doctor: the runner values are ignored.
+     */
+    expect(readers).toEqual(["NOTES.txt", "_chart-findings.tpl"]);
     expect(templates.get("NOTES.txt")).toContain("{{- if .Values.runner }}");
     expect(templates.get("NOTES.txt")).toContain("IGNORED VALUES: runner");
+    expect(templates.get("_chart-findings.tpl")).toContain(
+      "{{- if .Values.runner -}}",
+    );
+    expect(templates.get("_chart-findings.tpl")).toContain(
+      '"id" "runner-values-ignored"',
+    );
   });
 
   it("the global Runner is the one Runner the chart deploys", () => {
@@ -649,7 +662,18 @@ describe("the shared Runner is gone from the Helm chart", () => {
         return name;
       });
 
-    expect(users).toEqual(["global-runner.yaml"]);
+    /*
+     * The doctor CronJob (#12820) borrows the Runner image for the node,
+     * bash and kubectl in it, under a service name of its own: it runs
+     * npm run doctor and ends, and is no Runner.
+     */
+    expect(users).toEqual(["doctor-cron-job.yaml", "global-runner.yaml"]);
+    expect(chartTemplates().get("doctor-cron-job.yaml")).toContain(
+      '"ServiceName" "doctor" "ImageName" "runner"',
+    );
+    expect(chartTemplates().get("global-runner.yaml")).toContain(
+      '"ServiceName" "global-runner" "ImageName" "runner"',
+    );
   });
 
   it("its schema still accepts runner:, whatever it holds", () => {

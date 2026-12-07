@@ -87,6 +87,8 @@ const NAMED_CHECKS: Array<FixProductionCheck> = [
   FixProductionCheck.Profile,
   FixProductionCheck.LogPattern,
   FixProductionCheck.MetricHealth,
+  // FinOps-to-Code right-sizing verification (#13211).
+  FixProductionCheck.CostOptimization,
 ];
 
 const DECIDED_STATUSES: Array<FixProductionStatus> = [
@@ -378,6 +380,7 @@ export class Service extends ProjectReferencesService<Model> {
         [FixProductionCheck.Profile]: toOutcome(named[5]!),
         [FixProductionCheck.LogPattern]: toOutcome(named[6]!),
         [FixProductionCheck.MetricHealth]: toOutcome(named[7]!),
+        [FixProductionCheck.CostOptimization]: toOutcome(named[8]!),
       };
     };
 

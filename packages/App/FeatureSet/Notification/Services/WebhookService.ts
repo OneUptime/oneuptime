@@ -27,24 +27,38 @@ import {
 import { WebhookCertificates } from "Common/Types/Webhook/WebhookMessage";
 import { getRequestErrorCode } from "Common/Utils/RequestErrorCode";
 import RetryAfter from "Common/Utils/RetryAfter";
+import {
+  getNeverReachedCode,
+  isNeverReached,
+} from "Common/Server/Utils/Notification/NeverReachedRequest";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDispatch,
   NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import {
+  isRetryableWebhookStatusCode,
+  WEBHOOK_MAX_RETRIES,
+  WEBHOOK_MAX_RETRY_AFTER_MS,
+  WEBHOOK_REQUEST_TIMEOUT_MS,
+  WEBHOOK_RETRY_BASE_DELAY_MS,
+} from "Common/Server/Utils/Notification/WebhookRetryPolicy";
 import crypto from "crypto";
 
-export const WEBHOOK_REQUEST_TIMEOUT_MS: number = 10_000;
-export const WEBHOOK_MAX_RETRIES: number = 2;
-export const WEBHOOK_RETRY_BASE_DELAY_MS: number = 1_000;
-export const WEBHOOK_MAX_RETRY_AFTER_MS: number = 5_000;
+/*
+ * How a webhook is sent again is Common's, so OneUptime's own alerts to an
+ * alert destination are sent by the same rules (#12789).
+ */
+export {
+  isRetryableWebhookStatusCode,
+  WEBHOOK_MAX_RETRIES,
+  WEBHOOK_MAX_RETRY_AFTER_MS,
+  WEBHOOK_REQUEST_TIMEOUT_MS,
+  WEBHOOK_RETRY_BASE_DELAY_MS,
+};
 const MAX_LOGGED_BODY_LENGTH: number = 2_000;
 const MAX_REQUEST_BODY_LENGTH: number = 200_000;
-
-export function isRetryableWebhookStatusCode(statusCode: number): boolean {
-  return statusCode === 429 || (statusCode >= 500 && statusCode <= 599);
-}
 
 /*
  * Project webhook URLs are configured by members of the project, so a
@@ -124,6 +138,8 @@ export default class WebhookService {
         // The endpoint is the person's or the project's own.
         providerConfig: NotificationProviderConfig.Project,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       (dispatch: NotificationDispatch): Promise<void> => {
         return this.postWebhook(message, options, dispatch);
@@ -270,15 +286,42 @@ export default class WebhookService {
 
       for (let attempt: number = 0; attempt < maxAttempts; attempt++) {
         attempts = attempt + 1;
-        response = await SafeWebhookRequest.send<JSONObject>(target, {
-          data: message.payload || {},
-          headers,
-          timeout: WEBHOOK_REQUEST_TIMEOUT_MS,
-          // The status, and the first 2,000 characters for the log, are all that is read.
-          maxContentLength: WEBHOOK_MAX_RESPONSE_BYTES,
-          // This request's alone: never the proxy's connection, nor another's.
-          tls: getTlsOptions(certificates),
-        });
+        // How many times the event was sent, for the log (#12947).
+        webhookLog.attempts = attempts;
+
+        try {
+          response = await SafeWebhookRequest.send<JSONObject>(target, {
+            data: message.payload || {},
+            headers,
+            timeout: WEBHOOK_REQUEST_TIMEOUT_MS,
+            // The status, and the first 2,000 characters for the log, are all that is read.
+            maxContentLength: WEBHOOK_MAX_RESPONSE_BYTES,
+            // This request's alone: never the proxy's connection, nor another's.
+            tls: getTlsOptions(certificates),
+          });
+        } catch (error: unknown) {
+          /*
+           * It never reached the receiver - its connection was refused while
+           * it restarts, say: nothing was sent, so it is sent again, as a 503
+           * is (#12947). A timeout, a reset or a hang-up may come after the
+           * receiver took the event, and is never sent again.
+           */
+          if (attempt < WEBHOOK_MAX_RETRIES && isNeverReached(error)) {
+            const delayMs: number = Math.min(
+              WEBHOOK_MAX_RETRY_AFTER_MS,
+              WEBHOOK_RETRY_BASE_DELAY_MS * Math.pow(2, attempt),
+            );
+
+            logger.warn(
+              `Webhook endpoint ${webhookLog.webhookUrl} could not be reached (${getNeverReachedCode(error)}, attempt ${attempts}/${maxAttempts}). Retrying in ${delayMs}ms.`,
+              EXTERNAL_FAULT,
+            );
+            await WebhookService.sleep(delayMs);
+            continue;
+          }
+
+          throw error;
+        }
 
         statusCode =
           response instanceof HTTPErrorResponse

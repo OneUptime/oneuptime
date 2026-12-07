@@ -373,7 +373,7 @@ Collector 會在連接埠 `4317`（gRPC）與 `4318`（HTTP）上接收 OTLP，�
 
 OneUptime 在與網頁應用程式相同的主機上，透過 TLS 於連接埠 443 提供 OTLP/gRPC。將 `OTEL_EXPORTER_OTLP_PROTOCOL` 設為 `grpc`、`OTEL_EXPORTER_OTLP_ENDPOINT` 設為 `https://oneuptime.com:443`，並傳送相同的 `x-oneuptime-token` 標頭。在 Collector 中，使用 `otlp` 匯出器，設定 `endpoint: oneuptime.com:443` 與相同的 `headers`。
 
-在自行託管的安裝中，gRPC 只能透過 HTTPS 送達 OneUptime：明文 HTTP（h2c）連線會被拒絕。如果你的執行個體透過一般 HTTP 提供服務，請使用 OTLP/HTTP。
+自行託管的安裝在自己提供 HTTPS 時，會在連接埠 443 上透過 TLS 接收 OTLP/gRPC，並在 OpenTelemetry 的預設連接埠 4317 上不使用 TLS 接收：將 `OTEL_EXPORTER_OTLP_ENDPOINT` 設為 `http://your-oneuptime-host:4317`（其中的 `http://` 會關閉 TLS），或在 Collector 的 `otlp` 匯出器中設定 `tls.insecure: true`。連接埠 443 會拒絕純 HTTP（h2c）連線。在 Docker Compose 上，`ONEUPTIME_OTLP_GRPC_PORT` 會發布連接埠 4317（請參閱 [透過 gRPC 傳送 OTLP](/docs/installation/docker-compose#透過-grpc-傳送-otlp)），在 Kubernetes 上則是 Helm chart 的 `nginx.ports.otlpGrpc`。
 
 金鑰的兩項設定只對 OTLP/HTTP 生效：**每分鐘請求數上限** 與 **固定的服務名稱**。透過 gRPC 傳送的資料會保留傳送時的 `service.name`，也不計入限額。
 
@@ -390,7 +390,7 @@ OneUptime 在與網頁應用程式相同的主機上，透過 TLS 於連接埠 4
 | `415` | — | 不支援的 `Content-Encoding`。 | 使用 `gzip`、`deflate` 或 `zstd`，或不壓縮。 |
 | `422` | `PERMISSION_DENIED` | 金鑰已停用，或是在允許來源之外使用的瀏覽器金鑰。 | 重新啟用金鑰，或改用伺服器金鑰傳送。 |
 | `429` | `RESOURCE_EXHAUSTED` | 已達金鑰的 **每分鐘請求數上限**。 | 一開始不需處理：匯出器會在 `Retry-After` 時間之後重試。若經常發生，請提高限額。 |
-| `503` | `UNAVAILABLE` | OneUptime 正在啟動，或擷取佇列無法使用。 | 不需處理：OTLP 匯出器會自行重試 `503`。 |
+| `503` | `UNAVAILABLE` | OneUptime 正在啟動，或擷取佇列無法使用。 | 不需處理：OTLP 匯出器會在 `Retry-After` 時間（5 秒）後自行重試 `503`。 |
 
 `401`、`402`、`413`、`415` 與 `422` 對 OTLP 匯出器而言是永久性錯誤：匯出器會捨棄該批次並記錄錯誤，而不會重試。
 

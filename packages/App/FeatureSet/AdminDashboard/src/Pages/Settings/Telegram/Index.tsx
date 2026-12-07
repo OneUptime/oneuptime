@@ -1,6 +1,7 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import ServerMessagingChannelStatusCard from "../../../Components/ServerSetup/ServerMessagingChannelStatusCard";
 import { buildTelegramSetupMarkdown } from "./TelegramSetupGuide";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -12,6 +13,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { getReadingDirection } from "Common/Types/ReadingDirection";
+import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import {
   isValidTelegramBotToken,
   isValidTelegramBotUsername,
@@ -56,6 +58,7 @@ import React, {
   ReactElement,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -214,6 +217,19 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
   // Send Test Message
   const [testChatId, setTestChatId] = useState<string>("");
   const [isSendingTest, setIsSendingTest] = useState<boolean>(false);
+  /*
+   * Changed after each test message, and whenever the bot's saved settings
+   * change: the status card above reads again (#12951).
+   */
+  const [statusReloadKey, setStatusReloadKey] = useState<number>(0);
+  const reloadStatus: () => void = (): void => {
+    setStatusReloadKey((key: number): number => {
+      return key + 1;
+    });
+  };
+  // The settings as the page opened with them: the card has just read those.
+  const isFirstConfigRead: React.MutableRefObject<boolean> =
+    useRef<boolean>(true);
   const [testError, setTestError] = useState<string>("");
   const [testSuccess, setTestSuccess] = useState<string>("");
 
@@ -245,6 +261,19 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
   useEffect(() => {
     void fetchConfig();
   }, [fetchConfig]);
+
+  useEffect(() => {
+    if (!config) {
+      return;
+    }
+
+    if (isFirstConfigRead.current) {
+      isFirstConfigRead.current = false;
+      return;
+    }
+
+    reloadStatus();
+  }, [config]);
 
   const botToken: string = (config?.telegramBotToken || "").trim();
   const botUsername: string = normalizeTelegramBotUsername(
@@ -524,6 +553,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       setTestError(API.getFriendlyMessage(err));
     } finally {
       setIsSendingTest(false);
+      reloadStatus();
     }
   };
 
@@ -1316,6 +1346,12 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
       ]}
       sideMenu={<DashboardSideMenu />}
     >
+      {/* Whether its messages go out, and why not (#12951). */}
+      <ServerMessagingChannelStatusCard
+        channel={ServerExtendedSendingChannel.Telegram}
+        reloadKey={statusReloadKey}
+      />
+
       {renderPageContent()}
 
       {/* Edit Bot Modal (manual token + username entry or updating an existing bot) */}
