@@ -377,7 +377,7 @@ Il server accede con il suo ruolo IAM, ma AWS non gli dà credenziali. Eseguilo 
 La policy del ruolo non consente `ses:SendEmail` sulla tua identità: aggiungi la policy indicata sopra. Oppure, su Amazon EKS, la policy di attendibilità del ruolo non consente `sts:AssumeRoleWithWebIdentity` per il provider OIDC del tuo cluster e l'account di servizio di OneUptime.
 :::
 
-:::details "This role lets OneUptime sign in without this config's external ID" oppure "This role is in this OneUptime's own AWS account"
+:::details "Questo ruolo fa accedere OneUptime senza l'ID esterno di questa configurazione" oppure "Questo ruolo si trova nell'account AWS proprio di questo OneUptime"
 OneUptime non invia tramite il ruolo, come spiega [Accedere con un ruolo IAM del tuo account AWS](#accedere-con-un-ruolo-iam-del-tuo-account-aws). Aggiungi alla policy di attendibilità del ruolo la condizione `sts:ExternalId` che **Configura il ruolo in AWS** mostra nella configurazione, oppure crea il ruolo nel tuo account AWS, poi invia un'e-mail di prova.
 :::
 
