@@ -7,6 +7,8 @@ import IncidentService from "./IncidentService";
 import IncidentStateService from "./IncidentStateService";
 import UserService from "./UserService";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
+import EnterpriseFeature from "../Enterprise/EnterpriseFeature";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import QueryHelper from "../Types/Database/QueryHelper";
 import { getToolProducts } from "../Utils/AI/Toolbox/ToolProducts";
@@ -155,14 +157,20 @@ export class Service extends DatabaseService<Model> {
       },
     });
 
+    const isHelpAndSupportActive: boolean = EnterpriseEdition.isFeatureActive(
+      EnterpriseFeature.HelpAndSupport,
+    );
+
     return {
       isOn: !config?.disableProductFeedback,
       adminNotificationEmail: config?.adminNotificationEmail
         ? config.adminNotificationEmail.toString()
         : null,
-      giveFeedback: readHelpAndSupportSettings(config?.helpAndSupport)[
-        HelpItem.GiveFeedback
-      ],
+      giveFeedback: isHelpAndSupportActive
+        ? readHelpAndSupportSettings(config?.helpAndSupport)[
+            HelpItem.GiveFeedback
+          ]
+        : { choice: HelpChoice.Default, value: null },
       canSendEmail: ServerSendingStatus.canSendEmailPubliclyFrom(config),
     };
   }

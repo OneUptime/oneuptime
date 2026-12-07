@@ -4,7 +4,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import { EmailServerType } from "Common/Models/DatabaseModels/GlobalConfig";
-import HelpAndSupportSeeding from "Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding";
+import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 
 const WHOLE_NUMBER: RegExp = /^\d+$/;
 
@@ -95,10 +95,12 @@ export default class UpdateGlobalConfigFromEnv extends DataMigrationBase {
      * (helpAndSupport in the Helm chart, HELP_AND_SUPPORT_* in config.env,
      * #10938), the moment its settings row is made: its first start may run
      * the startup migration that seeds it (SeedHelpAndSupportFromConfiguration)
-     * before the row exists. Written only while nothing is saved, like that
+     * before the row exists. Help and Support customisation is an Enterprise
+     * Edition feature (ee/Server/HelpAndSupport), so this is a no-op on the
+     * Community Edition. Written only while nothing is saved, like that
      * one, so the two never undo each other.
      */
-    await HelpAndSupportSeeding.seed();
+    await EnterpriseEdition.seedHelpAndSupportFromConfiguration();
   }
 
   public override async rollback(): Promise<void> {

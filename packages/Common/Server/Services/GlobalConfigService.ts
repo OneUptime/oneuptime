@@ -341,11 +341,12 @@ export const ROOT_ONLY_SERVER_PRODUCTS_COLUMNS: ReadonlyArray<keyof Model> = [
 
 /*
  * Where the server sends its people for help (Types/HelpAndSupport/
- * HelpAndSupport, #10864-#10866), written only through Admin Dashboard >
- * Settings > Help and Support's own route (HelpAndSupportServerSettings),
- * which accepts only https, http and mailto links, valid addresses and plain
- * text. Through the CRUD API a master admin could store a javascript: link
- * every person's Help menu would hold.
+ * HelpAndSupport, #10864-#10866). The enterprise module writes and reads it
+ * as root behind its own checks (ee/Server/HelpAndSupport), accepting only
+ * https, http and mailto links, valid addresses and plain text. The generic
+ * CRUD API neither writes it (assertHelpAndSupportWrittenByRootOnly) nor
+ * reads it back (onBeforeFind drops it), so a master admin cannot bypass
+ * validation or edition checks through the CRUD API.
  */
 export const ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS: ReadonlyArray<keyof Model> = [
   "helpAndSupport",
@@ -2136,6 +2137,7 @@ export class Service extends DatabaseService<Model> {
 
       for (const column of [
         ...ROOT_ONLY_BRANDING_COLUMNS,
+        ...ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS,
         ...ROOT_ONLY_MASTER_API_KEY_COLUMNS,
       ]) {
         delete copy[column as string];
