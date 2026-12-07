@@ -200,6 +200,85 @@ describe("the latest run, as the Migrations page draws it", () => {
     expect(valueOf("migration-run-heartbeat")).toBe("3m ago");
   });
 
+  /*
+   * A run OneUptime applied as it started (Docker Compose, or Kubernetes
+   * with migrate.enabled: false) had no migrate Job: the block once told
+   * its admin to describe and delete one all the same. The app applies the
+   * migrations that are left when it starts again, so that is the fix.
+   */
+  test("one OneUptime applied as it started, gone silent, says to restart the app, not to run a migrate Job that never ran it", async () => {
+    await drawIn(
+      "en",
+      <MigrationRunBlock
+        run={runOf({
+          runner: MigrationRunRunner.AppBoot,
+          hostName: "oneuptime-app-7f9b6c5d8-k2xzq",
+          heartbeatAt: ago(3 * MINUTE_MS),
+        })}
+      />,
+    );
+
+    expect(block()).toHaveAttribute("data-status", "Stopped");
+    expect(valueOf("migration-run-runner")).toBe(
+      "OneUptime, as it started on oneuptime-app-7f9b6c5d8-k2xzq",
+    );
+
+    const stopped: string =
+      screen.getByTestId("migration-run-stopped").textContent || "";
+
+    expect(stopped).toContain("restart the app");
+    // Docker Compose's way, then Kubernetes', naming the pod it shows.
+    expect(stopped).toContain(
+      "npm run logs --services=app, then npm stop and npm start",
+    );
+    expect(stopped).toContain(
+      "kubectl describe pod on the pod under Applied by, then kubectl rollout restart on the app's Deployment",
+    );
+
+    for (const jobWords of ["migrate Job", "kubectl describe job", "helm"]) {
+      expect(stopped).not.toContain(jobWords);
+    }
+  });
+
+  test("each runner's words for a stopped run are an entry of every Admin Dashboard language", async () => {
+    const english: Record<string, unknown> = readLocale("en");
+    const languages: Array<string> = fs
+      .readdirSync(LOCALES_DIR)
+      .filter((name: string): boolean => {
+        return name.endsWith(".json");
+      })
+      .map((name: string): string => {
+        return name.replace(/\.json$/, "");
+      });
+
+    for (const runner of [
+      MigrationRunRunner.MigrateJob,
+      MigrationRunRunner.AppBoot,
+    ]) {
+      await drawIn(
+        "en",
+        <MigrationRunBlock
+          run={runOf({ runner, heartbeatAt: ago(3 * MINUTE_MS) })}
+        />,
+      );
+
+      const words: string = withoutIsolateMarks(
+        screen.getByTestId("migration-run-stopped").textContent || "",
+      );
+
+      expect(english[words]).toBe(words);
+
+      for (const language of languages) {
+        expect({ language, has: typeof readLocale(language)[words] }).toEqual({
+          language,
+          has: "string",
+        });
+      }
+
+      cleanup();
+    }
+  });
+
   test("one that failed shows its error and when it ended", async () => {
     await drawIn(
       "en",
