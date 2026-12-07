@@ -371,14 +371,76 @@ const whyOf = (result) => {
       : String(code);
   }
 
+  // Not kubectl's notices: the container it chose, a warning, its own log lines (#13099).
   const said = String(result.stderr || "")
     .split("\n")
     .map((line) => {
       return line.trim();
     })
-    .filter(Boolean)[0];
+    .filter((line) => {
+      return (
+        line && !/^(Defaulted container |Warning: |[IWEF]\d{4} )/.test(line)
+      );
+    })[0];
 
   return said ? oneLine(said, 300) : "kubectl gave no reason";
+};
+
+/*
+ * Pure: why node could not run in the app pod, which Kubernetes did not
+ * refuse (that is access-exec-refused), from kubectl's words and the pod's
+ * state, in diagnose.sh's words (#13099): { cause, fix }, `cause` the words
+ * after the pod's name in a finding. Never the exec permission: the doctor
+ * is run when the app is down, and a permission it has would not help.
+ */
+const appExecFailureOf = (pod, release, namespace, result) => {
+  const name = nameOf(pod);
+  const node = (pod.spec && pod.spec.nodeName) || "";
+  const ready = conditionOf(pod, "Ready");
+  const container = ((pod.status && pod.status.containerStatuses) || []).find(
+    (entry) => {
+      return entry && entry.name === `${release}-app`;
+    },
+  );
+  const waiting =
+    (container &&
+      container.state &&
+      container.state.waiting &&
+      container.state.waiting.reason) ||
+    "";
+  const said = whyOf(result);
+  // How node ended, when it printed nothing: killed for its memory, 137.
+  const why = /^command terminated with exit code \d+$/.test(said)
+    ? `node printed nothing: ${said}`
+    : said;
+  const again = `Then run ${DOCTOR_COMMAND} again.`;
+
+  if (/error dialing backend|no preferred addresses|:10250/.test(why)) {
+    return {
+      cause: `: the API server could not reach the Kubernetes node it runs on${node ? `, ${node}` : ""} (${why})`,
+      fix: `Check that node: kubectl get node${node ? ` ${node}` : ""}, then kubectl describe node${node ? ` ${node}` : ""}. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. ${again}`,
+    };
+  }
+
+  const cause = /container not found|is not running|stopped container/.test(why)
+    ? `, whose app container is not running (${why})`
+    : waiting
+      ? `, whose app container is in ${waiting} (${why})`
+      : ready && ready.status !== "True"
+        ? `, which is not Ready (${why})`
+        : null;
+
+  if (!cause) {
+    return {
+      cause: ` (${why})`,
+      fix: `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
+    };
+  }
+
+  return {
+    cause: cause,
+    fix: `Read why the app container is not running or not ready: kubectl -n ${namespace} describe pod ${name}, and its log, kubectl -n ${namespace} logs ${name} -c ${release}-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. ${again}`,
+  };
 };
 
 // Whether Kubernetes said no: RBAC, or a policy that turns exec away.
@@ -2256,12 +2318,14 @@ const run = async (options) => {
           asked,
         );
       } else {
+        const failure = appExecFailureOf(appPod, release, namespace, asked);
+
         add([
           skippedFinding(
             "server-unchecked",
             "app",
-            `Could not run node in the app pod ${nameOf(appPod)} (${whyOf(asked)}), so OneUptime could not say how its databases, migrations, queues and setup are`,
-            `Run ${DOCTOR_COMMAND} with a kubeconfig that can exec into pods in ${namespace} (${kubectlWords} auth can-i create pods --subresource=exec -n ${namespace}), or see Admin > OneUptime Health.`,
+            `Could not run node in the app pod ${nameOf(appPod)}${failure.cause}, so OneUptime could not say how its databases, migrations, queues and setup are`,
+            failure.fix,
           ),
         ]);
       }
@@ -2493,6 +2557,7 @@ module.exports = {
   isOneUptimePod,
   componentOf,
   readyPodOf,
+  appExecFailureOf,
   eventsOf,
   crashCauseOf,
   podSignalFindings,

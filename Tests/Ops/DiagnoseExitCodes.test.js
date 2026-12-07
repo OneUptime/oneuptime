@@ -20,6 +20,9 @@ const path = require("path");
 
 const {
   DIAGNOSE,
+  MINUTE,
+  ago,
+  component,
   healthyCluster,
   podOf,
   runDiagnose,
@@ -95,16 +98,16 @@ describe("diagnose.sh's exit code", () => {
     const result = runDiagnose(cluster, []);
 
     expect(result.status).toBe(2);
+    // #13099: the app container is not running, which no permission changes.
     expect(result.findings).toEqual([
       {
         severity: "SKIP",
         component: "app",
-        message: `Could not run node in the app pod ${app} (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
-        action: expect.stringContaining(
-          "kubectl auth can-i create pods --subresource=exec -n oneuptime",
-        ),
+        message: `Could not run node in the app pod ${app}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        action: `Read why the app container is not running or not ready: kubectl -n oneuptime describe pod ${app}, and its log, kubectl -n oneuptime logs ${app} -c oneuptime-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run this again.`,
       },
     ]);
+    expect(result.report).not.toContain("auth can-i");
     expect(result.report).toContain("\n-- COULD NOT CHECK (1) --\n");
     expect(result.report).toContain("  skipped  : 1\n");
     // The address check runs node there too, and says so once.
@@ -114,6 +117,108 @@ describe("diagnose.sh's exit code", () => {
     expect(result.report).toContain(
       "5. The checks under COULD NOT CHECK did not run",
     );
+  });
+
+  /*
+   * #13099: why node could not run in the app pod, from what kubectl said
+   * and the pod's state, never the exec permission: one Kubernetes refuses
+   * is access-exec-refused.
+   */
+  describe("says why node could not run in the app pod", () => {
+    const failingExec = (cluster, stderr) => {
+      const app = podOf(cluster, "oneuptime-app-").metadata.name;
+
+      cluster.failures.push({
+        match: `^-n oneuptime exec ${app} `,
+        stderr: stderr,
+      });
+      return app;
+    };
+    const skippedOf = (result) => {
+      return result.findings.filter((finding) => {
+        return finding.severity === "SKIP";
+      });
+    };
+
+    test("its node does not answer: the node, by name", () => {
+      const cluster = healthyCluster();
+      const app = failingExec(
+        cluster,
+        "Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused",
+      );
+      const result = runDiagnose(cluster, []);
+
+      expect(result.status).toBe(2);
+      expect(skippedOf(result)).toEqual([
+        {
+          severity: "SKIP",
+          component: "app",
+          message: `Could not run node in the app pod ${app}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
+          action:
+            "Check that node: kubectl get node node-1, then kubectl describe node node-1. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run this again.",
+        },
+      ]);
+    });
+
+    test("node ends printing nothing, killed for its memory: how it ended, and to run this again", () => {
+      const cluster = healthyCluster();
+      const app = failingExec(cluster, "command terminated with exit code 137");
+      const result = runDiagnose(cluster, []);
+
+      expect(skippedOf(result)).toEqual([
+        {
+          severity: "SKIP",
+          component: "app",
+          message: `Could not run node in the app pod ${app} (node printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
+          action:
+            "Run this again. If it fails the same way, kubectl's error says what stopped it.",
+        },
+      ]);
+    });
+
+    test("the address check, which runs node there too, says the same of its own failure", () => {
+      const cluster = healthyCluster();
+      const app = podOf(cluster, "oneuptime-app-").metadata.name;
+
+      // OneUptime's own checks ran; then the node went away.
+      cluster.failures.push({
+        match: `^-n oneuptime exec ${app} -- node -e [\\s\\S]*custom-domain-readiness`,
+        stderr:
+          "Error from server: error dialing backend: dial tcp 10.0.0.12:10250: i/o timeout",
+      });
+
+      const result = runDiagnose(cluster, []);
+
+      expect(skippedOf(result)).toEqual([
+        expect.objectContaining({
+          component: "Address",
+          message: `Could not run node in the app pod ${app}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: i/o timeout), so the address people open was not checked`,
+          action: expect.stringMatching(
+            /^Check that node: kubectl get node node-1, /,
+          ),
+        }),
+      ]);
+    });
+
+    test("a pod being deleted is never the one asked: a replica that stays is", () => {
+      const cluster = healthyCluster();
+      const app = podOf(cluster, "oneuptime-app-");
+      const leaving = component("oneuptime", "app", {
+        name: "oneuptime-app-6d9c7b8f5-leave",
+        deletionTimestamp: ago(MINUTE),
+      });
+
+      // Listed first, and Ready still, as a pod is in its grace period.
+      cluster.pods.unshift(leaving);
+
+      const result = runDiagnose(cluster, []);
+
+      expect(result.calls).toContain(
+        `-n oneuptime exec ${app.metadata.name} -- node -e `,
+      );
+      expect(result.calls).not.toContain(`exec ${leaving.metadata.name} `);
+      expect(skippedOf(result)).toEqual([]);
+    });
   });
 
   test("is 2 when a datastore's Secret could not be read, and says which and why", () => {

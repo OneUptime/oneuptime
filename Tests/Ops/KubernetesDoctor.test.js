@@ -13,6 +13,7 @@ const { spawnSync } = require("child_process");
 const {
   DOCTOR_COMMAND,
   addressFromHereFindings,
+  appExecFailureOf,
   autoscalingFindings,
   chartFindingsOf,
   chartVersionOf,
@@ -609,6 +610,117 @@ describe("what Kubernetes does not let it do", () => {
         return entry.id;
       }),
     ).toEqual(["access-exec-refused"]);
+  });
+
+  /*
+   * #13099: an exec Kubernetes did not refuse failed for another reason,
+   * which the finding says, in diagnose.sh's words: never the exec
+   * permission, which the doctor has.
+   */
+  describe("an exec that fails for another reason", () => {
+    const APP = APP_POD.metadata.name;
+    const uncheckedOf = async (stderr) => {
+      const { code, report } = await reportOf(
+        clusterOf({
+          exec: () => {
+            return failed(stderr);
+          },
+        }),
+      );
+
+      expect(code).toBe(2);
+      return report.skipped.find((entry) => {
+        return entry.id === "server-unchecked";
+      });
+    };
+
+    test("the app container is not running, past kubectl's notice of the container it chose", async () => {
+      const entry = await uncheckedOf(
+        [
+          'Defaulted container "oneuptime-app" out of: oneuptime-app, wait-for-postgres (init)',
+          'error: unable to upgrade connection: container not found ("oneuptime-app")',
+        ].join("\n"),
+      );
+
+      expect(entry).toEqual({
+        id: "server-unchecked",
+        source: "host",
+        component: "app",
+        title: `Could not run node in the app pod ${APP}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        fix: `Read why the app container is not running or not ready: kubectl -n oneuptime describe pod ${APP}, and its log, kubectl -n oneuptime logs ${APP} -c oneuptime-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run ${DOCTOR_COMMAND} again.`,
+      });
+    });
+
+    test("its node does not answer: the node, by name", async () => {
+      const entry = await uncheckedOf(
+        "Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused",
+      );
+
+      expect(entry.title).toBe(
+        `Could not run node in the app pod ${APP}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
+      );
+      expect(entry.fix).toBe(
+        `Check that node: kubectl get node node-1, then kubectl describe node node-1. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run ${DOCTOR_COMMAND} again.`,
+      );
+    });
+
+    test("node ends printing nothing, killed for its memory: how it ended, and to run it again", async () => {
+      const entry = await uncheckedOf("command terminated with exit code 137");
+
+      expect(entry.title).toBe(
+        `Could not run node in the app pod ${APP} (node printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
+      );
+      expect(entry.fix).toBe(
+        `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
+      );
+    });
+
+    test("from the pod's state when kubectl's words do not say: a container waiting to restart, or a pod not Ready", () => {
+      const pod = (containerState, ready) => {
+        return {
+          metadata: { name: "oneuptime-app-5d9f-abcde" },
+          spec: { nodeName: "node-1" },
+          status: {
+            phase: "Running",
+            conditions: [{ type: "Ready", status: ready }],
+            containerStatuses: [
+              { name: "oneuptime-app", state: containerState },
+            ],
+          },
+        };
+      };
+      const timedOut = failed("error: Timeout occurred");
+
+      expect(
+        appExecFailureOf(
+          pod({ waiting: { reason: "CrashLoopBackOff" } }, "False"),
+          "oneuptime",
+          "oneuptime",
+          timedOut,
+        ).cause,
+      ).toBe(
+        ", whose app container is in CrashLoopBackOff (error: Timeout occurred)",
+      );
+      expect(
+        appExecFailureOf(
+          pod({ running: {} }, "False"),
+          "oneuptime",
+          "oneuptime",
+          timedOut,
+        ).cause,
+      ).toBe(", which is not Ready (error: Timeout occurred)");
+      expect(
+        appExecFailureOf(
+          pod({ running: {} }, "True"),
+          "oneuptime",
+          "oneuptime",
+          timedOut,
+        ),
+      ).toEqual({
+        cause: " (error: Timeout occurred)",
+        fix: `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
+      });
+    });
   });
 
   test.each([

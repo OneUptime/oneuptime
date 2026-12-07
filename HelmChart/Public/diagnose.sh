@@ -474,12 +474,13 @@ could_not_read() {
 
 # The first pod of a label selector whose Ready condition is True, else the
 # first Running one, or empty. A pod in CrashLoopBackOff stays Running: the
-# checks that run in a pod run in a healthy replica when there is one.
+# checks that run in a pod run in a healthy replica when there is one. A pod
+# being deleted is not one, Running or not (#13099).
 first_ready_pod() {
   local selector="$1" pods
   pods=$(kc get pod -l "$selector" \
-    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}{range .status.conditions[?(@.type=="Ready")]}|{.status}{end}{"\n"}{end}' \
-    2>/dev/null)
+    -o jsonpath='{range .items[?(@.status.phase=="Running")]}{.metadata.name}|{.metadata.deletionTimestamp}|{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' \
+    2>/dev/null | awk -F'|' '$1 != "" && $2 == "" { print $1 "|" $3 }')
   {
     printf '%s\n' "$pods" | grep '|True$'
     printf '%s\n' "$pods"
@@ -4299,6 +4300,65 @@ run_within() {
   ) 2>/dev/null
 }
 
+# Why node could not run in the app pod $1, which Kubernetes did not refuse
+# (that is access-exec-refused), from kubectl's words ($2) and the pod as
+# check_pod_health read it (#13099). Sets APP_EXEC_CAUSE, the words after
+# the pod's name in a finding, and APP_EXEC_FIX:
+#   - the app container is not running (kubectl says so, or it waits in
+#     CrashLoopBackOff), or the pod is not Ready: its log says why;
+#   - kubectl could not reach the pod's node: the node is the problem;
+#   - anything else: kubectl's words, and to run this again.
+# Never the exec permission: the doctor is run when the app is down, and a
+# permission it has would not help.
+APP_EXEC_CAUSE=""
+APP_EXEC_FIX=""
+explain_app_exec_failure() {
+  local pod="$1" why="$2" state node ready waiting
+  state=$(printf '%s\n' "$ONEUPTIME_POD_LINES" | awk -F'|' -v pod="$pod" -v container="${RELEASE}-app" '
+    $1 == "P" { here = ($2 == pod); if (here) { node = $4; ready = $5 }; next }
+    here && $1 == "C" && $2 == container { waiting = $4 }
+    END { print node "|" ready "|" waiting }')
+  node="${state%%|*}"; state="${state#*|}"
+  ready="${state%%|*}"
+  waiting="${state#*|}"
+  case "$why" in
+    *"error dialing backend"*|*"no preferred addresses"*|*":10250"*)
+      APP_EXEC_CAUSE=": the API server could not reach the Kubernetes node it runs on${node:+, $node} ($why)"
+      APP_EXEC_FIX="Check that node: kubectl get node${node:+ $node}, then kubectl describe node${node:+ $node}. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run this again."
+      return
+      ;;
+    *"container not found"*|*"is not running"*|*"stopped container"*)
+      APP_EXEC_CAUSE=", whose app container is not running ($why)"
+      ;;
+    *)
+      if [ -n "$waiting" ]; then
+        APP_EXEC_CAUSE=", whose app container is in $waiting ($why)"
+      elif [ -n "$ready" ] && [ "$ready" != "True" ]; then
+        APP_EXEC_CAUSE=", which is not Ready ($why)"
+      else
+        APP_EXEC_CAUSE=" ($why)"
+        APP_EXEC_FIX="Run this again. If it fails the same way, kubectl's error says what stopped it."
+        return
+      fi
+      ;;
+  esac
+  APP_EXEC_FIX="Read why the app container is not running or not ready: kubectl -n $NAMESPACE describe pod $pod, and its log, kubectl -n $NAMESPACE logs $pod -c ${RELEASE}-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run this again."
+}
+
+# What kubectl said when node ran in a pod and printed nothing (kube_error),
+# else how the command ended: node killed for its memory ends with 137.
+exec_failure_words() {
+  local why ended
+  why=$(kube_error)
+  if [ -z "$why" ]; then
+    ended=$(grep -oE 'command terminated with exit code [0-9]+' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
+    if [ -n "$ended" ]; then
+      why="node printed nothing: ${ended}"
+    fi
+  fi
+  printf '%s' "${why:-kubectl exec gave no output}"
+}
+
 check_server_findings() {
   section "OneUptime's own checks"
   local pod
@@ -4325,8 +4385,7 @@ check_server_findings() {
 }HOST|fix|server-not-answering|app|OneUptime did not answer its own health check within $SERVER_FINDINGS_TIMEOUT seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.|Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200. Then run this script again."
   fi
   if [ -z "$output" ]; then
-    APP_EXEC_ERROR=$(kube_error)
-    APP_EXEC_ERROR="${APP_EXEC_ERROR:-kubectl exec gave no output}"
+    APP_EXEC_ERROR=$(exec_failure_words)
     # Refused (RBAC, or a policy that turns exec away): every check that
     # runs something in a pod would be, so they are named once and skipped.
     if kube_refused; then
@@ -4334,10 +4393,11 @@ check_server_findings() {
       refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$APP_EXEC_ERROR"
       return
     fi
+    explain_app_exec_failure "$pod" "$APP_EXEC_ERROR"
     skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
     add_finding "SKIP" "server-unchecked" "app" \
-      "Could not run node in the app pod $pod ($APP_EXEC_ERROR), so OneUptime could not say how its databases, migrations, queues and setup are" \
-      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE), or see Admin > OneUptime Health."
+      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so OneUptime could not say how its databases, migrations, queues and setup are" \
+      "$APP_EXEC_FIX"
     return
   fi
 
@@ -5042,12 +5102,18 @@ check_external_address() {
       return
     fi
     local why
-    why=$(kube_error)
-    why="${why:-kubectl exec gave no output}"
+    why=$(exec_failure_words)
+    # Refused here alone: named once, as for OneUptime's own checks.
+    if kube_refused; then
+      ACCESS_EXEC=no
+      refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$why"
+      return
+    fi
+    explain_app_exec_failure "$pod" "$why"
     skipped "Could not run node in $pod, so the address was not checked: $why"
     add_finding "SKIP" "address-unchecked" "Address" \
-      "Could not run node in the app pod $pod ($why), so the address people open was not checked" \
-      "Run this with a kubeconfig that can exec into pods in $NAMESPACE (kubectl auth can-i create pods --subresource=exec -n $NAMESPACE)."
+      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so the address people open was not checked" \
+      "$APP_EXEC_FIX"
     return
   fi
 
