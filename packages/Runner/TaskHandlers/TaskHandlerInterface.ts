@@ -16,6 +16,7 @@ import PullRequestCreator, {
 import PushedBranches, { PushedBranch } from "../Utils/PushedBranches";
 import RepositoryManager from "../Utils/RepositoryManager";
 import { VerificationOutcome } from "../Utils/BuildVerification";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 
 // Base interface for task result data
 export interface TaskResultData {
@@ -204,6 +205,7 @@ export abstract class BaseTaskHandler implements TaskHandler {
       body: string;
       summary: string;
       verification: VerificationOutcome;
+      reproductionEvidence?: FixReproductionEvidence | undefined;
     },
   ): Promise<string | null> {
     if (!PullRequestOpener.hasPullRequests(data.token)) {
@@ -238,6 +240,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
       title: data.title,
       body: data.body,
       verification: data.verification,
+      ...(data.reproductionEvidence
+        ? { reproductionEvidence: data.reproductionEvidence }
+        : {}),
     });
 
     return prResult.htmlUrl;
@@ -267,6 +272,7 @@ export abstract class BaseTaskHandler implements TaskHandler {
       title: string;
       body: string;
       verification: VerificationOutcome;
+      reproductionEvidence?: FixReproductionEvidence | undefined;
     },
   ): Promise<PullRequestResult> {
     const term: string = PullRequestOpener.getPullRequestTerm(data.token);
@@ -284,6 +290,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
           body: PullRequestCreator.truncateBody(data.body),
           runnerVerificationStatus: data.verification.status,
           runnerVerificationSummary: data.verification.summary,
+          ...(data.reproductionEvidence
+            ? { reproductionEvidence: data.reproductionEvidence }
+            : {}),
         });
 
       await this.log(
@@ -329,6 +338,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
       baseRefName: data.baseBranch,
       runnerVerificationStatus: data.verification.status,
       runnerVerificationSummary: data.verification.summary,
+      ...(data.reproductionEvidence
+        ? { reproductionEvidence: data.reproductionEvidence }
+        : {}),
     });
 
     return prResult;

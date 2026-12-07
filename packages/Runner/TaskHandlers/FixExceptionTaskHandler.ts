@@ -19,6 +19,7 @@ export default class FixExceptionTaskHandler extends ExceptionPullRequestTaskHan
     "No fixes could be applied to any repository";
 
   protected override readonly usesProductionTelemetry: boolean = true;
+  protected override readonly usesReproductionVerification: boolean = true;
 
   // Build the prompt for the code agent
   protected buildPrompt(

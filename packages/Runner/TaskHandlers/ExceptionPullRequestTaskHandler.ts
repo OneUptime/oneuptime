@@ -16,6 +16,9 @@ import { PushedBranch } from "../Utils/PushedBranches";
 import BuildVerification, {
   VerificationOutcome,
 } from "../Utils/BuildVerification";
+import { runsProjectAuthoredCommands } from "../Config";
+import ReproductionVerification from "../Utils/ReproductionVerification";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import FixVerificationStatus from "Common/Types/AI/FixVerificationStatus";
 import FeedMarkdown, {
   MarkdownText,
@@ -67,6 +70,14 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
    * and an incident only.
    */
   protected readonly usesProductionTelemetry: boolean = false;
+
+  /*
+   * Whether this recipe runs the Reproduce-before-Fixing (Red-to-Green)
+   * workflow when command execution is available on this Runner (#13198).
+   * FixException enables it; WriteRegressionTest and ImproveExceptionHandling
+   * leave it off.
+   */
+  protected readonly usesReproductionVerification: boolean = false;
 
   // Failure message when no repository yielded a pull request.
   protected abstract readonly noActionMessage: string;
@@ -341,10 +352,19 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
     await repoManager.createBranch(cloneResult.repositoryPath, branchName);
 
     // Build the prompt for the code agent
-    const prompt: string = this.buildPrompt(
+    const canRunCommands: boolean = runsProjectAuthoredCommands();
+    let prompt: string = this.buildPrompt(
       exceptionDetails,
       repo.servicePathInRepository,
     );
+
+    if (this.usesReproductionVerification && canRunCommands) {
+      prompt = `${prompt}\n\n${ReproductionVerification.buildPromptInstructions(
+        {
+          subject: "exception",
+        },
+      )}`;
+    }
 
     // Initialize code agent
     await this.log(context, "Initializing code agent...");
@@ -375,6 +395,10 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
 
     if (this.usesProductionTelemetry) {
       codeAgentTask.productionTelemetry = true;
+    }
+
+    if (this.usesReproductionVerification && canRunCommands) {
+      codeAgentTask.reproduceBeforeFixing = true;
     }
 
     /*
@@ -456,6 +480,50 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
         };
 
     /*
+     * Finalize Red-to-Green reproduction evidence AFTER BuildVerification so
+     * any test-weakening or failure introduced by a repair pass is caught
+     * before committing and opening the PR (issue #13198).
+     */
+    let reproductionEvidence: FixReproductionEvidence | undefined;
+
+    if (this.usesReproductionVerification) {
+      if (!canRunCommands) {
+        reproductionEvidence = ReproductionVerification.createSkippedEvidence();
+        await this.log(
+          context,
+          "Reproduction verification skipped: command execution is unavailable on this Runner.",
+        );
+      } else {
+        const initialEvidence: FixReproductionEvidence =
+          agentResult.reproductionEvidence ??
+          ReproductionVerification.createNotReproducedEvidence(
+            "No reproduction test evidence was captured during the code agent run.",
+          );
+
+        reproductionEvidence =
+          await ReproductionVerification.finalizeAfterVerification({
+            evidence: initialEvidence,
+            redSnapshots: agentResult.reproductionRedSnapshots,
+            allModifiedFiles: [
+              ...agentResult.filesModified,
+              ...verification.repairPaths,
+            ],
+            repairPaths: verification.repairPaths,
+            repositoryPath: cloneResult.repositoryPath,
+            buildCommand: repo.buildCommand,
+            log: async (message: string): Promise<void> => {
+              await this.log(context, message);
+            },
+          });
+
+        await this.log(
+          context,
+          `Reproduction verification status: ${reproductionEvidence.status}`,
+        );
+      }
+    }
+
+    /*
      * Stage an explicit pathspec, never `git add -A`: the repository's own
      * build/test commands just ran in this workspace, and whatever they
      * emitted (build output, caches, lockfile churn) must not be committed
@@ -490,7 +558,13 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
       ExceptionPullRequestTaskHandler.withWhySection(
         this.buildPullRequestBody(exceptionDetails, agentResult.summary),
         exceptionDetails,
-      ) + BuildVerification.buildPullRequestBodySection(verification);
+      ) +
+      (reproductionEvidence
+        ? ReproductionVerification.buildPullRequestBodySection(
+            reproductionEvidence,
+          )
+        : "") +
+      BuildVerification.buildPullRequestBodySection(verification);
 
     const prUrl: string | null = await this.finishPushedChange(context, {
       repositoryId: repo.id,
@@ -503,6 +577,7 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
       body: prBody,
       summary: agentResult.summary,
       verification,
+      ...(reproductionEvidence ? { reproductionEvidence } : {}),
     });
 
     // Cleanup agent
