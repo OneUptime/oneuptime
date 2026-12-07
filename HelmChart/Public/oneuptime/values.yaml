@@ -2532,8 +2532,10 @@ outboundConnections:
 # (#12973). Email and SMS providers, Slack, Microsoft Teams, webhooks, AI
 # providers and Let's Encrypt are then reached through it. Rendered as
 # HTTPS_PROXY, HTTP_PROXY and NO_PROXY on every pod that runs OneUptime's code:
-# the app, worker, telemetry writer, ingest, nginx, home, the migrate Job, the
-# global Runner, and each probe that sets no probes.<key>.proxy of its own.
+# the app, worker, critical worker, telemetry writer, ingest, nginx, home, the
+# test server, the migrate Job, the ENCRYPTION_SECRET rotation Job, the e2e
+# cron, the global Runner, and each probe that sets no probes.<key>.proxy of
+# its own.
 # OneUptime's own services are always reached directly, whatever NO_PROXY says.
 # A name set in extraEnv (chart-wide, a service's own, or
 # globalRunner.extraEnv) wins over the one rendered here.

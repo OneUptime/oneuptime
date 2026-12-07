@@ -1,10 +1,11 @@
 {{/*
 The outbound proxy, set with one value (#12973): outboundProxy.httpsProxy,
 .httpProxy and .noProxy, rendered as HTTPS_PROXY, HTTP_PROXY and NO_PROXY on
-every pod that runs OneUptime's code - the app, worker, telemetry writer,
-ingest, nginx (its Node.js sidecar asks Let's Encrypt for certificates), home,
-the migrate and key-rotation Jobs, the global Runner, and each probe that sets
-no probes.<key>.proxy of its own.
+every pod that runs OneUptime's code - the app, worker, critical worker,
+telemetry writer, ingest, nginx (its Node.js sidecar asks Let's Encrypt for
+certificates), home, the test server, the migrate Job, the ENCRYPTION_SECRET
+rotation Job, the e2e cron, the global Runner, and each probe that sets no
+probes.<key>.proxy of its own.
 
 Before these values the proxy took extraEnv, set on each workload, and the
 global Runner and the probes apart; and NO_PROXY had to name OneUptime's own

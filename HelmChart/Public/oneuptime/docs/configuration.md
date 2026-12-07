@@ -1908,10 +1908,12 @@ outboundProxy:
 ```
 
 The chart then sets `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` on every pod
-that runs OneUptime's code: the app, worker, telemetry writer, ingest, nginx,
-home, the migrate Job, the global Runner and the probes. Email and SMS
+that runs OneUptime's code: the app, worker, critical worker, telemetry writer,
+ingest, nginx, home, the test server, the migrate Job, the `ENCRYPTION_SECRET`
+rotation Job, the e2e cron, the global Runner and the probes. Email and SMS
 providers, Slack, Microsoft Teams, webhooks, AI providers and Let's Encrypt
-are reached through the proxy.
+are reached through the proxy; so is the webhook the e2e cron calls when its
+tests fail (`cronJobs.e2e.failedWebhookUrl`).
 
 OneUptime's own services are always reached directly, whatever `NO_PROXY`
 says. `NO_PROXY` is `noProxy`, then `localhost`, `127.0.0.1`, `::1`, `.svc`

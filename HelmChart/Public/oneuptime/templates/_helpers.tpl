@@ -4732,6 +4732,8 @@ spec:
               value: {{ $val | squote }}
             {{- end }}
             {{- end }}
+            {{- /* outboundProxy: the pods this renders run OneUptime's code (the test server, #13233). A name ExtraEnv sets wins. */}}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $.ExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- with $.ExtraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
