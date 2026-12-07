@@ -719,6 +719,7 @@ export function formatFlagRatePercent(rate: number): string {
   return `${percent.toFixed(1).replace(/\.0$/, "")}%`;
 }
 
+// A latency kept on one line with its unit: a no-break space between them.
 export function formatFlagLatencyMs(ms: number): string {
   if (ms < 1000) {
     return `${Math.round(ms)}\u00A0ms`;

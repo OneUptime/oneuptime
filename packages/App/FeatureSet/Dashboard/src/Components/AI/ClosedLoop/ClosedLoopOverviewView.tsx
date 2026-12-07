@@ -761,7 +761,7 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-3 lg:shrink-0">
+                      <div className="flex flex-wrap items-center justify-end gap-3 self-end lg:shrink-0 lg:self-auto">
                         {canShowAutoMergeToggle ? (
                           <Toggle
                             title={CLOSED_LOOP_COPY.autoMergeToggleTitle}

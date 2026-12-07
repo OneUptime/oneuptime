@@ -192,6 +192,11 @@ function makeEmptyOutcomeStats(
       regressed: 0,
       unverifiable: 0,
     },
+    [FixProductionCheck.LlmQuality]: {
+      verified: 0,
+      regressed: 0,
+      unverifiable: 0,
+    },
   };
 
   return {
