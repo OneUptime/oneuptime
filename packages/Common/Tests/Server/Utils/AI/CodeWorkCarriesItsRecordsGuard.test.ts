@@ -119,6 +119,21 @@ const WRITERS: Record<string, Classification> = {
       "CarriedRecords.writeTo(run, CarriedRecords.ofRow(data.turn));",
     ],
   },
+  /*
+   * A OneUptime pull request's failing CI, repaired on its branch (#13179):
+   * the keys its run's fix names its record by, and every record the pull
+   * request is read by - its record's, its run's and, for a reply, its
+   * task's.
+   */
+  "packages/Common/Server/Utils/AI/CodeFix/CiFailureAutoRepair.ts": {
+    kind: "isAFixOfItsRecord",
+    mustContain: [
+      "run.triggeredByIncidentId = originatingRun.triggeredByIncidentId;",
+      "run.triggeredByAlertId = originatingRun.triggeredByAlertId;",
+      "const carried: CarriedRecordIds = await CiFailureAutoRepair.readWhatThePullRequestCarries({ pullRequest, originatingRun, }); CarriedRecords.writeTo(run, carried);",
+      "CarriedRecords.ofRow(record), CarriedRecords.ofRow(data.originatingRun), CarriedRecords.ofRow(task),",
+    ],
+  },
   "packages/Common/Server/Utils/AI/DataSecurity/DataSecurityCodeTask.ts": {
     kind: "carriesNoRecord",
     why: "A Data Security issue's fix: its request describes the issue and its findings, with no context, never the incident declared for the issue.",
@@ -151,6 +166,10 @@ const WRITERS: Record<string, Classification> = {
     kind: "carriesNoRecord",
     why: "A profile insight's fix: its request and context are what OneUptime found in telemetry, never an incident or alert.",
   },
+  "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts": {
+    kind: "carriesNoRecord",
+    why: "A regressed deploy's Git revert (#13282): its request and context are the deploy and what OneUptime found in telemetry around it, never an incident or alert.",
+  },
   "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewQueue.ts":
     {
       kind: "carriesNoRecord",
@@ -160,6 +179,11 @@ const WRITERS: Record<string, Classification> = {
     {
       kind: "carriesNoRecord",
       why: "A command in a GitHub comment: the conversation on GitHub, never a OneUptime incident or alert.",
+    },
+  "packages/Common/Server/Utils/CodeRepository/CodeHost/CodeHostWebhookHandler.ts":
+    {
+      kind: "carriesNoRecord",
+      why: "A command in a GitLab, Forgejo or Gitea comment (#13280): the conversation on the code host, its link the only context, never a OneUptime incident or alert.",
     },
   "packages/Common/Server/Services/TelemetryExceptionService.ts": {
     kind: "carriesNoRecord",

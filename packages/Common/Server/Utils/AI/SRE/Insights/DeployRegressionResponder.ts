@@ -84,6 +84,7 @@ import OpenPullRequestCap, {
 import CodeTaskAccess from "../../CodeTask/CodeTaskAccess";
 import CodeTaskGate from "../../CodeTask/CodeTaskGate";
 import CodeTaskRuns from "../../CodeTask/CodeTaskRuns";
+import CodeTaskThread from "../../CodeTask/CodeTaskThread";
 import ChangeRollback, {
   KubernetesRollbackProposalResult,
 } from "../../Remediation/ChangeRollback";
@@ -967,19 +968,35 @@ export default class DeployRegressionResponder {
     const existingResponse: DeployRegressionResponseEvidence | undefined =
       evidence.response;
 
-    // Idempotent dedupe: return the already-open revert task if one exists.
-    if (insight.fixAiRunId) {
-      return { aiRunId: insight.fixAiRunId, alreadyExisted: true };
-    }
+    /*
+     * Idempotent dedupe: the revert task already asked for this insight, or
+     * one on its way - read as its task's own page reads it, for the
+     * person. One a reply carried a private incident or alert into, which
+     * they do not see, is there - so no second one is asked - and nothing
+     * of it is answered, not even its id.
+     */
+    const existingTaskId: string | null = insight.fixAiRunId
+      ? insight.fixAiRunId.toString()
+      : await TelemetryAiFix.findActiveTaskIdForInsight({
+          projectId: data.projectId,
+          insightId: insight.id,
+        });
 
-    const activeTaskId: string | null =
-      await TelemetryAiFix.findActiveTaskIdForInsight({
-        projectId: data.projectId,
-        insightId: insight.id,
-      });
+    if (existingTaskId && ObjectID.isValidUUID(existingTaskId)) {
+      const hiddenTaskIds: Set<string> =
+        await CodeTaskThread.findTasksHiddenFrom({
+          projectId: data.projectId,
+          taskIds: [existingTaskId],
+          reader: data.props,
+        });
 
-    if (activeTaskId && ObjectID.isValidUUID(activeTaskId)) {
-      return { aiRunId: new ObjectID(activeTaskId), alreadyExisted: true };
+      if (hiddenTaskIds.size > 0) {
+        throw new BadDataException(
+          "A Git revert pull request was already asked for this deploy regression.",
+        );
+      }
+
+      return { aiRunId: new ObjectID(existingTaskId), alreadyExisted: true };
     }
 
     const storedRepoId: string | undefined =
