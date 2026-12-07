@@ -2137,6 +2137,9 @@ entry either way, where a LOG_LEVEL in a service's extraEnv adds a second one
   value: {{ include "oneuptime.envValue" (include "oneuptime.httpProtocol" $) }}
 - name: NODE_ENV
   value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
+{{- /* The server runs as development or test from ENVIRONMENT, not NODE_ENV (IsDevelopment and IsTest, Common/Server/EnvironmentConfig.ts), as Docker Compose sets both from config.env's ENVIRONMENT (#13036). */}}
+- name: ENVIRONMENT
+  value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
 {{- if $.Values.ssl.skipVerification }}
 - name: NODE_TLS_REJECT_UNAUTHORIZED
   value: "0"

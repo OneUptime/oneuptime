@@ -11,10 +11,16 @@ const DockerComposeSettings: SettingGroupDefinition = {
   title: "Docker Compose",
   template: SettingTemplatePart.Advanced,
   settings: [
+    /*
+     * The server's IsDevelopment and IsTest, and the ingress's certificate
+     * checks: Compose hands it to the containers beside NODE_ENV, and the
+     * chart sets both from nodeEnvironment (#13036).
+     */
     {
       name: "ENVIRONMENT",
       type: SettingType.String,
-      readBy: [SettingReader.Compose],
+      readBy: [SettingReader.Compose, SettingReader.App, SettingReader.Ingress],
+      helm: "nodeEnvironment",
       template: {
         value: "production",
         comment: [

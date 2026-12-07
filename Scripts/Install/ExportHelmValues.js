@@ -426,7 +426,8 @@ const SETTINGS = {
   GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME: { extraEnv: true },
   GLOBAL_LLM_PROVIDER_API_KEY: { extraEnv: true },
   ENVIRONMENT: {
-    reason: "the chart runs OneUptime as production only",
+    reason:
+      "a move runs OneUptime on Kubernetes as production: the chart's nodeEnvironment, production unless you set it, sets ENVIRONMENT there",
   },
   COMPOSE_PROJECT_NAME: {
     reason: "Docker Compose's name for this install's containers and volumes",

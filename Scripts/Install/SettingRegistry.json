@@ -140,7 +140,7 @@
     {"name":"GLOBAL_LLM_PROVIDER_MODEL_NAME","group":"ai-provider","type":"string","restart":"process","readBy":["app"],"helm":null,"owner":"oneuptime","template":"start","templateValue":""},
     {"name":"GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME","group":"ai-provider","type":"string","restart":"process","readBy":["app"],"helm":null,"owner":"oneuptime","template":"start","templateValue":""},
     {"name":"GLOBAL_LLM_PROVIDER_API_KEY","group":"ai-provider","type":"secret","secret":true,"restart":"process","readBy":["app"],"helm":null,"owner":"oneuptime","template":"start","templateValue":""},
-    {"name":"ENVIRONMENT","group":"docker-compose","type":"string","restart":"process","readBy":["compose"],"owner":"oneuptime","template":"advanced","templateValue":"production"},
+    {"name":"ENVIRONMENT","group":"docker-compose","type":"string","restart":"process","readBy":["compose","app","ingress"],"helm":"nodeEnvironment","owner":"oneuptime","template":"advanced","templateValue":"production"},
     {"name":"COMPOSE_PROJECT_NAME","group":"docker-compose","type":"string","restart":"process","readBy":["compose"],"owner":"oneuptime","template":"advanced","templateValue":"oneuptime"},
     {"name":"ONEUPTIME_COMPOSE_OVERLAY","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"DOCTOR_SCHEDULE","group":"docker-compose","type":"string","restart":"process","readBy":["scripts"],"owner":"oneuptime","template":"advanced","templateValue":"15m"},

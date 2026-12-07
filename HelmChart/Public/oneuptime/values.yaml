@@ -2373,6 +2373,8 @@ podDisruptionBudget:
   # Maximum pods that may be unavailable at once during a voluntary disruption.
   maxUnavailable: 1
 
+# NODE_ENV and ENVIRONMENT of every OneUptime pod. development, for local
+# development, runs the server's jobs on shorter schedules.
 nodeEnvironment: production
 
 billing:
