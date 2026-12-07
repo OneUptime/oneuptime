@@ -1,4 +1,5 @@
 import { WorkflowHostname } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "../Utils/EnvParse";
 import ClickhouseDatabase, {
   ClickhouseAppInstance,
   ClickhouseClient,
@@ -109,6 +110,8 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
 import NotFoundException from "../../Types/Exception/NotFoundException";
 import ServerException from "../../Types/Exception/ServerException";
 import QueryTimeoutException from "../../Types/Exception/QueryTimeoutException";
+import ServiceUnavailableException from "../../Types/Exception/ServiceUnavailableException";
+import { CLICKHOUSE_RECONNECT_INTERVAL_SECONDS } from "../Infrastructure/ClickhouseReconnect";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
@@ -1580,8 +1583,10 @@ export default class AnalyticsDatabaseService<
      * causes TelemetryUsageBillingService to estimate bytes from
      * `rowCount * Average*RowSizeInBytes`.
      */
-    const skipByteSizeScan: boolean =
-      process.env["TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN"] === "true";
+    const skipByteSizeScan: boolean = parseBooleanEnvVar(
+      "TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN",
+      false,
+    );
 
     const statement: Statement = skipByteSizeScan
       ? SQL`SELECT primaryEntityId AS primaryEntityId, primaryEntityType AS primaryEntityType, count() AS rowCount, 0 AS estimatedBytes FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
@@ -4044,9 +4049,9 @@ export default class AnalyticsDatabaseService<
     }
 
     if (!this.databaseClient) {
-      throw new Exception(
-        ExceptionCode.DatabaseNotConnectedException,
-        "ClickHouse client is not connected",
+      throw new ServiceUnavailableException(
+        "The ClickHouse client is not connected yet. Try again in a few seconds.",
+        CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
 
@@ -4063,9 +4068,9 @@ export default class AnalyticsDatabaseService<
     }
 
     if (!this.ingestDatabaseClient) {
-      throw new Exception(
-        ExceptionCode.DatabaseNotConnectedException,
-        "ClickHouse ingest client is not connected",
+      throw new ServiceUnavailableException(
+        "The ClickHouse ingest client is not connected yet. Try again in a few seconds.",
+        CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
 
@@ -4100,9 +4105,9 @@ export default class AnalyticsDatabaseService<
     }
 
     if (!this.migrationDatabaseClient) {
-      throw new Exception(
-        ExceptionCode.DatabaseNotConnectedException,
-        "ClickHouse migration client is not connected",
+      throw new ServiceUnavailableException(
+        "The ClickHouse migration client is not connected yet. Try again in a few seconds.",
+        CLICKHOUSE_RECONNECT_INTERVAL_SECONDS,
       );
     }
 

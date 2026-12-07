@@ -39,7 +39,7 @@ Web push notifications continue to use VAPID keys and the Web Push protocol.
 
 ## Self-Hosted Setup
 
-No Expo credentials are required on the server when using the official mobile app and the default relay. For direct Expo delivery, configure `EXPO_ACCESS_TOKEN` with credentials appropriate for your app's Expo project. Web push requires `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`.
+No Expo credentials are required on the server when using the official mobile app and the default relay. For direct Expo delivery, configure `EXPO_ACCESS_TOKEN` with credentials appropriate for your app's Expo project. Web push needs a VAPID key pair, and OneUptime makes one of its own.
 
 | Variable | Helm value | Default | What it does |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ No Expo credentials are required on the server when using the official mobile ap
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Empty | Relays mobile pushes for other OneUptime servers, with this server's `EXPO_ACCESS_TOKEN`. Empty means off, unless `BILLING_ENABLED` is `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Empty | The public half of the key pair browsers subscribe with. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Empty | The private half, which signs every web push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | A contact address the browser push services can reach you on. |
+| `VAPID_SUBJECT` | `vapid.subject` | Empty | A contact address the browser push services can reach you on: an `https://` address, or `mailto:` and an email address. Empty means `https://` and your `HOST`. |
 
-Generate a VAPID key pair once with `npx web-push generate-vapid-keys`, and keep it: browsers that subscribed with one key pair stop receiving pushes when it changes.
+While both keys are empty, OneUptime makes the pair itself: `npm start` writes one into `config.env`, and anywhere else, as on Kubernetes, OneUptime makes one on its first start and keeps it in its database, with the private key encrypted. To use a pair of your own, set both keys. Keep the pair: browsers that subscribed with one key pair stop receiving pushes when it changes.
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Expo accepting a push does not mean it reached the device: Apple or Google can s
 - `DeviceNotRegistered`: the mobile app was removed from the device, or its push token is no longer valid. See the next section.
 - `MessageRateExceeded`: too many notifications were sent to the device in a short time. Later pushes to it are sent as usual.
 - `MessageTooBig`: the notification was larger than push services accept. OneUptime shortens notifications to fit, so this should not happen; please report it if it does.
-- `InvalidCredentials` or `MismatchSenderId`: the push credentials of the Expo project that sent the push are not valid. With `EXPO_ACCESS_TOKEN`, check your Expo project's push credentials; with the default relay, contact OneUptime support.
+- `InvalidCredentials` or `MismatchSenderId`: the push credentials of the Expo project that sent the push are not valid. With `EXPO_ACCESS_TOKEN`, check your Expo project's push credentials; with the default relay, contact OneUptime support. Every push to that kind of phone then fails, so the Admin Dashboard says push is failing too.
 
 When Expo refuses a push outright, the push log gives the reason straight away. Through the push relay this works too: the relay passes on Expo's error code instead of answering with a server error.
 
@@ -258,7 +258,7 @@ If none of this helps, contact us at [hello@oneuptime.com](mailto:hello@oneuptim
 
 ### The Admin Dashboard says push is failing
 
-The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It says since when, and what was answered. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working. Send a test push to check.
+The Admin Dashboard says push is failing when the server's own push notifications have stopped going out: the push relay, Expo Push or Web Push refused them, or could not be reached. It also says so when a delivery receipt says Apple or Google refused the push credentials, although Expo keeps accepting the pushes. It says since when, and what was answered or what to do. A push one device refused, such as one to an app that was uninstalled, doesn't count. Once a push goes out again, push reads as working; after refused credentials, only once a receipt says a push to that kind of phone, iPhone or Android, was delivered, about 15 minutes after it was sent. Send a test push to check.
 
 ## Next steps
 

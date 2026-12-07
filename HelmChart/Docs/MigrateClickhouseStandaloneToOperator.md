@@ -1,9 +1,10 @@
 # Migrating ClickHouse: Standalone → Altinity Operator
 
-This is a step-by-step runbook for moving an existing OneUptime install from the
-built-in **standalone ClickHouse `StatefulSet`** to the **operator-managed**
-ClickHouse provided by the bundled
-[Altinity ClickHouse operator](https://github.com/Altinity/clickhouse-operator).
+This guide moves an existing OneUptime install from the built-in **standalone
+ClickHouse `StatefulSet`** to the **operator-managed** ClickHouse provided by the
+bundled [Altinity ClickHouse operator](https://github.com/Altinity/clickhouse-operator).
+The chart switches it in two upgrades ([below](#the-chart-switches-it-two-upgrades));
+copying the telemetry you already have is optional, and comes after.
 
 > **Why migrate?** The standalone deployment is a single replica — no replication
 > and no declarative lifecycle management. The operator adds declarative
@@ -12,12 +13,103 @@ ClickHouse provided by the bundled
 > ensemble. See [Clickhouse.md](./Clickhouse.md) for the operator's day-2
 > operations.
 
-> **The one fact that drives this whole runbook:** enabling the operator
-> bootstraps a **fresh, empty** ClickHouse. It does **not** adopt the
-> standalone's PersistentVolume in place. The OneUptime app re-creates its
-> ClickHouse **schema** automatically on startup (its built-in migrations own the
-> table definitions), so a migration only has to deal with the **data** — and
-> only if you need to keep history.
+> **The one fact that drives this whole guide:** turning the operator on starts
+> a **fresh, empty** ClickHouse. It does **not** adopt the standalone's
+> PersistentVolume in place. The OneUptime app creates its ClickHouse **schema**
+> on startup (its built-in migrations own the table definitions), so a migration
+> only has to deal with the **data** — and only if you need to keep history.
+> The chart refuses to switch an install whose telemetry is in the `StatefulSet`
+> unless the switch goes through `migrateFrom` below (`allowDatabaseLayoutChange`
+> lets one upgrade through on purpose).
+
+---
+
+## The chart switches it: two upgrades
+
+Replace `<release>` with your Helm release name (e.g. `oneuptime`) and
+`<namespace>` with its namespace. The commands below reuse the values the
+release has (`--reset-then-reuse-values`); if you keep your values in a file,
+set the same values there and pass the file instead.
+
+**1. Install the operator, and keep OneUptime where it is:**
+
+```bash
+helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-reuse-values \
+  --set clickhouseOperator.altinity.enabled=true \
+  --set clickhouseOperator.altinity.migrateFrom=standalone
+```
+
+This installs the Altinity operator (its CRDs come with it), the ClickHouse
+Keeper, and the password Secret of the new installation. The standalone
+`StatefulSet`, its `Service`s and `ConfigMap` stay, and OneUptime keeps using
+them. Set the new installation's other `clickhouseOperator.altinity` values now
+(`image.tag`, `cluster.replicasCount`, `persistence.size`, ...): the next step
+creates it from them.
+
+**2. Switch OneUptime over:**
+
+```bash
+helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-reuse-values \
+  --set clickhouseOperator.altinity.migrateStep=cutover --timeout 30m
+```
+
+Before this upgrade applies anything, a Job (`<release>-clickhouse-move`)
+creates the `ClickHouseInstallation` `<release>-clickhouse-altinity` and waits
+until the operator has set it up and its pods are ready (follow it with
+`kubectl logs --namespace <namespace> job/<release>-clickhouse-move -f`). The
+upgrade then points OneUptime at it, and OneUptime creates its tables there as
+on a new install. From then on, new telemetry goes to the new installation. Ingest
+and paging go on throughout: nothing waits for a copy.
+
+The telemetry so far stays in the standalone, which keeps running, with nothing
+writing to it any more, until step 3. Copy what you want to keep from it now:
+[Keeping history](#keeping-history).
+
+If the operator already runs in the cluster when you start (a first step done
+earlier, for instance), both values can go into one upgrade. Otherwise the chart
+refuses `migrateStep` until step 1 has installed the operator.
+
+**3. Finish.** Once you have copied what you want to keep, remove both values:
+
+```bash
+helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-reuse-values \
+  --set clickhouseOperator.altinity.migrateFrom= \
+  --set clickhouseOperator.altinity.migrateStep=
+```
+
+This takes the installation into the release and stops the standalone. Helm
+takes the installation over as it runs, without changing it, and records the
+values of this upgrade as what it has; so keep `clickhouseOperator.altinity` as
+it was in step 2 here, and change it in a later upgrade. The standalone's volume
+stays until you delete it, which the chart never does:
+
+```bash
+kubectl delete pvc --namespace <namespace> data-<release>-clickhouse-shard0-0
+```
+
+### If the switch fails
+
+The upgrade fails, and OneUptime stays on the standalone.
+`kubectl logs --namespace <namespace> job/<release>-clickhouse-move` says why,
+and `kubectl describe chi <release>-clickhouse-altinity` shows the operator's
+events. Fix it, then run step 2 again: it goes on with the installation it
+created.
+
+### Going back
+
+After step 2, `helm rollback <release> <revision of step 1>` (`helm history
+<release>` lists them) puts OneUptime back on the standalone. What OneUptime
+wrote to the new installation meanwhile stays there, and running step 2 again
+switches back to it. An upgrade that removes `migrateStep` alone is refused, as
+it would leave that telemetry out of view; `allowDatabaseLayoutChange: true` lets
+it through.
+
+### GitOps (Argo CD, Flux)
+
+The steps are values, so `helm template` renders them the same: Argo CD runs the
+switch as a `PreSync` hook in step 2, and the installation joins the desired
+state in step 3. Without a live cluster to look at, the chart cannot refuse a
+switch before the operator runs, so the Job fails with that message instead.
 
 ---
 
@@ -25,7 +117,7 @@ ClickHouse provided by the bundled
 
 Only the connection target and the password secret change — the app keeps using
 the `oneuptime` user and the `oneuptime` database, so no application config
-changes are required beyond flipping the Helm switch.
+changes are required beyond the Helm values above.
 
 |                                     | Standalone (`clickhouse.enabled: true`)               | Operator (`clickhouseOperator.altinity.enabled: true`) |
 | ----------------------------------- | ----------------------------------------------------- | ------------------------------------------------------ |
@@ -38,116 +130,37 @@ changes are required beyond flipping the Helm switch.
 | Password secret                     | `<release>-clickhouse` → key `admin-password`         | `<release>-clickhouse-altinity` → key `admin-password` |
 | Coordination                        | —                                                     | ClickHouse Keeper `<release>-clickhouse-keeper`        |
 
-Replace `<release>` with your Helm release name (e.g. `oneuptime`) and run every
-command in the release's namespace (add `-n <namespace>` if it isn't `default`).
+Run every command below in the release's namespace (add `-n <namespace>` if it
+isn't `default`).
 
 When `clickhouseOperator.altinity.enabled` is `true`, the chart stops rendering
 the standalone `StatefulSet`, its `Service`s, and its `ConfigMap`
-**regardless of `clickhouse.enabled`** — the operator path always takes
-precedence. The standalone's PVC (`data-<release>-clickhouse-shard0-0`) is
+**regardless of `clickhouse.enabled`** — except while
+`clickhouseOperator.altinity.migrateFrom` is set, when they keep running for you
+to copy from. The standalone's PVC (`data-<release>-clickhouse-shard0-0`) is
 **retained** (it isn't garbage-collected when the StatefulSet stops rendering),
-so your old data survives the cutover and stays available to copy from until you
-delete it.
+and so is its `<release>-clickhouse` Secret, so your old data survives the
+cutover until you delete it.
 
 ---
 
-## Decide first: do you actually need the historical data?
+## Keeping history
 
 ClickHouse in OneUptime holds **telemetry** — logs, metrics, traces, and
 exceptions. This is append-only, time-series data, often very large, and most of
-it ages out under retention/TTL policies anyway.
+it ages out under retention/TTL policies anyway. If you can start fresh, skip
+this section: step 2 already did everything.
 
-- **If you do _not_ need to keep history** (e.g. dev/test, or you're fine
-  starting telemetry fresh), this migration is trivial: just
-  [flip the switch](#the-simplest-path-fresh-start-no-data-copy). The app
-  recreates an empty schema on the new cluster and starts ingesting. **No data
-  copy, no downtime dance.** This is the recommended path when it's acceptable.
-- **If you _must_ retain history**, use [Option A](#option-a--clickhouse-backup-recommended-for-large-datasets)
-  or [Option B](#option-b--remote-insertselect-over-the-network) below to copy
-  the data after cutover. Budget time and scratch space proportional to your
-  ClickHouse data size.
+Otherwise copy it after step 2, while the standalone still runs. Budget time and
+scratch space in proportion to the standalone's data
+([Clickhouse.md](./Clickhouse.md#check-the-size-fo-used-and-free-space-in-clickhouse)).
 
----
+Both clusters hold each table `<T>` twice, as the schema does on every install
+([Clickhouse.md](./Clickhouse.md#cluster-aware-analytics-schema)): the rows in a
+replicated local table `<T>Local`, and a `Distributed` table `<T>` over it, which
+OneUptime reads and writes.
 
-## The simplest path: fresh start (no data copy)
-
-Set the operator on and the standalone off, then upgrade:
-
-```yaml
-# values.yaml
-clickhouse:
-  enabled: false
-clickhouseOperator:
-  altinity:
-    enabled: true
-    image:
-      tag: "25.3" # pin a ClickHouse version for production
-    cluster:
-      shardsCount: 1
-      replicasCount: 2 # 2 = HA (uses the bundled Keeper, on by default)
-    keeper:
-      enabled: true
-      replicas: 3
-```
-
-```bash
-helm upgrade --install <release> ./HelmChart/Public/oneuptime -f values.yaml
-```
-
-The app reconnects to `<release>-clickhouse-altinity`, recreates its schema, and
-resumes ingesting telemetry. The old standalone PVC stays around until you
-[delete it](#after-cutover--cleanup). Done.
-
-If you need history, **don't** stop here — read on.
-
----
-
-## Quiescing application writes
-
-To copy a consistent snapshot you want the app to stop writing to ClickHouse
-during the capture/cutover window:
-
-```bash
-helm upgrade --install <release> ./HelmChart/Public/oneuptime \
-  -f <your-values.yaml> \
-  --set deployment.disableDeployments=true
-```
-
-`disableDeployments=true` scales the OneUptime app/worker Deployments down **and
-removes their KEDA `ScaledObject`s** — a plain `kubectl scale` would be reverted
-by KEDA's min-replica floor, so always use this flag. Re-enable by removing it
-(or setting it back to `false`) on the final cutover upgrade.
-
-> ClickHouse ingestion is buffered/asynchronous; quiescing the app drains the
-> writers so no new parts land mid-copy.
-
----
-
-## Recommended cutover sequence (when retaining data)
-
-Because the chart renders the standalone and the operator **mutually
-exclusively**, you cut over first and copy second:
-
-1. [Quiesce the app](#quiescing-application-writes) so writes stop.
-2. **Capture** the standalone data (Option A: back it up now) **or** rely on the
-   retained PVC (Option B copies from it after cutover).
-3. **Flip to operator mode** and `helm upgrade` (keep `disableDeployments=true`).
-   The operator + Keeper come up; the app stays down so it doesn't ingest yet.
-   Briefly start the app **once** (or run the schema bootstrap) so the **schema**
-   is created on the new cluster, then quiesce again — data copy is data-only.
-4. **Load the data** into the new cluster ([Option A](#option-a--clickhouse-backup-recommended-for-large-datasets)
-   restore, or [Option B](#option-b--remote-insertselect-over-the-network) copy).
-5. [Verify row counts](#verifying-the-migration).
-6. **Re-enable the app** (remove `disableDeployments`).
-
-> **Why schema-first, then data-only?** The operator-managed cluster may use
-> replicated table engines and the app's migrations are the source of truth for
-> the table definitions. Let the app create the (empty) schema, then load only
-> the rows (`INSERT … SELECT` / `restore --data`) so you never fight over DDL.
-
----
-
-## Option A — `clickhouse-backup` (recommended for large datasets)
+### Option A — `clickhouse-backup` (recommended for large datasets)
 
 [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) does
 full/incremental backups to object storage (S3/GCS/…). Best when you already have
@@ -162,98 +175,126 @@ clickhouse-backup create migration-snapshot
 clickhouse-backup upload  migration-snapshot
 ```
 
-**2. Cut over** to operator mode and let the app create the schema (see the
-[recommended sequence](#recommended-cutover-sequence-when-retaining-data) above).
-
-**3. Restore _data only_** into the new cluster (the schema already exists, so
-restore without it to avoid DDL conflicts):
+**2. Restore _data only_** into the new installation (OneUptime created the
+schema there in step 2, so restore without it to avoid DDL conflicts):
 
 ```bash
 clickhouse-backup download    migration-snapshot
 clickhouse-backup restore --data migration-snapshot
 ```
 
-> On a multi-replica operator cluster (`replicasCount > 1`) the OneUptime tables
-> are replicated — restore the data on **one** replica and let ClickHouse
-> replication propagate it to the others. Don't restore the same parts to every
-> replica.
+`restore --data` attaches the backed-up parts, so the materialized views do not
+run over them again. The local tables are replicated: restore on **one** replica
+and let ClickHouse replication copy the data to the others. Don't restore the
+same parts to every replica, or to more than one shard. (With more than one
+shard, all of it lands in that replica's shard;
+[Option B](#option-b--remote-insertselect-over-the-network) spreads it by the
+sharding key.)
 
----
+### Option B — `remote()` INSERT…SELECT over the network
 
-## Option B — `remote()` INSERT…SELECT over the network
-
-No object storage required. After cutover, the old standalone `StatefulSet` is
-gone but its PVC remains; bring it back up read-only in a throwaway pod and pull
-each table's rows into the new cluster with the
+No object storage required. The new installation pulls each table's rows from
+the standalone, which still runs as `<release>-clickhouse`, with the
 [`remote()`](https://clickhouse.com/docs/en/sql-reference/table-functions/remote)
 table function.
 
-**1. Cut over** to operator mode and let the app create the schema (see the
-[recommended sequence](#recommended-cutover-sequence-when-retaining-data)).
+**1. Open a client on the new installation**, with the passwords of both:
 
-**2. Bring the old data up as a temporary reader.** Create a one-replica
-`StatefulSet`/`Pod` from the `clickhouse/clickhouse-server` image that mounts the
-retained PVC `data-<release>-clickhouse-shard0-0` at `/var/lib/clickhouse`, and
-expose it as a `Service` named `clickhouse-old` on port `9000`. (Use the same
-image tag your standalone ran.)
-
-**3. Copy each table, data-only**, from the new cluster, reading the old user's
-password from the retained `<release>-clickhouse` secret:
-
-```sql
--- Run against the new operator cluster (<release>-clickhouse-altinity).
--- Repeat for every table in the `oneuptime` database; the schema already exists.
-INSERT INTO oneuptime.<table>
-SELECT * FROM remote('clickhouse-old:9000', 'oneuptime', '<table>', 'oneuptime', '<old-password>');
+```bash
+kubectl get secret <release>-clickhouse -o jsonpath="{.data.admin-password}" | base64 -d          # the standalone's
+kubectl get secret <release>-clickhouse-altinity -o jsonpath="{.data.admin-password}" | base64 -d # the new one's
+kubectl exec -it svc/<release>-clickhouse-altinity -c clickhouse -- \
+  clickhouse-client --user oneuptime --password '<new-password>'
 ```
 
-To enumerate the tables to copy:
+**2. List the tables to copy.** Copy each table once, through its `Distributed`
+table, and skip the tables a materialized view fills: on the new installation the
+views fill them again from the rows you copy, so copying them as well would count
+those rows twice.
 
 ```sql
-SELECT name FROM system.tables WHERE database = 'oneuptime' AND engine NOT LIKE '%View';
+SELECT name FROM system.tables
+WHERE database = 'oneuptime' AND engine = 'Distributed'
+  AND name || 'Local' NOT IN (
+    SELECT extract(create_table_query, ' TO oneuptime\\.([A-Za-z0-9_]+)')
+    FROM system.tables
+    WHERE database = 'oneuptime' AND engine = 'MaterializedView')
+ORDER BY name;
 ```
 
-> Skip materialized/standard views (the app recreates them); copy only the base
-> `*MergeTree` tables. For very large tables, copy in partition-sized batches
-> (add a `WHERE` on the partition key) so a single `INSERT` doesn't run out of
-> memory.
+**3. Copy each table**, data only, from the standalone's local table:
 
-**4.** [Verify](#verifying-the-migration), then delete the temporary reader pod
-and (later) the old PVC.
+```sql
+INSERT INTO oneuptime.<T>
+SELECT * FROM remote('<release>-clickhouse:9000', 'oneuptime', '<T>Local', 'oneuptime', '<standalone-password>')
+SETTINGS distributed_foreground_insert = 1;
+```
+
+For very large tables, copy in partition-sized batches (add a `WHERE` on the
+partition key, e.g. `WHERE toYYYYMMDD(time) = 20261201`) so a single `INSERT`
+doesn't run out of memory, and so a batch that fails part-way, whose rows stay,
+is small and easy to find.
+
+### Verifying the copy
+
+Count the rows of each table you copied, on the standalone and on the new
+installation:
+
+```sql
+-- On the standalone, through remote() from the new installation:
+SELECT count() FROM remote('<release>-clickhouse:9000', 'oneuptime', '<T>Local', 'oneuptime', '<standalone-password>');
+-- On the new installation:
+SELECT count() FROM oneuptime.<T>;
+```
+
+The new installation also holds what OneUptime wrote since the switch, so it
+should show at least as many rows. A table that shows fewer was not copied
+completely. (Tables that merge rows, `ReplacingMergeTree` and
+`AggregatingMergeTree`, can show fewer on either side once background merges
+have run.)
 
 ---
 
-## Verifying the migration
+## Switching by hand
 
-Before re-enabling the app, compare per-table row counts between the old and new
-clusters:
+The chart's two upgrades are the way to go. To switch in one upgrade instead,
+and start empty, turn the standalone off and the operator on, and let the layout
+guard through for that one upgrade:
 
-```sql
--- Run on both the old standalone and the new operator cluster, then compare.
-SELECT table, sum(rows) AS rows
-FROM system.parts
-WHERE active AND database = 'oneuptime'
-GROUP BY table
-ORDER BY table;
+```bash
+helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-reuse-values \
+  --set clickhouse.enabled=false \
+  --set clickhouseOperator.altinity.enabled=true \
+  --set allowDatabaseLayoutChange=true
 ```
 
-Only re-enable ingestion once the counts match for the tables you care about.
+This works only where the cluster already serves the Altinity operator's API
+(`kubectl get crd clickhouseinstallations.clickhouse.altinity.com`): Helm maps
+every object of an upgrade before any of its hooks run, and the operator's CRDs
+arrive in a hook, so the upgrade cannot map the `ClickHouseInstallation` it
+brings. Run step 1 of the chart's switch first otherwise. The standalone stops
+in this upgrade, so [Option B](#option-b--remote-insertselect-over-the-network)
+needs it running again from its volume first.
 
 ---
 
 ## Rollback
 
-Until you delete the old PVC, rollback is a one-line revert — the standalone data
-is intact:
+With the chart's switch, see [Going back](#going-back). After switching by
+hand, and until you delete the old PVC, the standalone data is intact. The
+telemetry OneUptime writes is in the operator's installation now, so the chart
+refuses to switch back unless `allowDatabaseLayoutChange` lets that one upgrade
+through:
 
 ```bash
-helm upgrade --install <release> ./HelmChart/Public/oneuptime -f <your-values.yaml> \
+helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-reuse-values \
   --set clickhouseOperator.altinity.enabled=false \
-  --set clickhouse.enabled=true
+  --set clickhouse.enabled=true \
+  --set allowDatabaseLayoutChange=true
 ```
 
 The app reconnects to `<release>-clickhouse`. (Telemetry ingested into the
-operator cluster after cutover won't be on the standalone.)
+operator installation after cutover won't be on the standalone.)
 
 ---
 
@@ -271,7 +312,7 @@ operator cluster after cutover won't be on the standalone.)
    [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) going
    forward.
 4. **Decommission the standalone** once you're confident: delete the retained PVC
-   (and the temporary reader pod from Option B) to reclaim storage.
+   to reclaim storage.
    ```bash
    kubectl delete pvc data-<release>-clickhouse-shard0-0
    ```

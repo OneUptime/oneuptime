@@ -171,6 +171,16 @@ enum CodeFixTaskType {
    * time. Post-deploy verification is handled by FixProductionCheck.RumUx.
    */
   FixRumUx = "FixRumUx",
+  /*
+   * Right-size over-provisioned Kubernetes pod CPU/memory requests or cloud
+   * resource instance types in the infrastructure-as-code repository that
+   * declares them (Terraform, Helm, Kustomize, Kubernetes manifests, #13211).
+   * Locates the owning repository and manifest paths via DeclaredCodeOwner,
+   * enforces observed-peak + safety-headroom floors, and opens a pull request
+   * verified post-deploy for both realized savings and zero OOMKill /
+   * CPU-throttling / p99-latency regressions.
+   */
+  FixCostOptimization = "FixCostOptimization",
 }
 
 export default CodeFixTaskType;
@@ -242,6 +252,7 @@ export class CodeFixTaskTypeHelper {
       case CodeFixTaskType.FixInfrastructureCode:
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
       case CodeFixTaskType.FixRumUx:
+      case CodeFixTaskType.FixCostOptimization:
         return CodeFixContextKind.TaskContext;
       default:
         return CodeFixContextKind.TelemetryException;
@@ -372,6 +383,7 @@ export class CodeFixTaskTypeHelper {
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
       CodeFixTaskType.FixRumUx,
+      CodeFixTaskType.FixCostOptimization,
     ];
   }
 
@@ -420,7 +432,8 @@ export class CodeFixTaskTypeHelper {
           taskType !== CodeFixTaskType.CodeRequest &&
           taskType !== CodeFixTaskType.FixInfrastructureCode &&
           taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry &&
-          taskType !== CodeFixTaskType.FixRumUx
+          taskType !== CodeFixTaskType.FixRumUx &&
+          taskType !== CodeFixTaskType.FixCostOptimization
         );
       },
     );

@@ -7,6 +7,7 @@ import FindBy from "../Types/Database/FindBy";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import PresentedKey from "../Utils/PresentedKey/PresentedKey";
+import RehashOnUse from "../Utils/EncryptionSecretRotation/RehashOnUse";
 import SecretKeyComparison from "../Utils/SecretKeyComparison";
 import SecurityBlocklistJobs from "../Utils/SecurityBlocklist/SecurityBlocklistJobs";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -203,6 +204,85 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     if (previous && isPrevious) {
+      return SecurityBlocklistFeedSecretMatch.Previous;
+    }
+
+    return null;
+  }
+
+  /*
+   * matchSecret's answer, while ENCRYPTION_SECRET is rotated (#12875): the
+   * secrets are kept as a hash keyed by it, so one hashed before the
+   * rotation began matches nothing under the new key. A secret that matched
+   * is off the list of those still to hash again; one that did not is
+   * checked under ENCRYPTION_SECRET_PREVIOUS, and the feed keeps the new
+   * key's hash of it from then on. matchSecret's answer as it is while no
+   * rotation is under way.
+   */
+  public async matchSecretAcrossEncryptionSecretRotation(data: {
+    feed: Pick<
+      Model,
+      "_id" | "secret" | "previousSecret" | "previousSecretExpiresAt"
+    >;
+    presented: string | null | undefined;
+    now: Date;
+    match: SecurityBlocklistFeedSecretMatch | null;
+  }): Promise<SecurityBlocklistFeedSecretMatch | null> {
+    const feedId: string | undefined = data.feed._id?.toString();
+
+    if (!feedId) {
+      return data.match;
+    }
+
+    if (data.match === SecurityBlocklistFeedSecretMatch.Current) {
+      await RehashOnUse.markPresented({
+        tableName: "SecurityBlocklistFeed",
+        columnName: "secret",
+        recordId: feedId,
+      });
+    }
+
+    const presented: string = (data.presented || "").trim();
+
+    if (data.match || !isSecurityBlocklistFeedSecretShape(presented)) {
+      return data.match;
+    }
+
+    const hashUnder: (secret: ObjectID) => string | null = (
+      secret: ObjectID,
+    ): string | null => {
+      return PresentedKey.hashUnder(
+        presented,
+        TableColumnType.HashedString,
+        secret,
+      );
+    };
+
+    if (
+      await RehashOnUse.matchesUnderPreviousSecret({
+        tableName: "SecurityBlocklistFeed",
+        columnName: "secret",
+        recordId: feedId,
+        storedHash: data.feed.secret?.toString(),
+        hashUnder,
+      })
+    ) {
+      return SecurityBlocklistFeedSecretMatch.Current;
+    }
+
+    if (
+      isPreviousSecurityBlocklistFeedSecretInGrace({
+        previousSecretExpiresAt: data.feed.previousSecretExpiresAt,
+        now: data.now,
+      }) &&
+      (await RehashOnUse.matchesUnderPreviousSecret({
+        tableName: "SecurityBlocklistFeed",
+        columnName: "previousSecret",
+        recordId: feedId,
+        storedHash: data.feed.previousSecret?.toString(),
+        hashUnder,
+      }))
+    ) {
       return SecurityBlocklistFeedSecretMatch.Previous;
     }
 

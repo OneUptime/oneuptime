@@ -181,6 +181,15 @@ import {
   ProbePendingWorkFeature,
 } from "Common/Types/Probe/ProbePendingWork";
 import { PROBE_REPLICA_DIAGNOSTICS_FIELD } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import ProbeRecentProblemsStore from "Common/Server/Utils/Probe/ProbeRecentProblemsStore";
+import { PROBE_RECENT_PROBLEMS_FIELD } from "Common/Types/Probe/ProbeRecentProblems";
+import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
+import ProbeCheckInLogLines from "../../FeatureSet/Telemetry/Utils/ProbeCheckInLogLines";
+import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
+import ProbeSelfMonitoring from "../../FeatureSet/Telemetry/Utils/ProbeSelfMonitoring";
+import { RAISED_LOG_LEVEL_ANSWER_FIELD } from "Common/Types/AdminDashboard/RaisedLogLevel";
+import { JSONObject } from "Common/Types/JSON";
+import { toSelfMonitoringProbeAnswer } from "Common/Types/SelfMonitoring/SelfMonitoring";
 
 const probeService: {
   findOneBy: jest.Mock;
@@ -584,6 +593,144 @@ describe("POST /alive records per-replica probe diagnostics (#12026)", () => {
   });
 });
 
+describe("POST /alive keeps what went wrong on the probe (#12964)", () => {
+  const probeId: ObjectID = ObjectID.generate();
+
+  const report: JSONObject = {
+    instanceId: "office-probe-0",
+    hostname: "office-probe-0",
+    startupSettings: null,
+    lines: [],
+    disconnections: [
+      {
+        from: "2026-12-04T10:02:00.000Z",
+        to: "2026-12-04T10:12:00.000Z",
+        failedRequestCount: 20,
+        stalledAt: "TcpConnect",
+        error: "timeout of 45000ms exceeded",
+        selfTest: null,
+      },
+    ],
+  };
+
+  function makeRequest(body: Record<string, unknown>): ExpressRequest {
+    return {
+      body: {
+        probeId: probeId.toString(),
+        probeKey: "test-probe-key",
+        ...body,
+      },
+      probe: { id: probeId },
+    } as unknown as ExpressRequest;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("hands what the check-in carried to the store for the probe that sent it, without waiting for Valkey", async () => {
+    const storeSpy: SpyInstance<typeof ProbeRecentProblemsStore.record> = jest
+      .spyOn(ProbeRecentProblemsStore, "record")
+      .mockImplementation(() => {
+        // Never settles: /alive must not wait for Valkey.
+        return new Promise<boolean>(() => {});
+      });
+
+    try {
+      const { next } = await callAliveEndpoint(
+        makeRequest({ [PROBE_RECENT_PROBLEMS_FIELD]: report }),
+      );
+
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled();
+      expect(storeSpy).toHaveBeenCalledTimes(1);
+      expect(storeSpy).toHaveBeenCalledWith({ probeId, report });
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+
+  test("a check-in that carries none, an older probe's or one started with PROBE_SEND_RECENT_LOGS=false, keeps nothing", async () => {
+    const storeSpy: SpyInstance<typeof ProbeRecentProblemsStore.record> = jest
+      .spyOn(ProbeRecentProblemsStore, "record")
+      .mockResolvedValue(true);
+
+    try {
+      await callAliveEndpoint(makeRequest({}));
+
+      expect(storeSpy).not.toHaveBeenCalled();
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+
+  test("a store that fails is logged, and the check-in still succeeds", async () => {
+    const storeSpy: SpyInstance<typeof ProbeRecentProblemsStore.record> = jest
+      .spyOn(ProbeRecentProblemsStore, "record")
+      .mockRejectedValue(new Error("Valkey unavailable"));
+
+    try {
+      const { next } = await callAliveEndpoint(
+        makeRequest({ [PROBE_RECENT_PROBLEMS_FIELD]: report }),
+      );
+      await new Promise<void>((resolve: () => void) => {
+        setImmediate(resolve);
+      });
+
+      expect(storeSpy).toHaveBeenCalledTimes(1);
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      storeSpy.mockRestore();
+    }
+  });
+});
+
+/*
+ * A global probe's warnings and errors since its last check-in (#12827):
+ * handed on with the probe that sent them, which keeps them only for a
+ * global probe (ProbeCheckInLogLines) - scheduled, never awaited.
+ */
+describe("POST /alive hands on the log lines a probe sent (#12827)", () => {
+  const probeId: ObjectID = ObjectID.generate();
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("with the probe that sent them, and answers without waiting", async () => {
+    const keep: SpyInstance<typeof ProbeCheckInLogLines.keep> = jest
+      .spyOn(ProbeCheckInLogLines, "keep")
+      .mockImplementation((): void => {
+        return undefined;
+      });
+    const body: JSONObject = {
+      probeId: probeId.toString(),
+      probeKey: "test-probe-key",
+      [CHECK_IN_LOG_LINES_FIELD]: {
+        hostname: "oneuptime-probe-1-6c9d",
+        lines: [],
+      },
+    };
+
+    try {
+      const { next } = await callAliveEndpoint({
+        body,
+        probe: { id: probeId },
+      } as unknown as ExpressRequest);
+
+      expect(keep).toHaveBeenCalledTimes(1);
+      expect(keep.mock.calls[0]![0]!.toString()).toBe(probeId.toString());
+      expect(keep.mock.calls[0]![1]).toBe(body);
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalledTimes(1);
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      keep.mockRestore();
+    }
+  });
+});
+
 /*
  * The pending-work hints between heartbeats (#12300): POST /alive comes once
  * a minute, so a probe that /alive told how often asks this route for its
@@ -705,6 +852,227 @@ describe("POST /probe/pending-work", () => {
       expect(next).toHaveBeenCalledWith(failure);
     } finally {
       hintsSpy.mockRestore();
+    }
+  });
+});
+
+/*
+ * While a master admin has raised the global probes' log level (#12835),
+ * /alive tells a global probe so (ProbeRaisedLogLevel): beside the
+ * pending-work hints, or alone. With nothing raised the answer is as it
+ * was, so an older probe reads it as before.
+ */
+describe("POST /alive tells a global probe its raised log level", () => {
+  const probeId: ObjectID = ObjectID.generate();
+  const raised: JSONObject = {
+    [RAISED_LOG_LEVEL_ANSWER_FIELD]: {
+      service: "probe",
+      level: "DEBUG",
+      raisedAt: "2026-12-04T10:00:00.000Z",
+      until: "2026-12-04T10:15:00.000Z",
+      raisedByUserId: null,
+    },
+  };
+
+  function makeRequest(): ExpressRequest {
+    return {
+      body: { probeId: probeId.toString(), probeKey: "test-probe-key" },
+      probe: { id: probeId },
+    } as unknown as ExpressRequest;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("alone, when there are no pending-work hints", async () => {
+    const raiseSpy: SpyInstance<typeof ProbeRaisedLogLevel.answerFor> = jest
+      .spyOn(ProbeRaisedLogLevel, "answerFor")
+      .mockResolvedValue(raised);
+
+    try {
+      const { next } = await callAliveEndpoint(makeRequest());
+
+      expect(raiseSpy).toHaveBeenCalledWith(probeId);
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        mockResponse,
+        raised,
+      );
+      expect(responseUtil.sendEmptySuccessResponse).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      raiseSpy.mockRestore();
+    }
+  });
+
+  test("beside the pending-work hints", async () => {
+    const raiseSpy: SpyInstance<typeof ProbeRaisedLogLevel.answerFor> = jest
+      .spyOn(ProbeRaisedLogLevel, "answerFor")
+      .mockResolvedValue(raised);
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockResolvedValue({
+        flags: { [ProbePendingWorkFeature.MonitorTests]: true },
+        dueAtMs: {},
+      });
+
+    try {
+      await callAliveEndpoint(makeRequest());
+
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        mockResponse,
+        {
+          [PROBE_PENDING_WORK_FIELD]: {
+            [ProbePendingWorkFeature.MonitorTests]: true,
+          },
+          [PROBE_PENDING_WORK_REFRESH_FIELD]:
+            PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
+          ...raised,
+        },
+      );
+    } finally {
+      raiseSpy.mockRestore();
+      hintsSpy.mockRestore();
+    }
+  });
+});
+
+/*
+ * While a master admin has Monitor This OneUptime on (#12833), /alive tells
+ * a global probe the key to send its own telemetry with
+ * (ProbeSelfMonitoring): alone, beside a raised log level, or beside the
+ * pending-work hints. While it is off the answer is as it was, so an older
+ * probe reads it as before.
+ */
+describe("POST /alive tells a global probe the key to send its own telemetry with", () => {
+  const probeId: ObjectID = ObjectID.generate();
+  const told: JSONObject = toSelfMonitoringProbeAnswer("the-key");
+  const raised: JSONObject = {
+    [RAISED_LOG_LEVEL_ANSWER_FIELD]: {
+      service: "probe",
+      level: "DEBUG",
+      raisedAt: "2026-12-04T10:00:00.000Z",
+      until: "2026-12-04T10:15:00.000Z",
+      raisedByUserId: null,
+    },
+  };
+
+  function makeRequest(): ExpressRequest {
+    return {
+      body: { probeId: probeId.toString(), probeKey: "test-probe-key" },
+      probe: { id: probeId },
+    } as unknown as ExpressRequest;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test("alone, when nothing else is told", async () => {
+    const selfSpy: SpyInstance<typeof ProbeSelfMonitoring.answerFor> = jest
+      .spyOn(ProbeSelfMonitoring, "answerFor")
+      .mockResolvedValue(told);
+    const raiseSpy: SpyInstance<typeof ProbeRaisedLogLevel.answerFor> = jest
+      .spyOn(ProbeRaisedLogLevel, "answerFor")
+      .mockResolvedValue({});
+
+    try {
+      const { next } = await callAliveEndpoint(makeRequest());
+
+      expect(selfSpy).toHaveBeenCalledWith(probeId);
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        mockResponse,
+        told,
+      );
+      expect(responseUtil.sendEmptySuccessResponse).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      selfSpy.mockRestore();
+      raiseSpy.mockRestore();
+    }
+  });
+
+  test("beside a raised log level", async () => {
+    const selfSpy: SpyInstance<typeof ProbeSelfMonitoring.answerFor> = jest
+      .spyOn(ProbeSelfMonitoring, "answerFor")
+      .mockResolvedValue(told);
+    const raiseSpy: SpyInstance<typeof ProbeRaisedLogLevel.answerFor> = jest
+      .spyOn(ProbeRaisedLogLevel, "answerFor")
+      .mockResolvedValue(raised);
+
+    try {
+      await callAliveEndpoint(makeRequest());
+
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        mockResponse,
+        { ...raised, ...told },
+      );
+    } finally {
+      selfSpy.mockRestore();
+      raiseSpy.mockRestore();
+    }
+  });
+
+  test("beside the pending-work hints", async () => {
+    const selfSpy: SpyInstance<typeof ProbeSelfMonitoring.answerFor> = jest
+      .spyOn(ProbeSelfMonitoring, "answerFor")
+      .mockResolvedValue(told);
+    const raiseSpy: SpyInstance<typeof ProbeRaisedLogLevel.answerFor> = jest
+      .spyOn(ProbeRaisedLogLevel, "answerFor")
+      .mockResolvedValue({});
+    const hintsSpy: SpyInstance<
+      typeof ProbePendingWorkHints.getPendingWorkForProbe
+    > = jest
+      .spyOn(ProbePendingWorkHints, "getPendingWorkForProbe")
+      .mockResolvedValue({
+        flags: { [ProbePendingWorkFeature.MonitorTests]: true },
+        dueAtMs: {},
+      });
+
+    try {
+      await callAliveEndpoint(makeRequest());
+
+      expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+        expect.anything(),
+        mockResponse,
+        {
+          [PROBE_PENDING_WORK_FIELD]: {
+            [ProbePendingWorkFeature.MonitorTests]: true,
+          },
+          [PROBE_PENDING_WORK_REFRESH_FIELD]:
+            PROBE_PENDING_WORK_REFRESH_INTERVAL_MS,
+          ...told,
+        },
+      );
+    } finally {
+      selfSpy.mockRestore();
+      raiseSpy.mockRestore();
+      hintsSpy.mockRestore();
+    }
+  });
+
+  test("while it is off, an empty answer, as before", async () => {
+    const selfSpy: SpyInstance<typeof ProbeSelfMonitoring.answerFor> = jest
+      .spyOn(ProbeSelfMonitoring, "answerFor")
+      .mockResolvedValue({});
+    const raiseSpy: SpyInstance<typeof ProbeRaisedLogLevel.answerFor> = jest
+      .spyOn(ProbeRaisedLogLevel, "answerFor")
+      .mockResolvedValue({});
+
+    try {
+      await callAliveEndpoint(makeRequest());
+
+      expect(responseUtil.sendEmptySuccessResponse).toHaveBeenCalled();
+      expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+    } finally {
+      selfSpy.mockRestore();
+      raiseSpy.mockRestore();
     }
   });
 });

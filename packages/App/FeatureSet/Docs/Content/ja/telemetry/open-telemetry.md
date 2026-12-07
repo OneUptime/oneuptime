@@ -373,7 +373,7 @@ HTTP では、シグナルごとにエンドポイントの下に専用のパス
 
 OneUptime は Web アプリと同じホストのポート 443 で、TLS 経由の OTLP/gRPC を提供しています。`OTEL_EXPORTER_OTLP_PROTOCOL` を `grpc` に、`OTEL_EXPORTER_OTLP_ENDPOINT` を `https://oneuptime.com:443` に設定し、同じ `x-oneuptime-token` ヘッダーを送ります。Collector では、`endpoint: oneuptime.com:443` と同じ `headers` を指定した `otlp` エクスポーターを使います。
 
-セルフホストの環境では、gRPC が OneUptime に届くのは HTTPS 経由の場合だけです。平文 HTTP (h2c) の接続は拒否されます。インスタンスを平文 HTTP で提供している場合は OTLP/HTTP を使ってください。
+セルフホストのインストールは、自身で HTTPS を提供している場合はポート 443 で TLS 上の OTLP/gRPC を受け付け、OpenTelemetry の既定であるポート 4317 では TLS なしで受け付けます: `OTEL_EXPORTER_OTLP_ENDPOINT` を `http://your-oneuptime-host:4317` に設定する (`http://` で TLS がオフになります) か、コレクターの `otlp` エクスポーターで `tls.insecure: true` を設定します。ポート 443 では、平文 HTTP (h2c) の接続は拒否されます。Docker Compose では `ONEUPTIME_OTLP_GRPC_PORT` がポート 4317 を公開し ([gRPC で OTLP を送る](/docs/installation/docker-compose#grpc-で-otlp-を送る) を参照)、Kubernetes では Helm チャートの `nginx.ports.otlpGrpc` が公開します。
 
 キーの設定のうち 2 つは OTLP/HTTP にのみ適用されます。**1 分あたりのリクエスト数の上限** と **固定されたサービス名** です。gRPC で送られたデータは、送信時の `service.name` のままで、上限にもカウントされません。
 
@@ -390,7 +390,7 @@ OneUptime はデータをキューに入れた時点でエクスポートに応�
 | `415` | — | サポートされていない `Content-Encoding` です。 | `gzip`、`deflate`、`zstd` のいずれかを使うか、圧縮しないで送ります。 |
 | `422` | `PERMISSION_DENIED` | キーが無効化されているか、許可されたオリジンの外で使われたブラウザーキーです。 | キーを再び有効にするか、サーバーキーで送ります。 |
 | `429` | `RESOURCE_EXHAUSTED` | キーの **1 分あたりのリクエスト数の上限** に達しました。 | まずは何もしません。エクスポーターは `Retry-After` の時間が過ぎると再試行します。繰り返し起きる場合は上限を引き上げます。 |
-| `503` | `UNAVAILABLE` | OneUptime の起動中か、取り込みキューを利用できません。 | 不要です。OTLP エクスポーターは `503` を自動で再試行します。 |
+| `503` | `UNAVAILABLE` | OneUptime の起動中か、取り込みキューを利用できません。 | 不要です。OTLP エクスポーターは `Retry-After` の時間（5 秒）が経過した後、`503` を自動で再試行します。 |
 
 `401`、`402`、`413`、`415`、`422` は OTLP エクスポーターにとって恒久的なエラーです。エクスポーターは再試行せず、バッチを破棄してエラーをログに記録します。
 

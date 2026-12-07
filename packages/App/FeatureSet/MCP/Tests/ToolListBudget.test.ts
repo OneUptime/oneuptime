@@ -176,9 +176,21 @@ import ModelType from "../Types/ModelType";
  * toolset (31,502 bytes after compacting schema descriptions), taking
  * `?toolsets=all` (497 tools) from 379,853 to 411,355 bytes while the default
  * `core` profile swapped 6 redundant raw CRUD reads for the 6 flagship SRE
- * intelligence tools and stayed at 60 tools under 64,000 bytes.
+ * intelligence tools and stayed at 60 tools under 64,000 bytes. 421,000 on
+ * 2026-12-07 (#13202): 9 curated closed-loop AI SRE and automation tools
+ * (`list_ai_insights`, `list_code_tasks`, `list_auto_remediation_suggestions`,
+ * `get_ai_outcomes`, `record_deployment`, `trigger_runbook`,
+ * `trigger_workflow`, `confirm_or_dismiss_insight`, `start_code_task`, sharing
+ * `get_ai_investigation` without duplication) joined the `closed-loop` (alias
+ * `ai`) toolset (8,682 bytes), taking `?toolsets=all` (506 tools) from 411,355
+ * to 420,037 bytes while the default `core` profile stayed unchanged at 60
+ * tools under 64,000 bytes. 422,500 on 2026-12-07 (#13214):
+ * `query_feature_flag_impact` joined the `sre` toolset (989 bytes) so agents
+ * can inspect OpenTelemetry `feature_flag.*` variant regressions directly,
+ * taking `?toolsets=all` (507 tools) from 420,037 to 421,026 bytes while the
+ * default `core` profile stayed unchanged at 60 tools under 64,000 bytes.
  */
-const MAX_TOOLS_LIST_BYTES: number = 413_000;
+const MAX_TOOLS_LIST_BYTES: number = 422_500;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000
@@ -267,13 +279,20 @@ describe("tools/list stays small enough for a client to load", () => {
     await mcpServer?.close();
   });
 
+  const toolInfoByName: Map<string, McpToolInfo> = new Map(
+    tools.map((tool: McpToolInfo): [string, McpToolInfo] => {
+      return [tool.name, tool];
+    }),
+  );
+
   function listed(): Array<Tool> {
     return listing?.tools || [];
   }
 
   function listOrCountTools(): Array<Tool> {
     return listed().filter((tool: Tool): boolean => {
-      return LIST_OR_COUNT_TOOL.test(tool.name);
+      const generated: McpToolInfo | undefined = toolInfoByName.get(tool.name);
+      return Boolean(generated?.apiPath) && LIST_OR_COUNT_TOOL.test(tool.name);
     });
   }
 

@@ -362,6 +362,54 @@ export interface RumUxFixBaseline {
   to: string;
 }
 
+// Which kind of resource a CostOptimization production watch tracks.
+export enum CostOptimizationBaselineKind {
+  KubernetesWorkload = "KubernetesWorkload",
+  CloudResource = "CloudResource",
+}
+
+/*
+ * CostOptimization (#13211): pre-merge cost/allocation and reliability
+ * baseline captured once on the first check after a right-sizing PR merges,
+ * then compared post-deploy against both realized savings and reliability
+ * guardrails (OOMKills, CPU throttling, p99 latency).
+ */
+export interface CostOptimizationFixBaseline {
+  kind: CostOptimizationBaselineKind;
+  // Human-readable target label (workload/container or cloud resource name).
+  targetName: string;
+  // Kubernetes coordinates, when kind is KubernetesWorkload.
+  kubernetesClusterId?: string | undefined;
+  clusterName?: string | undefined;
+  namespace?: string | undefined;
+  controllerKind?: string | undefined;
+  controllerName?: string | undefined;
+  containerName?: string | undefined;
+  // Cloud resource coordinates, when kind is CloudResource.
+  cloudAccountId?: string | undefined;
+  cloudResourceId?: string | undefined;
+  resourceId?: string | undefined;
+  // Telemetry service linked to this workload/resource for p99 latency guardrails.
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  // Expected cost or allocation reduction in percent (0-100).
+  expectedSavingsPercent: number;
+  // Pre-merge cost and request allocation baseline figures over [from, to].
+  baselineCpuRequestCores?: number | undefined;
+  baselineMemoryRequestBytes?: number | undefined;
+  baselineMonthlyCostUsd?: number | undefined;
+  costSampleCount: number;
+  // Pre-merge reliability guardrail baseline figures over [from, to].
+  baselineOomKillCount: number;
+  baselineCpuThrottlingPercent?: number | undefined;
+  baselineCpuThrottlingSamples?: number | undefined;
+  baselineP99LatencyMs?: number | undefined;
+  baselineLatencySpanCount?: number | undefined;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
 /*
  * Production verdict comment posted back on the merged pull request once
  * FixProductionVerifier settles a terminal Verified or Regressed verdict
@@ -416,6 +464,7 @@ export interface FixProductionBaseline {
   operationFailure?: OperationFailureFixBaseline | undefined;
   missingStackTrace?: MissingStackTraceFixBaseline | undefined;
   rumUx?: RumUxFixBaseline | undefined;
+  costOptimization?: CostOptimizationFixBaseline | undefined;
   verdictComment?: FixProductionVerdictCommentEvidence | undefined;
   revert?: FixProductionRevertEvidence | undefined;
   round2FollowUp?: FixProductionFollowUpEvidence | undefined;

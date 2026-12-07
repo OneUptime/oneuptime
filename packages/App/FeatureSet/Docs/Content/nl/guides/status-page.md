@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 Een aangepast domein en het gratis SSL-certificaat ervan zitten in elk abonnement. Het Free-abonnement omvat één statuspagina per project: hebt u er al een, open dan de **Aangepaste domeinen** ervan en begin bij de stap die uw domein toevoegt. Een nieuwe statuspagina is openbaar; om haar privé te maken hebt u het Growth-abonnement nodig.
 @tab Zelf gehost
-Uw server heeft een eigen hostnaam nodig met een A-record dat ernaar wijst, zoals `oneuptime.example.com`, en die antwoordt op de poorten 80 en 443. Stel die in als `STATUS_PAGE_CNAME_RECORD` in `config.env` (`statusPage.cnameRecord` in de Helm-chart), in plaats van de voorbeeldwaarde die er staat. Gratis certificaten hebben ook `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey`) nodig: een privésleutel, gemaakt met openssl en gecodeerd in base64. Herstart OneUptime nadat u ze hebt gewijzigd. **Aangepast domein toevoegen** controleert eerst de server en somt op wat er nog ontbreekt.
+Uw server heeft een eigen hostnaam nodig met een A-record dat ernaar wijst, zoals `oneuptime.example.com`, en die antwoordt op de poorten 80 en 443. Stel die in als `STATUS_PAGE_CNAME_RECORD` in `config.env` (`statusPage.cnameRecord` in de Helm-chart), in plaats van de voorbeeldwaarde die er staat. Gratis certificaten krijgt u met `PROVISION_SSL=true` (`ssl.provision`), of met `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`) achter uw eigen proxy. Herstart OneUptime nadat u ze hebt gewijzigd. **Aangepast domein toevoegen** controleert eerst de server en somt op wat er nog ontbreekt.
 :::
 
 ## Stappen
@@ -88,11 +88,11 @@ Open **DNS-instelling** vanuit de rij van het domein en klik op **Nu controleren
 :::
 
 :::details De Status zegt dat er geen gratis certificaat kon worden uitgegeven
-Een CAA-record op uw domein dat `letsencrypt.org` weglaat, blokkeert het certificaat. Op een zelf gehoste server moet Let's Encrypt de server op poort 80 kunnen bereiken. Los de oorzaak op: OneUptime blijft het zelf proberen, en **Nu controleren** in **DNS-instelling** bestelt opnieuw, hoogstens één keer per 15 minuten per domein.
+De Status geeft de reden van Let's Encrypt en wat u moet doen, zoals een CAA-record dat `letsencrypt.org` weglaat of, bij een zelf gehoste server, een gesloten poort 80. Los de oorzaak op: OneUptime blijft het zelf proberen, en **Nu controleren** in **DNS-instelling** bestelt opnieuw, hoogstens één keer per 15 minuten per domein.
 :::
 
 :::details Zelf gehost: de server is niet klaar voor aangepaste domeinen
-**Aangepast domein toevoegen** zegt **Deze server is nog niet klaar voor aangepaste domeinen**, met een regel voor elk ontbrekend punt en wat u moet wijzigen: de instellingen onder [Wat u nodig hebt](#wat-u-nodig-hebt). Zonder `LETS_ENCRYPT_ACCOUNT_KEY` zegt een geverifieerd domein **Geverifieerd. Gebruikt de HTTPS van uw eigen proxy.**: lever de HTTPS ervan via uw eigen proxy. [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains#voordat-u-begint) heeft de details.
+**Aangepast domein toevoegen** zegt **Deze server is nog niet klaar voor aangepaste domeinen**, met een regel voor elk ontbrekend punt en wat u moet wijzigen: de instellingen onder [Wat u nodig hebt](#wat-u-nodig-hebt). Zonder gratis certificaten zegt een geverifieerd domein **Geverifieerd. Gebruikt de HTTPS van uw eigen proxy.**: lever de HTTPS ervan via uw eigen proxy. [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains#voordat-u-begint) heeft de details.
 :::
 
 ## Volgende stappen

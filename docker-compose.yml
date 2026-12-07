@@ -1,5 +1,6 @@
 # Images are pushed to both Docker Hub and Github Container Registry. If you're using Github Container Registry, you can change the image tag to use the Github Container Registry.
 # For example, if you want to use the image from Github Container Registry, you can change the image tag from oneuptime/dashboard:latest to ghcr.io/oneuptime/dashboard:latest
+# IMAGE_REGISTRY (config.env) pulls every image, the datastores' too, from your own registry under the same names: IMAGE_REGISTRY=registry.example.com runs registry.example.com/oneuptime/app:<tag> and registry.example.com/postgres:15. Empty pulls from Docker Hub. See config.example.env.
 # APP_TAG (config.env) also picks the edition: APP_TAG=release runs the Community Edition, APP_TAG=enterprise-release the Enterprise Edition. See config.example.env.
 
 x-common-depends-on: &common-depends-on
@@ -34,7 +35,7 @@ services:
       service: postgres
 
   app:
-    image: oneuptime/app:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: app
@@ -42,7 +43,7 @@ services:
       <<: *common-depends-on
 
   probe-1:
-    image: oneuptime/probe:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/probe:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: probe-1
@@ -54,7 +55,7 @@ services:
         condition: service_healthy
 
   global-runner:
-    image: oneuptime/runner:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: global-runner
@@ -72,7 +73,7 @@ services:
       service: clamav
 
   ingress:
-    image: oneuptime/nginx:${APP_TAG}
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/nginx:${APP_TAG}
     extends:
       file: ./docker-compose.base.yml
       service: ingress

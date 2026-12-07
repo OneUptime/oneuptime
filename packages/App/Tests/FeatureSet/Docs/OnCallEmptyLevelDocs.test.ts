@@ -188,7 +188,9 @@ describe("the English on-call policies page", () => {
 
     expect(index).toBeGreaterThan(page.indexOf("## Troubleshooting"));
     expect(page[index + 1]).toContain("**View Timeline**");
-    expect(page[index + 2]).toBe(":::");
+    // Then a level none of whose pages was delivered (OnCallUndeliveredLevelDocs).
+    expect(page[index + 2]).toBe("");
+    expect(page[index + 4]).toBe(":::");
   });
 });
 
@@ -264,6 +266,8 @@ describe.each(TRANSLATED_LANGUAGES)("in %s", (language: string) => {
     expect(page[index + 1]).toContain(
       `**${drawnDashboardLabel(language, "View Timeline")}**`,
     );
-    expect(page[index + 2]).toBe(":::");
+    // Then a level none of whose pages was delivered (OnCallUndeliveredLevelDocs).
+    expect(page[index + 2]).toBe("");
+    expect(page[index + 4]).toBe(":::");
   });
 });

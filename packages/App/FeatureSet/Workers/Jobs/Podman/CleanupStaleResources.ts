@@ -1,5 +1,6 @@
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import PodmanHostService from "Common/Server/Services/PodmanHostService";
 import PodmanResourceService from "Common/Server/Services/PodmanResourceService";
@@ -40,7 +41,11 @@ import { HostStaleCutoff } from "Common/Server/Utils/Database/HostInventorySweep
 RunCron(
   "Podman:CleanupStaleResources",
   { schedule: EVERY_FIVE_MINUTE, runOnStartup: false },
-  async (deadline: JobDeadline = JobDeadline.none()) => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
+    // A step that fails ends the run as failed once every step ran (#12930).
     try {
       try {
         await PodmanHostService.markDisconnectedHosts();
@@ -48,6 +53,7 @@ RunCron(
         logger.error(
           `Podman:CleanupStaleResources: markDisconnectedHosts failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+        report.failed(err);
       }
 
       let totalDeleted: number = 0;
@@ -103,6 +109,7 @@ RunCron(
           logger.error(
             `Podman:CleanupStaleResources: deleteStaleForHosts failed for ${cutoffs.length} host(s): ${err instanceof Error ? err.message : String(err)}`,
           );
+          report.failed(err);
         }
 
         try {
@@ -115,6 +122,7 @@ RunCron(
           logger.error(
             `Podman:CleanupStaleResources: cached count refresh failed for ${cutoffs.length} host(s): ${err instanceof Error ? err.message : String(err)}`,
           );
+          report.failed(err);
         }
 
         const lastId: string | undefined =
@@ -136,6 +144,7 @@ RunCron(
       logger.error(
         `Podman:CleanupStaleResources cron failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      throw err;
     }
   },
 );

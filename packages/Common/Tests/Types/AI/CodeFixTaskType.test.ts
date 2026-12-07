@@ -52,6 +52,7 @@ describe("CodeFixTaskTypeHelper", () => {
       ],
       [CodeFixTaskType.FixPerformance, CodeFixContextKind.TaskContext],
       [CodeFixTaskType.FixRumUx, CodeFixContextKind.TaskContext],
+      [CodeFixTaskType.FixCostOptimization, CodeFixContextKind.TaskContext],
     ])(
       "maps %s to %s",
       (taskType: CodeFixTaskType, expected: CodeFixContextKind) => {
@@ -286,6 +287,8 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixTaskType.FixSensitiveDataInTelemetry,
         // A frontend RUM UX regression fix (#13208).
         CodeFixTaskType.FixRumUx,
+        // FinOps-to-Code IaC / Kubernetes right-sizing pull request (#13211).
+        CodeFixTaskType.FixCostOptimization,
       ]);
     });
 

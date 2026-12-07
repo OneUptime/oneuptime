@@ -46,6 +46,10 @@ import CodeFixTaskType from "./CodeFixTaskType";
  *     RumFrustrationSpike, RumWebVitalsRegression, ProductFunnelDrop).
  *     Post-deploy frustration rate falls, p75 LCP/INP/CLS improves, or
  *     funnel step conversion recovers in the deployed release.
+ *   - CostOptimization: a FinOps-to-Code right-sizing pull request
+ *     (FixCostOptimization, #13211) updating Terraform, Helm, Kustomize, or
+ *     Kubernetes manifests. Verifies BOTH realized cost/request reduction AND
+ *     zero OOMKill, CPU-throttling, or p99-latency regression after deploy.
  *
  * Which check a CodeRequest pull request is watched with is read from its
  * task, not its recipe alone: a request in Code is watched when it names a
@@ -69,6 +73,7 @@ enum FixProductionCheck {
   LogPattern = "LogPattern",
   MetricHealth = "MetricHealth",
   RumUx = "RumUx",
+  CostOptimization = "CostOptimization",
 }
 
 export class FixProductionCheckHelper {
@@ -101,6 +106,9 @@ export class FixProductionCheckHelper {
       // A frontend RUM UX regression fix (#13208).
       case CodeFixTaskType.FixRumUx:
         return FixProductionCheck.RumUx;
+      // IaC / Kubernetes right-sizing pull request (#13211).
+      case CodeFixTaskType.FixCostOptimization:
+        return FixProductionCheck.CostOptimization;
       default:
         return null;
     }

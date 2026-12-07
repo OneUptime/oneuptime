@@ -132,6 +132,10 @@ export const CODE_TASK_RECIPE_LABELS: Record<string, string> = {
   ),
   // A frontend RUM UX regression fix (#13208).
   [CodeFixTaskType.FixRumUx]: translationKey("Fix UX Regression"),
+  // FinOps-to-Code right-sizing pull request (#13211).
+  [CodeFixTaskType.FixCostOptimization]: translationKey(
+    "Optimize Infrastructure Cost",
+  ),
 };
 
 export function getRecipeLabel(recipe: string | undefined): string {

@@ -7,8 +7,17 @@ import {
   CallDefaultCostInCentsPerMinute,
   CallHighRiskCostInCentsPerMinute,
   getCallAndSmsGateway,
+  getGlobalCallProviderConfig,
   getTwilioConfig,
 } from "../Config";
+import { ensureDefaultCallAndSmsProvidersRegistered } from "../Providers/RegisterDefaultProviders";
+import OutboundCallProviderRegistry from "../Providers/OutboundCallProviderRegistry";
+import {
+  CallProviderSendResult,
+  IOutboundCallProvider,
+} from "../Providers/IOutboundCallProvider";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import CallAndSmsGatewayService, {
   CallAndSmsGatewayResult,
 } from "./CallAndSmsGatewayService";
@@ -74,6 +83,10 @@ import {
   TwilioMessageKind,
 } from "Common/Utils/Project/TwilioAccount";
 import TwilioSendError, { TwilioSendKind } from "../Utils/TwilioSendError";
+import { TwilioSendFailureOutcome } from "Common/Types/CallAndSMS/TwilioSendFailure";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import { withProviderConfig } from "../Utils/StatusCallbackProviderConfig";
 import { withRetryOnServerError } from "../Utils/StatusCallbackRetry";
 import {
@@ -84,8 +97,10 @@ import {
 } from "../Utils/AnsweredBy";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
 import Project from "Common/Models/DatabaseModels/Project";
+import ProjectSendingOutcomes from "Common/Server/Utils/ProjectSending/ProjectSendingOutcomes";
 import Twilio from "twilio";
 import TwilioHttpClient from "../Utils/TwilioHttpClient";
+import TwilioRequestTries from "../Utils/TwilioRequestTries";
 import { CallInstance } from "twilio/lib/rest/api/v2010/account/call";
 import Phone from "Common/Types/Phone";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
@@ -407,6 +422,7 @@ export default class CallService {
       isSensitive?: boolean; // if true, message will not be logged
       userOnCallLogTimelineId?: ObjectID | undefined; // user notification log timeline id
       customTwilioConfig?: TwilioConfig | undefined;
+      customProviderConfig?: ResolvedCallAndSmsProviderConfig | undefined;
       incidentId?: ObjectID | undefined;
       alertId?: ObjectID | undefined;
       monitorId?: ObjectID | undefined;
@@ -436,6 +452,8 @@ export default class CallService {
       {
         channel: NotificationDeliveryChannel.Call,
         isOnCallPage: Boolean(options.userOnCallLogTimelineId),
+        // How many projects a failure affects (NotificationDeliveryLedger).
+        projectId: options.projectId,
       },
       async (dispatch: NotificationDispatch): Promise<void> => {
         const notPlacedReason: string | null = await this.makeCallInternal(
@@ -466,6 +484,7 @@ export default class CallService {
       isSensitive?: boolean; // if true, message will not be logged
       userOnCallLogTimelineId?: ObjectID | undefined; // user notification log timeline id
       customTwilioConfig?: TwilioConfig | undefined;
+      customProviderConfig?: ResolvedCallAndSmsProviderConfig | undefined;
       incidentId?: ObjectID | undefined;
       alertId?: ObjectID | undefined;
       monitorId?: ObjectID | undefined;
@@ -500,6 +519,13 @@ export default class CallService {
     let isServersOwnCall: boolean = false;
     let hasReachedProvider: boolean = false;
     /*
+     * Set once the gateway or Twilio took the call: it was placed,
+     * whatever fails after, and its log says so (#12947).
+     */
+    let isTakenByProvider: boolean = false;
+    // The requests made to Twilio for it, for its log (#12947).
+    const twilioTries: TwilioRequestTries = new TwilioRequestTries();
+    /*
      * What the page's notification is told of the call, when it is not
      * what the call's log says: a call still ringing (#11525).
      */
@@ -515,19 +541,41 @@ export default class CallService {
        * call then goes as it would without it, through the server's own
        * account, and is paid for as such.
        */
-      const customTwilioConfig: TwilioConfig | undefined =
-        TwilioPhoneNumbers.canSend(
-          options.customTwilioConfig,
-          TwilioMessageKind.Call,
-        )
-          ? options.customTwilioConfig
+      ensureDefaultCallAndSmsProvidersRegistered();
+
+      const customNonTwilioProvider:
+        | ResolvedCallAndSmsProviderConfig
+        | undefined =
+        options.customProviderConfig &&
+        options.customProviderConfig.providerType !==
+          CallAndSmsProviderType.Twilio
+          ? options.customProviderConfig
           : undefined;
 
-      isServersOwnCall = !customTwilioConfig;
+      const resolvedCustomTwilioInput: TwilioConfig | undefined =
+        options.customProviderConfig?.providerType ===
+        CallAndSmsProviderType.Twilio
+          ? options.customProviderConfig.twilioConfig
+          : options.customTwilioConfig;
 
-      // is no custom twilio config is provided, use default twilio config and charge for call.
+      const customTwilioConfig: TwilioConfig | undefined =
+        !customNonTwilioProvider &&
+        TwilioPhoneNumbers.canSend(
+          resolvedCustomTwilioInput,
+          TwilioMessageKind.Call,
+        )
+          ? resolvedCustomTwilioInput
+          : undefined;
+
+      const hasProjectConfig: boolean = Boolean(
+        customNonTwilioProvider || customTwilioConfig,
+      );
+
+      isServersOwnCall = !hasProjectConfig;
+
+      // is no custom provider config is provided, use server config and charge for call.
       const shouldChargeForCall: boolean =
-        IsBillingEnabled && !customTwilioConfig;
+        IsBillingEnabled && !hasProjectConfig;
 
       // What a minute costs, in whole cents.
       const callCostInUSDCents: number = shouldChargeForCall
@@ -547,17 +595,60 @@ export default class CallService {
        * Twilio account. A server that sends through its gateway makes no
        * call through Twilio.
        */
-      const gateway: CallAndSmsGateway | null = customTwilioConfig
-        ? null
-        : await getCallAndSmsGateway();
+      const globalNonTwilioProvider: ResolvedCallAndSmsProviderConfig | null =
+        hasProjectConfig ? null : await getGlobalCallProviderConfig();
 
-      const twilioConfig: TwilioConfig | null = gateway
-        ? null
-        : customTwilioConfig || (await getTwilioConfig(TwilioMessageKind.Call));
+      const activeNonTwilioProvider:
+        | ResolvedCallAndSmsProviderConfig
+        | undefined =
+        customNonTwilioProvider &&
+        customNonTwilioProvider.providerType !== CallAndSmsProviderType.Gateway
+          ? customNonTwilioProvider
+          : globalNonTwilioProvider &&
+              globalNonTwilioProvider.providerType !==
+                CallAndSmsProviderType.Gateway
+            ? globalNonTwilioProvider
+            : undefined;
 
-      if (gateway) {
-        dispatch.setProvider(NotificationDeliveryProvider.SmsAndCallGateway);
+      const gateway: CallAndSmsGateway | null = activeNonTwilioProvider
+        ? null
+        : customNonTwilioProvider?.providerType ===
+              CallAndSmsProviderType.Gateway && customNonTwilioProvider.gateway
+          ? customNonTwilioProvider.gateway
+          : hasProjectConfig
+            ? null
+            : globalNonTwilioProvider?.providerType ===
+                  CallAndSmsProviderType.Gateway &&
+                globalNonTwilioProvider.gateway
+              ? globalNonTwilioProvider.gateway
+              : await getCallAndSmsGateway();
+
+      const twilioConfig: TwilioConfig | null =
+        activeNonTwilioProvider || gateway
+          ? null
+          : customTwilioConfig ||
+            (await getTwilioConfig(TwilioMessageKind.Call));
+
+      if (activeNonTwilioProvider) {
+        callLog.providerType = activeNonTwilioProvider.providerType;
+        dispatch.setProvider(
+          NotificationDeliveryMetrics.getCallAndSmsProvider(
+            activeNonTwilioProvider.providerType,
+          ),
+          customNonTwilioProvider
+            ? NotificationProviderConfig.Project
+            : NotificationProviderConfig.Global,
+        );
+      } else if (gateway) {
+        callLog.providerType = CallAndSmsProviderType.Gateway;
+        dispatch.setProvider(
+          NotificationDeliveryProvider.SmsAndCallGateway,
+          customNonTwilioProvider
+            ? NotificationProviderConfig.Project
+            : NotificationProviderConfig.Global,
+        );
       } else if (twilioConfig) {
+        callLog.providerType = CallAndSmsProviderType.Twilio;
         dispatch.setProvider(
           NotificationDeliveryProvider.Twilio,
           customTwilioConfig
@@ -566,7 +657,7 @@ export default class CallService {
         );
       }
 
-      if (!gateway && !twilioConfig) {
+      if (!activeNonTwilioProvider && !gateway && !twilioConfig) {
         /*
          * Nobody has filled in Twilio credentials in Global Settings (or the
          * caller passed a project-level config that is empty, or one used
@@ -858,19 +949,103 @@ export default class CallService {
       // Twilio's answer, which says how long the call took; a gateway's does not.
       let twillioCall: CallInstance | null = null;
 
-      if (gateway) {
-        /*
-         * The gateway is told what the call says, and - for an on-call
-         * page - given the links that act on it (CustomChannelActionToken),
-         * which it can offer as key presses of its own. What it says is in
-         * English, as every gateway has read it, and - for a person who
-         * reads another language - in theirs too, with the language's code,
-         * for a gateway with a voice of it to speak instead (#11459).
-         */
+      if (activeNonTwilioProvider) {
+        const providerImpl: IOutboundCallProvider | undefined =
+          OutboundCallProviderRegistry.get(
+            activeNonTwilioProvider.providerType,
+          );
+
+        if (!providerImpl) {
+          throw new BadDataException(
+            `Call provider "${activeNonTwilioProvider.providerType}" is not registered.`,
+          ).asUserError();
+        }
+
+        const providerConfigScope: NotificationProviderConfig =
+          customNonTwilioProvider
+            ? NotificationProviderConfig.Project
+            : NotificationProviderConfig.Global;
+
+        const providerStatusCallbackUrl: string | null = options.projectId
+          ? this.prepareStatusCallback(callLog, providerConfigScope)
+          : null;
+
+        hasReachedProvider = true;
+
+        const providerResult: CallProviderSendResult =
+          await providerImpl.makeCall({
+            callRequest,
+            spokenMessage: getCallGatewayMessage(callRequest),
+            inLanguage: getCallGatewayMessageInLanguage(callRequest),
+            config: activeNonTwilioProvider,
+            callLogId: callLog.id || undefined,
+            projectId: project?.id || options.projectId,
+            projectName: project?.name,
+            userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+            isSensitive: Boolean(options.isSensitive),
+            detectVoicemail: this.shouldDetectVoicemail({
+              userOnCallLogTimelineId: options.userOnCallLogTimelineId,
+              project,
+            }),
+            statusCallbackUrl: providerStatusCallbackUrl || undefined,
+            actions: options.userOnCallLogTimelineId
+              ? await CustomChannelActionToken.getActionLinks(
+                  options.userOnCallLogTimelineId,
+                )
+              : undefined,
+          });
+
+        if (providerResult.fromNumber) {
+          callLog.fromNumber = providerResult.fromNumber;
+        }
+
+        if (providerResult.providerCallId) {
+          callLog.providerCallId = providerResult.providerCallId;
+        }
+
+        if (providerResult.errorCode) {
+          callLog.errorCode = providerResult.errorCode;
+        }
+
+        callLog.status = providerResult.status;
+        callLog.statusMessage = providerResult.statusMessage;
+        notificationStatusMessage =
+          providerResult.notificationStatusMessage || null;
+        isTakenByProvider = callLog.status !== CallStatus.Error;
+
+        if (callLog.status === CallStatus.Error) {
+          dispatch.markFailed();
+        } else {
+          dispatch.markSucceeded();
+
+          if (isServersOwnCall) {
+            await ServerSendingOutcomes.recordSucceeded(
+              ServerSendingChannel.Call,
+              callRequest.to.toString(),
+            );
+          }
+        }
+      } else if (gateway) {
+        let gatewayStatusCallbackUrl: string | undefined = undefined;
+
+        if (
+          options.projectId &&
+          Host &&
+          gateway.enableStatusCallback === true
+        ) {
+          callLog.id = ObjectID.generate();
+          callLog.statusCallbackToken = ObjectID.generate().toString();
+          gatewayStatusCallbackUrl = `${HttpProtocol}${Host}/notification/call-and-sms-gateway/status-callback/call/${callLog.id.toString()}/${callLog.statusCallbackToken}`;
+        }
+
+        const gatewayCallId: string = (
+          callLog.id || ObjectID.generate()
+        ).toString();
+
         const payload: ReturnType<typeof buildCallAndSmsGatewayMessagePayload> =
           buildCallAndSmsGatewayMessagePayload({
             event: CallAndSmsGatewayEvent.Call,
-            id: ObjectID.generate().toString(),
+            id: gatewayCallId,
             sentAt: OneUptimeDate.getCurrentDate(),
             to: callRequest.to.toString(),
             message: getCallGatewayMessage(callRequest),
@@ -885,6 +1060,7 @@ export default class CallService {
                 )
               : undefined,
             inLanguage: getCallGatewayMessageInLanguage(callRequest),
+            statusCallbackUrl: gatewayStatusCallbackUrl,
           });
 
         // Handed to the gateway from here on.
@@ -898,17 +1074,35 @@ export default class CallService {
           });
 
         if (!result.ok) {
+          // Why, as OneUptime Health > Delivery counts it: the gateway's HTTP status.
+          dispatch.setFailureReason(
+            NotificationDeliveryReason.of(
+              NotificationDeliveryReasonSource.Http,
+              result.statusCode,
+            ),
+          );
+
+          if (result.statusCode) {
+            callLog.errorCode = result.statusCode.toString();
+          }
+
           // The installation's own gateway refused it, or was not reached.
           throw new BadDataException(result.message).asUserError();
         }
 
         dispatch.markSucceeded();
 
-        // The server's own call went out (ServerSendingStatus).
-        await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.Call);
+        if (isServersOwnCall) {
+          await ServerSendingOutcomes.recordSucceeded(
+            ServerSendingChannel.Call,
+            callRequest.to.toString(),
+          );
+        }
 
         callLog.status = CallStatus.Success;
         callLog.statusMessage = result.message;
+        callLog.providerCallId = gatewayCallId;
+        isTakenByProvider = true;
       } else {
         if (!client || !fromNumber) {
           // Not reached: a call with no gateway was refused above without an account.
@@ -1032,35 +1226,45 @@ export default class CallService {
         // Handed to Twilio from here on.
         hasReachedProvider = true;
 
-        twillioCall = await client.calls.create({
-          twiml: twiml,
-          to: callRequest.to.toString(),
-          from: fromNumber.toString(), // From a valid Twilio number
-          ...(statusCallbackUrl
-            ? {
-                statusCallback: statusCallbackUrl,
-                statusCallbackEvent: ["completed"],
-                statusCallbackMethod: "POST",
-              }
-            : {}),
-          ...(voicemailCallbackUrl
-            ? {
-                machineDetection: VOICEMAIL_MACHINE_DETECTION,
-                asyncAmd: "true",
-                asyncAmdStatusCallback: voicemailCallbackUrl,
-                asyncAmdStatusCallbackMethod: "POST",
-              }
-            : {}),
+        twillioCall = await twilioTries.run((): Promise<CallInstance> => {
+          return client.calls.create({
+            twiml: twiml,
+            to: callRequest.to.toString(),
+            from: fromNumber.toString(), // From a valid Twilio number
+            ...(statusCallbackUrl
+              ? {
+                  statusCallback: statusCallbackUrl,
+                  statusCallbackEvent: ["completed"],
+                  statusCallbackMethod: "POST",
+                }
+              : {}),
+            ...(voicemailCallbackUrl
+              ? {
+                  machineDetection: VOICEMAIL_MACHINE_DETECTION,
+                  asyncAmd: "true",
+                  asyncAmdStatusCallback: voicemailCallbackUrl,
+                  asyncAmdStatusCallbackMethod: "POST",
+                }
+              : {}),
+          });
         });
 
         dispatch.markSucceeded();
 
-        // The server's own Twilio account took it (ServerSendingStatus).
+        // The server's own Twilio account took it (ServerSendingStatus), to this number too.
         if (isServersOwnCall) {
           await ServerSendingOutcomes.recordSucceeded(
             ServerSendingChannel.Call,
+            callRequest.to.toString(),
           );
         }
+
+        // Or the project's own Twilio config did (ProjectSendingStatus, #12937).
+        await ProjectSendingOutcomes.recordTwilioSucceeded({
+          projectId: options.projectId,
+          config: customTwilioConfig,
+          kind: TwilioMessageKind.Call,
+        });
 
         /*
          * Placed, and still ringing: Calling, until its status callback
@@ -1073,6 +1277,8 @@ export default class CallService {
           ? CallStatus.Calling
           : CallStatus.Success;
         callLog.statusMessage = getCallIdStatusMessage(twillioCall.sid);
+        callLog.providerCallId = twillioCall.sid;
+        isTakenByProvider = true;
 
         /*
          * Its notification says it is still ringing, as its log says
@@ -1116,24 +1322,82 @@ export default class CallService {
         logger.debug("Current Balance: " + balanceInUSDCents);
       }
     } catch (e: any) {
-      callLog.callCostInUSDCents = 0;
-      callLog.status = CallStatus.Error;
-      callLog.statusMessage =
-        e && e.message ? e.message.toString() : e.toString();
-
-      logger.error("Call Request failed.");
-      logger.error(callLog.statusMessage);
-
-      // The server's own gateway or Twilio account refused it, or was not reached.
-      if (hasReachedProvider && isServersOwnCall) {
-        await ServerSendingOutcomes.recordFailed(
-          ServerSendingChannel.Call,
-          callLog.statusMessage,
+      if (isTakenByProvider) {
+        /*
+         * The gateway or Twilio took the call: it was placed (#12947).
+         * What failed after leaves it placed, at its cost - a call said
+         * not placed might be placed again - and is the server's own,
+         * for its log.
+         */
+        logger.error(
+          "Call went out; something failed after the provider took it.",
         );
-      }
+        logger.error(e);
+      } else {
+        callLog.callCostInUSDCents = 0;
+        callLog.status = CallStatus.Error;
+        callLog.statusMessage =
+          e && e.message ? e.message.toString() : e.toString();
 
-      // Twilio's refusal keeps its words on the way out (TwilioSendError).
-      callError = TwilioSendError.toSendError(e, TwilioSendKind.Call) as Error;
+        logger.error("Call Request failed.");
+        logger.error(callLog.statusMessage);
+
+        /*
+         * Why, as OneUptime Health > Delivery counts it (#12948): Twilio's
+         * code, read here, as the error thrown on keeps Twilio's words but
+         * not its code. A gateway's refusal said its status above.
+         */
+        dispatch.setFailureReasonFromError(
+          e,
+          NotificationDeliveryReasonSource.Twilio,
+        );
+
+        /*
+         * The server's own gateway or Twilio account refused it, or was not
+         * reached: whose it is by Twilio's code, so one number's refusal is
+         * kept with that number and never says calls fail (#12941).
+         */
+        if (hasReachedProvider && isServersOwnCall) {
+          const failure: TwilioSendFailureOutcome =
+            TwilioSendError.getServerSendFailure({
+              error: e,
+              statusMessage: callLog.statusMessage!,
+              recipient: callRequest.to.toString(),
+            });
+
+          await ServerSendingOutcomes.recordFailed(
+            ServerSendingChannel.Call,
+            failure.reason,
+            { scope: failure.scope, recipient: failure.recipient },
+          );
+        }
+
+        // Twilio's refusal keeps its words on the way out (TwilioSendError).
+        callError = TwilioSendError.toSendError(
+          e,
+          TwilioSendKind.Call,
+        ) as Error;
+
+        /*
+         * The project's own Twilio config refused it, or was not reached:
+         * written on that config, for its owners (ProjectSendingStatus,
+         * #12937). A refusal of this one number is not the config's.
+         */
+        if (hasReachedProvider && !isServersOwnCall) {
+          await ProjectSendingOutcomes.recordTwilioFailed({
+            projectId: options.projectId,
+            config: options.customTwilioConfig,
+            kind: TwilioMessageKind.Call,
+            error: e,
+            reason: callLog.statusMessage,
+          });
+        }
+      }
+    }
+
+    // How many times it was handed to Twilio, when it was (#12947).
+    if (twilioTries.count > 0) {
+      callLog.attempts = twilioTries.count;
     }
 
     logger.debug("Saving Call Log if project id is provided.");

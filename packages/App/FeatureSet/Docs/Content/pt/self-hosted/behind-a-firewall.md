@@ -21,6 +21,7 @@ O envio nunca precisa de acesso de entrada: o OneUptime se conecta, de dentro pa
 | Alguém vincula a própria conta do Telegram | Telegram | Sim, ou consulte o Telegram periodicamente e não libere nada |
 | Alguém clica em um botão de uma mensagem do Slack ou do Microsoft Teams | Slack ou Microsoft | Não: nenhum dos dois publica endereços fixos |
 | O WhatsApp informa que uma mensagem foi entregue ou lida | Meta | Não: a Meta não publica endereços fixos |
+| O serviço de e-mail do servidor informa que um e-mail foi devolvido, marcado como spam ou entregue | Amazon SNS, SendGrid, Mailgun, Postmark ou Resend | Só onde o serviço de e-mail publica os endereços de onde envia |
 
 Um servidor auto-hospedado fala diretamente com esses provedores, nunca pelos servidores do próprio OneUptime, então não existe uma lista de endereços do OneUptime para liberar.
 
@@ -78,6 +79,10 @@ Quando alguém de plantão pressiona 1 em uma chamada para confirmar o acionamen
 ### WhatsApp
 
 Os alertas e as confirmações não precisam de nada de entrada. A Meta envia os status de entrega e de leitura para `/api/notification/whatsapp/webhook`; sem eles, o log de WhatsApp do OneUptime não consegue mostrar se uma mensagem foi entregue, lida ou falhou depois que a Meta a aceitou. A Meta assina cada requisição e não publica endereços fixos.
+
+### E-mail
+
+Enviar e-mail não precisa de nada de entrada. Para ler devoluções e denúncias de spam, o serviço de e-mail do servidor as envia para `POST /api/notification/email/events/<mail service>`, como `/api/notification/email/events/sendgrid`; sem elas, um e-mail que foi devolvido depois que o serviço de e-mail o aceitou continua como **Sucesso** no log de e-mails. Cada serviço de e-mail assina os seus eventos, e o OneUptime recusa qualquer evento que não esteja assinado com o que você salvou: veja [Ler devoluções e denúncias de spam](/docs/emails/email-providers#ler-devoluções-e-denúncias-de-spam).
 
 ### Slack e Microsoft Teams
 

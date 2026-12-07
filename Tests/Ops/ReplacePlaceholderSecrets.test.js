@@ -21,10 +21,12 @@
  *     right after the template merge.
  *
  * The shared keys are ONEUPTIME_SECRET (the cluster key), REGISTER_PROBE_KEY,
- * GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY and GLOBAL_RUNNER_KEY: nothing stored
- * depends on them in a way a fresh value breaks (a probe re-registers under
- * its new key, and the app keeps the global Runner's row from its key on every
- * boot), and every container that needs one reads the same file. So are the passwords of the ClickHouse and the Valkey that
+ * GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY, GLOBAL_RUNNER_KEY and
+ * ONEUPTIME_SETUP_TOKEN (what the sign-up that creates a new server's admin
+ * must hold, #12837): nothing stored depends on them in a way a fresh value
+ * breaks (a probe re-registers under its new key, the app keeps the global
+ * Runner's row from its key on every boot, and nothing is stored from the
+ * setup token), and every container that needs one reads the same file. So are the passwords of the ClickHouse and the Valkey that
  * Docker Compose runs (CLICKHOUSE_PASSWORD, VALKEY_PASSWORD or the
  * REDIS_PASSWORD it was called before): both take their password from
  * config.env every time their container starts, so a new value reaches them
@@ -58,14 +60,25 @@ const {
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
+  isConfigValueUnused,
   readSettings,
   datastorePasswordDecisions,
   replacePlaceholderSecrets,
   describeReplacedSecrets,
   describeExternalDatastorePassword,
   describeUnchangedConfig,
+  addVapidKeys,
+  describeMadeVapidKeys,
+  describeNoVapidKeys,
   init,
 } = require(SCRIPT_PATH);
+const {
+  VAPID_PUBLIC_KEY_SETTING,
+  VAPID_PRIVATE_KEY_SETTING,
+  generateVapidKeys,
+  isVapidKeyPair,
+  needsVapidKeys,
+} = require("../../Scripts/Install/VapidKeys");
 
 const HEX_256_BITS = /^[0-9a-f]{64}$/;
 const PLACEHOLDER = "please-change-this-to-random-value";
@@ -98,8 +111,9 @@ function valueOf(contents, key) {
 }
 
 /**
- * Copies the script, and the module that marks its lines
- * (Scripts/Install/StartOutput.js), into a directory shaped like the
+ * Copies the script, the module that marks its lines
+ * (Scripts/Install/StartOutput.js) and the one that makes a browser push key
+ * pair (Scripts/Install/VapidKeys.js), into a directory shaped like the
  * repository root.
  */
 function copyScript(dir) {
@@ -108,10 +122,12 @@ function copyScript(dir) {
     SCRIPT_PATH,
     path.join(dir, "Scripts", "Install", "ReplacePlaceholderSecrets.js"),
   );
-  fs.copyFileSync(
-    path.join(path.dirname(SCRIPT_PATH), "StartOutput.js"),
-    path.join(dir, "Scripts", "Install", "StartOutput.js"),
-  );
+  for (const file of ["StartOutput.js", "VapidKeys.js"]) {
+    fs.copyFileSync(
+      path.join(path.dirname(SCRIPT_PATH), file),
+      path.join(dir, "Scripts", "Install", file),
+    );
+  }
 }
 
 /**
@@ -149,13 +165,14 @@ function fakeSecret() {
 }
 
 describe("the secrets it may set", () => {
-  test("is the cluster key, the probe keys and the global Runner's key", () => {
+  test("is the cluster key, the probe keys, the global Runner's key and the setup token", () => {
     expect(GENERATED_SECRETS).toEqual([
       "ONEUPTIME_SECRET",
       "REGISTER_PROBE_KEY",
       "GLOBAL_PROBE_1_KEY",
       "GLOBAL_PROBE_2_KEY",
       "GLOBAL_RUNNER_KEY",
+      "ONEUPTIME_SETUP_TOKEN",
     ]);
   });
 
@@ -242,6 +259,7 @@ describe("replacePlaceholderSecrets", () => {
       "VALKEY_PASSWORD",
       "GLOBAL_PROBE_1_KEY",
       "GLOBAL_PROBE_2_KEY",
+      "ONEUPTIME_SETUP_TOKEN",
       "GLOBAL_RUNNER_KEY",
     ]);
 
@@ -267,7 +285,7 @@ describe("replacePlaceholderSecrets", () => {
         return was.slice(0, was.indexOf("="));
       });
 
-    // Only the five shared keys and the two bundled datastores' passwords changed, each once.
+    // Only the six shared keys and the two bundled datastores' passwords changed, each once.
     expect(changedKeys).toEqual([
       "ONEUPTIME_SECRET",
       "REGISTER_PROBE_KEY",
@@ -275,8 +293,32 @@ describe("replacePlaceholderSecrets", () => {
       "VALKEY_PASSWORD",
       "GLOBAL_PROBE_1_KEY",
       "GLOBAL_PROBE_2_KEY",
+      "ONEUPTIME_SETUP_TOKEN",
       "GLOBAL_RUNNER_KEY",
     ]);
+  });
+
+  /*
+   * #12837: only a sign-up that holds the setup token creates a new server's
+   * first account, its admin, and npm start prints the link that holds it.
+   * The placeholder is public, and the server never takes it as its token.
+   */
+  test("gives a placeholder ONEUPTIME_SETUP_TOKEN a value of its own, and leaves one the operator chose", () => {
+    const result = replacePlaceholderSecrets(TEMPLATE, () => {
+      return "the-new-setup-token";
+    });
+
+    expect(valueOf(TEMPLATE, "ONEUPTIME_SETUP_TOKEN")).toBe(PLACEHOLDER);
+    expect(result.replaced).toContain("ONEUPTIME_SETUP_TOKEN");
+    expect(valueOf(result.contents, "ONEUPTIME_SETUP_TOKEN")).toBe(
+      "the-new-setup-token",
+    );
+
+    const chosen = "ONEUPTIME_SETUP_TOKEN=an-operators-own-token\n";
+    const kept = replacePlaceholderSecrets(chosen, fakeSecret);
+
+    expect(kept.contents).toBe(chosen);
+    expect(kept.replaced).toEqual([]);
   });
 
   test("gives a placeholder ONEUPTIME_SECRET a new value", () => {
@@ -464,7 +506,7 @@ describe("replacePlaceholderSecrets", () => {
     const message = describeReplacedSecrets(replaced);
 
     expect(message).toContain(
-      "ONEUPTIME_SECRET, REGISTER_PROBE_KEY, CLICKHOUSE_PASSWORD, VALKEY_PASSWORD, GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY and GLOBAL_RUNNER_KEY their own random values",
+      "ONEUPTIME_SECRET, REGISTER_PROBE_KEY, CLICKHOUSE_PASSWORD, VALKEY_PASSWORD, GLOBAL_PROBE_1_KEY, GLOBAL_PROBE_2_KEY, ONEUPTIME_SETUP_TOKEN and GLOBAL_RUNNER_KEY their own random values",
     );
     expect(message).toContain(
       "The bundled ClickHouse and Valkey take their new passwords",
@@ -754,10 +796,12 @@ describe("the passwords of the datastores Docker Compose runs", () => {
 });
 
 const GENERATED_KEY_LINE =
-  /^(ONEUPTIME_SECRET|REGISTER_PROBE_KEY|GLOBAL_PROBE_1_KEY|GLOBAL_PROBE_2_KEY|GLOBAL_RUNNER_KEY|CLICKHOUSE_PASSWORD|VALKEY_PASSWORD)=.*$/gm;
+  /^(ONEUPTIME_SECRET|REGISTER_PROBE_KEY|GLOBAL_PROBE_1_KEY|GLOBAL_PROBE_2_KEY|GLOBAL_RUNNER_KEY|ONEUPTIME_SETUP_TOKEN|CLICKHOUSE_PASSWORD|VALKEY_PASSWORD)=.*$/gm;
+// The browser push key pair it writes into the template's two empty keys (#12843).
+const VAPID_KEY_LINE = /^(VAPID_PUBLIC_KEY|VAPID_PRIVATE_KEY)=.*$/gm;
 
 describe("the script, run the way npm start and configure.sh run it", () => {
-  test("a config.env copied from config.example.env gets random shared keys and datastore passwords, and nothing else changes", () => {
+  test("a config.env copied from config.example.env gets random shared keys, datastore passwords and a browser push key pair, and nothing else changes", () => {
     const run = runScript(workspace(), TEMPLATE);
 
     for (const key of [
@@ -771,13 +815,24 @@ describe("the script, run the way npm start and configure.sh run it", () => {
     // PostgreSQL's password is GenerateDatabasePassword.js's to set.
     expect(valueOf(run.contents, "DATABASE_PASSWORD")).toBe(PLACEHOLDER);
 
+    // A pair web-push signs with, in the two keys the template leaves empty.
+    expect(
+      isVapidKeyPair({
+        publicKey: valueOf(run.contents, "VAPID_PUBLIC_KEY"),
+        privateKey: valueOf(run.contents, "VAPID_PRIVATE_KEY"),
+      }),
+    ).toBe(true);
+
     // Everything but the generated keys' lines is byte-for-byte unchanged.
-    expect(run.contents.replace(GENERATED_KEY_LINE, "")).toBe(
-      TEMPLATE.replace(GENERATED_KEY_LINE, ""),
+    expect(
+      run.contents.replace(GENERATED_KEY_LINE, "").replace(VAPID_KEY_LINE, ""),
+    ).toBe(
+      TEMPLATE.replace(GENERATED_KEY_LINE, "").replace(VAPID_KEY_LINE, ""),
     );
     expect(run.stdout).toContain(
       "in place of the public placeholders from config.example.env",
     );
+    expect(run.stdout).toContain(describeMadeVapidKeys());
   });
 
   test("a second start keeps the value it made, and prints nothing", () => {
@@ -1215,5 +1270,347 @@ describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () 
 
     expect(result.replaced).toEqual([]);
     expect(result.contents).toBe(input);
+  });
+});
+
+describe("a secret OneUptime reads from a file instead (#12881)", () => {
+  test("is ENCRYPTION_SECRET or the ACME account key, with NAME_FILE naming a file", () => {
+    const settings = readSettings(
+      [
+        "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
+        "LETS_ENCRYPT_ACCOUNT_KEY_FILE= ",
+        "ONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret",
+        "CLICKHOUSE_PASSWORD_FILE=/run/secrets/clickhouse_password",
+      ].join("\n"),
+    );
+
+    expect(isConfigValueUnused(settings, "ENCRYPTION_SECRET")).toBe(true);
+    // Blank names no file.
+    expect(isConfigValueUnused(settings, "LETS_ENCRYPT_ACCOUNT_KEY")).toBe(
+      false,
+    );
+    // Other containers read these from config.env: the ingress, ClickHouse.
+    expect(isConfigValueUnused(settings, "ONEUPTIME_SECRET")).toBe(false);
+    expect(isConfigValueUnused(settings, "CLICKHOUSE_PASSWORD")).toBe(false);
+  });
+
+  test("no ACME account key is made for config.env when OneUptime reads it from a file", () => {
+    const input = [
+      "PROVISION_SSL=true",
+      "LETS_ENCRYPT_ACCOUNT_KEY=",
+      "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+      "",
+    ].join("\n");
+    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+      throw new Error("should not generate a key OneUptime reads from a file");
+    });
+
+    expect(result.replaced).toEqual([]);
+    expect(result.contents).toBe(input);
+  });
+
+  test("the keys and passwords other containers read from config.env still get values of their own, file or not", () => {
+    const input = `${TEMPLATE}\nONEUPTIME_SECRET_FILE=/run/secrets/oneuptime_secret\nCLICKHOUSE_PASSWORD_FILE=/run/secrets/clickhouse_password\n`;
+    const result = replacePlaceholderSecrets(input, fakeSecret);
+
+    expect(result.replaced).toContain("ONEUPTIME_SECRET");
+    expect(result.replaced).toContain("CLICKHOUSE_PASSWORD");
+    expect(
+      isPlaceholderValue(valueOf(result.contents, "ONEUPTIME_SECRET")),
+    ).toBe(false);
+  });
+});
+
+/*
+ * A browser push key pair of the install's own (#12843): config.example.env
+ * leaves VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY empty, and npm start writes a
+ * pair into them - once, and never in place of a key that is set, as every
+ * browser subscribed with a pair gets nothing signed with another.
+ */
+describe("a browser push key pair of the install's own (#12843)", () => {
+  // A pair made once for the tests, and one more to mix halves from.
+  const PAIR = generateVapidKeys();
+  const OTHER_PAIR = generateVapidKeys();
+  const BASE64URL = /^[A-Za-z0-9_-]+$/;
+  const TEMPLATE_LINES =
+    "HOST=localhost\nVAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=\nVAPID_SUBJECT=\n";
+
+  function makePair() {
+    return PAIR;
+  }
+
+  function makeNone() {
+    throw new Error("no pair should be made here");
+  }
+
+  // The halves of a public key's point, as a JSON Web Key names them.
+  function pointOf(publicKey) {
+    const point = Buffer.from(publicKey, "base64");
+
+    return {
+      kty: "EC",
+      crv: "P-256",
+      x: point.subarray(1, 33).toString("base64url"),
+      y: point.subarray(33).toString("base64url"),
+    };
+  }
+
+  test("makes a P-256 pair as web-push takes it: the 65-byte point and the 32-byte scalar, URL-safe base64 without padding", () => {
+    expect(PAIR.publicKey).toMatch(BASE64URL);
+    expect(PAIR.privateKey).toMatch(BASE64URL);
+    expect(PAIR.publicKey).toHaveLength(87);
+    expect(PAIR.privateKey).toHaveLength(43);
+    expect(Buffer.from(PAIR.publicKey, "base64")[0]).toBe(0x04);
+    expect(isVapidKeyPair(PAIR)).toBe(true);
+  });
+
+  test("makes a new pair every time", () => {
+    expect(OTHER_PAIR.publicKey).not.toBe(PAIR.publicKey);
+    expect(OTHER_PAIR.privateKey).not.toBe(PAIR.privateKey);
+  });
+
+  test("signs with the private key what the public key verifies, as a push service checks it", () => {
+    const crypto = require("crypto");
+    const publicKey = crypto.createPublicKey({
+      key: pointOf(PAIR.publicKey),
+      format: "jwk",
+    });
+    const privateKey = crypto.createPrivateKey({
+      key: { ...pointOf(PAIR.publicKey), d: PAIR.privateKey },
+      format: "jwk",
+    });
+    const signature = crypto.sign("sha256", Buffer.from("a push"), privateKey);
+
+    expect(
+      crypto.verify("sha256", Buffer.from("a push"), publicKey, signature),
+    ).toBe(true);
+  });
+
+  test("refuses what is not a pair web-push signs with", () => {
+    for (const keyPair of [
+      null,
+      undefined,
+      {},
+      { publicKey: PAIR.publicKey },
+      { privateKey: PAIR.privateKey },
+      // Halves of two pairs.
+      { publicKey: PAIR.publicKey, privateKey: OTHER_PAIR.privateKey },
+      // Padded, or in standard base64.
+      { publicKey: `${PAIR.publicKey}=`, privateKey: PAIR.privateKey },
+      {
+        publicKey: PAIR.publicKey.replace(/-/g, "+").replace(/_/g, "/"),
+        privateKey: PAIR.privateKey.replace(/-/g, "+").replace(/_/g, "/"),
+      },
+      // Too short, and a scalar of zero.
+      { publicKey: PAIR.publicKey.slice(0, 80), privateKey: PAIR.privateKey },
+      {
+        publicKey: PAIR.publicKey,
+        privateKey: Buffer.alloc(32).toString("base64url"),
+      },
+      { publicKey: PLACEHOLDER, privateKey: PLACEHOLDER },
+    ]) {
+      expect({ keyPair, valid: isVapidKeyPair(keyPair) }).toEqual({
+        keyPair,
+        valid: false,
+      });
+    }
+  });
+
+  test("makes one only while both keys and VAPID_PRIVATE_KEY_FILE are empty or not there", () => {
+    expect(needsVapidKeys(readSettings(""))).toBe(true);
+    expect(needsVapidKeys(readSettings(TEMPLATE_LINES))).toBe(true);
+    expect(
+      needsVapidKeys(
+        readSettings("VAPID_PUBLIC_KEY=\" \"\nVAPID_PRIVATE_KEY=''\n"),
+      ),
+    ).toBe(true);
+
+    for (const contents of [
+      `VAPID_PUBLIC_KEY=${PAIR.publicKey}\nVAPID_PRIVATE_KEY=\n`,
+      `VAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=${PAIR.privateKey}\n`,
+      "VAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=\nVAPID_PRIVATE_KEY_FILE=/run/secrets/vapid_private_key\n",
+    ]) {
+      expect({
+        contents,
+        needs: needsVapidKeys(readSettings(contents)),
+      }).toEqual({ contents, needs: false });
+    }
+  });
+
+  test("writes the pair into the two empty keys and changes nothing else", () => {
+    expect(VAPID_PUBLIC_KEY_SETTING).toBe("VAPID_PUBLIC_KEY");
+    expect(VAPID_PRIVATE_KEY_SETTING).toBe("VAPID_PRIVATE_KEY");
+    expect(addVapidKeys(TEMPLATE_LINES, makePair)).toEqual({
+      contents: `HOST=localhost\nVAPID_PUBLIC_KEY=${PAIR.publicKey}\nVAPID_PRIVATE_KEY=${PAIR.privateKey}\nVAPID_SUBJECT=\n`,
+      made: true,
+    });
+  });
+
+  test("a second run keeps the pair it wrote, and makes none", () => {
+    const first = addVapidKeys(TEMPLATE_LINES, makePair);
+
+    expect(addVapidKeys(first.contents, makeNone)).toEqual({
+      contents: first.contents,
+      made: false,
+    });
+  });
+
+  test("never replaces a key that is set, nor makes a pair beside a private key read from a file", () => {
+    for (const contents of [
+      `VAPID_PUBLIC_KEY=${OTHER_PAIR.publicKey}\nVAPID_PRIVATE_KEY=${OTHER_PAIR.privateKey}\n`,
+      // Half a pair: the app says which half is missing.
+      `VAPID_PUBLIC_KEY=${OTHER_PAIR.publicKey}\nVAPID_PRIVATE_KEY=\n`,
+      `VAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=${OTHER_PAIR.privateKey}\n`,
+      "VAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=\nVAPID_PRIVATE_KEY_FILE=/run/secrets/vapid_private_key\n",
+    ]) {
+      expect(addVapidKeys(contents, makeNone)).toEqual({
+        contents,
+        made: false,
+      });
+    }
+  });
+
+  test("adds no line to a config.env without the template's two: the app makes a pair of its own then", () => {
+    for (const contents of [
+      "",
+      "HOST=localhost\n",
+      "HOST=localhost\nVAPID_PUBLIC_KEY=\n",
+      "HOST=localhost\n# VAPID_PUBLIC_KEY=\n# VAPID_PRIVATE_KEY=\n",
+    ]) {
+      expect(addVapidKeys(contents, makeNone)).toEqual({
+        contents,
+        made: false,
+      });
+    }
+  });
+
+  test("keeps Windows line endings, leaves the quotes out, and gives every line of a key the one value", () => {
+    const contents =
+      'VAPID_PUBLIC_KEY=""\r\nVAPID_PRIVATE_KEY=\r\nexport VAPID_PRIVATE_KEY=\r\n';
+
+    expect(addVapidKeys(contents, makePair)).toEqual({
+      contents: `VAPID_PUBLIC_KEY=${PAIR.publicKey}\r\nVAPID_PRIVATE_KEY=${PAIR.privateKey}\r\nexport VAPID_PRIVATE_KEY=${PAIR.privateKey}\r\n`,
+      made: true,
+    });
+  });
+
+  // A stand-in file system holding one config.env, whose writes fail on demand.
+  function fileSystemWith(contents, failure) {
+    const fileSystem = {
+      contents: contents,
+      writes: 0,
+      existsSync: () => {
+        return true;
+      },
+      readFileSync: () => {
+        return fileSystem.contents;
+      },
+      writeFileSync: (_path, newContents) => {
+        fileSystem.writes++;
+        if (failure === "write") {
+          throw new Error("EROFS: read-only file system");
+        }
+        fileSystem.contents = newContents;
+      },
+    };
+    return fileSystem;
+  }
+
+  // npm start's step on `fileSystem`, with what it returned, logged and warned.
+  function startWith(fileSystem, makeVapidKeys) {
+    const logged = [];
+    const warned = [];
+    const replaced = init({
+      fileSystem: fileSystem,
+      makeVapidKeys: makeVapidKeys,
+      log: (line) => {
+        logged.push(line);
+      },
+      warn: (line) => {
+        warned.push(line);
+      },
+    });
+
+    return { replaced, logged, warned };
+  }
+
+  test("npm start writes the pair with the placeholders' values, and says so after them", () => {
+    const fileSystem = fileSystemWith(
+      `ONEUPTIME_SECRET=${PLACEHOLDER}\n${TEMPLATE_LINES}`,
+    );
+    const started = startWith(fileSystem, makePair);
+
+    expect(started.replaced).toEqual(["ONEUPTIME_SECRET"]);
+    expect(fileSystem.writes).toBe(1);
+    expect(valueOf(fileSystem.contents, "VAPID_PUBLIC_KEY")).toBe(
+      PAIR.publicKey,
+    );
+    expect(valueOf(fileSystem.contents, "VAPID_PRIVATE_KEY")).toBe(
+      PAIR.privateKey,
+    );
+    expect(started.logged).toEqual([
+      describeReplacedSecrets(["ONEUPTIME_SECRET"]),
+      describeMadeVapidKeys(),
+    ]);
+    expect(started.warned).toEqual([]);
+  });
+
+  test("npm start writes a pair into a config.env with no placeholder left, says only that, and the next start neither writes nor says anything", () => {
+    const fileSystem = fileSystemWith(TEMPLATE_LINES);
+    const started = startWith(fileSystem, generateVapidKeys);
+
+    expect(started.replaced).toEqual([]);
+    expect(fileSystem.writes).toBe(1);
+    expect(
+      isVapidKeyPair({
+        publicKey: valueOf(fileSystem.contents, "VAPID_PUBLIC_KEY"),
+        privateKey: valueOf(fileSystem.contents, "VAPID_PRIVATE_KEY"),
+      }),
+    ).toBe(true);
+    expect(started.logged).toEqual([describeMadeVapidKeys()]);
+    expect(started.warned).toEqual([]);
+
+    expect(startWith(fileSystem, makeNone)).toEqual({
+      replaced: [],
+      logged: [],
+      warned: [],
+    });
+    expect(fileSystem.writes).toBe(1);
+  });
+
+  test("a pair it cannot make or write never stops a start: it says the app makes one, and the placeholders are still replaced", () => {
+    const withPlaceholder = fileSystemWith(
+      `ONEUPTIME_SECRET=${PLACEHOLDER}\n${TEMPLATE_LINES}`,
+    );
+    const unmade = startWith(withPlaceholder, () => {
+      throw new Error("no random bytes");
+    });
+
+    expect(unmade).toEqual({
+      replaced: ["ONEUPTIME_SECRET"],
+      logged: [describeReplacedSecrets(["ONEUPTIME_SECRET"])],
+      warned: [describeNoVapidKeys(new Error("no random bytes"))],
+    });
+    expect(valueOf(withPlaceholder.contents, "VAPID_PUBLIC_KEY")).toBe("");
+
+    const readOnly = fileSystemWith(TEMPLATE_LINES, "write");
+
+    expect(startWith(readOnly, makePair)).toEqual({
+      replaced: [],
+      logged: [],
+      warned: [describeNoVapidKeys(new Error("EROFS: read-only file system"))],
+    });
+    expect(readOnly.contents).toBe(TEMPLATE_LINES);
+  });
+
+  test("says what it wrote, why, and to keep it; and what happens when it wrote none", () => {
+    expect(describeMadeVapidKeys()).toContain(
+      "Gave config.env a browser push key pair of its own (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY), so people can get alerts and on-call pages as browser notifications. Keep the pair: a browser registered for notifications with it gets none once it changes.",
+    );
+    expect(
+      describeNoVapidKeys(new Error("EROFS: read-only file system")),
+    ).toContain(
+      "config.env was not given a browser push key pair: EROFS: read-only file system. OneUptime makes a pair of its own as it starts, and keeps it in its database.",
+    );
   });
 });

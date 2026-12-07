@@ -571,15 +571,19 @@ describe("BackgroundQueues — Delayed vs Scheduled separation (#13006)", () => 
     );
 
     const rows: Array<HTMLElement> = screen.getAllByRole("row");
-    // Column headers include Delayed and Scheduled as separate columns (positions 4 and 5).
+    /*
+     * Column headers include Delayed and Scheduled as separate columns
+     * (positions 5 and 6), after the Workers column (#12927).
+     */
     const headers: Array<string> = within(rows[0]!)
       .getAllByRole("columnheader")
       .map((cell: HTMLElement): string => {
         return cell.getAttribute("aria-label") || cell.textContent || "";
       });
-    expect(headers.slice(0, 8)).toEqual([
+    expect(headers.slice(0, 9)).toEqual([
       "Queue",
       "Status",
+      "Workers",
       "Waiting",
       "Active",
       "Delayed",
@@ -593,16 +597,16 @@ describe("BackgroundQueues — Delayed vs Scheduled separation (#13006)", () => 
       "cell",
     );
     expect(workflowCells[0]!.textContent).toBe("Workflow");
-    expect(workflowCells[4]!.textContent).toBe("11");
-    expect(workflowCells[5]!.textContent).toBe("1");
+    expect(workflowCells[5]!.textContent).toBe("11");
+    expect(workflowCells[6]!.textContent).toBe("1");
 
     // Row 2: Worker -> Delayed: 0, Scheduled: 277.
     const workerCells: Array<HTMLElement> = within(rows[2]!).getAllByRole(
       "cell",
     );
     expect(workerCells[0]!.textContent).toBe("Worker");
-    expect(workerCells[4]!.textContent).toBe("0");
-    expect(workerCells[5]!.textContent).toBe("277");
+    expect(workerCells[5]!.textContent).toBe("0");
+    expect(workerCells[6]!.textContent).toBe("277");
 
     // KPI summaries show 11 Delayed and 278 Scheduled (not 289 Delayed).
     expect(
@@ -693,14 +697,14 @@ describe("BackgroundQueues — Delayed vs Scheduled separation (#13006)", () => 
       "cell",
     );
     expect(workflowCells[0]!.textContent).toBe("Workflow");
-    expect(workflowCells[4]!.textContent).toBe("11");
-    expect(workflowCells[5]!.textContent).toBe("1");
+    expect(workflowCells[5]!.textContent).toBe("11");
+    expect(workflowCells[6]!.textContent).toBe("1");
 
     const workerCells: Array<HTMLElement> = within(rows[1]!).getAllByRole(
       "cell",
     );
     expect(workerCells[0]!.textContent).toBe("Worker");
-    expect(workerCells[4]!.textContent).toBe("0");
-    expect(workerCells[5]!.textContent).toBe("277");
+    expect(workerCells[5]!.textContent).toBe("0");
+    expect(workerCells[6]!.textContent).toBe("277");
   });
 });

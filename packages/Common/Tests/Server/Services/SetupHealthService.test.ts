@@ -121,6 +121,10 @@ import UserNotificationRule from "../../../Models/DatabaseModels/UserNotificatio
 import ProjectCallSMSConfigService from "../../../Server/Services/ProjectCallSMSConfigService";
 import ProjectMilestoneService from "../../../Server/Services/ProjectMilestoneService";
 import ProjectService from "../../../Server/Services/ProjectService";
+import ProjectSmtpConfigService from "../../../Server/Services/ProjectSmtpConfigService";
+import ProjectCallSMSConfig from "../../../Models/DatabaseModels/ProjectCallSMSConfig";
+import ProjectSmtpConfig from "../../../Models/DatabaseModels/ProjectSmtpConfig";
+import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import RecommendationDismissalService from "../../../Server/Services/RecommendationDismissalService";
 import SetupHealthService, {
   SETUP_HEALTH_MONITOR_PAGE_SIZE,
@@ -160,12 +164,19 @@ import RecommendationType from "../../../Types/Recommendation/RecommendationType
 import {
   ServerChannelStatus,
   ServerSendingChannel,
+  ServerSendingFailureScope,
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
+import { JSONObject } from "../../../Types/JSON";
+import ProjectSendingHealthUtil, {
+  ProjectSendingOutcome,
+  ProjectSendingPart,
+} from "../../../Types/ProjectSending/ProjectSendingHealth";
 import {
   SetupHealthAnswer,
   SetupHealthCertificateReason,
   SetupHealthCheck,
+  SetupHealthFacts,
   SetupHealthFinding,
   SetupHealthFix,
   SetupHealthLevel,
@@ -671,6 +682,23 @@ function stubWorld(): void {
     "getProjectDefaultTwilioConfig",
     async () => {
       return undefined;
+    },
+  );
+  // The project's own Twilio configs and mail servers (#12937): none.
+  spy(
+    "ProjectCallSMSConfigService.findBy",
+    ProjectCallSMSConfigService,
+    "findBy",
+    async () => {
+      return [];
+    },
+  );
+  spy(
+    "ProjectSmtpConfigService.findBy",
+    ProjectSmtpConfigService,
+    "findBy",
+    async () => {
+      return [];
     },
   );
   spy(
@@ -1498,10 +1526,11 @@ describe("SetupHealthService", () => {
     );
 
     /*
-     * The owner rules of incidents and alerts are two of them (#9407), and
-     * the grouping rules four (#12124).
+     * The owner rules of incidents and alerts are two of them (#9407), the
+     * grouping rules four (#12124), and the project's own Twilio configs
+     * and mail servers two (#12937).
      */
-    expect(total).toBeLessThan(48);
+    expect(total).toBeLessThan(50);
   });
 
   test("a person sees only findings about records they may read", async () => {
@@ -1726,7 +1755,14 @@ describe("SetupHealthService", () => {
 
     expect(facts.owners).toEqual({ ownerCount: 1, memberCount: 2 });
     expect(facts.workspaces).toEqual([
-      { workspaceType: "Slack", workspaceName: "Slack", ruleCount: 0 },
+      {
+        workspaceType: "Slack",
+        workspaceName: "Slack",
+        ruleCount: 0,
+        // A connection that takes OneUptime's posts (#12939).
+        brokenSince: null,
+        brokenReason: null,
+      },
     ]);
     expect(facts.policyIdsRunByRules).toEqual([PRIMARY]);
     expect(
@@ -1872,6 +1908,50 @@ describe("SetupHealthService", () => {
       expect(
         reads["CertificateOrder.getCertificateStates"]!.mock.calls,
       ).toHaveLength(0);
+    });
+
+    /*
+     * #12975: with PROVISION_SSL on (ssl.provision in the Helm chart) and no
+     * key set, the server makes its own key and orders certificates with
+     * it, so a failed order is a finding there too.
+     */
+    test("an installation with PROVISION_SSL on and no key set shows a failed order", async () => {
+      delete process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+      const provisionSslBefore: string | undefined =
+        process.env["PROVISION_SSL"];
+      process.env["PROVISION_SSL"] = "true";
+
+      try {
+        world.certificateStates = new Map<string, CustomDomainCertificateState>(
+          [
+            [
+              "status.acme.com",
+              {
+                lastOrderError: "CAA record for acme.com prevents issuance.",
+                lastOrderFailedAt: new Date(),
+              },
+            ],
+          ],
+        );
+
+        const answer: SetupHealthAnswer = await SetupHealthService.getForCaller(
+          {
+            projectId: PROJECT_ID,
+            props: CALLER,
+          },
+        );
+
+        expect(certificateFinding(answer)).toMatchObject({
+          level: SetupHealthLevel.WorthFixing,
+          reason: SetupHealthCertificateReason.NotIssued,
+        });
+      } finally {
+        if (provisionSslBefore === undefined) {
+          delete process.env["PROVISION_SSL"];
+        } else {
+          process.env["PROVISION_SSL"] = provisionSslBefore;
+        }
+      }
     });
 
     test("a domain still waiting for its CNAME record is not asked about", async () => {
@@ -2027,6 +2107,497 @@ describe("SetupHealthService", () => {
       expect(checksOf(answer.findings)).toContain(
         SetupHealthCheck.PolicyNotRun,
       );
+    });
+  });
+
+  /*
+   * #12937: a project's own Twilio config or mail server whose sends fail -
+   * read once, as the root, with how its sends went and never with its
+   * credentials; seen by whoever may read the config, and what Twilio or
+   * the mail server said only by whoever may read how its sends went.
+   */
+  describe("a project's own Twilio config and mail server", () => {
+    const TWILIO_CONFIG: string = "68120000-1111-4000-8000-000000000201";
+    const SMTP_CONFIG: string = "68120000-1111-4000-8000-000000000202";
+    const FAILED_AT: Date = new Date("2026-12-04T09:12:00.000Z");
+
+    function failed(outcome: ProjectSendingOutcome): JSONObject {
+      return ProjectSendingHealthUtil.toJSON(
+        ProjectSendingHealthUtil.withOutcome({}, outcome, FAILED_AT),
+      );
+    }
+
+    // What a refused auth token leaves on the config (ProjectSendingStatus).
+    const refusedAccount: JSONObject = failed({
+      kind: ProjectSendingPart.SMS,
+      succeeded: false,
+      reason: "Authenticate",
+      errorCode: "20003",
+      scope: ServerSendingFailureScope.Server,
+      isAccountWide: true,
+    });
+
+    const refusedMail: JSONObject = failed({
+      kind: ProjectSendingPart.Email,
+      succeeded: false,
+      reason: "535 5.7.8 Authentication credentials invalid",
+      scope: ServerSendingFailureScope.Server,
+    });
+
+    interface Configs {
+      twilio: JSONObject | null;
+      smtp: JSONObject | null;
+      // What the caller may read: the configs, and how their sends went.
+      callerConfigs: boolean;
+      callerSendingHealth: boolean;
+    }
+
+    function stubConfigs(configs: Configs): {
+      twilio: { mock: { calls: Array<unknown> } };
+      smtp: { mock: { calls: Array<unknown> } };
+    } {
+      const read: <T extends ProjectCallSMSConfig | ProjectSmtpConfig>(
+        row: T,
+        args: {
+          select: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        },
+      ) => Array<T> = <T extends ProjectCallSMSConfig | ProjectSmtpConfig>(
+        row: T,
+        args: {
+          select: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        },
+      ): Array<T> => {
+        if (args.props.isRoot) {
+          return [row];
+        }
+
+        if (
+          !configs.callerConfigs ||
+          (args.select["sendingHealth"] && !configs.callerSendingHealth)
+        ) {
+          throw new NotAuthorizedException(
+            "You may not read this project's own senders.",
+          );
+        }
+
+        return [row];
+      };
+
+      const twilio: ProjectCallSMSConfig = withId(
+        new ProjectCallSMSConfig(),
+        TWILIO_CONFIG,
+      );
+      twilio.name = "On-call Twilio";
+      twilio.usedFor = TwilioConfigUse.CallsAndSms;
+
+      if (configs.twilio) {
+        twilio.sendingHealth = configs.twilio;
+      }
+
+      const smtp: ProjectSmtpConfig = withId(
+        new ProjectSmtpConfig(),
+        SMTP_CONFIG,
+      );
+      smtp.name = "Status page mail";
+
+      if (configs.smtp) {
+        smtp.sendingHealth = configs.smtp;
+      }
+
+      return {
+        twilio: jest
+          .spyOn(ProjectCallSMSConfigService, "findBy")
+          .mockImplementation((async (args: never) => {
+            return read(twilio, args);
+          }) as never) as unknown as { mock: { calls: Array<unknown> } },
+        smtp: jest
+          .spyOn(ProjectSmtpConfigService, "findBy")
+          .mockImplementation((async (args: never) => {
+            return read(smtp, args);
+          }) as never) as unknown as { mock: { calls: Array<unknown> } },
+      };
+    }
+
+    function senderFindings(
+      answer: SetupHealthAnswer,
+    ): Array<SetupHealthFinding> {
+      return answer.findings.filter((finding: SetupHealthFinding): boolean => {
+        return (
+          finding.check === SetupHealthCheck.ProjectTwilioConfigFailing ||
+          finding.check === SetupHealthCheck.ProjectSmtpConfigFailing
+        );
+      });
+    }
+
+    test("one whose sends fail is a finding that pages will not arrive; its owners and admins read what the provider said", async () => {
+      stubConfigs({
+        twilio: refusedAccount,
+        smtp: refusedMail,
+        callerConfigs: true,
+        callerSendingHealth: true,
+      });
+
+      const findings: Array<SetupHealthFinding> = senderFindings(
+        await SetupHealthService.getForCaller({
+          projectId: PROJECT_ID,
+          props: CALLER,
+        }),
+      );
+
+      expect(findings).toEqual([
+        expect.objectContaining({
+          check: SetupHealthCheck.ProjectTwilioConfigFailing,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: expect.objectContaining({
+            kind: SetupHealthRecordKind.ProjectCallSMSConfig,
+            id: TWILIO_CONFIG,
+            name: "On-call Twilio",
+          }),
+          details: "Authenticate (Twilio error 20003)",
+          startsAt: FAILED_AT.toISOString(),
+        }),
+        expect.objectContaining({
+          check: SetupHealthCheck.ProjectSmtpConfigFailing,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: expect.objectContaining({
+            kind: SetupHealthRecordKind.ProjectSmtpConfig,
+            id: SMTP_CONFIG,
+          }),
+          details: "535 5.7.8 Authentication credentials invalid",
+        }),
+      ]);
+    });
+
+    test("a member who may read the configs, but not how their sends went, sees that they fail and never the provider's words", async () => {
+      stubConfigs({
+        twilio: refusedAccount,
+        smtp: refusedMail,
+        callerConfigs: true,
+        callerSendingHealth: false,
+      });
+
+      const findings: Array<SetupHealthFinding> = senderFindings(
+        await SetupHealthService.getForCaller({
+          projectId: PROJECT_ID,
+          props: CALLER,
+        }),
+      );
+
+      expect(
+        findings.map((finding: SetupHealthFinding): SetupHealthCheck => {
+          return finding.check;
+        }),
+      ).toEqual([
+        SetupHealthCheck.ProjectTwilioConfigFailing,
+        SetupHealthCheck.ProjectSmtpConfigFailing,
+      ]);
+
+      for (const finding of findings) {
+        expect(finding.details).toBeUndefined();
+      }
+    });
+
+    test("someone who may not read the configs sees neither", async () => {
+      stubConfigs({
+        twilio: refusedAccount,
+        smtp: refusedMail,
+        callerConfigs: false,
+        callerSendingHealth: false,
+      });
+
+      expect(
+        senderFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("ones that work, or have sent nothing yet, are no finding; each is read once, never with its credentials", async () => {
+      const spies: ReturnType<typeof stubConfigs> = stubConfigs({
+        twilio: ProjectSendingHealthUtil.toJSON(
+          ProjectSendingHealthUtil.withOutcome(
+            {},
+            { kind: ProjectSendingPart.Call, succeeded: true },
+            FAILED_AT,
+          ),
+        ),
+        smtp: null,
+        callerConfigs: true,
+        callerSendingHealth: true,
+      });
+
+      const facts: SetupHealthFacts =
+        await SetupHealthService.readFacts(PROJECT_ID);
+
+      expect(facts.projectSenders).toEqual([]);
+
+      const [twilioRead] = spies.twilio.mock.calls[0] as [
+        {
+          select: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        },
+      ];
+      const [smtpRead] = spies.smtp.mock.calls[0] as [
+        {
+          select: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        },
+      ];
+
+      expect(spies.twilio.mock.calls).toHaveLength(1);
+      expect(spies.smtp.mock.calls).toHaveLength(1);
+      expect(Object.keys(twilioRead.select).sort()).toEqual(
+        ["_id", "name", "sendingHealth", "usedFor"].sort(),
+      );
+      expect(Object.keys(smtpRead.select).sort()).toEqual(
+        ["_id", "name", "sendingHealth"].sort(),
+      );
+      expect(twilioRead.props.isRoot).toBe(true);
+    });
+
+    test("a read that fails takes only these checks away", async () => {
+      jest
+        .spyOn(ProjectCallSMSConfigService, "findBy")
+        .mockImplementation((async () => {
+          throw new Error("The Twilio configs could not be read.");
+        }) as never);
+
+      const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+        projectId: PROJECT_ID,
+        props: CALLER,
+      });
+
+      expect(senderFindings(answer)).toEqual([]);
+      expect(checksOf(answer.findings)).toContain(
+        SetupHealthCheck.PolicyNotRun,
+      );
+    });
+  });
+
+  /*
+   * A Slack or Microsoft Teams connection, or a rule's channel, that
+   * refuses OneUptime's posts (#12939), as the posts wrote it down: a
+   * finding each, since when, and what the workspace said for whoever may
+   * read the connection or the rule.
+   */
+  describe("a Slack connection or a rule's channel that refuses OneUptime's posts", () => {
+    const CONNECTION: string = "68120000-1111-4000-8000-000000000301";
+    const RULE: string = "68120000-1111-4000-8000-000000000302";
+    const BROKEN_AT: Date = new Date("2026-12-04T09:12:00.000Z");
+
+    interface Workspace {
+      connectionBroken: boolean;
+      ruleBroken: boolean;
+      // What the caller may read: the connection, and the rule.
+      callerConnection: boolean;
+      callerRule: boolean;
+    }
+
+    function stubWorkspace(workspace: Workspace): {
+      rules: { mock: { calls: Array<unknown> } };
+    } {
+      const connection: WorkspaceProjectAuthToken = withId(
+        new WorkspaceProjectAuthToken(),
+        CONNECTION,
+      );
+      connection.workspaceType = WorkspaceType.Slack;
+
+      if (workspace.connectionBroken) {
+        connection.brokenSince = BROKEN_AT;
+        connection.brokenReason = "token_revoked";
+      }
+
+      const rule: WorkspaceNotificationRule = withId(
+        new WorkspaceNotificationRule(),
+        RULE,
+      );
+      rule.name = "Incidents to #incidents";
+      rule.workspaceType = WorkspaceType.Slack;
+
+      if (workspace.ruleBroken) {
+        rule.brokenSince = BROKEN_AT;
+        rule.brokenReason = "#incidents: is_archived";
+      }
+
+      jest
+        .spyOn(WorkspaceProjectAuthTokenService, "findBy")
+        .mockImplementation((async (args: {
+          props: DatabaseCommonInteractionProps;
+        }) => {
+          if (!args.props.isRoot && !workspace.callerConnection) {
+            throw new NotAuthorizedException(
+              "You may not read this project's Slack connection.",
+            );
+          }
+
+          return [connection];
+        }) as never);
+
+      return {
+        rules: jest
+          .spyOn(WorkspaceNotificationRuleService, "findBy")
+          .mockImplementation((async (args: {
+            query: Record<string, unknown>;
+            props: DatabaseCommonInteractionProps;
+          }) => {
+            if (!args.props.isRoot && !workspace.callerRule) {
+              throw new NotAuthorizedException(
+                "You may not read this project's notification rules.",
+              );
+            }
+
+            // The broken rules' read asks for them alone.
+            if (args.query["brokenSince"] && !rule.brokenSince) {
+              return [];
+            }
+
+            return [rule];
+          }) as never) as unknown as { mock: { calls: Array<unknown> } },
+      };
+    }
+
+    function workspaceFindings(
+      answer: SetupHealthAnswer,
+    ): Array<SetupHealthFinding> {
+      return answer.findings.filter((finding: SetupHealthFinding): boolean => {
+        return (
+          finding.check === SetupHealthCheck.WorkspaceConnectionBroken ||
+          finding.check === SetupHealthCheck.WorkspaceRuleChannelBroken
+        );
+      });
+    }
+
+    test("a connection Slack refuses: pages will not arrive, since when, and Slack's words for whoever may read it", async () => {
+      stubWorkspace({
+        connectionBroken: true,
+        ruleBroken: false,
+        callerConnection: true,
+        callerRule: true,
+      });
+
+      expect(
+        workspaceFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          check: SetupHealthCheck.WorkspaceConnectionBroken,
+          level: SetupHealthLevel.PagesWillNotArrive,
+          record: expect.objectContaining({
+            kind: SetupHealthRecordKind.WorkspaceProjectAuthToken,
+            id: CONNECTION,
+            name: "Slack",
+          }),
+          subject: WorkspaceType.Slack,
+          details: "token_revoked",
+          startsAt: BROKEN_AT.toISOString(),
+        }),
+      ]);
+    });
+
+    test("a rule whose channel Slack refuses, its connection working: worth fixing, naming the rule and the channel", async () => {
+      stubWorkspace({
+        connectionBroken: false,
+        ruleBroken: true,
+        callerConnection: true,
+        callerRule: true,
+      });
+
+      expect(
+        workspaceFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          check: SetupHealthCheck.WorkspaceRuleChannelBroken,
+          level: SetupHealthLevel.WorthFixing,
+          record: expect.objectContaining({
+            kind: SetupHealthRecordKind.WorkspaceNotificationRule,
+            id: RULE,
+            name: "Incidents to #incidents",
+          }),
+          details: "#incidents: is_archived",
+        }),
+      ]);
+    });
+
+    test("someone who may not read the connection, or the rule, sees neither", async () => {
+      stubWorkspace({
+        connectionBroken: true,
+        ruleBroken: true,
+        callerConnection: false,
+        callerRule: false,
+      });
+
+      expect(
+        workspaceFindings(
+          await SetupHealthService.getForCaller({
+            projectId: PROJECT_ID,
+            props: CALLER,
+          }),
+        ),
+      ).toEqual([]);
+    });
+
+    test("a connection and rules that work are no finding; the broken rules are read alone, as OneUptime", async () => {
+      const spies: ReturnType<typeof stubWorkspace> = stubWorkspace({
+        connectionBroken: false,
+        ruleBroken: false,
+        callerConnection: true,
+        callerRule: true,
+      });
+
+      const facts: SetupHealthFacts =
+        await SetupHealthService.readFacts(PROJECT_ID);
+
+      expect(facts.brokenWorkspaceRules).toEqual([]);
+      expect(facts.workspaces).toEqual([
+        expect.objectContaining({
+          workspaceType: WorkspaceType.Slack,
+          connectionId: CONNECTION,
+          brokenSince: null,
+          brokenReason: null,
+        }),
+      ]);
+
+      const brokenRead: { query: Record<string, unknown> } | undefined = (
+        spies.rules.mock.calls as Array<
+          [
+            {
+              query: Record<string, unknown>;
+              props: DatabaseCommonInteractionProps;
+            },
+          ]
+        >
+      )
+        .map(
+          (
+            call: [
+              {
+                query: Record<string, unknown>;
+                props: DatabaseCommonInteractionProps;
+              },
+            ],
+          ) => {
+            return call[0];
+          },
+        )
+        .find((args: { query: Record<string, unknown> }): boolean => {
+          return Boolean(args.query["brokenSince"]);
+        });
+
+      expect(brokenRead).toBeDefined();
     });
   });
 

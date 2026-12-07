@@ -6,12 +6,72 @@ import IconProp from "Common/Types/Icon/IconProp";
 import NavBar, {
   HOME_NAV_BAR_ITEM_ID,
   MoreMenuItem,
+  MoreMenuItemAttention,
   NavItem,
 } from "Common/UI/Components/Navbar/NavBar";
 import { BILLING_ENABLED } from "Common/UI/Config";
+import { useServerSendingStatus } from "Common/UI/Utils/ServerSending";
+import { PluralTemplate, Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { ServerHealthFindingCounts } from "Common/Types/ServerSending/ServerSendingStatus";
 import React, { FunctionComponent, ReactElement } from "react";
 
+export const HEALTH_ATTENTION_COPY: {
+  toFix: PluralTemplate;
+  toWatch: PluralTemplate;
+} = {
+  toFix: { one: "{{count}} thing to fix", other: "{{count}} things to fix" },
+  toWatch: {
+    one: "{{count}} thing to watch",
+    other: "{{count}} things to watch",
+  },
+};
+
+/*
+ * The count beside OneUptime Health in the menu (#12790), from the Workers'
+ * latest check: in red, how many things to fix; with none, in amber, how
+ * many to watch; with neither, or before the check is read, none.
+ */
+export const getHealthAttention: (
+  health: ServerHealthFindingCounts | null | undefined,
+  translator: Translator,
+) => MoreMenuItemAttention | undefined = (
+  health: ServerHealthFindingCounts | null | undefined,
+  translator: Translator,
+): MoreMenuItemAttention | undefined => {
+  if (health && health.fixCount > 0) {
+    return {
+      count: health.fixCount,
+      tone: "danger",
+      label: translator.translatePlural(
+        HEALTH_ATTENTION_COPY.toFix,
+        health.fixCount,
+      ),
+    };
+  }
+
+  if (health && health.warnCount > 0) {
+    return {
+      count: health.warnCount,
+      tone: "warning",
+      label: translator.translatePlural(
+        HEALTH_ATTENTION_COPY.toWatch,
+        health.warnCount,
+      ),
+    };
+  }
+
+  return undefined;
+};
+
 const DashboardNavbar: FunctionComponent = (): ReactElement => {
+  const translator: Translator = useTranslator();
+  // What OneUptime Health found last, beside its name (#12790).
+  const healthAttention: MoreMenuItemAttention | undefined = getHealthAttention(
+    useServerSendingStatus()?.health,
+    translator,
+  );
+
   /*
    * Primary nav item. The shared NavBar renders this as the "Home" breadcrumb
    * root, then a "/ <active section>" dropdown built from moreMenuItems.
@@ -92,6 +152,7 @@ const DashboardNavbar: FunctionComponent = (): ReactElement => {
       icon: IconProp.Heart,
       iconColor: "rose",
       category: monitoringCategory,
+      ...(healthAttention ? { attention: healthAttention } : {}),
     },
     /*
      * What people told this server about how things went (#6832): the

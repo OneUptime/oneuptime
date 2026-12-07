@@ -420,6 +420,14 @@ export const WORKFLOW_STEP_PAGES: ReadonlyArray<WorkflowStepPage> = [
         name: "Incident",
         why: "Link to Incident's dropdown, and the Permission Reference's group: no step's word there.",
       },
+      {
+        name: "High",
+        why: "Default alert severity name in a project's starter severities, not Request Approval's risk level choice.",
+      },
+      {
+        name: "Low",
+        why: "Default alert severity name in a project's starter severities, not Request Approval's risk level choice.",
+      },
     ],
   },
   { page: "alerts/index" },

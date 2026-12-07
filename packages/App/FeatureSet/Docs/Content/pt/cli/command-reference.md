@@ -436,11 +436,37 @@ oneuptime resources [--type <type>] [--search <term>]
 
 ### `oneuptime doctor`
 
-Verifica credenciais da CLI, acessibilidade do servidor, alinhamento de versão entre CLI e servidor, autenticação e `/api/admin/health/doctor` ao usar uma chave de administrador.
+Verifica as credenciais da CLI, a acessibilidade do servidor, o alinhamento de versão entre a CLI e o servidor, a autenticação e, com uma chave de API mestra, o que as próprias verificações do servidor encontraram: as descobertas que a Integridade do OneUptime lista no Admin Dashboard, de `/api/admin/health/doctor`.
 
 ```bash
-oneuptime doctor
+oneuptime doctor [--json]
+oneuptime doctor --compose [folder] [--logs] [--since <duration>] [--reference <reference>] [--all] [--fix] [--yes] [--bundle]
+oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <context>] [--logs] [--since <duration>] [--component <component>] [--all]
 ```
+
+A verificação `server-health` falha quando o servidor lista uma descoberta a corrigir, como o PostgreSQL não respondendo, e o comando então sai com o código 1. Ela avisa quando uma descoberta só merece uma olhada, ou quando uma das verificações do servidor não pôde rodar, e só passa quando o servidor não encontrou nada errado. Cada descoberta é impressa abaixo da verificação, com a sua correção. Com qualquer outra chave de API, a verificação é pulada.
+
+Com `--json`, a verificação `server-health` tem uma lista `findings`, cada item com o `id` estável do servidor (como `postgres` ou `setup-email`), `level` (`fix` ou `warn`), `title`, `sentence`, `fix` e `link` (a página do Admin Dashboard ou o guia onde ela é corrigida), e uma lista `unchecked` das verificações que não puderam rodar, cada uma com `check`, `title` e `sentence`.
+
+Com `--compose` ou `--kubernetes`, ele verifica a instalação em si, sem chave de API. `--compose` executa as verificações do `npm run doctor` na pasta em que o OneUptime foi instalado com o Docker Compose, a informada ou a atual: as verificações da própria pasta, ou seja, sempre as da versão instalada ali. `--kubernetes` verifica o release do Helm que o `kubectl` alcança, em qualquer computador com `kubectl`, inclusive no Windows, sem bash, jq nem curl: cada pod e por que um deles não inicia ou continua reiniciando, os nós em que eles rodam, o Job de migração de uma atualização, os PersistentVolumeClaims, o escalonamento automático, o que o chart encontrou nos seus values, o que o OneUptime diz que está errado com ele mesmo, perguntado dentro do pod app, e se o endereço que as pessoas abrem chega a este OneUptime a partir do seu computador com um certificado em que ele confia. Ali, `--context` indica o contexto do kubectl, como faz `--kube-context`. O `diagnose.sh` ainda verifica os bancos de dados de dentro dos pods deles, o uso de recursos e o ingress, e gera o pacote de suporte.
+
+Os dois imprimem o que encontraram do mais grave ao menos grave, cada descoberta com a sua correção, sob os ids que o `npm run doctor` e o `diagnose.sh` dão a elas, e o que o OneUptime diz que está errado com ele mesmo nas mesmas palavras. Com `--json`, os dois imprimem a execução como um único documento JSON de um só formato, o que `Scripts/Install/DoctorReport.schema.json` descreve, cujo `tool` é `npm-run-doctor` para `--compose` e `oneuptime-doctor` para `--kubernetes`. Com `-q`, eles não imprimem nada quando está tudo bem e, caso contrário, só o que precisa de atenção. Os dois saem com `0` quando nada precisa ser corrigido e com `1` quando algo precisa. `--compose` só sai com `2` quando o próprio doctor não conseguiu rodar ou terminar, como faz o `npm run doctor`: uma opção que ele não aceita, uma pasta sem nenhum OneUptime instalado, um pacote de suporte que ele não conseguiu gravar ou um erro dele mesmo. Uma verificação do próprio OneUptime que não pôde rodar aparece listada ali e não muda o código. `--kubernetes` sai com `2` quando nada precisa ser corrigido mas uma verificação não pôde rodar, ou nenhuma pôde, como faz o `diagnose.sh`: ele recebeu uma opção que não aceita, não há `kubectl`, o cluster não pode ser alcançado, ele não consegue saber em que namespace o OneUptime roda, o Kubernetes não deu uma permissão de que uma verificação precisa, o `kubectl` não conseguiu ler aquilo de que uma verificação precisa, o `--component` nomeia um componente que o OneUptime não roda ou uma verificação do próprio OneUptime não pôde rodar.
+
+| Opção | Obrigatório | O que é | Padrão |
+| --- | --- | --- | --- |
+| `--compose [folder]` | Não | Verificar o OneUptime instalado com o Docker Compose nesta pasta, com as verificações do `npm run doctor` | A pasta atual |
+| `--kubernetes` | Não | Verificar o release do Helm do OneUptime que o `kubectl` alcança | |
+| `-n, --namespace <namespace>` | Não | Com `--kubernetes`: o namespace em que o OneUptime roda | O namespace dos pods com o rótulo `appname=oneuptime` |
+| `-r, --release <release>` | Não | Com `--kubernetes`: o release do Helm | Lido dos rótulos do pod app |
+| `--kube-context <context>` | Não | Com `--kubernetes`: o contexto do kubectl a usar | O contexto atual |
+| `--component <component>` | Não | Com `--kubernetes`: ler só os logs deste componente, como `app` ou `nginx` | Todos os componentes |
+| `--all` | Não | Listar também as verificações que passaram | |
+| `--logs` | Não | Mostrar os erros que cada componente registrou | |
+| `--since <duration>` | Não | Com `--logs`: quanto tempo para trás ler, como `30m`, `6h` ou `2d` | `1h` |
+| `--reference <reference>` | Não | Com `--compose`: mostrar as linhas de log que citam a referência que uma mensagem de erro deu | |
+| `--fix` | Não | Com `--compose`: oferecer cada correção que ele consegue fazer, e fazê-la quando você responder sim | |
+| `--yes` | Não | Com `--fix`: fazer todas as correções que ele oferece, sem perguntar | |
+| `--bundle` | Não | Com `--compose`: gravar também um arquivo compactado para anexar a um pedido de suporte. No Kubernetes, quem o grava é o `diagnose.sh --bundle` | |
 
 ### `oneuptime logs`
 

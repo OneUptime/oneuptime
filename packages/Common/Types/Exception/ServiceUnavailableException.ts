@@ -3,8 +3,15 @@ import ExceptionCode from "./ExceptionCode";
 import ErrorClass from "../Telemetry/ErrorClass";
 
 export default class ServiceUnavailableException extends Exception {
-  public constructor(message: string) {
+  /*
+   * When to try again, in seconds, where the thrower knows: the answer
+   * carries it as Retry-After (Response.setRetryAfterOf, #12925).
+   */
+  public readonly retryAfterSeconds: number | undefined;
+
+  public constructor(message: string, retryAfterSeconds?: number | undefined) {
     super(ExceptionCode.ServiceUnavailableException, message);
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   /*

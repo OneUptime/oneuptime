@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 Et brugerdefineret domæne og dets gratis SSL-certifikat følger med alle planer. Free-planen har én statusside pr. projekt: har du allerede en, så åbn dens **Brugerdefinerede domæner**, og start ved trinnet, der tilføjer dit domæne. En ny statusside er offentlig; at gøre den privat kræver Growth-planen.
 @tab Selvhostet
-Din server skal have sit eget værtsnavn med en A-post, der peger på den, for eksempel `oneuptime.example.com`, og svare på port 80 og 443. Angiv det som `STATUS_PAGE_CNAME_RECORD` i `config.env` (`statusPage.cnameRecord` i Helm-chartet) i stedet for eksempelværdien dér. Gratis certifikater kræver også `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey`): en privat nøgle lavet med openssl og kodet i base64. Genstart OneUptime, når du har ændret dem. **Tilføj brugerdefineret domæne** tjekker serveren først og viser, hvad der stadig mangler.
+Din server skal have sit eget værtsnavn med en A-post, der peger på den, for eksempel `oneuptime.example.com`, og svare på port 80 og 443. Angiv det som `STATUS_PAGE_CNAME_RECORD` i `config.env` (`statusPage.cnameRecord` i Helm-chartet) i stedet for eksempelværdien dér. Gratis certifikater følger med `PROVISION_SSL=true` (`ssl.provision`) eller med `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`) bag din egen proxy. Genstart OneUptime, når du har ændret dem. **Tilføj brugerdefineret domæne** tjekker serveren først og viser, hvad der stadig mangler.
 :::
 
 ## Trin
@@ -88,11 +88,11 @@ Mere skal der ikke til: OneUptime fornyer selv certifikatet. Når domænet står
 :::
 
 :::details Status siger, at der ikke kunne udstedes et gratis certifikat
-En CAA-post på dit domæne, der udelader `letsencrypt.org`, blokerer certifikatet. På en selvhostet server skal Let's Encrypt kunne nå serveren på port 80. Ret årsagen: OneUptime bliver selv ved med at prøve, og **Tjek nu** i **DNS-opsætning** bestiller igen, højst én gang hvert 15. minut pr. domæne.
+Status giver Let's Encrypts begrundelse, og hvad du skal gøre, f.eks. ved en CAA-post, der udelader `letsencrypt.org`, eller, når du selvhoster, en lukket port 80. Ret årsagen: OneUptime bliver selv ved med at prøve, og **Tjek nu** i **DNS-opsætning** bestiller igen, højst én gang hvert 15. minut pr. domæne.
 :::
 
 :::details Selvhostet: serveren er ikke klar til brugerdefinerede domæner
-**Tilføj brugerdefineret domæne** siger **Denne server er endnu ikke klar til brugerdefinerede domæner** med en linje for hver ting, der stadig mangler, og hvad der skal ændres: indstillingerne under [Det skal du bruge](#det-skal-du-bruge). Uden `LETS_ENCRYPT_ACCOUNT_KEY` siger et bekræftet domæne **Bekræftet. Bruger din egen proxys HTTPS.**: lever dets HTTPS fra din egen proxy. [Statusside – branding og domæner](/docs/status-pages/branding-and-domains#før-du-starter) har detaljerne.
+**Tilføj brugerdefineret domæne** siger **Denne server er endnu ikke klar til brugerdefinerede domæner** med en linje for hver ting, der stadig mangler, og hvad der skal ændres: indstillingerne under [Det skal du bruge](#det-skal-du-bruge). Uden gratis certifikater siger et bekræftet domæne **Bekræftet. Bruger din egen proxys HTTPS.**: lever dets HTTPS fra din egen proxy. [Statusside – branding og domæner](/docs/status-pages/branding-and-domains#før-du-starter) har detaljerne.
 :::
 
 ## Næste skridt

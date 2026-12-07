@@ -29,7 +29,7 @@ flowchart TB
 
 ## 有効にする
 
-OneUptime に OpenTelemetry エクスポーターが設定されるまで、何も記録されません。エクスポーターがなければ、メトリクスには何のコストもかからず、どこにも保存されません。エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。
+OneUptime に OpenTelemetry エクスポーターが設定されるまで、何も記録されません。エクスポーターがなければ、メトリクスには何のコストもかからず、どこにも保存されません。エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `twilio` | `answered`、`not_answered`、`failed` | 通話に応答されるまで、そうでなければ終了するまで |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 測定しません。受領通知は Apple や Google がプッシュを受け取ったかどうかを示しますが、いつかは示しません |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | Meta がステータスを報告するまで |
+| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | メールサービスが報告するまで |
 
-呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられます。`notification.provider.config` が `project` になるのは、プロジェクト独自の Twilio アカウントでの SMS と通話だけです。
+呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられ、恒久的にバウンスしたメールは `undelivered` です。迷惑メールとして報告されたメールは、苦情率にだけ数えられます: メールは届いています。`notification.provider.config` が `project` になるのは、プロジェクト独自の Twilio アカウントでの SMS と通話だけです。
 
 ステータスが届くのは、プロバイダーが報告できる場合だけです。
 
 - SMS と通話: Twilio 経由で、Twilio がサーバーの `HOST` に到達できる場合（[Twilio 統合](/docs/self-hosted/twilio-integration#3-ネットワークアクセスを設定する)を参照）。SMS と通話のゲートウェイは何も報告しません。
 - WhatsApp: Meta の Webhook がインストール用に設定されている場合。
 - プッシュ: Expo の受領通知から。OneUptime はプッシュの約 15 分後にこれを読み取り、プッシュリレー経由でも同様です。プッシュを送信したインストールがそれを数えます。
-- メール、Telegram、Webhook、チャット、カスタムチャネルは最終ステータスを報告しません。
+- メール: サーバー自身の設定で送ったメールについて、サーバーがメールサービスのイベントを読み取っている場合（[バウンスと迷惑メールの報告を読み取る](/docs/emails/email-providers#バウンスと迷惑メールの報告を読み取る)を参照）。
+- Telegram、Webhook、チャット、カスタムチャネルは最終ステータスを報告しません。
 
 ## 呼び出しの時間の測り方
 

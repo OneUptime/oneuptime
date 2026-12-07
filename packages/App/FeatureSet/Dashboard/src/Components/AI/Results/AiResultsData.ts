@@ -1083,6 +1083,9 @@ export const PULL_REQUEST_FIX_KIND_LABELS: Record<FixProductionCheck, string> =
     [FixProductionCheck.LogPattern]: translationKey("Log issues fixed"),
     [FixProductionCheck.MetricHealth]: translationKey("Metric issues fixed"),
     [FixProductionCheck.RumUx]: translationKey("UX issues fixed"),
+    [FixProductionCheck.CostOptimization]: translationKey(
+      "Cost optimizations verified",
+    ),
   };
 
 /*

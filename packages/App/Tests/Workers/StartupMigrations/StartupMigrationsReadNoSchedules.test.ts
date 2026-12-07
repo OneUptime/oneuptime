@@ -58,6 +58,7 @@ describe("startup migrations", () => {
       "SeedGlobalLlmProviderFromEnv",
       "SeedBundledGlobalRunner",
       "SeedHelpAndSupportFromConfiguration",
+      "CreateFirstAdminFromConfiguration",
     ]);
   });
 });

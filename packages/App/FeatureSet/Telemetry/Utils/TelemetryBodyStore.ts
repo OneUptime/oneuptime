@@ -1,6 +1,8 @@
 import { ClientType } from "Common/Server/Infrastructure/Redis";
 import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
+import { parseIntEnvVar } from "Common/Server/EnvironmentConfig";
+import { TELEMETRY_BODY_LIFETIME_SECONDS } from "Common/Types/InstanceHealth/HealthThresholds";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
@@ -63,19 +65,14 @@ const KEY_PREFIX: string = "telemetry:body:";
  * tried again. It costs no memory in steady state - stored batches are
  * deleted - and Valkey's memory is capped anyway: the edge refuses new
  * batches (429) once it fills (TelemetryIngestShedding).
- * TELEMETRY_BODY_TTL_SECONDS overrides it.
+ * TELEMETRY_BODY_TTL_SECONDS overrides it. OneUptime Health reads the
+ * same lifetime: a Telemetry queue whose oldest batch waited longer is
+ * losing telemetry, and its finding says so (HealthThresholds, #12768).
  */
-export const DEFAULT_BODY_TTL_SECONDS: number = 6 * 60 * 60;
+export const DEFAULT_BODY_TTL_SECONDS: number = TELEMETRY_BODY_LIFETIME_SECONDS;
 
 export function readBodyTtlSecondsFromEnv(): number {
-  const parsed: number = parseInt(
-    process.env["TELEMETRY_BODY_TTL_SECONDS"] || "",
-    10,
-  );
-
-  return Number.isFinite(parsed) && parsed > 0
-    ? parsed
-    : DEFAULT_BODY_TTL_SECONDS;
+  return parseIntEnvVar("TELEMETRY_BODY_TTL_SECONDS", DEFAULT_BODY_TTL_SECONDS);
 }
 
 const TTL_SECONDS: number = readBodyTtlSecondsFromEnv();

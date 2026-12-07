@@ -1,0 +1,529 @@
+{{- /*
+  Moves an existing install's data from the built-in PostgreSQL StatefulSet
+  into the CloudNativePG cluster: postgresOperator.cnpg.migrateFrom:
+  standalone, in two upgrades (#12854,
+  HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+
+  1. migrateFrom alone (oneuptime.cnpg.moving): the release installs the
+     operator and keeps the StatefulSet, and OneUptime stays on it. This Job
+     runs after the upgrade, and after a rollback to this step: it deletes a
+     copy a cutover did not finish, marks a finished one abandoned (OneUptime
+     writes to the StatefulSet again, so that copy falls behind), and makes the
+     StatefulSet's database writable again.
+  2. migrateStep: cutover as well (oneuptime.cnpg.cutover): this Job runs
+     before the upgrade applies anything. It makes the StatefulSet's database
+     read-only (default_transaction_read_only, and every open connection
+     closed), counts the rows of every table, creates the Cluster with
+     bootstrap.initdb.import (CloudNativePG copies the database with pg_dump
+     and pg_restore, so across major versions too), waits until the cluster
+     is healthy, counts again on its primary, and marks it done only when
+     every table has as many rows on both sides. The upgrade then starts
+     OneUptime on the new cluster. Any failure deletes the incomplete copy and
+     makes the StatefulSet writable again, so OneUptime runs on as before.
+     The StatefulSet stays read-only after a cutover, so nothing writes to it
+     what the new cluster would miss.
+
+  The hook creates the Cluster, so the release cannot hold it in the same
+  upgrade (Helm refuses to update an object a pre-upgrade hook created). The
+  next upgrade takes it over (oneuptime.cnpg.clusterRendered): the Cluster
+  carries the chart's ownership metadata. A Job that `helm upgrade` stopped
+  waiting for runs on; the next run picks its copy up. Tested in
+  tests/database-move-postgres_test.yaml.
+*/}}
+{{- if include "oneuptime.cnpg.moving" . }}
+{{- $name := printf "%s-postgresql-move" .Release.Name }}
+{{- $cutover := include "oneuptime.cnpg.cutover" . }}
+{{- $hook := ternary "pre-install,pre-upgrade" "post-install,post-upgrade,post-rollback" (eq $cutover "true") }}
+{{- $cnpg := .Values.postgresOperator.cnpg }}
+{{- $database := toString .Values.postgresql.auth.database | trim }}
+{{- $clusterName := printf "%s-postgresql-cnpg" .Release.Name }}
+{{- $importCluster := dict }}
+{{- if $cutover }}
+{{- $importCluster = include "oneuptime.cnpg.cluster" . | fromYaml }}
+{{- if hasKey $importCluster "Error" }}
+{{- fail (printf "The CloudNativePG cluster the cutover would create does not parse: %s" $importCluster.Error) }}
+{{- end }}
+{{- $pgExistingSecret := include "oneuptime.postgresql.existingSecretName" . }}
+{{- $_ := set $importCluster.metadata.annotations "oneuptime.com/move-state" "copying" }}
+{{- $_ := set $importCluster.spec.bootstrap.initdb "import" (dict "type" "microservice" "databases" (list $database) "source" (dict "externalCluster" "standalone")) }}
+{{- $connection := dict "host" (printf "%s-postgresql.%s.svc.%s" .Release.Name .Release.Namespace .Values.global.clusterDomain) "port" (toString .Values.postgresql.primary.service.ports.postgresql) "user" "postgres" "dbname" $database }}
+{{- $password := dict "name" (printf "%s-postgresql" .Release.Name) "key" "postgres-password" }}
+{{- if $pgExistingSecret }}
+{{- $password = dict "name" $pgExistingSecret "key" (include "oneuptime.postgresql.existingSecretPasswordKey" .) }}
+{{- end }}
+{{- $_ := set $importCluster.spec "externalClusters" (list (dict "name" "standalone" "connectionParameters" $connection "password" $password)) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": {{ $hook }}
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": {{ $hook }}
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": {{ $hook }}
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- if $cutover }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": {{ $hook }}
+    "helm.sh/hook-weight": "-12"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+data:
+  cluster.yaml: |
+    {{- toYaml $importCluster | nindent 4 }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": {{ $hook }}
+    "helm.sh/hook-weight": "-10"
+    # Kept after it ends, failed or not, so `kubectl logs job/{{ $name }}`
+    # says what happened; the next run replaces it.
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 604800
+  # helm's --timeout decides when the upgrade stops waiting. The copy runs on
+  # after that, and the next run picks it up; this only ends a Job that is
+  # still running a day later.
+  activeDeadlineSeconds: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: oneuptime
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        appname: oneuptime
+        oneuptime.com/database-move: postgresql
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 60
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "kubectl" "Indent" 6) }}
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
+      {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: move
+          image: {{ include "oneuptime.kubectlImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" . | nindent 12 }}
+          env:
+            - name: MODE
+              value: {{ ternary "cutover" "prepare" (eq $cutover "true") | quote }}
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: CLUSTER
+              value: {{ $clusterName | quote }}
+            - name: STANDALONE_POD
+              value: {{ printf "%s-postgresql-0" .Release.Name | quote }}
+            - name: DATABASE
+              value: {{ $database | quote }}
+            - name: TARGET_DATABASE
+              value: {{ toString ($cnpg.database | default "oneuptimedb") | trim | quote }}
+            {{- if $cutover }}
+            - name: STORAGE_SIZE
+              value: {{ $importCluster.spec.storage.size | quote }}
+            - name: STORAGE_BYTES
+              value: {{ include "oneuptime.memoryToBytes" $importCluster.spec.storage.size | quote }}
+            {{- end }}
+            - name: MOVE_SELECTOR
+              value: {{ printf "oneuptime.com/database-move=postgresql,app.kubernetes.io/instance=%s" .Release.Name | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -u -o pipefail
+              log() { echo "$(date -u +%H:%M:%S) $*"; }
+              fail() { echo "$(date -u +%H:%M:%S) $*" >&2; exit 1; }
+              k() { kubectl --namespace "$NAMESPACE" "$@"; }
+              cluster="cluster.postgresql.cnpg.io/$CLUSTER"
+              terminated=0
+              fenced_here=0
+              created_here=0
+
+              # psql in the built-in PostgreSQL's pod, as postgres, on the SQL
+              # it reads; :'db' and :"db" stand for the database that moves.
+              # Through the local socket, or else 127.0.0.1 (pg_hba).
+              standalone_host=""
+              standalone_psql() {
+                k exec -i "$STANDALONE_POD" -c postgresql -- sh -c \
+                  'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -q -At -v ON_ERROR_STOP=1 -U postgres ${3:+-h "$3"} -d "$1" -v db="$2"' \
+                  sh "$1" "$DATABASE" "$standalone_host"
+              }
+              # psql in a CloudNativePG instance's pod, on the database OneUptime uses.
+              cnpg_psql() {
+                k exec -i "$1" -c postgres -- psql -X -q -At -v ON_ERROR_STOP=1 -U postgres -d "$TARGET_DATABASE"
+              }
+              # The exact number of rows of every table: "schema.table rows",
+              # one table a line, in the byte order of their names (the two
+              # databases' own collations need not be the same: CloudNativePG
+              # creates its database with C). With no statement_timeout: a
+              # role may have one (HelmChart/Docs/Postgres.md).
+              row_counts_sql() {
+                cat <<'SQL'
+              SET statement_timeout = 0;
+              SELECT format('%I.%I', n.nspname, c.relname) || ' ' ||
+                     (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text
+              FROM pg_class c
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.relkind = 'r' AND c.relpersistence <> 't'
+                AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%'
+                AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+              ORDER BY format('%I.%I', n.nspname, c.relname) COLLATE "C";
+              SQL
+              }
+              fenced() {
+                echo "SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = :'db' AND s.setrole = 0 AND 'default_transaction_read_only=on' = ANY (s.setconfig);" | standalone_psql postgres
+              }
+              # Read-only for every new session, and every open one closed.
+              fence() {
+                printf '%s\n' \
+                  'ALTER DATABASE :"db" SET default_transaction_read_only = on;' \
+                  "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = :'db' AND pid <> pg_backend_pid() AND backend_type = 'client backend';" \
+                  | standalone_psql postgres >/dev/null
+              }
+              unfence() {
+                printf '%s\n' \
+                  'ALTER DATABASE :"db" RESET default_transaction_read_only;' \
+                  "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = :'db' AND pid <> pg_backend_pid() AND backend_type = 'client backend';" \
+                  | standalone_psql postgres >/dev/null
+              }
+              # Prints nothing when there is no cluster, "deleting", or the
+              # state a move left on it: copying, done, abandoned, or "none"
+              # when no move made it.
+              cluster_state() {
+                local found
+                found=$(k get "$cluster" --ignore-not-found -o name) || return 1
+                [ -z "$found" ] && return 0
+                if [ -n "$(k get "$cluster" -o jsonpath='{.metadata.deletionTimestamp}')" ]; then
+                  echo deleting
+                  return 0
+                fi
+                found=$(k get "$cluster" -o jsonpath='{.metadata.annotations.oneuptime\.com/move-state}') || return 1
+                echo "${found:-none}"
+              }
+              # A run that `helm upgrade` stopped waiting for, or that a new
+              # helm command deleted, may still be finishing: wait for it.
+              wait_for_earlier_runs() {
+                local others="" i
+                for i in $(seq 1 180); do
+                  others=$(k get pods -l "$MOVE_SELECTOR" --field-selector=status.phase!=Succeeded,status.phase!=Failed -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep -vx "$POD_NAME")
+                  [ -z "$others" ] && return 0
+                  [ "$i" -eq 1 ] && log "Waiting for an earlier run of this Job to stop: ${others//$'\n'/ }."
+                  sleep 5
+                done
+                fail "An earlier run of this Job still runs after 15 minutes: ${others//$'\n'/ }. Delete it (kubectl delete pod ${others//$'\n'/ } -n ${NAMESPACE}), then run helm again."
+              }
+              wait_for_standalone() {
+                k wait --for=condition=Ready "pod/$STANDALONE_POD" --timeout=600s >/dev/null \
+                  || fail "The built-in PostgreSQL's pod ${STANDALONE_POD} is not ready (see the error above). Check it with kubectl describe pod ${STANDALONE_POD} -n ${NAMESPACE}, then run helm again."
+                if ! echo 'SELECT 1;' | standalone_psql postgres >/dev/null 2>&1; then
+                  standalone_host=127.0.0.1
+                  echo 'SELECT 1;' | standalone_psql postgres >/dev/null \
+                    || fail "Could not connect to the built-in PostgreSQL in ${STANDALONE_POD} as postgres (see the error above)."
+                fi
+              }
+              wait_for_api() {
+                local i
+                for i in $(seq 1 24); do
+                  k get clusters.postgresql.cnpg.io >/dev/null 2>&1 && return 0
+                  sleep 5
+                done
+                return 1
+              }
+
+              prepare() {
+                wait_for_earlier_runs
+                if k get clusters.postgresql.cnpg.io >/dev/null 2>&1; then
+                  local state
+                  state=$(cluster_state) || fail "Could not read the CloudNativePG cluster ${CLUSTER} (see the error above)."
+                  case "$state" in
+                    deleting)
+                      k wait --for=delete "$cluster" --timeout=900s >/dev/null || fail "The CloudNativePG cluster ${CLUSTER} is still being deleted (see the error above)." ;;
+                    copying)
+                      log "Deleting the CloudNativePG cluster ${CLUSTER}: the cutover that copied into it did not finish."
+                      k delete "$cluster" --wait=true --timeout=900s >/dev/null || fail "Could not delete ${CLUSTER} (see the error above)." ;;
+                    done)
+                      k annotate "$cluster" --overwrite oneuptime.com/move-state=abandoned >/dev/null || fail "Could not mark ${CLUSTER} (see the error above)."
+                      log "OneUptime goes back to the built-in PostgreSQL. The CloudNativePG cluster ${CLUSTER} stays as it is, with what OneUptime wrote there since the cutover, which the built-in PostgreSQL does not have. Delete it (kubectl delete cluster ${CLUSTER} -n ${NAMESPACE}) once nothing in it is needed, before you run the cutover again." ;;
+                  esac
+                fi
+                wait_for_standalone
+                local is_fenced
+                is_fenced=$(fenced) || fail "Could not read the settings of ${DATABASE} (see the error above)."
+                if [ "$is_fenced" = 1 ]; then
+                  unfence || fail "Could not make ${DATABASE} writable again (see the error above)."
+                  log "The built-in PostgreSQL takes writes again."
+                fi
+                log "OneUptime runs on the built-in PostgreSQL. The next step: the same upgrade with postgresOperator.cnpg.migrateStep: cutover."
+              }
+
+              # The copy creates every object as the cluster's owner role
+              # (postgresOperator.cnpg.owner), which can create only trusted
+              # extensions. PostgreSQL before 13 cannot say: then this passes.
+              check_extensions() {
+                local untrusted
+                untrusted=$(echo "SELECT string_agg(e.extname, ', ' ORDER BY e.extname) FROM pg_extension e JOIN pg_available_extension_versions v ON v.name = e.extname AND v.version = e.extversion WHERE NOT v.trusted AND e.extname <> 'plpgsql';" | standalone_psql "$DATABASE" 2>/dev/null) || return 0
+                if [ -n "$untrusted" ]; then
+                  fail "${DATABASE} has extensions that only a superuser can create: ${untrusted}. The copy creates everything as the owner of the new database (postgresOperator.cnpg.owner), so it would fail on them. If OneUptime does not need them, drop them from the built-in PostgreSQL (kubectl exec -n ${NAMESPACE} ${STANDALONE_POD} -c postgresql -- psql -U postgres -d ${DATABASE} -c 'DROP EXTENSION <name>'), then run the upgrade again. Nothing changed."
+                fi
+              }
+              check_space() {
+                local size
+                size=$(echo "SELECT pg_database_size(:'db');" | standalone_psql postgres) || fail "Could not read the size of ${DATABASE} (see the error above)."
+                log "The database ${DATABASE} takes $(( size / 1048576 )) MiB on disk."
+                # The copy keeps a compressed dump next to the restored data
+                # until it is done.
+                if [ $(( size * 3 / 2 )) -gt "$STORAGE_BYTES" ]; then
+                  fail "The database ${DATABASE} takes $(( size / 1048576 )) MiB, and the copy needs about one and a half times that on the ${STORAGE_SIZE} volume of each CloudNativePG instance. Set postgresOperator.cnpg.persistence.size to at least $(( size * 3 / 2 / 1073741824 + 1 ))Gi, then run the upgrade again. Nothing changed."
+                fi
+              }
+              create_cluster() {
+                local out give_up_at
+                give_up_at=$(( $(date +%s) + 600 ))
+                until out=$(k create -f /move/cluster.yaml 2>&1); do
+                  echo "$out" >&2
+                  case "$out" in
+                    *"denied the request"*|*" is invalid"*)
+                      fail "CloudNativePG refused the cluster (see the error above): fix the postgresOperator.cnpg value it names, then run the upgrade again." ;;
+                    *AlreadyExists*|*"already exists"*)
+                      fail "A CloudNativePG cluster ${CLUSTER} appeared while this run made the database read-only. Check what made it (kubectl describe cluster ${CLUSTER} -n ${NAMESPACE}), then run the upgrade again." ;;
+                  esac
+                  [ "$(date +%s)" -ge "$give_up_at" ] && fail "CloudNativePG did not take the cluster in 10 minutes (see the error above). Check that its operator runs: kubectl get pods -A -l app.kubernetes.io/name=cloudnative-pg."
+                  sleep 10
+                done
+                created_here=1
+              }
+              wait_for_cluster() {
+                local phase="" last="-" failed pod i=0
+                while :; do
+                  if ! phase=$(k get "$cluster" -o jsonpath='{.status.phase}' 2>&1); then
+                    case "$phase" in
+                      *NotFound*|*"not found"*) fail "${CLUSTER} is gone: something deleted it while it was copying." ;;
+                    esac
+                    phase=""
+                  fi
+                  [ "$phase" = "Cluster in healthy state" ] && return 0
+                  failed=$(k get pods -l "cnpg.io/cluster=${CLUSTER},cnpg.io/jobRole" --field-selector=status.phase=Failed -o name 2>/dev/null)
+                  if [ -n "$failed" ]; then
+                    for pod in $failed; do
+                      echo "The end of the log of ${pod#pod/}:" >&2
+                      k logs "$pod" --all-containers --tail=40 >&2
+                    done
+                    fail "The copy failed in ${failed//$'\n'/ } (the end of its log is above)."
+                  fi
+                  if [ "$phase" != "$last" ] || [ $(( i % 40 )) -eq 0 ]; then
+                    log "${CLUSTER}: ${phase:-waiting for CloudNativePG to start the copy}"
+                    last=$phase
+                  fi
+                  i=$(( i + 1 ))
+                  sleep 15
+                done
+              }
+              # The count is the last word of a line: a quoted name may hold spaces.
+              totals() {
+                local line
+                tables=0
+                rows=0
+                while IFS= read -r line; do
+                  [ -z "$line" ] && continue
+                  tables=$(( tables + 1 ))
+                  rows=$(( rows + ${line##* } ))
+                done < "$1"
+              }
+
+              cleanup() {
+                local status=$?
+                [ "$status" -eq 0 ] && return
+                [ "$terminated" -eq 1 ] && return
+                if [ "$created_here" -eq 1 ]; then
+                  log "Deleting the CloudNativePG cluster ${CLUSTER}, which holds an incomplete copy."
+                  k delete "$cluster" --wait=false >/dev/null \
+                    || log "Could not delete it: delete it yourself (kubectl delete cluster ${CLUSTER} -n ${NAMESPACE}) before the next cutover."
+                fi
+                if [ "$fenced_here" -eq 1 ]; then
+                  if unfence; then
+                    log "The built-in PostgreSQL takes writes again: OneUptime runs on it as before."
+                  else
+                    log "Could not make ${DATABASE} writable again. Run: kubectl exec -n ${NAMESPACE} ${STANDALONE_POD} -c postgresql -- psql -U postgres -c 'ALTER DATABASE \"${DATABASE}\" RESET default_transaction_read_only'"
+                  fi
+                fi
+                echo "The cutover did not finish, and OneUptime still runs on the built-in PostgreSQL. Fix what the messages above say, then run the upgrade with migrateStep: cutover again. HelmChart/Docs/MigratePostgresStandaloneToOperator.md says more." >&2
+              }
+
+              cutover() {
+                trap cleanup EXIT
+                trap 'terminated=1; log "Stopped before the cutover finished. The built-in PostgreSQL stays read-only: the next run of the cutover (helm upgrade with migrateStep: cutover) picks the copy up, and a helm rollback to the step before deletes it and makes the built-in PostgreSQL writable again."; exit 143' TERM INT
+                wait_for_earlier_runs
+                wait_for_api || fail "This Kubernetes cluster does not serve CloudNativePG's API (clusters.postgresql.cnpg.io), so nothing could run the cluster to copy into. Run the upgrade without postgresOperator.cnpg.migrateStep first: it installs the operator and keeps OneUptime on the built-in PostgreSQL. Then run it again with migrateStep: cutover."
+                local state
+                state=$(cluster_state) || fail "Could not read the CloudNativePG cluster ${CLUSTER} (see the error above)."
+                if [ "$state" = deleting ]; then
+                  log "Waiting for the CloudNativePG cluster ${CLUSTER}, which an earlier run deletes, to be gone."
+                  k wait --for=delete "$cluster" --timeout=900s >/dev/null || fail "${CLUSTER} is still being deleted (see the error above)."
+                  state=""
+                fi
+                case "$state" in
+                  done)
+                    log "The data is already in ${CLUSTER} ($(k get "$cluster" -o jsonpath='{.metadata.annotations.oneuptime\.com/moved-rows}') rows, copied $(k get "$cluster" -o jsonpath='{.metadata.annotations.oneuptime\.com/moved-at}')): OneUptime switches over to it now."
+                    exit 0 ;;
+                  abandoned)
+                    fail "The CloudNativePG cluster ${CLUSTER} is left from an earlier move that OneUptime went back from, and it holds what OneUptime wrote while it ran there. Once nothing in it is needed, delete it (kubectl delete cluster ${CLUSTER} -n ${NAMESPACE}) and run the upgrade again." ;;
+                  none)
+                    fail "A CloudNativePG cluster ${CLUSTER} already exists that this move did not make, and it may hold data. Once nothing in it is needed, delete it (kubectl delete cluster ${CLUSTER} -n ${NAMESPACE}) and run the upgrade again." ;;
+                esac
+                wait_for_standalone
+                if [ "$state" = copying ]; then
+                  local is_fenced
+                  is_fenced=$(fenced) || fail "Could not read the settings of ${DATABASE} (see the error above)."
+                  if [ "$is_fenced" = 1 ]; then
+                    log "Picking up the copy into ${CLUSTER} that an earlier run started."
+                    fenced_here=1
+                    created_here=1
+                  else
+                    log "Deleting ${CLUSTER}: an earlier run started copying into it, and the built-in PostgreSQL has taken writes since."
+                    k delete "$cluster" --wait=true --timeout=900s >/dev/null || fail "Could not delete ${CLUSTER} (see the error above)."
+                    state=""
+                  fi
+                fi
+                if [ -z "$state" ]; then
+                  check_extensions
+                  check_space
+                  log "Making ${DATABASE} in the built-in PostgreSQL read-only, and closing its connections. OneUptime cannot save changes until it runs on the new cluster."
+                  fenced_here=1
+                  fence || fail "Could not make ${DATABASE} read-only (see the error above)."
+                fi
+                log "Counting the rows of every table in the built-in PostgreSQL."
+                row_counts_sql | standalone_psql "$DATABASE" > /work/source.txt \
+                  || fail "Could not count the rows in the built-in PostgreSQL (see the error above)."
+                totals /work/source.txt
+                log "${tables} tables, ${rows} rows."
+                if [ -z "$state" ]; then
+                  log "Creating the CloudNativePG cluster ${CLUSTER}, which copies ${DATABASE} into ${TARGET_DATABASE} with pg_dump and pg_restore."
+                  create_cluster
+                fi
+                wait_for_cluster
+                local primary
+                primary=$(k get "$cluster" -o jsonpath='{.status.currentPrimary}') || fail "Could not read the primary of ${CLUSTER} (see the error above)."
+                log "Counting the rows of every table in ${CLUSTER} (${primary})."
+                row_counts_sql | cnpg_psql "$primary" > /work/target.txt \
+                  || fail "Could not count the rows in ${CLUSTER} (see the error above)."
+                LC_ALL=C sort /work/source.txt > /work/source.sorted
+                LC_ALL=C sort /work/target.txt > /work/target.sorted
+                if [ "$(cat /work/source.sorted)" != "$(cat /work/target.sorted)" ]; then
+                  echo "Tables whose rows differ, as the built-in PostgreSQL has them, then (indented) as ${CLUSTER} has them:" >&2
+                  LC_ALL=C comm -3 /work/source.sorted /work/target.sorted | head -n 40 >&2
+                  fail "The copy in ${CLUSTER} does not have the same rows as the built-in PostgreSQL."
+                fi
+                k annotate "$cluster" --overwrite \
+                  oneuptime.com/move-state=done \
+                  "oneuptime.com/moved-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                  "oneuptime.com/moved-tables=${tables}" \
+                  "oneuptime.com/moved-rows=${rows}" >/dev/null \
+                  || fail "Could not mark ${CLUSTER} done (see the error above)."
+                fenced_here=0
+                created_here=0
+                log "Copied: every one of the ${tables} tables has as many rows in ${CLUSTER} as in the built-in PostgreSQL, ${rows} in all. OneUptime starts on ${CLUSTER} now. The built-in PostgreSQL stays, read-only, until you remove migrateFrom."
+              }
+
+              case "$MODE" in
+                cutover) cutover ;;
+                *) prepare ;;
+              esac
+          {{- if $cutover }}
+          volumeMounts:
+            - name: cluster
+              mountPath: /move
+              readOnly: true
+            - name: work
+              mountPath: /work
+          {{- end }}
+      {{- if $cutover }}
+      volumes:
+        - name: cluster
+          configMap:
+            name: {{ $name }}
+        - name: work
+          emptyDir: {}
+      {{- end }}
+{{- end }}

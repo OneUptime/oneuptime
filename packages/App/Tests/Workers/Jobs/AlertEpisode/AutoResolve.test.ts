@@ -369,10 +369,12 @@ describe("AlertEpisode:AutoResolve", () => {
     expect(recordService.findBy).not.toHaveBeenCalled();
   });
 
-  test("a run that fails is logged, not thrown: the next minute tries again", async () => {
+  test("a run that fails is logged, and fails the job: the next minute tries again", async () => {
     episodeService.findBy.mockRejectedValue(new Error("connection reset"));
 
-    await expect(mockCapturedJobs[JOB_NAME]!.run()).resolves.toBeUndefined();
+    await expect(mockCapturedJobs[JOB_NAME]!.run()).rejects.toThrow(
+      "connection reset",
+    );
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("connection reset"),
     );

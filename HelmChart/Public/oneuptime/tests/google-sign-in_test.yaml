@@ -30,6 +30,7 @@ tests:
   - it: passes the client id and secret to the app
     templates:
       - templates/app.yaml
+      - templates/integrations-secret.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -42,11 +43,23 @@ tests:
           content:
             name: GOOGLE_SIGN_IN_CLIENT_ID
             value: 1234567890-abc.apps.googleusercontent.com
+        template: templates/app.yaml
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: GOOGLE_SIGN_IN_CLIENT_SECRET
-            value: google-sign-in-secret
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GOOGLE_SIGN_IN_CLIENT_SECRET
+        template: templates/app.yaml
+      - equal:
+          path: stringData.GOOGLE_SIGN_IN_CLIENT_SECRET
+          value: google-sign-in-secret
+        template: templates/integrations-secret.yaml
+        documentSelector:
+          path: kind
+          value: Secret
 
   - it: reads them from an existing secret when one is named
     templates:

@@ -160,7 +160,7 @@ You find execution logs in three places:
 - **On-Call → Advanced → Execution Logs**, for every policy, with direct pages from workflows and chat listed as **Direct page**;
 - the **On-Call Executions** page of an incident or an alert.
 
-Each row shows what triggered the run, when, its **Status** and who acknowledged it. **View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person. A level that paged nobody says why, with **Moved on at once** under it: the policy did not wait for it. Someone another policy, or a page sent to them directly, was paging already shows **Already Paged**: see [When several policies page](#when-several-policies-page). On OneUptime Cloud, execution logs need the **Growth** plan.
+Each row shows what triggered the run, when, its **Status** and who acknowledged it. **View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person. A level that paged nobody says why, with **Moved on at once** under it: the policy did not wait for it. So does a level none of whose pages was delivered, which shows **No page at this level was delivered**. Someone another policy, or a page sent to them directly, was paging already shows **Already Paged**: see [When several policies page](#when-several-policies-page). On OneUptime Cloud, execution logs need the **Growth** plan.
 
 ## Archive or delete a policy
 
@@ -209,6 +209,8 @@ OneUptime moves running policies on once a minute, so a level is paged at the fi
 
 :::details The next level was paged at once, without waiting
 The level before it had nobody to page: no responders, nobody on call in its schedules, or nobody who could be reached. A level that pages nobody holds no wait, so the next level is paged as soon as the policy reaches it. **View Timeline** shows why that level paged nobody.
+
+Or every page the level before it sent was reported undelivered, such as an SMS the carrier could not deliver, and its people had nothing left to send: nobody could see the page to acknowledge it. The incident's or alert's feed says so, after a line for each page that failed, and **Who Was Told** on the incident or alert says why each one failed. See [How the levels page people](/docs/on-call/escalation-rules#how-the-levels-page-people).
 :::
 
 :::details An incident lists a policy that paged nobody

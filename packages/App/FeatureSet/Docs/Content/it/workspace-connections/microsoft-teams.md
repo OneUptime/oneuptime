@@ -314,6 +314,12 @@ Quando le note pubbliche del progetto richiedono approvazione e attivi Microsoft
 Microsoft ha rifiutato la pubblicazione perché il bot non è in quel team. Aggiungi l'app al team (vedi [Collegare Microsoft Teams](#collegare-microsoft-teams)) oppure, per un canale privato, al canale stesso. Aggiungerla a un team non vale per gli altri.
 :::
 
+:::details La scheda Microsoft Teams o una regola dice Non funziona
+La scheda Microsoft Teams del progetto dice **Non funziona**, da quando e cosa ha risposto Microsoft Teams, quando rifiuta ogni messaggio che OneUptime pubblica per il progetto: un amministratore di Teams ha bloccato l'app (`403 BotDisabledByAdmin`), oppure il collegamento ha perso il suo accesso (`401`, `403`). OneUptime se ne accorge al primo messaggio che Microsoft rifiuta. I Proprietari del progetto e gli Amministratori del progetto ricevono un'email ogni volta che succede, e **Stato della configurazione** lo elenca. Se l'app è stata bloccata, sbloccala nell'interfaccia di amministrazione di Teams, poi premi **Collega di nuovo** sulla scheda, che chiede di nuovo il consenso a un amministratore di Microsoft 365: le regole di notifica vengono conservate.
+
+Una regola il cui team o canale rifiuta i suoi messaggi, perché l'app non è nel team o il canale è stato eliminato, dice **Non funziona** sulla sua scheda e in **Regole di notifica**, con cosa ha risposto Microsoft. Aggiungi l'app al team, oppure scegli un altro canale nella regola. Il prossimo messaggio pubblicato lì lo cancella, e lo stesso fa la modifica della regola. Se Microsoft è occupato (`429`, `503`), non viene segnato nulla.
+:::
+
 :::details Microsoft Teams non è stato collegato
 Quando Microsoft ti riporta indietro senza un collegamento, la pagina da cui sei partito dice **Microsoft Teams non è stato connesso**, e una frase dice perché: ti manca il permesso, il link è stato già usato o è scaduto, hai effettuato l'accesso a un'altra organizzazione Microsoft 365, oppure la tua organizzazione non ha ancora team. Vedi [La connessione non è stata completata](/docs/self-hosted/microsoft-teams-integration#la-connessione-non-è-stata-completata) per ogni frase e cosa fare.
 :::

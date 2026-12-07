@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **セルフホスト:** `YOUR-ONEUPTIME-HOST:443` を使います。セルフホストの OneUptime は、OTLP/gRPC を TLS 上でのみ受け付けます。[gRPC 上の OTLP](/docs/telemetry/open-telemetry#grpc-上の-otlp) を参照してください。
+- **セルフホスト:** OneUptime が自身で HTTPS を提供している場合は `YOUR-ONEUPTIME-HOST:443` を使います。TLS なしで OTLP/gRPC を受け付ける `YOUR-ONEUPTIME-HOST:4317` を使う場合は、`--insecure true` を付けます: [gRPC 上の OTLP](/docs/telemetry/open-telemetry#grpc-上の-otlp) を参照してください。
 - **属性を設定するのは引き続きアプリです。** エージェントは各アプリに独自の `OTEL_EXPORTER_OTLP_ENDPOINT` と `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` を入れるので、アプリではこの二つを設定せず、`OTEL_SERVICE_NAME` と `OTEL_RESOURCE_ATTRIBUTES` を残します。エージェントはアプリが送ったものを転送するので、`cloud.*` とレプリカ ID は引き続き各アプリから届きます。
 - **自分の `OTEL_RESOURCE_ATTRIBUTES` が優先されます。** エージェントも `OTEL_RESOURCE_ATTRIBUTES` を設定しますが、アプリで設定した値がそれを置き換えます。自分の値にコンテナーアプリ名とレプリカ ID を含めるか、コードで設定してください。
 

@@ -27,6 +27,7 @@ import { getAllVMwareAlertTemplates } from "Common/Types/Monitor/VMwareAlertTemp
 import { getAllXcpNgAlertTemplates } from "Common/Types/Monitor/XcpNgAlertTemplates";
 import { getAllXcpNgEventAlertTemplates } from "Common/Types/Monitor/XcpNgEventAlertTemplates";
 import { isEnglishCopy } from "../../FeatureSet/Docs/Utils/Translations";
+import { writtenText } from "../FeatureSet/Docs/DocsContentSupport";
 
 /*
  * THE DASHBOARD, IN PERSIAN (#7089).
@@ -1227,10 +1228,17 @@ function docsProseOf(line: string, names: ReadonlyArray<string>): string {
     .replace(DOCS_IDENTIFIER, " ");
 }
 
-// Every Persian page, by its path under Content/fa, with its markdown.
+/*
+ * Every Persian page, by its path under Content/fa, with its markdown: the
+ * settings reference's opening only, as its rows are the list of settings,
+ * written in English in every language by npm run generate-settings.
+ */
 const DOCS_PAGES: Array<[string, string]> = markdownFilesIn(DOCS).map(
   (file: string): [string, string] => {
-    return [path.relative(DOCS, file), fs.readFileSync(file, "utf8")];
+    return [
+      path.relative(DOCS, file),
+      writtenText(fs.readFileSync(file, "utf8")),
+    ];
   },
 );
 
@@ -1560,6 +1568,14 @@ describe("a cloud's zones and recordsets, in Persian words", () => {
     {
       name: "Zone Resources",
       why: "a section of Cloudflare's API token form, as Cloudflare draws it",
+    },
+    {
+      name: "Zone > Zone > Read",
+      why: "a Cloudflare API token permission, as Cloudflare's token form names it",
+    },
+    {
+      name: "Zone > DNS > Edit",
+      why: "a Cloudflare API token permission, as Cloudflare's token form names it",
     },
     {
       name: "List the zones",

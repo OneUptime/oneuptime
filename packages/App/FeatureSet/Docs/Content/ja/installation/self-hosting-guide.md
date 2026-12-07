@@ -44,6 +44,8 @@ npm start
 ```
 
 **うまくいったかどうか:** `npm start` が **OneUptime is up!** と開くべきアドレスを表示して終われば完了です。初回の起動は、Docker がイメージをダウンロードするため数分かかります。`npm start` がその前に止まった場合は、何を変えればよいかを表示します。詳しくは [Docker Compose](/docs/installation/docker-compose) を参照してください。
+
+OneUptime を試すだけなら、[スタンドアロン・クイックスタート](/docs/installation/docker-compose#スタンドアロンクイックスタートクローン不要nodejs-不要)が 1 つのファイルから起動します。クローンも Node.js も不要ですが、アップデート、バックアップ、チェックを行うスクリプトはありません。
 @tab Kubernetes
 ドメイン名または IP アドレスを `http://` なしで書いた `values.yaml` を作成します:
 
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Caddy、Nginx、ロードバランサーなどのリバースプロキシをすでに使っている場合は、`PROVISION_SSL=false` のままにし、`HTTP_PROTOCOL=https` と `TRUSTED_PROXY_HOPS=2` を設定して、[独自のリバースプロキシを使う](/docs/installation/docker-compose#独自のリバースプロキシを使う)を参照してください。
+
+自社の認証局が発行したもの、ワイルドカード証明書、購入したものなど、証明書をすでにお持ちですか？ `PROVISION_SSL=false` のままにし、 [独自の証明書を使う](/docs/installation/docker-compose#独自の証明書を使う) を参照してください。
 @tab Kubernetes
 `values.yaml` に次の値を設定してから適用します:
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-代わりに自前の Ingress コントローラーで TLS を終端する場合は、`ssl.provision` をオフのままにして `httpProtocol: https` だけを設定します。
+代わりに独自の Ingress コントローラーで TLS を終端するには、`ssl.provision` をオフのままにし、`httpProtocol: https` を設定して、コントローラーの `ingress.className` とともに `ingress.enabled: true` を設定します。するとチャートはゲートウェイの Service を内部向けにし、`trustedProxyHops` を設定するため、OneUptime は各訪問者自身のアドレスを認識できます。
+
+代わりに手持ちの証明書を配信するには、`ssl.provision` をオフのままにし、その証明書を保持する `kubernetes.io/tls` の Secret を `ssl.certificate.existingSecret` に指定します。チャートのドキュメントの [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照してください。
 :::
 
-**うまくいったかどうか:** `https://oneuptime.example.com` が証明書の警告なしに開けば完了です。最初の証明書は通常数分以内に届きます。`localhost` で OneUptime を試している場合は、この手順を飛ばしてください。証明書にはドメイン名が必要です。
+**うまくいったかどうか:** `https://oneuptime.example.com` が証明書の警告なしに開けば完了です。最初の証明書は通常数分以内に届きます。`localhost` で OneUptime を試している場合は、この手順を飛ばしてください。証明書にはドメイン名が必要です。以降は、Admin Dashboard の OneUptime のヘルスが、誰が配信しているかにかかわらず、このアドレスで利用者が受け取る証明書をチェックし、ブラウザーが拒否したときや有効期限が近づいたときにマスター管理者にメールを送ります。ヘアピン NAT やスプリット DNS の背後にあって自身のアドレスを開けないサーバーでは、チェックできなかったと表示されます。その場合は、任意のプロジェクトでそのアドレスに SSL 証明書モニターを作成すると、代わりに外部から証明書を監視できます。
 
 ## 管理者アカウントを作成する
 
-`https://oneuptime.example.com` のような自分のアドレスを開いてサインアップします。新しいサーバーの最初のアカウントがマスター管理者になり、`/admin` で Admin Dashboard を開けます。
+サーバーのセットアップトークンを含むサインアップリンクを開いて、サインアップしてください。新しいサーバーの最初のアカウントがマスター管理者になり、`/admin` で Admin Dashboard を開けます。このアカウントを作成できるのはそのリンクだけで、トークンのないサインアップは拒否されます。Docker Compose では、OneUptime が起動すると `npm start` がリンクを表示し、`npm run status-check` でもう一度表示できます。Helm チャートでは、`helm install` がリンクを読み取るコマンドを表示します。代わりに OneUptime の起動時にアカウントを作成させるには、 [Docker Compose](/docs/installation/docker-compose) または [Kubernetes と Helm](/docs/installation/kubernetes) を参照してください。
 
 **うまくいったかどうか:** `/admin` で Admin Dashboard が開けば完了です。メール、HTTPS、サインアップについての選択が終わるまでは、**このサーバーのセットアップを完了する** の画面で開きます。
 
 ## サーバーのセットアップを完了する
 
-Admin Dashboard の **サーバーの設定** ページ (`/admin/setup`) には、新しいサーバーに必要なものが重要な順に並びます。メール、HTTPS、サインアップできる人の選択は必須です。SMS と電話、グローバルプローブ、バックアップ、更新の確認は推奨です。各項目には設定場所を開くボタンがあり、`npm start` は最後にこのページのアドレスを表示します。
+Admin Dashboard の **サーバーの設定** ページ (`/admin/setup`) には、新しいサーバーに必要なものが重要な順に並びます。メール、HTTPS、サインアップできる人の選択は必須です。マスター管理者全員の 2 要素認証、SMS と電話、グローバルプローブ、バックアップ、更新の確認は推奨です。各マスター管理者は Dashboard の自分のプロフィールで 2 要素認証を有効にします。それまでは、まだ有効にしていない人がチェックリストと OneUptime のヘルスに表示されます。各項目には設定場所を開くボタンがあり、`npm start` は最後にこのページのアドレスを表示します。
 
 :::steps
 ### メールを設定する
@@ -143,7 +149,7 @@ npm run doctor
 [チャートのトラブルシューティングガイド](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)の手順に従って、チャートの診断スクリプトをクラスターに対して実行します。読み取りだけを行い、見つかったことを深刻な順にまとめて終わります。
 :::
 
-**うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。Kubernetes では、まとめに `CRITICAL` の指摘がなければ完了です。
+**うまくいったかどうか:** doctor が **Everything looks right.** で終わり、`0` で終了すれば完了です。直すべきものがあれば `1`、確認を実行できなかった場合は `2` で終了します。Kubernetes では、診断スクリプトも同じように終了します: 概要に `CRITICAL` の検出事項がなく、すべてのチェックが実行された場合は `0`、直すべきものがある場合は `1`、チェックを実行できなかった場合は `2` で、実行できなかったチェックは概要の `COULD NOT CHECK` に一覧表示されます。
 
 ## 何かを監視して通知を受ける
 

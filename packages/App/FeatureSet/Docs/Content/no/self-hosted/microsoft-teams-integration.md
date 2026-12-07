@@ -102,6 +102,8 @@ Hvis du lastet opp appmanifestet før disse tillatelsene fantes, laster du det n
 > [!IMPORTANT]
 > Kopier hemmelighetens **Value**, ikke **Secret ID**. Verdien er den lengste strengen.
 
+Noter når hemmeligheten utløper, og opprett den neste før det: En utløpt hemmelighet hindrer boten i å poste i alle prosjekter. OneUptime-tilstand sier fra om det innen et døgn, se [Når OneUptime-tilstand sier at Microsoft Teams-appen ikke fungerer](#når-oneuptime-tilstand-sier-at-microsoft-teams-appen-ikke-fungerer).
+
 ### Trinn 4: Opprett en Bot Service
 
 Opprett en **Azure Bot**-ressurs i Azure-portalen:
@@ -390,6 +392,22 @@ To eller flere OneUptime-prosjekter er koblet til den samme Microsoft 365-organi
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 **Last ned app-manifest-zip** nekter å bygge en pakke når `MICROSOFT_TEAMS_APP_CLIENT_ID` ikke er en GUID, fordi Teams krever en for app- og bot-ID-en. Kopier **Application (client) ID** på nytt fra oversiktssiden til app-registreringen, sett den, og ta i bruk konfigurasjonen.
+
+### Når OneUptime-tilstand sier at Microsoft Teams-appen ikke fungerer
+
+Før boten poster for et prosjekt, logger den inn i Microsoft Entra ID med `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` og `MICROSOFT_TEAMS_APP_TENANT_ID`. Når Entra avviser den påloggingen, feiler Teams-innleggene i alle prosjekter samtidig. OneUptime merker det ved det første innlegget som feiler, og sjekker selve appen én gang i døgnet, og én gang i timen mens den feiler, så **OneUptime-tilstand** og **Serveroppsett** i Admin Dashboard sier fra om det innen et døgn, også når ingenting blir postet. `npm run doctor` skriver ut det samme funnet, med Entras kode.
+
+| Entras kode | Hva den betyr | Hva du gjør |
+| --- | --- | --- |
+| `AADSTS7000222` | Klienthemmeligheten er utløpt. | Åpne **Certificates & secrets** i app-registreringen, og opprett en ny klienthemmelighet, som i [Trinn 3](#trinn-3-opprett-en-klienthemmelighet). Sett `MICROSOFT_TEAMS_APP_CLIENT_SECRET` til dens **Value**, og ta i bruk konfigurasjonen, som i [Trinn 6](#trinn-6-konfigurer-miljøvariablene-til-oneuptime). |
+| `AADSTS7000215` | Hemmeligheten er ikke en av appens: Ofte ble dens **Secret ID** kopiert i stedet for dens **Value**. | Sett `MICROSOFT_TEAMS_APP_CLIENT_SECRET` til hemmelighetens **Value**. |
+| `AADSTS700016` | Leietakeren har ingen app med denne klient-ID-en. | Sett `MICROSOFT_TEAMS_APP_CLIENT_ID` til **Application (client) ID** og `MICROSOFT_TEAMS_APP_TENANT_ID` til **Directory (tenant) ID**, begge fra appens **Overview**. |
+| `AADSTS90002` eller `AADSTS900023` | Entra kjenner ingen leietaker med den ID-en. | Sett `MICROSOFT_TEAMS_APP_TENANT_ID` til **Directory (tenant) ID** på appens **Overview**. |
+| `AADSTS7000112` | Appen er deaktivert. | Under **Enterprise applications** åpner du appens **Properties** og setter **Enabled for users to sign-in?** til Yes. |
+
+Enhver annen kode vises med Entras egen første setning. Funnet forsvinner ved den neste påloggingen som virker: det neste innlegget, eller den neste sjekken hver time.
+
+Når Serveroppsett sier at OneUptime ikke kunne sjekke Microsoft Teams-appen, kom det ikke noe svar fra Entra: Den utgående proxyen eller nettverket avviste forespørselen, eller Entra var utilgjengelig. Det sier ingenting om legitimasjonen. Sjekk at serveren når `login.microsoftonline.com` (`login.microsoftonline.us` i en US Government-sky), gjennom den utgående proxyen når den har en: Boten ber om tokenene sine via proxyens rute.
 
 ### Tilkoblingen ble ikke fullført
 

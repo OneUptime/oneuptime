@@ -44,6 +44,8 @@ npm start
 ```
 
 **已生效的标志：** `npm start` 以 **OneUptime is up!** 和要打开的地址结束。第一次启动需要几分钟，因为 Docker 要下载镜像。如果 `npm start` 在此之前停下，它会说明需要修改什么。[Docker Compose](/docs/installation/docker-compose) 中有全部细节。
+
+如果只是想试用 OneUptime，[独立快速开始](/docs/installation/docker-compose#独立快速开始无需克隆无需-nodejs)可以用一个文件启动它，无需克隆，也无需 Node.js，但没有用于更新、备份和检查它的脚本。
 @tab Kubernetes
 创建一个 `values.yaml`，写上你的域名或 IP 地址，不要带 `http://`：
 
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 已经在用反向代理，例如 Caddy、Nginx 或负载均衡器？保持 `PROVISION_SSL=false`，设置 `HTTP_PROTOCOL=https` 和 `TRUSTED_PROXY_HOPS=2`，并参见[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理)。
+
+已经有证书了，例如来自你自己的证书颁发机构的证书、通配符证书或你购买的证书？保持 `PROVISION_SSL=false`，并参见[使用你自己的证书](/docs/installation/docker-compose#使用你自己的证书)。
 @tab Kubernetes
 在 `values.yaml` 中设置这些值，然后应用它们：
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-如果想改为在你自己的 Ingress 控制器上终止 TLS，就保持 `ssl.provision` 关闭，只设置 `httpProtocol: https`。
+如果要改为在你自己的 ingress 控制器上终止 TLS，请保持 `ssl.provision` 关闭，设置 `httpProtocol: https`，并设置 `ingress.enabled: true` 以及你的控制器的 `ingress.className`。chart 随后会把其网关的 Service 设为内部服务，并设置 `trustedProxyHops`，这样 OneUptime 就能看到每个访问者自己的地址。
+
+如果要改为提供你已有的证书，请保持 `ssl.provision` 关闭，并在 `ssl.certificate.existingSecret` 中指定一个保存该证书的 `kubernetes.io/tls` Secret：参见[使用你自己的证书](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)。
 :::
 
-**已生效的标志：** `https://oneuptime.example.com` 打开时没有证书警告。第一张证书通常几分钟内就会到位。在 `localhost` 上试用 OneUptime？跳过这一步：证书需要域名。
+**已生效的标志：** `https://oneuptime.example.com` 打开时没有证书警告。第一张证书通常几分钟内就会到位。在 `localhost` 上试用 OneUptime？跳过这一步：证书需要域名。从那以后，Admin Dashboard 中的 OneUptime 健康状况会检查人们在此地址获得的证书（无论由谁提供），并在浏览器拒绝它或它即将过期时给主管理员发送电子邮件。无法打开自己地址的服务器（位于 hairpin NAT 或 split DNS 之后）会说明它无法检查：这时可在任意项目中为该地址添加一个 SSL 证书监视器，从外部监视证书。
 
 ## 创建管理员账号
 
-打开你的地址，例如 `https://oneuptime.example.com`，然后注册。新服务器上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。
+打开包含服务器设置令牌的注册链接并注册。新服务器上的第一个账号会成为它的主管理员，可以在 `/admin` 打开 Admin Dashboard。只有该链接才能创建这个账号：不带令牌的注册会被拒绝。使用 Docker Compose 时，OneUptime 启动后 `npm start` 会打印该链接，`npm run status-check` 会再次打印它。使用 Helm chart 时，`helm install` 会打印读取它的命令。如果想让 OneUptime 在启动时自行创建该账号，请参阅 [Docker Compose](/docs/installation/docker-compose) 或 [Kubernetes 和 Helm](/docs/installation/kubernetes)。
 
 **已生效的标志：** `/admin` 打开 Admin Dashboard。在邮件、HTTPS 或关于注册的选择还没完成时，它会打开在 **完成此服务器的设置** 上。
 
 ## 完成服务器设置
 
-Admin Dashboard 的 **服务器设置** 页面位于 `/admin/setup`，按重要程度列出新服务器需要的东西。邮件、HTTPS 和谁可以注册是必需的。短信和电话、一个全局探测器、备份和更新检查是推荐的。每一项都有一个按钮，打开设置它的地方，而 `npm start` 最后会输出这个页面的地址。
+Admin Dashboard 的 **服务器设置** 页面位于 `/admin/setup`，按重要程度列出新服务器需要的东西。邮件、HTTPS 和谁可以注册是必需的。每位主管理员的双因素身份验证、短信和电话、一个全局探测器、备份和更新检查是推荐的：每位主管理员在 Dashboard 中自己的个人资料里开启双因素身份验证，在此之前，清单和 OneUptime 健康状况页面会列出尚未开启的人。每一项都有一个按钮，打开设置它的地方，而 `npm start` 最后会输出这个页面的地址。
 
 :::steps
 ### 设置邮件
@@ -143,7 +149,7 @@ npm run doctor
 按 [chart 的故障排除指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步骤，针对你的集群运行 chart 的诊断脚本。它只读取，最后按严重程度给出它发现的问题摘要。
 :::
 
-**已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。在 Kubernetes 上，摘要中没有任何 `CRITICAL` 发现。
+**已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。在 Kubernetes 上，诊断脚本以同样的方式退出：摘要中没有 `CRITICAL` 发现且每项检查都已运行时以 `0` 退出，有需要修复的问题时以 `1` 退出，无法运行某项检查时以 `2` 退出，摘要会把这类检查列在 `COULD NOT CHECK` 下。
 
 ## 监控点什么并接收告警
 

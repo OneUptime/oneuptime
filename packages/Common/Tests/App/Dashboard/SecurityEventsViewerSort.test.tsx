@@ -73,6 +73,7 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventListHeader";
 import SecurityEventAttributeUtil from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventAttributeUtil";
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
+import OcsfSeverity from "../../../Types/SecurityEvent/OcsfSeverity";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import ObjectID from "../../../Types/ObjectID";
 import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
@@ -95,7 +96,7 @@ function makeEvent(id: string, iso: string): SecurityEvent {
   const event: SecurityEvent = new SecurityEvent();
   event.eventUid = id;
   event.time = new Date(iso);
-  event.severityName = "High";
+  event.severityName = OcsfSeverity.High;
   event.severityId = 4;
   event.className = "Authentication";
   event.message = `Event ${id}`;

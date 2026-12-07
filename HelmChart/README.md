@@ -54,7 +54,7 @@ for any failure at all; `HelmUnittestAssertions.test.js` refuses both.
 | `air-gapped`        | no              | the air-gapped installs the website shows ([`Tests/air-gapped-values.yaml`](Tests/air-gapped-values.yaml), and [`Tests/kubernetes-agent-air-gapped-values.yaml`](Tests/kubernetes-agent-air-gapped-values.yaml) for the agent chart): every image from the customer's registry, the pull secret on every pod the chart defines, the update check and the daily check-in off, no public nameserver for a probe, and probes and webhooks allowed to reach private addresses; without `imagePullSecrets` the chart writes none |
 | `iron-bank`         | no              | the install that runs OneUptime from Iron Bank ([`IronBank/values.yaml`](../IronBank/values.yaml)): every image from Registry1, the pull secret on every pod, each datastore as its image's user |
 | `marketplace`       | no              | the AWS, Microsoft and Google Cloud Marketplace editions [`Marketplace/build.py`](Marketplace/build.py) makes of the chart, and the Kubernetes agent's Amazon EKS add-on: its unit tests, then each edition rendered and checked the way that marketplace checks it at submission |
-| `secrets-lifecycle` | yes             | installs and upgrades the chart for real, to cover Secret handling across an upgrade  |
+| `secrets-lifecycle` | yes             | installs and upgrades the chart for real, to cover Secret handling across an upgrade, and across `helm uninstall` and a new install under the same name; and runs the hook that makes the keys in the cluster under `gitops: argocd`, as its own ServiceAccount |
 | `keda-bootstrap`    | yes             | the KEDA CRD bootstrap and the `keda.install` / `keda.enabled` split, against a real API server |
 | `gitops-revert`     | yes (opt-in)    | Argo CD, Flux and Helm against the kubectl fixes OneUptime AI makes: which fixes each one puts back to what git (or the chart) declares, and how fast, and the ownership markers OneUptime reads to tell (`packages/Common/Utils/AiRemediation/GitOpsOwnership.ts`) |
 | `iron-bank-install` | yes (opt-in)    | installs the chart with those values and checks that it works on Iron Bank's datastores; needs a Registry1 account, and runs in the Iron Bank Preflight workflow |
@@ -71,10 +71,14 @@ KEEP_CLUSTER=true bash HelmChart/Tests/run.sh secrets-lifecycle
 helm-unittest — it needs no cluster and no Docker, so it is the quick loop
 while editing templates.
 The cluster-backed suites exist because those unit tests render without an API
-server. `secrets-lifecycle` needs one because `lookup` always comes back empty
-without it, so only the "regenerate" leg of `templates/secrets.yaml` is
-exercised; the behaviour that file is there for — an upgrade must *not* rotate a
+server. `secrets-lifecycle` needs one because `lookup` reads nothing without
+it but what a unit test fakes; the behaviour `templates/secrets.yaml` is there
+for — an upgrade, or an install after `helm uninstall`, must *not* rotate a
 secret it already generated — can only be asserted against a real cluster.
+So can what the API server makes of the Secrets the `gitops: argocd` hook
+writes, and what the hook's Role lets it do: the suite runs the hook's script
+with this machine's kubectl, as the hook's ServiceAccount, rather than pull
+its image.
 `keda-bootstrap` needs one because Helm resolves a rendered manifest against the
 API server before applying it, and `helm template` uses a fake client that never
 does: the chart's first install with KEDA autoscaling was impossible for months
@@ -97,7 +101,10 @@ points kubectl at a kubeconfig of its own for that cluster - never the one
 your shell uses.
 
 Not part of the `helm-test` job: `Tests/index.sh`, the full end-to-end install
-that pulls every image and waits for all pods to become ready.
+that pulls every image and waits for all pods to become ready. It then signs up
+an account, uninstalls, installs again under the same name, waits again, and
+signs in with that account: the new install has to keep the old one's keys and
+database passwords to let it in.
 
 ## Marketplace editions
 

@@ -11,7 +11,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { Job, Worker } from "bullmq";
+import { Job, Queue as BullQueue, Worker } from "bullmq";
 
 /*
  * A SCREEN'S JOBS GO TO THE QUEUE TOGETHER, AND KEEP ONE STILL STORED
@@ -280,7 +280,12 @@ describe("a batch's decisions, against a real Valkey", () => {
       },
     );
     const addBulk: SpyInstance<ReturnType<typeof Queue.getQueue>["addBulk"]> =
-      jest.spyOn(queue(), "addBulk");
+      /*
+       * On whichever of the queue's BullMQ queues adds them: one added
+       * outside a queue job goes through the fail-fast client's
+       * (QueueUnavailable, #12923).
+       */
+      jest.spyOn(BullQueue.prototype, "addBulk");
 
     await resetCommandCounts();
     expect(
@@ -321,7 +326,12 @@ describe("a write's confirmations, against a real Valkey", () => {
 
   test("a write's jobs are one pipeline; the same work queued again while a worker holds it keeps it, and adds nothing", async () => {
     const addBulk: SpyInstance<ReturnType<typeof Queue.getQueue>["addBulk"]> =
-      jest.spyOn(queue(), "addBulk");
+      /*
+       * On whichever of the queue's BullMQ queues adds them: one added
+       * outside a queue job goes through the fail-fast client's
+       * (QueueUnavailable, #12923).
+       */
+      jest.spyOn(BullQueue.prototype, "addBulk");
 
     await resetCommandCounts();
     await RealTimeJobs.enqueueAll([

@@ -58,6 +58,12 @@ describe("FixProductionCheckHelper.forTaskType", () => {
     );
   });
 
+  test("a FinOps-to-Code right-sizing pull request is watched as a cost optimization (#13211)", () => {
+    expect(
+      FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixCostOptimization),
+    ).toBe(FixProductionCheck.CostOptimization);
+  });
+
   test("the rest are not watched", () => {
     const watched: Array<CodeFixTaskType> = [
       CodeFixTaskType.FixException,
@@ -69,6 +75,7 @@ describe("FixProductionCheckHelper.forTaskType", () => {
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
       CodeFixTaskType.FixRumUx,
+      CodeFixTaskType.FixCostOptimization,
     ];
 
     for (const taskType of Object.values(CodeFixTaskType)) {
@@ -126,6 +133,7 @@ describe("FixProductionCheckHelper.fromDatabaseValue", () => {
       "LogPattern",
       "MetricHealth",
       "RumUx",
+      "CostOptimization",
     ]);
   });
 });

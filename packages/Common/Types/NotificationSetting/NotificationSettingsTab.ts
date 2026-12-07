@@ -183,6 +183,9 @@ export const NOTIFICATION_SETTINGS_TAB_BY_EVENT_TYPE: Readonly<
     NotificationSettingsTab.Monitoring,
   [NotificationSettingEventType.SEND_RUNNER_OWNER_ADDED_NOTIFICATION]:
     NotificationSettingsTab.Monitoring,
+  // A runner that stopped reporting, and came back, as a probe does.
+  [NotificationSettingEventType.SEND_RUNNER_STATUS_CHANGED_OWNER_NOTIFICATION]:
+    NotificationSettingsTab.Monitoring,
 
   // Status Pages
   [NotificationSettingEventType.SEND_STATUS_PAGE_CREATED_OWNER_NOTIFICATION]:

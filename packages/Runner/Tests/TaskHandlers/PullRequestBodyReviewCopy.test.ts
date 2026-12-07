@@ -20,6 +20,7 @@
  */
 
 import ExceptionPullRequestTaskHandler from "../../TaskHandlers/ExceptionPullRequestTaskHandler";
+import FixCostOptimizationTaskHandler from "../../TaskHandlers/FixCostOptimizationTaskHandler";
 import FixExceptionTaskHandler from "../../TaskHandlers/FixExceptionTaskHandler";
 import FixFromIncidentTaskHandler from "../../TaskHandlers/FixFromIncidentTaskHandler";
 import FixInfrastructureCodeTaskHandler from "../../TaskHandlers/FixInfrastructureCodeTaskHandler";
@@ -34,6 +35,7 @@ import SubjectPullRequestTaskHandler from "../../TaskHandlers/SubjectPullRequest
 import WriteRegressionTestTaskHandler from "../../TaskHandlers/WriteRegressionTestTaskHandler";
 import PullRequestCreator from "../../Utils/PullRequestCreator";
 import { ExceptionDetails, SubjectTaskDetails } from "../../Utils/BackendAPI";
+import { CostOptimizationTargetKind } from "Common/Types/AI/CodeFixTaskContext";
 import {
   TelemetryLeakFixStrategy,
   TelemetryLeakHandling,
@@ -196,6 +198,44 @@ const rumUxFixDetails: SubjectTaskDetails = {
   },
 };
 
+const costOptimizationFixDetails: SubjectTaskDetails = {
+  ...subjectDetails,
+  subjectType: "infrastructure",
+  subjectTitle: "Right-size checkout-api (api) requests in production",
+  analysisMarkdown:
+    "Right-size CPU request from 2 to 500m and memory request from 4Gi to 1Gi with 25% headroom.",
+  serviceName: "checkout",
+  costOptimizationFix: {
+    targetKind: CostOptimizationTargetKind.KubernetesWorkload,
+    title: "Right-size checkout-api (api) requests in production",
+    request:
+      "Right-size CPU request from 2 to 500m and memory request from 4Gi to 1Gi with 25% headroom.",
+    resourceName: "checkout-api",
+    namespace: "production",
+    controllerKind: "Deployment",
+    controllerName: "checkout-api",
+    containerName: "api",
+    codeKind: "gitops",
+    managedAs: "Helm",
+    paths: ["charts/checkout-api/values-prod.yaml"],
+    sizing: {
+      currentCpuCores: 2,
+      recommendedCpuCores: 0.5,
+      observedCpuP95Cores: 0.4,
+      safetyFloorCpuCores: 0.5,
+      currentMemoryBytes: 4 * 1024 * 1024 * 1024,
+      recommendedMemoryBytes: 1024 * 1024 * 1024,
+      observedMemoryPeakBytes: 768 * 1024 * 1024,
+      safetyFloorMemoryBytes: 960 * 1024 * 1024,
+      headroomPercent: 25,
+    },
+    estimatedMonthlySavingsUsd: 185.5,
+    expectedSavingsPercent: 45,
+    currency: "USD",
+    recommendationUrl: "https://oneuptime.example/dashboard/p/kubernetes/costs",
+  },
+};
+
 /*
  * buildPullRequestBody is `protected` — it is an extension point for the
  * recipes, not part of the public handler surface. These are the typed seams
@@ -283,6 +323,13 @@ const BODIES: Array<{ recipe: string; body: string }> = [
   {
     recipe: "FixRumUx",
     body: subjectBody(new FixRumUxTaskHandler(), rumUxFixDetails),
+  },
+  {
+    recipe: "FixCostOptimization",
+    body: subjectBody(
+      new FixCostOptimizationTaskHandler(),
+      costOptimizationFixDetails,
+    ),
   },
   {
     recipe: "PullRequestCreator.generatePRBody",

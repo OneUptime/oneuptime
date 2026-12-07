@@ -40,6 +40,7 @@ import {
   FixInfrastructureCodeTaskHandler,
   FixSensitiveDataInTelemetryTaskHandler,
   FixRumUxTaskHandler,
+  FixCostOptimizationTaskHandler,
   GitHubIssueFixTaskHandler,
   GitHubPullRequestRevisionTaskHandler,
   GitHubPullRequestReviewTaskHandler,
@@ -366,6 +367,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       registry.register(new FixInfrastructureCodeTaskHandler());
       registry.register(new FixSensitiveDataInTelemetryTaskHandler());
       registry.register(new FixRumUxTaskHandler());
+      registry.register(new FixCostOptimizationTaskHandler());
       registry.register(new GitHubIssueFixTaskHandler());
       registry.register(new GitHubPullRequestRevisionTaskHandler());
       registry.register(new GitHubPullRequestReviewTaskHandler());
