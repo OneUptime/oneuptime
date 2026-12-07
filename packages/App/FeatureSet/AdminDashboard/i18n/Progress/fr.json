@@ -1,3 +1,8 @@
 {
-  "sameAsEnglish": ["{{count}} instance", "{{count}} minute"]
+  "sameAsEnglish": [
+    "{{count}} SMS",
+    "{{count}} instance",
+    "{{count}} migration",
+    "{{count}} minute"
+  ]
 }

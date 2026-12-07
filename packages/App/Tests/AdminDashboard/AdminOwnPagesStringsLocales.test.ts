@@ -182,6 +182,20 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "**Variables ({{count}})**",
     // The project Invoices page's actions column: French says "Actions" too.
     "Actions",
+    /*
+     * OneUptime Health and Settings > Email (#12743): the French Dashboard
+     * writes each as English too (Dashboard/i18n/Progress/fr.json; SMS in
+     * Dashboard/i18n/SameAsEnglish.json).
+     */
+    "Versions",
+    "Configuration",
+    "Ping",
+    "OK",
+    "Version {{version}}",
+    "15 minutes",
+    "Services",
+    "Webhook",
+    "SMS",
   ],
   es: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -405,6 +419,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "⌘ / Ctrl + ↵",
     "Signal",
     "Parent",
+    // Background Queues (#12743): the French Dashboard says "Workers" too.
+    "Workers",
   ],
   es: ["{{count}} monitors_one", "Shards", "Worker", "Heap", "⌘ / Ctrl + ↵"],
   it: [
