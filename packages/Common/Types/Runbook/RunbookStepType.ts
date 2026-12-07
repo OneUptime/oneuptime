@@ -23,6 +23,13 @@ enum RunbookStepType {
    * policy (Utils/AiRemediation/Resource); not authored in runbooks.
    */
   ResourceCommand = "ResourceCommand",
+  /*
+   * A framed external MCP JSON-RPC call proxied through a project's own
+   * Runner to a private-VPC HTTP/SSE endpoint or an allowlisted stdio MCP
+   * server inside the customer's network (issue #13206). Never authored in
+   * runbooks and never executed on a Global Runner or Kubernetes AI agent.
+   */
+  McpProxy = "McpProxy",
 }
 
 export default RunbookStepType;
@@ -46,6 +53,7 @@ export const RUNNER_EXECUTED_STEP_TYPES: Array<RunbookStepType> = [
   RunbookStepType.SSH,
   RunbookStepType.Kubernetes,
   RunbookStepType.Kubectl,
+  RunbookStepType.McpProxy,
 ];
 
 export function isRunnerExecutedStepType(type: RunbookStepType): boolean {
@@ -70,6 +78,7 @@ export const PAYLOAD_CARRYING_STEP_TYPES: Array<RunbookStepType> = [
   RunbookStepType.SSH,
   RunbookStepType.Kubernetes,
   RunbookStepType.Kubectl,
+  RunbookStepType.McpProxy,
 ];
 
 export function isPayloadCarryingStepType(type: RunbookStepType): boolean {

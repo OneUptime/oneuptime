@@ -190,6 +190,8 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "{{channel}}:",
   ],
   Server: [
+    // A product's name, as the AdminDashboard list keeps it: the capacity email's (#12803).
+    "Valkey",
     "{{first}} {{second}}",
     "{{hours}} {{minutes}}",
     "{{lead}}: {{record}}",
@@ -250,6 +252,9 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "Valkey",
     "Wasabi",
     "WhatsApp",
+    // Meta's own products, by their names, in Settings > WhatsApp's set-up steps (#13268).
+    "Meta Business Manager",
+    "Meta WhatsApp",
     "Windows",
     // The product's name, from a shared file it draws, as the Dashboard keeps it.
     "XCP-ng",
@@ -279,6 +284,29 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
      */
     "{{label}}:",
     "{{label}}: {{identifier}}",
+    /*
+     * Names every language writes as English (AdminOwnPagesStringsLocales'
+     * READ_AS_WRITTEN): an app a OneUptime Health finding is about (#12944),
+     * and where outage notifications go (Settings > Email).
+     */
+    "Mattermost",
+    "Opsgenie",
+    "PagerDuty",
+    // Settings > Email's example Amazon SNS topic, typed over (#12950).
+    "arn:aws:sns:us-east-1:123456789012:ses-events",
+    // A global probe's check on the Fleet card, as the Dashboard keeps it.
+    "Ping",
+    // The proxies Network & domains' address check names, by their own names (#12976).
+    "Apache",
+    "Caddy",
+    "Cloudflare",
+    "Envoy",
+    "HAProxy",
+    "Nginx",
+    "Traefik",
+    "ingress-nginx",
+    // A title and its full stop, as the Server list keeps it: Arabic's full stop is the same.
+    "{{title}}.",
   ],
 };
 

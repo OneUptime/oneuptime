@@ -9,7 +9,7 @@ services:
     # (oneuptime.agent.version): this pin, its last number raised each time
     # the agent's files change on it - this file too - or an installed agent
     # is never told to upgrade; a new pin starts again at its own version.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # The container's name, from .env: a second vCenter's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring

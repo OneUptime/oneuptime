@@ -45,6 +45,11 @@ export interface DataObservabilityMenuItem {
   page: PageMap;
   title: string;
   icon: IconProp;
+  /*
+   * Additional pages that also highlight this entry (such as the bare product
+   * index route or a nested pipeline rule view).
+   */
+  activePages?: Array<PageMap> | undefined;
 }
 
 export interface DataObservabilityMenuSection {
@@ -60,6 +65,7 @@ export const DATA_OBSERVABILITY_MENU: Array<DataObservabilityMenuSection> = [
         page: PageMap.DATA_OBSERVABILITY_OVERVIEW,
         title: "Overview",
         icon: IconProp.Home,
+        activePages: [PageMap.DATA_OBSERVABILITY],
       },
       {
         page: PageMap.DATA_OBSERVABILITY_ISSUES,
@@ -145,6 +151,9 @@ export const DATA_OBSERVABILITY_MENU: Array<DataObservabilityMenuSection> = [
         page: PageMap.DATA_OBSERVABILITY_SETTINGS_OWNER_RULES,
         title: "Owner Rules",
         icon: IconProp.Team,
+        activePages: [
+          PageMap.DATA_OBSERVABILITY_SETTINGS_PIPELINE_OWNER_RULE_VIEW,
+        ],
       },
       {
         page: PageMap.DATA_OBSERVABILITY_SETTINGS_LABEL_RULES,

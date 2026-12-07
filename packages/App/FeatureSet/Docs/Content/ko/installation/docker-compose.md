@@ -95,7 +95,7 @@ Docker는 OneUptime의 데이터베이스를 데이터 루트인 `/var/lib/docke
 | 2055, 4739, 6343(UDP) | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 네트워크 디바이스에서 오는 NetFlow, IPFIX, sFlow. [네트워크 트래픽](/docs/monitor/network-traffic)을 참고하세요. |
 | 162(UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP 트랩. 프로브에는 1024 미만 포트에 대한 권한이 없으므로 대부분의 서버에서 이 포트를 열 수 없습니다. `1162`처럼 1024보다 큰 포트를 설정하고 디바이스의 트랩을 그곳으로 보내세요. [네트워크 장치 모니터](/docs/monitor/network-device-monitor)를 참고하세요. |
 
-`probe-1` uses the host's network, so it listens for syslog, flow records and SNMP traps on every address of the server. Let only your network devices reach those ports through your firewall. To close a receiver, set its setting to `false` in `config.env` and run `npm start`: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED` (all three flow ports) or `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. A flow port set to `0` closes that port alone. The low-RAM overlay, `docker-compose.low-ram.yml`, keeps the syslog receiver and the flow collector off.
+`probe-1`은 호스트의 네트워크를 사용하므로 서버의 모든 주소에서 syslog, 플로 레코드, SNMP 트랩을 수신합니다. 방화벽에서 네트워크 디바이스만 그 포트에 닿을 수 있게 하세요. 수신기를 닫으려면 `config.env`에서 해당 설정을 `false`로 하고 `npm start`를 실행하세요: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`(플로 포트 세 개 모두) 또는 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. 플로 포트를 `0`으로 설정하면 그 포트만 닫힙니다. 저사양 RAM 오버레이인 `docker-compose.low-ram.yml`은 syslog 수신기와 플로 수집기를 꺼 둡니다.
 
 이 포트들은 비어 있지 않아도 됩니다. 다른 프로그램이 포트를 쓰고 있으면 그 수신기만 꺼진 채로 OneUptime의 나머지는 실행됩니다. 프로브의 로그에는 열 수 없었던 포트가 나오고, `npm run doctor`는 그 포트를 옮기는 설정을 알려 줍니다.
 
@@ -140,7 +140,7 @@ systemd가 있는 서버에서는 설치 프로그램이 Docker도 부팅할 때
 - 서버에 맞춘 메모리 한도: 메모리가 16 GB 미만이면 파일 머리글에 나온 대로 `.env`에 직접 설정하세요.
 - low-RAM 및 scale 오버레이, 함께 제공되는 ClamAV, Valkey의 append-only 파일(`VALKEY_APPEND_ONLY`).
 - 전체 설치가 여는 포트 4317의 gRPC를 통한 OTLP: 빠른 시작은 파일 머리글에 나온 대로 `.env`에 `ONEUPTIME_OTLP_GRPC_PORT`가 설정되어 있을 때만 이 포트를 엽니다.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
+- 자체 인증 기관(`TRUSTED_CA_CERTIFICATES_FILE`): 빠른 시작은 이런 파일을 마운트하지 않습니다.
 
 Compose v2 플러그인이 포함된 Docker가 이미 설치되어 있고 저장소를 클론하거나 호스트에 Node.js를 설치하지 않고 OneUptime을 시작하려는 경우, 독립형 `compose.quickstart.yml` 파일을 프로브의 seccomp 프로필과 함께 내려받아 그 폴더에서 실행하세요.
 
@@ -165,11 +165,60 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix, then what is worth knowing but no fault, marked •, such as which products are switched off. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+PostgreSQL, Valkey, ClickHouse가 응답하는지와 앱이 준비되었는지 확인하고, `npm run doctor`처럼 OneUptime이 스스로 보는 것을 물어본 다음, 잘못된 것을 가장 심각한 것부터 각각의 해결 방법과 함께 나열하고, 이어서 어떤 제품이 꺼져 있는지처럼 문제는 아니지만 알아 둘 만한 것을 • 표시와 함께 나열합니다. ✗ 표시된 항목을 고쳐야 하면 `1`로 종료하며, `npm run doctor`처럼 `--json`과 `--quiet`를 받습니다. 컨테이너 자체는 보지 못하므로 `docker compose -f compose.quickstart.yml ps`로 확인하라고 알려 주는데, 그 실행에 Docker 소켓을 읽기 전용으로 넘겨주면 컨테이너도 확인합니다:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
+
+:::details Unraid에서 Compose Manager로 독립 실행 빠른 시작 실행하기
+Unraid의 Apps 탭에서 Compose Manager(또는 Compose Manager Plus)를 설치한 뒤, PostgreSQL, ClickHouse 및 생성된 시크릿이 `docker.img` 밖에 저장되도록 SSD 또는 캐시 기반 `appdata` 공유에 영구 폴더를 만듭니다.
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Unraid에서 Docker를 열고 Add Stack을 클릭합니다. Compose 탭에 `https://oneuptime.com/compose.quickstart.yml`을 붙여 넣고 맨 아래 `volumes:` 블록을 각 볼륨이 해당 폴더에 바인딩되도록 교체합니다.
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid WebGUI가 포트 80과 443을 사용하므로 ENV 탭에서 OneUptime을 다른 포트로 옮기고 `HOST`에 Unraid 주소와 포트를 설정합니다(리버스 프록시 뒤에 두는 경우 `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, `TRUSTED_PROXY_HOPS=2`를 설정합니다).
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+`compose.quickstart.yml`에서는 `probe-1`이 내부 `oneuptime` 브리지 네트워크로 `ingress`에 연결되므로 호스트 포트를 바꿔도 기본 프로브 연결이 끊어지지 않습니다. Compose Up을 클릭하고 `http://192.168.1.50:8080`을 엽니다.
+:::
 
 ### 전체 저장소 설치
 
@@ -271,14 +320,14 @@ grep -c "please-change-this" config.env
 
 ## HTTPS 설정
 
-OneUptime serves plain HTTP until you choose one of three ways to add HTTPS:
+OneUptime은 HTTPS를 추가하는 세 가지 방법 중 하나를 고를 때까지 일반 HTTP로 서비스합니다:
 
-| | Let OneUptime get a certificate | Use your own certificate | Use your own reverse proxy |
+| | OneUptime이 인증서를 받게 하기 | 직접 준비한 인증서 사용 | 직접 운영하는 리버스 프록시 사용 |
 | --- | --- | --- | --- |
-| **TLS ends at** | OneUptime's `ingress`, with a free Let's Encrypt certificate it renews itself | OneUptime's `ingress`, with a certificate you give it: from your own certificate authority, a wildcard, or one you bought | Your proxy: Caddy, Nginx or a load balancer |
-| **You need** | A public domain name pointing at the server, and ports 80 and 443 reachable from the internet | A certificate for your domain and its private key | A proxy, and a certificate for your domain |
-| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |
-| **Status pages on custom domains** | Work with no extra setup | Free certificates with `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, or one you upload for each domain | Your proxy has to serve those domains too: see [Custom domains behind your own proxy](#custom-domains-behind-your-own-proxy) |
+| **TLS 종료 위치** | OneUptime의 `ingress`, 스스로 갱신하는 무료 Let's Encrypt 인증서 사용 | OneUptime의 `ingress`, 직접 주는 인증서 사용: 자체 인증 기관에서 발급한 인증서, 와일드카드 인증서 또는 구입한 인증서 | 프록시: Caddy, Nginx 또는 로드 밸런서 |
+| **필요한 것** | 서버를 가리키는 공개 도메인 이름, 인터넷에서 접근할 수 있는 포트 80과 443 | 도메인의 인증서와 그 개인 키 | 프록시, 그리고 도메인의 인증서 |
+| **설정** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |
+| **사용자 정의 도메인의 상태 페이지** | 추가 설정 없이 작동 | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`로 무료 인증서를 받거나, 도메인마다 인증서를 업로드 | 프록시가 그 도메인들도 제공해야 함: [직접 운영하는 프록시 뒤의 사용자 정의 도메인](#직접-운영하는-프록시-뒤의-사용자-정의-도메인) 참고 |
 
 상태 페이지나 대시보드를 사용자 지정 도메인에 둔다면 OneUptime에 TLS를 맡기는 편이 더 간단합니다. ingress가 그 도메인들의 인증서를 직접 주문하고 제공합니다.
 
@@ -315,18 +364,18 @@ npm start
 `https://oneuptime.example.com`을 엽니다. OneUptime은 시작할 때 인증서를 주문하고, 그 뒤로 매시간 확인하며 남은 기간이 30일 미만이 되면 갱신합니다. 첫 인증서가 도착하기 전까지(보통 몇 분 안에) ingress는 임시 자체 서명 인증서를 제공하고 브라우저가 경고를 표시합니다.
 :::
 
-### Order certificates from another ACME server, or over DNS
+### 다른 ACME 서버에서, 또는 DNS로 인증서 주문하기
 
-OneUptime orders `HOST`'s certificate and the custom domains' from Let's Encrypt, which checks each name by connecting to it on port 80 from the internet. Settings in `config.env` change that:
+OneUptime은 `HOST`의 인증서와 사용자 정의 도메인의 인증서를 Let's Encrypt에서 주문하며, Let's Encrypt는 인터넷에서 각 이름의 포트 80에 연결해 이름을 확인합니다. `config.env`의 설정으로 이를 바꿀 수 있습니다:
 
-- **Another ACME server.** `ACME_DIRECTORY_URL` orders them from a certificate authority of your own that speaks ACME, such as step-ca, HashiCorp Vault or Active Directory Certificate Services, which a server without internet access can reach; or from a public one that asks for an external account binding, such as ZeroSSL or Sectigo.
-- **`HOST`'s name over DNS (DNS-01).** `ACME_DNS_PROVIDER` proves `HOST`'s name with the TXT record `_acme-challenge.<HOST>`, which OneUptime adds through your DNS provider's API before the check and removes after it, so port 80 can stay closed to the internet. It works with Cloudflare and Amazon Route 53. Custom domains are their owners' names, in zones OneUptime cannot write to: they are still checked on port 80.
+- **다른 ACME 서버.** `ACME_DIRECTORY_URL`은 인터넷에 연결되지 않은 서버도 닿을 수 있는, step-ca, HashiCorp Vault, Active Directory Certificate Services처럼 ACME를 지원하는 자체 인증 기관에서 인증서를 주문합니다. 또는 ZeroSSL이나 Sectigo처럼 외부 계정 바인딩을 요구하는 공개 인증 기관에서 주문합니다.
+- **DNS로 `HOST`의 이름 증명(DNS-01).** `ACME_DNS_PROVIDER`는 TXT 레코드 `_acme-challenge.<HOST>`로 `HOST`의 이름을 증명합니다. OneUptime은 확인 전에 DNS 공급자의 API로 이 레코드를 추가하고 확인 후에 제거하므로, 포트 80을 인터넷에 닫아 둘 수 있습니다. Cloudflare와 Amazon Route 53에서 작동합니다. 사용자 정의 도메인은 그 소유자의 이름이고 OneUptime이 쓸 수 없는 영역에 있으므로, 여전히 포트 80에서 확인합니다.
 
-Set them besides the settings of [Let OneUptime get a certificate](#oneuptime이-인증서를-받게-하기), and restart with `npm start`. A `config.env` from before these settings does not have their lines: `npm run update` adds them.
+[OneUptime이 인증서를 받게 하기](#oneuptime이-인증서를-받게-하기)의 설정과 함께 설정하고 `npm start`로 다시 시작하세요. 이 설정이 생기기 전의 `config.env`에는 해당 줄이 없으며, `npm run update`가 추가합니다.
 
-#### Your own ACME server
+#### 자체 ACME 서버
 
-With step-ca, for example, on a network the internet does not reach:
+예를 들어 인터넷이 닿지 않는 네트워크의 step-ca라면:
 
 ```ini title="config.env"
 HOST=oneuptime.example.internal
@@ -336,9 +385,9 @@ ACME_DIRECTORY_URL=https://ca.example.internal/acme/acme/directory
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-OneUptime connects to the ACME server over HTTPS, so it has to trust the server's certificate: put your certificate authority's root in the file `TRUSTED_CA_CERTIFICATES_FILE` names (see [Trust your own certificate authority](#자체-인증-기관-신뢰하기)). Without it, the order fails and says so. The ACME server then checks `HOST`'s name on port 80 of the server, or over DNS with `ACME_DNS_PROVIDER`. Browsers trust the certificate when the devices they run on trust your certificate authority, and `npm run doctor` checks it against that file too.
+OneUptime은 HTTPS로 ACME 서버에 연결하므로 그 서버의 인증서를 신뢰해야 합니다. `TRUSTED_CA_CERTIFICATES_FILE`이 가리키는 파일에 인증 기관의 루트 인증서를 넣으세요([자체 인증 기관 신뢰하기](#자체-인증-기관-신뢰하기) 참고). 그렇지 않으면 주문이 실패하고 그렇다고 알려 줍니다. 그다음 ACME 서버는 서버의 포트 80에서, 또는 `ACME_DNS_PROVIDER`가 있으면 DNS로 `HOST`의 이름을 확인합니다. 브라우저는 실행되는 기기가 자체 인증 기관을 신뢰하면 그 인증서를 신뢰하며, `npm run doctor`도 그 파일로 인증서를 확인합니다.
 
-For an ACME server that asks for an external account binding, set the key ID and the HMAC key it shows you, here ZeroSSL's:
+외부 계정 바인딩을 요구하는 ACME 서버라면 그 서버가 보여 주는 키 ID와 HMAC 키를 설정하세요. 다음은 ZeroSSL의 예입니다:
 
 ```ini title="config.env"
 ACME_DIRECTORY_URL=https://acme.zerossl.com/v2/DV90
@@ -346,18 +395,18 @@ ACME_EAB_KID=your-eab-key-id
 ACME_EAB_HMAC_KEY=your-eab-hmac-key
 ```
 
-OneUptime spaces its orders to stay within Let's Encrypt's rate limits only when it orders from Let's Encrypt. A certificate that lives less than 90 days, as step-ca's do (24 hours unless you change it), is renewed, and warned about by **OneUptime Health** and `npm run doctor`, in the same share of its life as a 90-day one: `HOST`'s is renewed in its last third, 8 hours before a 24-hour certificate expires.
+OneUptime은 Let's Encrypt에서 주문할 때만 Let's Encrypt의 속도 제한을 넘지 않도록 주문 간격을 둡니다. step-ca의 인증서처럼(바꾸지 않으면 24시간) 수명이 90일보다 짧은 인증서도 90일짜리 인증서와 같은 수명 비율에서 갱신되고, **OneUptime 상태**와 `npm run doctor`의 경고를 받습니다. `HOST`의 인증서는 수명의 마지막 3분의 1에 갱신되므로, 24시간짜리 인증서는 만료 8시간 전에 갱신됩니다.
 
-#### Prove HOST's name over DNS
+#### DNS로 HOST의 이름 증명하기
 
-With Cloudflare, create an API token in **My Profile > API Tokens** with the **Zone > Zone > Read** and **Zone > DNS > Edit** permissions for the zone that holds `HOST`:
+Cloudflare에서는 **My Profile > API Tokens**에서 `HOST`가 있는 영역에 대한 **Zone > Zone > Read** 권한과 **Zone > DNS > Edit** 권한을 가진 API 토큰을 만드세요:
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=cloudflare
 ACME_DNS_CLOUDFLARE_API_TOKEN=your-api-token
 ```
 
-With Amazon Route 53, give the access key of an IAM user:
+Amazon Route 53에서는 IAM 사용자의 액세스 키를 주세요:
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=route53
@@ -367,7 +416,7 @@ ACME_DNS_ROUTE53_SECRET_ACCESS_KEY=your-secret-access-key
 ACME_DNS_ROUTE53_HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ
 ```
 
-On an EC2 instance, leave the access key empty to use the role of the instance's profile instead, and set the instance's metadata hop limit to 2, so that containers reach it. The IAM user or role needs these permissions:
+EC2 인스턴스에서는 액세스 키를 비워 두면 대신 인스턴스 프로필의 역할을 사용합니다. 이때 컨테이너가 메타데이터에 닿도록 인스턴스의 메타데이터 홉 제한을 2로 설정하세요. IAM 사용자나 역할에는 다음 권한이 필요합니다:
 
 ```json
 {
@@ -387,16 +436,16 @@ On an EC2 instance, leave the access key empty to use the role of the instance's
 }
 ```
 
-OneUptime waits until Route 53 serves the record on all of its name servers before the ACME server checks it. When an order fails, **OneUptime Health** in the Admin Dashboard says why, as the DNS provider answered: a token or key it does not take, a missing permission, or no zone that holds `HOST`. A record OneUptime cannot remove after an order does no harm: the log names it, and you can remove it by hand.
+OneUptime은 Route 53이 모든 네임 서버에서 레코드를 제공할 때까지 기다린 다음 ACME 서버가 확인하게 합니다. 주문이 실패하면 Admin Dashboard의 **OneUptime 상태**가 DNS 공급자의 응답대로 그 이유를 알려 줍니다. 받아들여지지 않는 토큰이나 키, 빠진 권한, `HOST`가 들어 있는 영역이 없는 경우 등입니다. 주문 후 OneUptime이 제거하지 못한 레코드는 해가 없습니다. 로그에 그 레코드가 나오며, 직접 제거할 수 있습니다.
 
-### Use your own certificate
+### 직접 준비한 인증서 사용
 
-OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have: one your own certificate authority issued, a wildcard certificate, or one you bought. No proxy goes in front, and nothing is ordered from Let's Encrypt.
+OneUptime의 ingress가 이미 가진 인증서로 `HOST`를 HTTPS로 제공합니다. 자체 인증 기관에서 발급한 인증서, 와일드카드 인증서, 구입한 인증서 모두 됩니다. 앞에 프록시를 두지 않으며, Let's Encrypt에서 아무것도 주문하지 않습니다.
 
 :::steps
-#### Put the certificate in the certs folder
+#### certs 폴더에 인증서 넣기
 
-Copy the certificate, followed by its chain, and its private key into the `certs` folder of the OneUptime folder, and keep the key to its owner:
+인증서와 그 뒤에 이어지는 체인, 그리고 개인 키를 OneUptime 폴더의 `certs` 폴더에 복사하고, 키는 소유자만 읽을 수 있게 하세요:
 
 ```bash
 cp /path/to/fullchain.pem certs/oneuptime.crt
@@ -404,9 +453,9 @@ cp /path/to/privkey.pem certs/oneuptime.key
 chmod 600 certs/oneuptime.key
 ```
 
-Both files are in PEM form. The certificate file starts with `-----BEGIN CERTIFICATE-----`: your domain's certificate first, then the certificates of the authorities that issued it, as `fullchain.pem` holds them. The key file starts with `-----BEGIN PRIVATE KEY-----`, or a line like it, and has no passphrase, which the ingress cannot type: `openssl pkey -in key.pem -out key-without-passphrase.pem` writes it without one. A `.pfx` or `.p12` file gives both with `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` and `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key`. Git leaves your files in the `certs` folder alone.
+두 파일 모두 PEM 형식입니다. 인증서 파일은 `-----BEGIN CERTIFICATE-----`로 시작하며, `fullchain.pem`처럼 도메인의 인증서가 먼저 오고 그다음 그 인증서를 발급한 기관들의 인증서가 옵니다. 키 파일은 `-----BEGIN PRIVATE KEY-----`나 그와 비슷한 줄로 시작하며, ingress가 입력할 수 없으므로 암호가 없어야 합니다. `openssl pkey -in key.pem -out key-without-passphrase.pem`은 암호 없이 키를 씁니다. `.pfx`나 `.p12` 파일에서는 `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt`와 `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key`로 두 파일을 얻습니다. Git은 `certs` 폴더에 있는 파일을 건드리지 않습니다.
 
-#### Name the files in config.env
+#### config.env에 인증서 파일 지정하기
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -416,26 +465,26 @@ SSL_CERTIFICATE_FILE=./certs/oneuptime.crt
 SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 ```
 
-The certificate has to cover `HOST`: its name, or a wildcard such as `*.example.com`. Both paths start with `./certs/`: Docker Compose mounts that folder, read-only, in the ingress, and no other folder of this server. A `config.env` from before these settings does not have the lines: `npm run update` adds them.
+인증서는 `HOST`, 즉 그 이름이나 `*.example.com` 같은 와일드카드를 포함해야 합니다. 두 경로 모두 `./certs/`로 시작합니다. Docker Compose는 그 폴더를 읽기 전용으로 ingress에 마운트하며, 이 서버의 다른 폴더는 마운트하지 않습니다. 이 설정이 생기기 전의 `config.env`에는 해당 줄이 없으며, `npm run update`가 추가합니다.
 
-#### Restart with the new settings
+#### 새 인증서 설정으로 다시 시작
 
 ```bash
 npm start
 ```
 
-`npm start` checks the files first, as the ingress does. It stops when a file is missing, when the key is not the certificate's, when the certificate does not cover `HOST`, has expired or comes after its chain, and when `PROVISION_SSL=true` would order another certificate for `HOST` besides. It says what to change, and which certificate `HOST` is served with when nothing is wrong. `npm run doctor` says the same.
+`npm start`는 ingress처럼 먼저 파일을 확인합니다. 파일이 없거나, 키가 인증서의 키가 아니거나, 인증서가 `HOST`를 포함하지 않거나, 만료되었거나, 체인보다 뒤에 있거나, `PROVISION_SSL=true` 때문에 `HOST`용 인증서를 따로 주문하게 되면 멈춥니다. 무엇을 바꿀지 알려 주고, 잘못된 것이 없으면 `HOST`를 어떤 인증서로 제공하는지 알려 줍니다. `npm run doctor`도 같은 내용을 알려 줍니다.
 
-#### Open your instance over HTTPS
+#### 인스턴스를 열어 인증서 확인하기
 
-Open `https://oneuptime.example.com`. Your browser shows your certificate.
+`https://oneuptime.example.com`을 여세요. 브라우저에 직접 준비한 인증서가 표시됩니다.
 :::
 
-To renew the certificate, copy the new files over the old ones, under the same names. The ingress reads them again every minute and serves the new certificate within a minute or two, with no restart. It serves only a pair that passes its checks: a renewed certificate with the old key, for example, is not served. The ingress then keeps the certificate it has and says why in its log, `docker compose logs ingress`.
+인증서를 갱신하려면 새 파일을 같은 이름으로 이전 파일 위에 복사하세요. ingress는 1분마다 파일을 다시 읽어, 다시 시작하지 않고도 1~2분 안에 새 인증서를 제공합니다. 확인을 통과한 쌍만 제공하므로, 예를 들어 갱신한 인증서를 이전 키와 함께 두면 제공하지 않습니다. 이때 ingress는 가지고 있던 인증서를 계속 쓰고, 그 이유를 로그(`docker compose logs ingress`)에 남깁니다.
 
-**OneUptime Health** in the Admin Dashboard warns 14 days before the certificate `HOST` is served with expires, and emails the server admins. It also says when the ingress serves its temporary certificate instead, which happens when it has never been able to serve yours, and where to look.
+Admin Dashboard의 **OneUptime 상태**는 `HOST`를 제공하는 인증서가 만료되기 14일 전에 경고하고, 서버 관리자에게 이메일을 보냅니다. ingress가 직접 준비한 인증서를 한 번도 제공하지 못해 대신 임시 인증서를 제공할 때도 그렇다고 알리고, 어디를 봐야 하는지 알려 줍니다.
 
-The [standalone quickstart](#독립-실행-빠른-시작-클론-없음-nodejs-없음) mounts no `certs` folder: to use your own certificate, run OneUptime with the installer.
+[독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)은 `certs` 폴더를 마운트하지 않습니다. 직접 준비한 인증서를 쓰려면 설치 프로그램으로 OneUptime을 실행하세요.
 
 ### 직접 운영하는 리버스 프록시 사용
 
@@ -488,7 +537,7 @@ oneuptime.example.com {
 ```
 Caddy는 인증서를 직접 받아 갱신하고, HTTP를 HTTPS로 리디렉션하며, WebSocket 연결을 통과시킵니다. 파일을 바꾼 뒤에는 `sudo systemctl reload caddy` 등으로 Caddy를 다시 불러오세요.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Caddy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 위 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 Caddy와 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 @tab Nginx
 ```nginx title="/etc/nginx/conf.d/oneuptime.conf"
 map $http_upgrade $oneuptime_connection_upgrade {
@@ -536,9 +585,9 @@ server {
 ```
 인증서 경로는 Certbot이 Let's Encrypt 인증서를 두는 위치입니다. 인증서를 다른 곳에서 받았다면 그 경로를 사용하세요. `sudo nginx -t && sudo systemctl reload nginx`로 파일을 확인하고 Nginx를 다시 불러옵니다.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Nginx and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 위 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 Nginx와 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 @tab Traefik
-Run Traefik on this server as a service, or in a container with `network_mode: host`, so it reaches `127.0.0.1:8080`. Its static configuration names the entry points, a certificate resolver and a longer read timeout, and a file of dynamic configuration sends `HOST` to OneUptime:
+Traefik을 이 서버에서 서비스로, 또는 `network_mode: host`인 컨테이너로 실행해 `127.0.0.1:8080`에 닿게 하세요. 정적 구성에는 엔트리 포인트, 인증서 리졸버, 더 긴 읽기 제한 시간을 지정하고, 동적 구성 파일은 `HOST`를 OneUptime으로 보냅니다:
 
 ```yaml title="/etc/traefik/traefik.yml"
 entryPoints:
@@ -584,13 +633,13 @@ http:
         servers:
           - url: http://127.0.0.1:8080
 ```
-Traefik gets and renews the certificate itself, passes on the host name, sets `X-Forwarded-Proto` and `X-Forwarded-For` in place of any a visitor sends, and passes WebSocket connections and MCP streams through. From Traefik 3 on, it ends a request it has not read within 60 seconds, such as a long upload: `readTimeout` gives it the 300 seconds of OneUptime's own ingress. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Restart Traefik after you change its static configuration; it reads the dynamic file again by itself.
+Traefik은 인증서를 직접 받아 갱신하고, 호스트 이름을 전달하며, 방문자가 보낸 값 대신 `X-Forwarded-Proto`와 `X-Forwarded-For`를 설정하고, WebSocket 연결과 MCP 스트림을 통과시킵니다. Traefik 3부터는 긴 업로드처럼 60초 안에 다 읽지 못한 요청을 끝내므로, `readTimeout`으로 OneUptime 자체 ingress와 같은 300초를 줍니다. 요청 본문 크기는 제한하지 않으며, OneUptime의 ingress가 50 MB가 넘는 본문을 거부합니다. 정적 구성을 바꾼 뒤에는 Traefik을 다시 시작하세요. 동적 파일은 스스로 다시 읽습니다.
 
-With Cloudflare's proxy in front of Traefik too, list Cloudflare's addresses under the entry point's `forwardedHeaders.trustedIPs`, so that Traefik keeps the visitor's address Cloudflare sends, and set `TRUSTED_PROXY_HOPS=3`: Cloudflare, Traefik and the ingress.
+Traefik 앞에 Cloudflare의 프록시도 있다면 엔트리 포인트의 `forwardedHeaders.trustedIPs`에 Cloudflare의 주소를 나열해 Traefik이 Cloudflare가 보내는 방문자 주소를 유지하게 하고, `TRUSTED_PROXY_HOPS=3`(Cloudflare, Traefik, ingress)을 설정하세요.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Traefik and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 위 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 Traefik과 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 @tab HAProxy
-HAProxy reads the certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`. Keep the `global` section of `/etc/haproxy/haproxy.cfg`, and put these sections after it, in place of the rest:
+HAProxy는 인증서와 그 뒤의 체인, 그리고 키를 한 파일에서 읽습니다: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`. `/etc/haproxy/haproxy.cfg`의 `global` 섹션은 그대로 두고, 나머지 대신 그 뒤에 다음 섹션을 넣으세요:
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -614,11 +663,11 @@ frontend oneuptime_https
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy passes on the host name as the browser sent it, `option forwardfor` adds the visitor's address to `X-Forwarded-For`, and `timeout tunnel` keeps WebSocket connections open while they are quiet. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`.
+HAProxy는 브라우저가 보낸 그대로 호스트 이름을 전달하고, `option forwardfor`는 방문자의 주소를 `X-Forwarded-For`에 추가하며, `timeout tunnel`은 조용한 동안에도 WebSocket 연결을 열어 둡니다. 요청 본문 크기는 제한하지 않으며, OneUptime의 ingress가 50 MB가 넘는 본문을 거부합니다. `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`로 파일을 확인하고 HAProxy를 다시 불러오세요.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts HAProxy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 위 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 HAProxy와 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 @tab Apache
-On Debian and Ubuntu, turn on the modules the site needs:
+Debian과 Ubuntu에서는 사이트에 필요한 모듈을 켜세요:
 
 ```bash
 sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
@@ -656,11 +705,11 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache adds the visitor's address to `X-Forwarded-For` itself. The certificate paths are where Certbot puts a Let's Encrypt certificate; use your own certificate's paths if it comes from elsewhere. Turn the site on and reload Apache with `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2`.
+Apache는 방문자의 주소를 스스로 `X-Forwarded-For`에 추가합니다. 인증서 경로는 Certbot이 Let's Encrypt 인증서를 두는 위치입니다. 인증서를 다른 곳에서 받았다면 그 경로를 사용하세요. `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2`로 사이트를 켜고 Apache를 다시 불러오세요.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Apache and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 위 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 Apache와 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 @tab Cloudflare Tunnel
-Cloudflare ends TLS at its edge, and `cloudflared` on this server brings each request to the ingress, so no port of this server has to be open to the internet. Create the tunnel with `cloudflared tunnel create oneuptime`, which writes its credentials file, and point `HOST` at it with `cloudflared tunnel route dns oneuptime oneuptime.example.com`. Then move the credentials file to `/etc/cloudflared`, and send `HOST` to the ingress:
+Cloudflare는 에지에서 TLS를 종료하고, 이 서버의 `cloudflared`가 각 요청을 ingress로 가져오므로 이 서버의 어떤 포트도 인터넷에 열 필요가 없습니다. `cloudflared tunnel create oneuptime`으로 터널을 만들면 자격 증명 파일이 생기며, `cloudflared tunnel route dns oneuptime oneuptime.example.com`으로 `HOST`가 터널을 가리키게 하세요. 그런 다음 자격 증명 파일을 `/etc/cloudflared`로 옮기고 `HOST`를 ingress로 보내세요:
 
 ```yaml title="/etc/cloudflared/config.yml"
 tunnel: <tunnel ID>
@@ -671,26 +720,26 @@ ingress:
     service: http://localhost:8080
   - service: http_status:404
 ```
-Run `cloudflared` on this server as a service, or in a container with `network_mode: host`, so it reaches `localhost:8080`, and restart it after you change the file. In a tunnel you manage from Cloudflare's dashboard instead, route `HOST` to the service `http://localhost:8080` there.
+`cloudflared`를 이 서버에서 서비스로, 또는 `network_mode: host`인 컨테이너로 실행해 `localhost:8080`에 닿게 하고, 파일을 바꾼 뒤에는 다시 시작하세요. 대신 Cloudflare 대시보드에서 관리하는 터널이라면 그곳에서 `HOST`를 서비스 `http://localhost:8080`으로 라우팅하세요.
 
-Cloudflare passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It ends a request with error 524 when OneUptime takes more than 100 seconds to answer it, where OneUptime's own ingress waits 300 seconds. It takes request bodies of up to 100 MB on its Free and Pro plans, more than the 50 MB OneUptime's ingress takes.
+Cloudflare는 호스트 이름을 전달하고, `X-Forwarded-Proto`를 보내고, 방문자의 주소를 `X-Forwarded-For`에 추가하며, WebSocket 연결을 통과시킵니다. OneUptime이 응답하는 데 100초가 넘게 걸리면 오류 524로 요청을 끝내는데, OneUptime 자체 ingress는 300초를 기다립니다. Free와 Pro 요금제에서는 최대 100 MB의 요청 본문을 받으며, 이는 OneUptime의 ingress가 받는 50 MB보다 큽니다.
 
-Cloudflare passes on only the names it serves: status pages, dashboards and forms on their own domains reach the tunnel only as zones of your Cloudflare account, each routed to the tunnel with a rule of its own above the last one, or as custom hostnames of Cloudflare for SaaS.
+Cloudflare는 자신이 제공하는 이름만 전달합니다. 자체 도메인에 있는 상태 페이지, 대시보드, 양식은 Cloudflare 계정의 영역으로서 각각 마지막 규칙 위에 둔 자체 규칙으로 터널에 라우팅되거나, Cloudflare for SaaS의 custom hostname으로서만 터널에 닿습니다.
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Cloudflare and the ingress, as `cloudflared` adds no address to `X-Forwarded-For`. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 위 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 Cloudflare와 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. `cloudflared`는 `X-Forwarded-For`에 주소를 추가하지 않기 때문입니다. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 @tab AWS ALB
-An Application Load Balancer ends TLS with a certificate from AWS Certificate Manager, and forwards each request to port 80 of this server. As with any proxy on another machine, skip the first step above: the ingress stays on ports 80 and 443, and only the load balancer's security group may reach them. Set up the load balancer with:
+Application Load Balancer는 AWS Certificate Manager의 인증서로 TLS를 종료하고, 각 요청을 이 서버의 포트 80으로 전달합니다. 다른 머신에 있는 프록시가 모두 그렇듯 위의 첫 단계는 건너뛰세요. ingress는 포트 80과 443에 그대로 두고, 로드 밸런서의 보안 그룹만 그 포트에 닿을 수 있게 합니다. 로드 밸런서는 다음과 같이 설정하세요:
 
-- A target group with the protocol `HTTP` and the port `80`, this server as its target, and health checks on the path `/status/live`, which OneUptime answers whatever the host name.
-- A listener for `HTTPS` on port 443, with your certificate, that forwards to the target group, and one for `HTTP` on port 80 that redirects to HTTPS.
-- An idle timeout of 300 seconds in the load balancer's attributes, in place of 60, as long as OneUptime's own ingress waits for its slowest answers.
+- 프로토콜 `HTTP`, 포트 `80`으로 이 서버를 대상으로 하고, 경로 `/status/live`에서 상태 검사를 하는 대상 그룹. OneUptime은 호스트 이름과 상관없이 이 경로에 응답합니다.
+- 인증서를 사용해 대상 그룹으로 전달하는 포트 443의 `HTTPS` 리스너, 그리고 HTTPS로 리디렉션하는 포트 80의 `HTTP` 리스너.
+- 로드 밸런서 속성에서 60초 대신 300초로 설정한 유휴 제한 시간. OneUptime 자체 ingress가 가장 느린 응답을 기다리는 시간과 같습니다.
 
-The load balancer passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It limits no request body, and OneUptime's ingress refuses one over 50 MB.
+로드 밸런서는 호스트 이름을 전달하고, `X-Forwarded-Proto`를 보내고, 방문자의 주소를 `X-Forwarded-For`에 추가하며, WebSocket 연결을 통과시킵니다. 요청 본문 크기는 제한하지 않으며, OneUptime의 ingress가 50 MB가 넘는 본문을 거부합니다.
 
-`config.env` keeps the settings of the step that tells OneUptime it is behind a proxy: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts the load balancer and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env`에는 OneUptime에 프록시 뒤에 있다고 알리는 단계의 설정이 그대로 있습니다: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, 그리고 로드 밸런서와 ingress를 세는 `TRUSTED_PROXY_HOPS=2`. 그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다.
 :::
 
-Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor came over HTTPS. Any other proxy has to send it too, or the sign-in cookies of status pages and dashboards on your custom domains are not kept on HTTPS.
+모두 방문자가 HTTPS로 왔다는 것을 OneUptime에 알려 주는 `X-Forwarded-Proto`를 보냅니다. 다른 프록시도 이 헤더를 보내야 하며, 그렇지 않으면 사용자 정의 도메인에 있는 상태 페이지와 대시보드의 로그인 쿠키가 HTTPS에만 머물지 않습니다.
 
 #### 프록시를 통해 인스턴스 열기
 
@@ -700,21 +749,21 @@ Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor cam
 > [!NOTE]
 > HTTP를 통한 OTLP(`/otlp`)는 그대로 프록시를 거쳐 OneUptime에 도달합니다. gRPC를 통한 OTLP는 프록시가 포트 4317로 넘겨주게 하세요. [자체 프록시를 통해](#자체-프록시를-통해)를 참고하세요.
 
-### Custom domains behind your own proxy
+### 직접 운영하는 프록시 뒤의 사용자 정의 도메인
 
-Status pages, dashboards and forms on their own domains reach OneUptime through your proxy as well, so the proxy has to serve each of those domains over HTTPS. Two setups do that with no change to the proxy when someone adds a domain, and only for a domain whose CNAME record OneUptime has verified:
+자체 도메인에 있는 상태 페이지, 대시보드, 양식도 프록시를 거쳐 OneUptime에 닿으므로, 프록시는 그 도메인들을 각각 HTTPS로 제공해야 합니다. 다음 두 구성은 누군가 도메인을 추가해도 프록시를 바꿀 필요가 없으며, OneUptime이 CNAME 레코드를 확인한 도메인에만 그렇게 합니다:
 
-| | Caddy orders the certificates | HAProxy passes the domains on to OneUptime |
+| | Caddy가 인증서 주문 | HAProxy가 도메인을 OneUptime에 전달 |
 | --- | --- | --- |
-| **Who orders a domain's certificate** | Caddy, the first time someone opens the domain | OneUptime, from Let's Encrypt, once the domain is verified |
-| **HOST's certificate** | Caddy's | Your proxy's |
-| **Settings** | Those of the steps above | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
+| **도메인의 인증서를 주문하는 쪽** | Caddy, 누군가 도메인을 처음 열 때 | OneUptime, 도메인이 확인되면 Let's Encrypt에서 |
+| **HOST의 인증서** | Caddy의 인증서 | 프록시의 인증서 |
+| **설정** | 위 단계의 설정 | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
 
-Nginx does neither: it orders no certificates, and while it ends TLS for `HOST` it cannot also pass other names on whole and still name each visitor to OneUptime. Behind Nginx, upload a certificate for each domain under its **추가 필드**, or put Caddy or HAProxy in front of OneUptime instead.
+Nginx는 둘 다 하지 않습니다. 인증서를 주문하지 않으며, `HOST`의 TLS를 종료하는 동안에는 다른 이름을 그대로 전달하면서 각 방문자를 OneUptime에 알릴 수 없습니다. Nginx 뒤에서는 각 도메인의 **추가 필드**에서 인증서를 업로드하거나, 대신 OneUptime 앞에 Caddy나 HAProxy를 두세요.
 
-#### Let Caddy order the certificates
+#### Caddy가 인증서를 주문하게 하기
 
-Before Caddy orders a certificate for a name it has none for, it asks OneUptime. `GET /status-page-api/custom-domain-allowed?domain=<name>` answers `200` for the domain of a status page, a dashboard or a form whose CNAME record OneUptime has verified, and `404` for any other name, so nobody can make Caddy order certificates for names of their own. Replace the Caddyfile of the steps above with:
+Caddy는 인증서가 없는 이름의 인증서를 주문하기 전에 OneUptime에 묻습니다. `GET /status-page-api/custom-domain-allowed?domain=<name>`은 OneUptime이 CNAME 레코드를 확인한 상태 페이지, 대시보드, 양식의 도메인에는 `200`으로, 그 밖의 이름에는 `404`로 응답하므로, 아무도 자기 이름으로 Caddy가 인증서를 주문하게 할 수 없습니다. 위 단계의 Caddyfile을 다음으로 바꾸세요:
 
 ```text title="Caddyfile"
 {
@@ -735,21 +784,21 @@ https:// {
 }
 ```
 
-Reload Caddy, for example with `sudo systemctl reload caddy`. `config.env` keeps the settings of the steps above, `TRUSTED_PROXY_HOPS=2` included: Caddy replaces any `X-Forwarded-For` a visitor sends with the address it sees.
+`sudo systemctl reload caddy` 등으로 Caddy를 다시 불러오세요. `config.env`에는 `TRUSTED_PROXY_HOPS=2`를 포함해 위 단계의 설정이 그대로 있습니다. Caddy는 방문자가 보낸 `X-Forwarded-For`를 자신이 보는 주소로 바꿉니다.
 
-The first visit to a newly verified domain waits a few seconds while Caddy orders its certificate. A domain verified in the last minute may answer `404` until the minute is over, as OneUptime keeps each answer a minute. Caddy passes each name on as the browser sent it, so OneUptime serves that domain's status page, dashboard or form.
+새로 확인된 도메인의 첫 방문은 Caddy가 인증서를 주문하는 동안 몇 초 기다립니다. OneUptime은 각 응답을 1분 동안 보관하므로, 마지막 1분 안에 확인된 도메인은 그 1분이 지날 때까지 `404`로 응답할 수 있습니다. Caddy는 브라우저가 보낸 그대로 각 이름을 전달하므로, OneUptime은 그 도메인의 상태 페이지, 대시보드 또는 양식을 제공합니다.
 
-#### Pass the domains on to OneUptime with HAProxy
+#### HAProxy로 도메인을 OneUptime에 전달하기
 
-Here HAProxy ends TLS for `HOST` with its own certificate, and passes every other name on whole to OneUptime's ingress, which orders each domain's certificate from Let's Encrypt and serves it, as it does with no proxy in front. A connection passed on whole has no `X-Forwarded-For` for the proxy to add the visitor to, so HAProxy names each visitor with the PROXY protocol instead, on every connection it opens to the ingress, `HOST`'s included. The ingress then adds the only `X-Forwarded-For` entry OneUptime counts, so `TRUSTED_PROXY_HOPS` goes back to `1`.
+여기서는 HAProxy가 자체 인증서로 `HOST`의 TLS를 종료하고, 다른 모든 이름은 그대로 OneUptime의 ingress에 전달합니다. ingress는 앞에 프록시가 없을 때처럼 각 도메인의 인증서를 Let's Encrypt에서 주문해 제공합니다. 그대로 전달된 연결에는 프록시가 방문자를 추가할 `X-Forwarded-For`가 없으므로, HAProxy는 `HOST`의 연결을 포함해 ingress로 여는 모든 연결에서 대신 PROXY 프로토콜로 각 방문자를 알립니다. 그러면 ingress가 OneUptime이 세는 유일한 `X-Forwarded-For` 항목을 추가하므로, `TRUSTED_PROXY_HOPS`는 `1`로 돌아갑니다.
 
-The ingress sees HAProxy's connections come from the gateway of OneUptime's Docker network. Print its address:
+ingress는 HAProxy의 연결이 OneUptime Docker 네트워크의 게이트웨이에서 오는 것으로 봅니다. 그 주소를 출력하세요:
 
 ```bash
 docker network ls --quiet --filter name=_oneuptime | xargs docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}'
 ```
 
-Put it in `config.env`, in place of `172.18.0.1`, next to the settings of the steps above:
+그 주소를 `172.18.0.1` 대신 `config.env`에 위 단계의 설정과 함께 넣으세요:
 
 ```ini title="config.env"
 TRUSTED_PROXY_HOPS=1
@@ -758,7 +807,7 @@ INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=172.18.0.1
 ```
 
-HAProxy reads `HOST`'s certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
+HAProxy는 `HOST`의 인증서와 그 뒤의 체인, 그리고 키를 한 파일에서 읽습니다: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -803,9 +852,9 @@ backend oneuptime_ingress_tls
     server ingress 127.0.0.1:8443 send-proxy-v2
 ```
 
-Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`, then run `npm start`. The ingress now takes only connections that open with the PROXY protocol on ports 8080 and 8443, and `npm start`, `npm run doctor` and the bundled probe reach it on `127.0.0.1:7848` instead (see [Behind a load balancer that sends the PROXY protocol](#proxy-프로토콜을-보내는-로드-밸런서-뒤에서)).
+`haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`로 파일을 확인하고 HAProxy를 다시 불러온 다음 `npm start`를 실행하세요. 이제 ingress는 포트 8080과 8443에서 PROXY 프로토콜로 시작하는 연결만 받으며, `npm start`, `npm run doctor`, 함께 제공되는 프로브는 대신 `127.0.0.1:7848`로 ingress에 닿습니다([PROXY 프로토콜을 보내는 로드 밸런서 뒤에서](#proxy-프로토콜을-보내는-로드-밸런서-뒤에서) 참고).
 
-`npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` A custom domain is served with its own Let's Encrypt certificate within 15 minutes of being verified: its Status column says when.
+그러면 `npm run doctor -- --all`이 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`라고 알려 줍니다. 사용자 정의 도메인은 확인되고 15분 안에 자체 Let's Encrypt 인증서로 제공되며, 그 도메인의 상태 열에 그 시점이 나옵니다.
 
 ## gRPC로 OTLP 보내기
 
@@ -821,7 +870,7 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself, with a Let's Encrypt certificate (`PROVISION_SSL=true`) or [your own](#use-your-own-certificate) (`SSL_CERTIFICATE_FILE`), or through your own proxy.
+TLS가 없으면 익스포터와 OneUptime 사이 네트워크의 누구나 수집 키와 텔레메트리를 읽을 수 있으므로, 포트 4317은 신뢰하는 네트워크에서 사용하세요. 인터넷을 거칠 때는 gRPC를 TLS로 보내세요. OneUptime이 Let's Encrypt 인증서(`PROVISION_SSL=true`)나 [직접 준비한 인증서](#직접-준비한-인증서-사용)(`SSL_CERTIFICATE_FILE`)로 자체 주소를 직접 HTTPS로 제공할 때는 포트 443으로 보내고, 그렇지 않으면 직접 운영하는 프록시를 거쳐 보내세요.
 
 ### 자체 프록시를 통해
 
@@ -961,7 +1010,7 @@ INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=10.0.0.0/8
 
 | 인터넷에 닿는 것 | 프록시를 설정하는 곳 |
 | --- | --- |
-| OneUptime's app and global Runner, and the worker, critical worker and telemetry writer of the scale overlay: email and SMS providers, Slack, Microsoft Teams, webhooks, LLM providers and Let's Encrypt | `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in `config.env` |
+| OneUptime의 앱과 글로벌 Runner, 그리고 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터: 이메일 및 SMS 공급자, Slack, Microsoft Teams, 웹훅, LLM 공급자, Let's Encrypt | `config.env`의 `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` |
 | 모니터링하는 사이트에 접속하는 프로브 | `config.env`의 `GLOBAL_PROBE_1_HTTPS_PROXY_URL`, `GLOBAL_PROBE_1_HTTP_PROXY_URL`, `GLOBAL_PROBE_1_NO_PROXY` |
 | OneUptime의 이미지를 받는 Docker | Docker 데몬 자체의 프록시 |
 
@@ -1049,7 +1098,7 @@ npm start
 `npm start`는 먼저 파일을 확인합니다. 파일이 없거나 인증서가 들어 있지 않으면 멈추고, OneUptime이 신뢰하는 인증 기관이 몇 개인지 알려 줍니다.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt or [your own ACME server](#order-certificates-from-another-acme-server-or-over-dns), and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#독립-실행-빠른-시작-클론-없음-nodejs-없음) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose는 이 파일을 앱, ingress, 프로브, 글로벌 Runner에, 그리고 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터에 읽기 전용으로 마운트합니다. 이들은 각각 공개 인증 기관과 함께 이 파일도 신뢰합니다. 이메일, SSO, 웹훅, LLM 공급자, Let's Encrypt나 [자체 ACME 서버](#다른-acme-서버에서-또는-dns로-인증서-주문하기), 그리고 모든 모니터가 해당합니다. 프로브는 시작할 때 합성 모니터의 브라우저에도 이 파일을 줍니다. [독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)은 이런 파일을 마운트하지 않습니다. 자체 인증 기관을 신뢰하게 하려면 설치 프로그램으로 OneUptime을 실행하세요.
 
 각 컨테이너는 시작할 때 파일을 읽습니다. 파일의 내용을 바꾼 뒤에는 OneUptime을 다시 시작하세요:
 
@@ -1283,7 +1332,7 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비
 
 `GLOBAL_PROBE_1_MEMORY_LIMIT`는 설정되는 모든 서버에서 2048 MB입니다. 프로브와 1.5 GiB까지의 합성 실행 한 번이 들어갈 크기이므로, `probe-1`은 합성 실행을 한 번에 하나씩 하며 시작할 때 로그에 그렇게 남깁니다. 실행 한 번의 브라우저는 보통 600에서 900 MiB이고 실행하는 동안에만 메모리를 쓰므로, 이 제한은 5분의 4에 포함되지 않습니다. `config.env`에 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 또는 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`가 설정되어 있는 동안 `npm start`는 `probe-1`에 제한을 주지 않으며, 시작할 때마다 그렇게 알립니다. 릴리스 18.3.0 이하의 `config.env`는 이 값을 `4`와 `1610612736`으로 설정하는데, 각각 최대 1.5 GiB인 실행 네 개를 동시에 하는 것이라 2048 MB에 들어가지 않습니다. 제한이 설정되게 하려면 둘 다 비우세요.
 
-`npm start` fills a setting that is empty or missing, and keeps a value you set: a setting you empty is sized again at the next start. With 16 GB or more it sets none, and each service keeps its own default. It sets none with the low-RAM overlay either, which limits every container itself. An install from before these settings has `VALKEY_MAX_MEMORY=2gb` in `config.env`, which `npm start` keeps: when it says the limits come to too much of the memory, empty that setting.
+`npm start`는 비어 있거나 없는 설정을 채우고, 직접 설정한 값은 유지합니다. 비운 설정은 다음 시작 때 다시 크기가 정해집니다. 16 GB 이상이면 아무것도 설정하지 않으며, 각 서비스가 자체 기본값을 유지합니다. 저사양 RAM 오버레이에서도 아무것도 설정하지 않습니다. 이 오버레이가 모든 컨테이너를 직접 제한하기 때문입니다. 이 설정이 생기기 전의 설치에는 `config.env`에 `VALKEY_MAX_MEMORY=2gb`가 있으며 `npm start`는 이를 유지합니다. 제한의 합이 메모리에 비해 너무 많다고 알리면 그 설정을 비우세요.
 
 `npm start`는 제한을 정할 때 기준으로 삼은 메모리도 `config.env`에 `ONEUPTIME_MEMORY_SIZED_FOR`로 기록합니다. 서버 크기를 바꿀 때처럼 Docker의 메모리가 5% 넘게 달라지면, 자신이 기록한 값을 그대로 가진 제한을 모두 다시 정합니다. 16 GB 이상이고 확장 오버레이가 없으면 그 제한을 비워서 각 서비스가 다시 자체 기본값을 쓰게 합니다. 바꾼 제한은 하나하나 출력합니다. 여러분이 바꾼 제한은 설정한 그대로 유지되며, 그 값이 `npm start`가 줄 값의 절반보다 작으면 `npm start`가 시작할 때마다 알려 줍니다.
 
@@ -1363,7 +1412,7 @@ DATABASE_PORT=6432
 
 `npm start`와 `npm run update`를 거쳐도 오버레이와 그 프로필이 계속 켜져 있게 하려면 `config.env`에 설정하세요. `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과, 실행하는 프로필을 담은 `COMPOSE_PROFILES`(예: `worker,pgbouncer`)입니다. `config.example.env`에는 오버레이가 읽는 모든 설정이 나와 있습니다.
 
-To know whether a server needs the overlay, open **Admin Dashboard → OneUptime Health → Capacity**. Under **Capacity plan**, it holds the telemetry the server took over the last 30 days to the [starting tiers](/docs/installation/sizing#시작-단계), and prints the `config.env` lines that run the `medium` profile's tiers, merged with the files and profiles `config.env` already names, then `npm start`.
+서버에 이 오버레이가 필요한지 알려면 **Admin Dashboard → OneUptime 상태 → 용량**을 여세요. **용량 계획**에서 서버가 지난 30일 동안 받은 텔레메트리를 [시작 단계](/docs/installation/sizing#시작-단계)와 비교하고, `config.env`가 이미 지정한 파일과 프로필에 합친 `medium` 프로필의 단계를 실행하는 `config.env` 줄과, 그다음 `npm start`를 출력합니다.
 
 ## OneUptime의 데이터를 전용 디스크에 두기
 
@@ -1444,9 +1493,9 @@ sudo resize2fs /dev/nvme0n1p1
 
 XFS라면 대신 `sudo xfs_growfs`와 마운트 지점으로 파일 시스템을 늘리세요(예: `sudo xfs_growfs /`). 파티션이 없는 디스크는 파일 시스템만 늘리면 됩니다. LVM이라면 파티션을 늘린 다음 물리 볼륨을, 그리고 파일 시스템과 함께 논리 볼륨을 늘리세요(예: `sudo pvresize /dev/sda2`와 `sudo lvextend -r -l +100%FREE /dev/mapper/rl-root`). `growpart`는 `cloud-guest-utils` 패키지에 들어 있습니다(RHEL 기반 시스템에서는 `cloud-utils-growpart`).
 
-## Run everyday operations
+## 일상 작업 실행하기
 
-`./oneuptime`, in the folder OneUptime is installed in, runs the everyday operations of a Docker Compose installation. Each one acts on this installation's Compose project only: no command stops or removes the containers, images or volumes of anything else on the server.
+OneUptime이 설치된 폴더의 `./oneuptime`은 Docker Compose 설치의 일상 작업을 실행합니다. 각 작업은 이 설치의 Compose 프로젝트에만 적용되며, 어떤 명령도 서버에 있는 다른 것의 컨테이너, 이미지, 볼륨을 멈추거나 제거하지 않습니다.
 
 ```bash
 ./oneuptime start              # start OneUptime with config.env
@@ -1461,25 +1510,25 @@ XFS라면 대신 `sudo xfs_growfs`와 마운트 지점으로 파일 시스템을
 ./oneuptime help               # every command
 ```
 
-`logs`, `ps`, `stop` and `restart` need only Docker, so they work on a server without Node.js or npm. The other commands run the same scripts as `npm start`, `npm run update` and the rest, with Node.js and without npm, except `upgrade`, which needs npm as `npm run upgrade` does. The npm scripts still work. Give `npm run logs` the service after `--`, as in `npm run logs -- app`: npm warns that `--services=app` will stop working. When `./oneuptime doctor` runs the doctor, its fixes name `./oneuptime` commands.
+`logs`, `ps`, `stop`, `restart`는 Docker만 있으면 되므로 Node.js나 npm이 없는 서버에서도 작동합니다. 나머지 명령은 `npm start`, `npm run update` 등과 같은 스크립트를 npm 없이 Node.js로 실행합니다. 단, `upgrade`는 `npm run upgrade`처럼 npm이 필요합니다. npm 스크립트도 계속 작동합니다. `npm run logs`에는 `npm run logs -- app`처럼 `--` 뒤에 서비스를 주세요. npm은 `--services=app`이 앞으로 작동하지 않을 것이라고 경고합니다. `./oneuptime doctor`로 doctor를 실행하면 그 수정 방법에는 `./oneuptime` 명령이 나옵니다.
 
-### Change the address, HTTPS or products
+### 주소, HTTPS, 제품 바꾸기
 
-The installer asks for the address people open OneUptime at, how they connect over HTTPS and which products it runs, but only on a new server. `./oneuptime configure` asks the same questions on an installation you already have. Each question shows the current value from `config.env`, which you keep by pressing Enter. It changes only the settings you changed, then starts OneUptime with them. Docker Compose recreates only the containers whose settings changed.
+설치 프로그램은 사람들이 OneUptime을 여는 주소, HTTPS로 연결하는 방법, 실행할 제품을 묻지만 새 서버에서만 묻습니다. `./oneuptime configure`는 이미 있는 설치에서 같은 질문을 합니다. 각 질문은 `config.env`의 현재 값을 보여 주며, Enter를 누르면 그 값을 유지합니다. 바꾼 설정만 바꾼 다음 그 설정으로 OneUptime을 시작합니다. Docker Compose는 설정이 바뀐 컨테이너만 다시 만듭니다.
 
 ```bash
 ./oneuptime configure
 ```
 
-To give the answers without being asked, as in a script:
+스크립트에서처럼 질문 없이 답을 주려면:
 
 ```bash
 ./oneuptime configure --host oneuptime.example.com --https letsencrypt --email ops@example.com --products everything
 ```
 
-`--https` takes `http`, `letsencrypt` or `proxy` (your own reverse proxy). `--products` takes `everything`, `monitoring-and-status-pages` or `incident-response`. Add `--no-restart` to change `config.env` without starting OneUptime.
+`--https`는 `http`, `letsencrypt`, `proxy`(직접 운영하는 리버스 프록시) 중 하나를 받습니다. `--products`는 `everything`, `monitoring-and-status-pages`, `incident-response` 중 하나를 받습니다. OneUptime을 시작하지 않고 `config.env`만 바꾸려면 `--no-restart`를 추가하세요.
 
-To read or change one setting, then start OneUptime with it:
+설정 하나를 읽거나 바꾼 다음 그 설정으로 OneUptime을 시작하려면:
 
 ```bash
 ./oneuptime config get HOST
@@ -1487,15 +1536,15 @@ To read or change one setting, then start OneUptime with it:
 ./oneuptime start
 ```
 
-`config set` says which services read the setting, which `./oneuptime start` recreates with it. It refuses a name that no part of OneUptime reads, and names the setting you probably meant.
+`config set`은 그 설정을 읽는 서비스를 알려 주며, `./oneuptime start`가 그 서비스를 새 설정으로 다시 만듭니다. OneUptime의 어느 부분도 읽지 않는 이름은 거부하고, 의도했을 법한 설정의 이름을 알려 줍니다.
 
-### Start OneUptime when the server boots
+### 서버가 부팅될 때 OneUptime 시작하기
 
 ```bash
 ./oneuptime enable-boot
 ```
 
-This makes systemd start Docker when the server boots. Docker then starts OneUptime's containers again.
+이렇게 하면 서버가 부팅될 때 systemd가 Docker를 시작합니다. 그러면 Docker가 OneUptime의 컨테이너를 다시 시작합니다.
 
 ## OneUptime 업데이트
 
@@ -1516,9 +1565,9 @@ npm run update
 
 `npm run update`는 이미지를 받기 전에 Docker가 이미지를 두는 디스크에 새 이미지를 위한 공간이 있는지 확인합니다. 지금 실행 중인 OneUptime 이미지가 차지하는 만큼에 데이터베이스를 위한 2 GB를 더한 정도입니다. 공간이 부족하면 아무것도 바꾸기 전에 멈추고 얼마나 비워야 하는지 알려 줍니다. `ONEUPTIME_SKIP_DISK_CHECK=true npm run update`는 그래도 업데이트합니다. 새 릴리스가 실행되면 어떤 컨테이너도 쓰지 않는 이전 릴리스의 이미지를 삭제하므로, 업데이트할 때마다 디스크가 차 가지 않습니다. 삭제하는 것은 OneUptime의 이미지와 이 설치가 실행했던 이미지뿐이며, 컨테이너가 쓰는 이미지나 볼륨은 절대 삭제하지 않습니다. 이미지를 남겨 두려면 `npm run update -- --keep-old-images`를 실행하거나 `config.env`에 `ONEUPTIME_KEEP_OLD_IMAGES=true`를 설정하세요. `npm run cleanup`은 실행할 때마다 그 이미지를 삭제합니다.
 
-Before it changes anything, `npm run update` asks whether to run `npm run backup`. With the Enterprise Edition's backups set up and scheduled backups on, it has the app that runs back PostgreSQL up instead, when the new release has database migrations to run, and waits for that backup: when it fails, the update stops with its error and changes nothing. With `npm run backup` scheduled every night and nobody at the terminal to answer, as in a cron job, it runs `npm run backup` first, unless the new release has no migration to run. `ONEUPTIME_SKIP_BACKUP=true npm run update` takes no backup at all, and `SKIP_PRE_UPGRADE_BACKUP=true npm run update` none of the Enterprise Edition's.
+`npm run update`는 무엇이든 바꾸기 전에 `npm run backup`을 실행할지 묻습니다. Enterprise Edition의 백업이 설정되어 있고 예약된 백업이 켜져 있으면, 새 릴리스에 실행할 데이터베이스 마이그레이션이 있을 때 대신 실행 중인 앱이 PostgreSQL을 백업하게 하고 그 백업을 기다립니다. 백업이 실패하면 업데이트는 그 오류와 함께 멈추고 아무것도 바꾸지 않습니다. `npm run backup`이 매일 밤 예약되어 있고 cron 작업처럼 터미널에서 답할 사람이 없으면, 새 릴리스에 실행할 마이그레이션이 없는 경우를 빼고 먼저 `npm run backup`을 실행합니다. `ONEUPTIME_SKIP_BACKUP=true npm run update`는 백업을 전혀 하지 않으며, `SKIP_PRE_UPGRADE_BACKUP=true npm run update`는 Enterprise Edition의 백업을 하지 않습니다.
 
-`npm run upgrade` does all of this, and more: it stops before it changes anything when `npm run doctor` finds something to fix, applies the new release's migrations while the release that runs still serves, so status pages keep answering, and says afterwards what came and what went. See [Upgrade with one command](/docs/installation/upgrading#upgrade-with-one-command).
+`npm run upgrade`는 이 모든 것을 하고, 그 이상도 합니다. `npm run doctor`가 고칠 것을 찾으면 무엇이든 바꾸기 전에 멈추고, 실행 중인 릴리스가 계속 서비스하는 동안 새 릴리스의 마이그레이션을 적용해 상태 페이지가 계속 응답하게 하며, 끝난 뒤에는 무엇이 생기고 사라졌는지 알려 줍니다. [명령 하나로 업그레이드하기](/docs/installation/upgrading#명령-하나로-업그레이드하기)를 참고하세요.
 
 새 메이저 버전으로 옮길 때(예: 13에서 14로)는 더 많은 작업이 필요할 수 있습니다. 시작하기 전에 [OneUptime 업그레이드](/docs/installation/upgrading)를 읽으세요.
 
@@ -1661,7 +1710,7 @@ npm run doctor -- --fix
 - 함께 제공되는 프로브가 ingress가 게시되지 않은 포트를 호출하면 프로브가 ingress를 가리키게 합니다.
 - 디스크가 거의 가득 차면 어떤 컨테이너도 쓰지 않는 이전 OneUptime 버전의 이미지를 삭제합니다.
 
-In a script, `npm run doctor -- --fix --yes` makes them all without asking. `--fix` never changes `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL` or `SERVER_PRODUCTS`, never removes a volume or any data, never runs, skips or undoes a migration, never moves OneUptime to an older version, and never switches to or from the low-RAM profile. For those it says what to do.
+스크립트에서는 `npm run doctor -- --fix --yes`가 묻지 않고 모두 수정합니다. `--fix`는 `DATABASE_PASSWORD`, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, `HOST`, `PROVISION_SSL`, `SERVER_PRODUCTS`를 절대 바꾸지 않고, 볼륨이나 데이터를 절대 제거하지 않으며, 마이그레이션을 실행하거나 건너뛰거나 되돌리지 않고, OneUptime을 이전 버전으로 옮기지 않으며, 저사양 RAM 프로필로 바꾸거나 그 프로필에서 벗어나지 않습니다. 이런 것들은 어떻게 할지 알려 줍니다.
 
 ✗ 표시된 항목을 고쳐야 하면 종료 코드 `1`로 끝나므로 스크립트에서도 실행할 수 있습니다. Admin Dashboard는 OneUptime이 스스로 보는 상태를 **OneUptime 상태** 맨 위에 보여 주고, Kubernetes에서는 `HelmChart/Public/diagnose.sh`가 이를 출력한 뒤 사람들이 여는 주소와 그 인증서도 확인합니다. OneUptime이 로그에 쓰는 각 줄은 쓰인 시각(UTC)과 로그 수준으로 시작합니다. 요청에 응답하는 동안 쓰인 줄에는 그 요청의 참조도 들어 있습니다. 요청이 실패한 사람에게 오류 메시지가 보여 주는 바로 그 참조입니다. 로그에서 그 참조를 검색하면 그 요청의 모든 줄을 찾을 수 있습니다.
 

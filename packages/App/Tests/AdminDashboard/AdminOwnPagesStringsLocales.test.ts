@@ -93,6 +93,8 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Twilio: "a product name",
   SendGrid: "a product name",
   WhatsApp: "a product name",
+  "Meta WhatsApp": "a product name",
+  "Meta Business Manager": "a vendor console name",
   Telegram: "a product name",
   // The apps a OneUptime Health finding is about (#12944).
   Slack: "a product name",
@@ -116,9 +118,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "you@company.com": "an example address, typed over",
   "member@company.com": "an example address, typed over",
   "email@company.com": "an example address, typed over",
-  "email@yourcompany.com": "an example address, typed over",
-  // Settings > Help and Support's link field (#10864-#10866).
-  "https://help.yourcompany.com": "an example link, typed over",
   "internal-probe": "an example probe name, typed over",
   "0 USD": "an amount in a currency's code, typed over",
   "OpenID Connect (OIDC)": "a protocol's name",
@@ -136,9 +135,6 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
  */
 const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   de: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
-    "Mobile App",
     "Single Sign-On",
     "Feedback",
     "Version",
@@ -156,10 +152,20 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // OneUptime Health (#12743): words the German Dashboard says as
+    // English too (its sameAsEnglish list), and the Versions card's label
+    // for its Community or Enterprise Edition, which it keeps in English.
+    "Dashboard",
+    "Job",
+    "App",
+    "Ping",
+    "Browser",
+    "Version {{version}}",
+    "Webhook",
+    "SMS",
+    "Edition",
   ],
   fr: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Question",
     "Page",
     // The Feedback page's docs pages (#7209): French says "Pages" too.
@@ -182,10 +188,22 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "**Variables ({{count}})**",
     // The project Invoices page's actions column: French says "Actions" too.
     "Actions",
+    /*
+     * OneUptime Health and Settings > Email (#12743): the French Dashboard
+     * writes each as English too (Dashboard/i18n/Progress/fr.json; SMS in
+     * Dashboard/i18n/SameAsEnglish.json).
+     */
+    "Versions",
+    "Configuration",
+    "Ping",
+    "OK",
+    "Version {{version}}",
+    "15 minutes",
+    "Services",
+    "Webhook",
+    "SMS",
   ],
   es: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "No",
     "Total",
     "Enterprise",
@@ -197,10 +215,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     // What Give feedback was about (#8893): Spanish says "Idea" too.
     "Idea",
     "Plan",
+    /*
+     * OneUptime Health and Settings (#12743): the Spanish Dashboard writes
+     * them as English too (i18n/Progress/es.json).
+     */
+    "Ping",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   it: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     // What Give feedback was about (#8893): Italian says "Idea" too.
     "Idea",
     "Home",
@@ -218,10 +242,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Italian Dashboard writes these as English too (its same-as-English list).
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   pt: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Status",
     "Datastores",
@@ -232,10 +260,13 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Portuguese Dashboard writes these as English (i18n/Progress/pt.json).
+    "Webhook",
+    "Ping",
+    "OK",
+    "{{count}} monitor",
   ],
   nl: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Status",
     "Datastores",
@@ -254,10 +285,18 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    /*
+     * The Dutch Dashboard writes these as English too (its same-as-English
+     * list, Dashboard/i18n/Progress/nl.json): a global probe's check kinds,
+     * the Network page's OK, an alert destination's kind, one monitor.
+     */
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   da: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Feedback",
     "Version",
     "Status",
@@ -277,10 +316,18 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    /*
+     * As the Danish Dashboard writes them (Dashboard/i18n/Progress/da.json):
+     * a Network & domains row's and a capacity plan fit's state, the alert
+     * destination kind (#12789), and a diagnostic log line's reference.
+     */
+    "OK",
+    "Webhook",
+    "Reference {{reference}}",
+    // Danish's one form, as the Dashboard writes "{{count}} monitors_one".
+    "{{count}} monitor",
   ],
   no: [
-    // Settings > Help and Support (#10864-#10866): the language says it too.
-    "Chat",
     "Status",
     "{{count}} people_one",
     "Team",
@@ -293,6 +340,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     "Shard",
     "Shard {{shard}}",
+    /*
+     * The Norwegian Dashboard says these as English too: App, OK, Webhook
+     * and {{count}} monitor in its i18n/Progress/no.json, and Global Runner
+     * in src/Locales/no.json.
+     */
+    "App",
+    "Global Runner",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   sv: [
     "Version",
@@ -309,6 +366,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    // Swedish's Dashboard writes these as English too (Dashboard/i18n/Progress/sv.json).
+    "Webhook",
+    "OK",
+    "{{count}} monitor",
   ],
   ru: [
     "Twilio Account SID",
@@ -317,8 +378,15 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Client ID",
     "Enterprise",
   ],
-  ja: ["App ID", "Enterprise"],
-  ko: ["Enterprise"],
+  ja: ["App ID", "Enterprise", "Webhook"],
+  ko: [
+    "Enterprise",
+    /*
+     * An alert destination's field for another OneUptime: the Korean
+     * Dashboard writes "OneUptime URL" as English in its sentences too.
+     */
+    "OneUptime URL",
+  ],
   "zh-CN": [
     "Bot Token",
     "Facebook App Secret",
@@ -331,6 +399,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Bot Token",
     "Facebook App Secret",
     "App ID",
+    // The zh-TW Dashboard writes them as English too (i18n/Progress/zh-TW.json).
+    "Webhook",
+    "OK",
+    "Ping",
   ],
   hi: [
     "Twilio Account SID",
@@ -340,9 +412,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Facebook App Secret",
     "App ID",
     "Enterprise",
+    // The capacity plan's fit (#12743): the Hindi Dashboard says "OK" too.
+    "OK",
   ],
   fa: [],
-  ar: [],
+  ar: [
+    // A global probe's check on the Fleet card, as the Arabic Dashboard words it.
+    "Ping",
+  ],
 };
 
 /*
@@ -352,6 +429,9 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
  */
 const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   CorpoApp: "an example custom channel's name, typed over",
+  "email@yourcompany.com": "an example address, typed over",
+  // Settings > Help and Support's link field (#10864-#10866).
+  "https://help.yourcompany.com": "an example link, typed over",
   "buyer@acme.com": "an example address, typed over",
   "enterprise@oneuptime.com": "an example address, typed over",
   Postgres: "a product name",
@@ -377,6 +457,9 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
   Record<string, ReadonlyArray<string>>
 > = {
   de: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
+    "Mobile App",
     "Backups",
     "{{size}} in {{duration}}",
     "Backup",
@@ -393,6 +476,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Signal",
   ],
   fr: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Destination",
     "Type",
     "Shards",
@@ -410,9 +495,22 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "⌘ / Ctrl + ↵",
     "Signal",
     "Parent",
+    // Background Queues (#12743): the French Dashboard says "Workers" too.
+    "Workers",
   ],
-  es: ["{{count}} monitors_one", "Shards", "Worker", "Heap", "⌘ / Ctrl + ↵"],
+  es: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
+    "{{count}} monitors_one",
+    "Shards",
+    "Worker",
+    "Heap",
+    "⌘ / Ctrl + ↵",
+    "Workers",
+  ],
   it: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{size}} in {{duration}}",
     "Backup",
     "{{count}} monitors_one",
@@ -428,6 +526,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Database {{size}}",
   ],
   pt: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Backups",
     "Backup",
     "{{count}} monitors_one",
@@ -441,6 +541,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "⌘ / Ctrl + ↵",
   ],
   nl: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{size}} in {{duration}}",
     "{{count}} projects_one",
     "{{count}} monitors",
@@ -465,6 +567,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Database {{size}}",
   ],
   da: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "Destination",
     "{{count}} monitors_one",
     "Send test",
@@ -485,6 +589,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Database {{size}}",
   ],
   no: [
+    // Settings > Help and Support (#10864-#10866): the language says it too.
+    "Chat",
     "{{count}} monitors_one",
     "Send test",
     "Type",

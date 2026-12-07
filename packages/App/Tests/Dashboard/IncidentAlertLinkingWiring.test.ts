@@ -550,12 +550,14 @@ describe("the shared link helpers and dialog", () => {
 
     expect(
       code.split("sort:{createdAt:SortOrder.Descending,}").length - 1,
-    ).toBe(2);
+    ).toBe(3);
   });
 
-  test("search every record by title on the server as the user types", () => {
-    expect(dense(LINK_DIALOG)).toContain(
-      'dropdownModal:{type:props.modelType,labelField:"title",valueField:"_id",},dropdownOptions:options,',
+  test("search every record by title and number on the server as the user types", () => {
+    const code: string = dense(LINK_DIALOG);
+
+    expect(code).toContain(
+      'dropdownModal:{type:props.modelType,labelField:"title",valueField:"_id",searchFields:dropdownConfig.searchFields,extraSelect:dropdownConfig.extraSelect,sort:dropdownConfig.sort,formatOption:dropdownConfig.formatOption,},dropdownOptions:options,',
     );
   });
 });

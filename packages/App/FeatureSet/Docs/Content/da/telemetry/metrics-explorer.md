@@ -119,7 +119,7 @@ Fanen **Indsigter** tæller metrikkerne i et tidsinterval: **Aktive metrikker**,
 
 ## Forbedr metrikker og tilføj de manglende med AI
 
-Hver time gennemgår OneUptime de metrikker, dine tjenester har sendt i den seneste time, for dem, der registrerer for mange værdier, histogrammer, hvis buckets ikke passer, og travle tjenester, der ikke sender nogen metrikker for deres anmodninger. Det, den finder, gemmer den som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hver time gennemgår OneUptime de metrikker, dine tjenester har sendt i den seneste time, for dem, der registrerer for mange værdier, histogrammer, hvis buckets ikke passer, og travle tjenester, der ikke sender nogen metrikker for deres anmodninger. Det, den finder, gemmer den som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 OneUptime læser nøje de 10 metrikker, dine tjenester sendte flest datapunkter for i den seneste time, hver med mindst 1.000 af dem, og opretter fire slags fund:
 
@@ -134,13 +134,13 @@ Et fund gemmer aldrig en attributs værdier: kun attributtens navn, hvor mange v
 
 ### Slå det til
 
-**Metrikker → AI → Indstillinger** rummer kontakten **Forbedr metrikker og tilføj de manglende**, der er slået til for nye projekter. Er **Aktivér AI** slået fra, findes problemer i dine metrikker stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
+**Metrikker → AI → Indstillinger** rummer to kontakter: **Find metrikproblemer og manglende metrikker**, der er slået til som standard for alle projekter (skrivebeskyttet; ændrer ingen kode), og **Forbedr metrikker og tilføj de manglende med pull requests**, der er slået fra, indtil du slår den til. Er **Aktivér AI** slået fra, findes problemer i dine metrikker stadig, men OneUptime AI gør intet med dem. For at åbne pull requests skal OneUptime AI have et repository forbundet i [Kode](/docs/ai/ai-agent): siden siger først, hvad der mangler. Koden i hvert repository ændres på den Runner, som repositoryet vælger i Kode.
 
 OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), én for hvert fund, og aldrig flere end et repositorys grænse for åbne AI-pull requests.
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hvert problem, den finder i dine metrikker, og åbner en pull request for hvert, den kan rette. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI straks hvert problem i dine metrikker og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |

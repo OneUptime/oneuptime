@@ -101,26 +101,26 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` mostra la release e il suo chart, come `oneuptime-18.4.0` per la versione `18.4.0`. Con Argo CD, eliminate il Job e sincronizzate. Con `migrate.enabled: false` i pod eseguono le migrazioni all'avvio: riavviateli, invece.
 :::
 
-### Upgrade with one command
+### Aggiornare con un solo comando
 
-On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+Su Docker Compose, `npm run upgrade` esegue l'intero aggiornamento, un passaggio alla volta, e si ferma al primo passaggio che fallisce, dicendo che cosa ha lasciato com'era:
 
-1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
-2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
-3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
-4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
-5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
-6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+1. **Controlla prima di cambiare qualsiasi cosa**: la versione in esecuzione e quella a cui passa, una versione principale saltata, lo spazio sul disco per le nuove immagini, le modifiche incompatibili tra le due versioni (in un terminale, chiede se proseguire) e `npm run doctor`. Ogni cosa che `npm run doctor` dice di correggere ferma l'aggiornamento, e viene nominata. Per aggiornare con ciò che ha trovato, eseguite `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. Dice anche quante migrazioni del database applica la nuova versione.
+2. **Fa il backup di PostgreSQL**: con i backup della Enterprise Edition configurati, il backup lo fa l'app in esecuzione, come in [Il backup fatto prima di un aggiornamento](#il-backup-fatto-prima-di-un-aggiornamento); altrimenti viene eseguito `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` salta il backup.
+3. **Porta questa cartella alla nuova versione**, come fa `npm run update`, e scarica le nuove immagini, oppure le carica dal bundle della release indicato da `ONEUPTIME_UPDATE_BUNDLE`.
+4. **Applica le migrazioni della nuova versione** in un container dedicato, mentre la versione in esecuzione continua a servire, anche le pagine di stato.
+5. **Avvia la nuova versione.** L'app si riavvia per prima, senza più migrazioni da eseguire. Finché non risponde, l'ingress serve le pagine di stato dalla sua cache. Poi `npm start` controlla ciò che si è avviato.
+6. **Esegue di nuovo `npm run doctor`**, dice che cosa è comparso e che cosa è sparito dall'aggiornamento, e come tornare indietro (`npm run rollback`) quando con la nuova versione è arrivato qualcosa da correggere.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+`npm run update`, e `docker compose pull` seguito da `npm start`, funzionano ancora. Con essi l'app applica le migrazioni all'avvio, e le pagine di stato non rispondono finché non ha finito.
 
-### The upgrade report
+### Il rapporto dell'aggiornamento
 
-Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+Ogni aggiornamento lascia un rapporto in **Pannello amministratore → Integrità di OneUptime → Log di integrità**, in qualunque modo sia stato eseguito, 15 minuti dopo l'avvio della nuova versione. Indica la versione da cui è partito e quella a cui è arrivato, e quanto è durato: dal backup fatto prima, o dall'inizio delle sue migrazioni, all'avvio della nuova versione. Elenca le migrazioni del database applicate dalla nuova versione, e le rilevazioni di Integrità di OneUptime comparse o sparite dall'aggiornamento. Gli amministratori principali lo ricevono anche via e-mail. Anche tornare a una versione precedente lascia un rapporto.
 
 ### Trovare le note della vostra versione
 
@@ -306,17 +306,17 @@ helm rollback my-oneuptime
 
 Con CloudNativePG, `helm.sh/resource-policy: keep` lascia al loro posto il `Cluster` del chart e i suoi volumi attraverso `helm rollback` e `helm uninstall`. CloudNativePG ripristina uno snapshot del volume come un nuovo cluster che parte da esso (`bootstrap.recovery`), come descrivono le [note su PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) del chart.
 
-#### The backup taken before an upgrade
+#### Il backup fatto prima di un aggiornamento
 
-With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+Con i [backup](/docs/installation/backups) della Enterprise Edition configurati e i backup pianificati attivi, un aggiornamento che ha migrazioni del database da eseguire fa prima il backup di PostgreSQL, e non ne esegue nessuna finché quel backup non è riuscito. Lo fa la release in esecuzione, così OneUptime continua a servire nel frattempo. **Impostazioni → Backup** lo elenca come **Prima di un aggiornamento**. È il backup da ripristinare quando la release precedente non può funzionare sul database più recente: ripristinatelo come qualsiasi altro, e ciò che è stato scritto dopo va perso. Viene conservato per quanto vecchio sia, finché il backup del prossimo aggiornamento non riesce.
 
-An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+Un aggiornamento senza migrazioni da eseguire non ne fa. Quando il backup fallisce, viene annullato o non termina entro `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), non viene eseguita nessuna migrazione, e l'aggiornamento si ferma con l'errore del backup. Per aggiornare una volta senza, con i vostri dati salvati in altro modo, impostate `SKIP_PRE_UPGRADE_BACKUP=true` per quell'aggiornamento.
 
 :::tabs
 @tab Docker Compose
-`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+`npm run update` fa fare il backup prima di cambiare qualsiasi cosa, mentre l'app in esecuzione continua a servire, e dice come procede ogni 30 secondi. La nuova release trova quel backup all'avvio, e migra subito. Senza di esso, come con `docker compose pull` e `npm start`, nessuna release è in esecuzione per fare il backup quando parte quella nuova: ne attende uno per tre minuti, poi migra senza, e lo dice nel suo log.
 @tab Kubernetes
-The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+Il Job di migrazione attende il backup, che fanno i pod della release in esecuzione. Con `migrate.hook: true` il Job è un hook pre-upgrade, quindi anche `helm upgrade` attende il backup: dategli un `--timeout` che ne tenga conto. L'`activeDeadlineSeconds` del Job, quando ne impostate uno, viene allungato di `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` aggiorna una volta senza il backup.
 :::
 
 #### Tornare indietro attraverso una versione principale
@@ -471,7 +471,7 @@ Queste modifiche cambiano il comportamento di OneUptime dopo l'aggiornamento. Le
 
 ## Aggiornamento da OneUptime 13 → 14
 
-OneUptime 14 divide l'applicazione in due edizioni, e l'immagine che scaricate decide quale eseguite. La **Community Edition** (Apache-2.0, i tag `release` e `<version>`) include SAML SSO, OpenID Connect, l'SSO globale e «Require SSO to sign in». Non contiene la directory `ee/` del repository, quindi il provisioning SCIM, le impostazioni di conformità dei team, i log di audit, le dashboard **Stato di salute** del pannello amministratore e la **Console di query** del pannello amministratore non sono affatto presenti in quell'immagine. La **Enterprise Edition** (i tag `enterprise-release` e `enterprise-<version>`) li contiene, e verifica una licenza Enterprise durante l'esecuzione, cosa che OneUptime 13 non ha mai fatto. Il single sign-on non dipende da quella licenza.
+OneUptime 14 divide l'applicazione in due edizioni, e l'immagine che scaricate decide quale eseguite. La **Community Edition** (Apache-2.0, i tag `release` e `<version>`) include SAML SSO, OpenID Connect, l'SSO globale e «Require SSO to sign in». Non contiene la directory `ee/` del repository, quindi il provisioning SCIM, le impostazioni di conformità dei team, i log di audit, le dashboard **Integrità** del pannello amministratore e la **Console di query** del pannello amministratore non sono affatto presenti in quell'immagine. La **Enterprise Edition** (i tag `enterprise-release` e `enterprise-<version>`) li contiene, e verifica una licenza Enterprise durante l'esecuzione, cosa che OneUptime 13 non ha mai fatto. Il single sign-on non dipende da quella licenza.
 
 [Immagini della Community Edition e della Enterprise Edition](#immagini-della-community-edition-e-della-enterprise-edition), qui sopra, è il riferimento per questa modifica: cosa contiene ogni edizione, cosa impostare per ciascun tipo di deployment e cosa fa la licenza. Questa sezione è l'aggiornamento in sé. Aggiornate partendo dalla 13 – se siete ancora sulla 12, fate prima 12 → 13.
 
@@ -479,7 +479,7 @@ Nulla viene eliminato, in nessuna delle due edizioni. Il single sign-on funziona
 
 ### Cosa dovete fare
 
-1. **Decidete quale edizione esegue questa installazione.** Se usate il provisioning SCIM, le impostazioni di conformità dei team o i log di audit, oppure volete le dashboard **Stato di salute** del pannello amministratore, quella è la Enterprise Edition. Altrimenti non c'è nulla da decidere: la Community Edition è ciò che avete già, e include SAML SSO e OpenID Connect.
+1. **Decidete quale edizione esegue questa installazione.** Se usate il provisioning SCIM, le impostazioni di conformità dei team o i log di audit, oppure volete le dashboard **Integrità** del pannello amministratore, quella è la Enterprise Edition. Altrimenti non c'è nulla da decidere: la Community Edition è ciò che avete già, e include SAML SSO e OpenID Connect.
 2. **Con Helm, indicate l'edizione nel vostro file dei valori:** `image.type: enterprise-edition` (il valore predefinito è `community-edition`). Non toccate `image.tag` – il chart aggiunge da sé il prefisso `enterprise-`, quindi `image.tag: release` scarica `oneuptime/app:enterprise-release`. Questo valore non è nuovo. Se usate già `enterprise-edition`, non c'è nulla da cambiare: il tag che già scaricate ora contiene `ee/`.
 3. **Con Docker Compose, impostate `APP_TAG=enterprise-release`** (oppure `enterprise-<version>` per fissare una versione) in `config.env`. `APP_TAG=release` è l'immagine Community. È questo l'unico punto che blocca un'installazione sulla 13: nella 13 un'installazione Enterprise con Compose era `APP_TAG=release` più `IS_ENTERPRISE_EDITION=true`, e quella combinazione ora **rifiuta di avviarsi** invece di partire come Community Edition con il provisioning SCIM e la registrazione di audit fermati in silenzio. `npm run update` riscrive `APP_TAG` al vostro posto finché `IS_ENTERPRISE_EDITION=true` (`release` diventa `enterprise-release`, un `13.0.8` fissato diventa `enterprise-13.0.8`) e stampa cosa ha cambiato. Se invece scaricate le immagini a mano, impostate prima voi stessi `APP_TAG`.
 4. **Sulla Enterprise Edition, attivate una licenza.** Un'installazione senza licenza ottiene una prova di 14 giorni, contati dal suo primo avvio della Enterprise Edition – in un aggiornamento è il giorno in cui aggiornate, non quello in cui avete installato OneUptime la prima volta. Un amministratore master la attiva nel pannello amministratore, da Impostazioni > Licenza; le installazioni isolate dalla rete attivano invece con un token firmato. Vedi [Licenze](/docs/self-hosted/enterprise#licenze).

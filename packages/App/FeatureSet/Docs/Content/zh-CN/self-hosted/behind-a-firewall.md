@@ -91,6 +91,8 @@
 ## 后续步骤
 
 :::cards
+- [Telegram 集成](/docs/self-hosted/telegram-integration): 通过零配置轮询或 Webhook 连接 Telegram 机器人。
+- [WhatsApp 集成](/docs/self-hosted/whatsapp-integration): 连接 Meta WhatsApp Business 并可选启用送达状态 Webhook。
 - [Twilio 集成](/docs/self-hosted/twilio-integration): 通过你自己的 Twilio 账户发送短信和拨打电话。
 - [推送通知](/docs/self-hosted/push-notifications): 推送中继，以及你的服务器和手机需要访问的地址。
 - [应用概览](/docs/mobile-desktop-apps/index): 将 OneUptime On-Call 应用连接到你的服务器。

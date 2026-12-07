@@ -137,7 +137,7 @@ Select a top error to see what was happening around it: when it happened, what i
 
 ## Find and fix error, missing and noisy logs with AI
 
-Every hour OneUptime looks through each service's logs from the last hour for errors it logs again and again, failures it does not log, and lines that flood its logs, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one and opens a pull request to fix it. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's logs from the last hour for errors it logs again and again, failures it does not log, and lines that flood its logs, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 OneUptime files three kinds of finding:
 
@@ -153,13 +153,13 @@ OneUptime AI opens an error log's pull request on its own only once it finds the
 
 ### Turn it on
 
-**Logs → AI → Settings** holds the switch **Find and fix error, missing and noisy logs**, on for new projects. With **Enable AI** off, error, missing and noisy logs are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
+**Logs → AI → Settings** holds two switches: **Find error, missing and noisy logs**, on by default for every project (read-only; changes no code), and **Fix error, missing and noisy logs with pull requests**, off until you turn it on. With **Enable AI** off, error, missing and noisy logs are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
 OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |

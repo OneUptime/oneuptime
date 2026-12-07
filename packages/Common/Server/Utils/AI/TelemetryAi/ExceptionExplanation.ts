@@ -13,7 +13,15 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotFoundException from "../../../../Types/Exception/NotFoundException";
 import ObjectID from "../../../../Types/ObjectID";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
-import { ExceptionAIExplanation } from "../../../../Types/Telemetry/ExceptionAIExplanation";
+import {
+  ExceptionAIExplanation,
+  ExceptionExplanationCodeOwners,
+} from "../../../../Types/Telemetry/ExceptionAIExplanation";
+import {
+  TelemetryAiProgressCallback,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../../Types/Telemetry/TelemetryAiProgress";
 import { getOccurrenceFingerprintQuery } from "../../../../Types/Telemetry/ExceptionGroupFingerprints";
 import {
   ChangeEventFields,
@@ -32,6 +40,13 @@ import ServiceService from "../../../Services/ServiceService";
 import SpanService from "../../../Services/SpanService";
 import TelemetryExceptionService from "../../../Services/TelemetryExceptionService";
 import logger from "../../Logger";
+import CodeOwnersTriageContext, {
+  CodeOwnersTriageRouting,
+  toExceptionExplanationCodeOwners,
+} from "../../CodeRepository/CodeOwnersTriageContext";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import AiContextReader from "../AiContext/AiContextReader";
 import { withAiContext } from "../AiContext/AiContextPrompt";
 import {
@@ -95,7 +110,13 @@ export default class ExceptionExplainer {
   public static async explain(data: {
     telemetryExceptionId: ObjectID;
     props: DatabaseCommonInteractionProps;
+    onProgress?: TelemetryAiProgressCallback | undefined;
   }): Promise<ExceptionExplanationResult> {
+    data.onProgress?.({
+      id: TelemetryAiStepId.ReadException,
+      status: TelemetryAiStepStatus.Running,
+    });
+
     const exception: TelemetryException | null =
       await TelemetryExceptionService.findOneById({
         id: data.telemetryExceptionId,
@@ -132,6 +153,11 @@ export default class ExceptionExplainer {
      */
     await AIService.assertProjectAIEnabled(exception.projectId);
 
+    data.onProgress?.({
+      id: TelemetryAiStepId.ReadException,
+      status: TelemetryAiStepStatus.Done,
+    });
+
     // One explanation at a time per exception: a double click writes one.
     let mutex: SemaphoreMutex | null = null;
 
@@ -149,7 +175,16 @@ export default class ExceptionExplainer {
 
     try {
       const evidence: ExceptionExplanationEvidence =
-        await ExceptionExplainer.gatherEvidence(exception, data.props);
+        await ExceptionExplainer.gatherEvidence(
+          exception,
+          data.props,
+          data.onProgress,
+        );
+
+      data.onProgress?.({
+        id: TelemetryAiStepId.WriteExplanation,
+        status: TelemetryAiStepStatus.Running,
+      });
 
       const request: AILogRequest = {
         projectId: exception.projectId,
@@ -189,13 +224,17 @@ export default class ExceptionExplainer {
       const explanation: ExceptionAIExplanation | null =
         parseExceptionExplanationResponse(
           response.content,
-          exception.stackTrace || "",
+          evidence.stackTrace || exception.stackTrace || "",
         );
 
       if (!explanation) {
         throw new BadDataException(
           "OneUptime AI did not return an explanation. Please try again.",
         );
+      }
+
+      if (evidence.codeOwners) {
+        explanation.codeOwners = evidence.codeOwners;
       }
 
       const generatedAt: Date = OneUptimeDate.getCurrentDate();
@@ -207,6 +246,11 @@ export default class ExceptionExplainer {
           aiExplanationGeneratedAt: generatedAt,
         },
         props: { isRoot: true },
+      });
+
+      data.onProgress?.({
+        id: TelemetryAiStepId.WriteExplanation,
+        status: TelemetryAiStepStatus.Done,
       });
 
       return { explanation, generatedAt };
@@ -228,33 +272,188 @@ export default class ExceptionExplainer {
   public static async gatherEvidence(
     exception: TelemetryException,
     props: DatabaseCommonInteractionProps,
+    onProgress?: TelemetryAiProgressCallback | undefined,
   ): Promise<ExceptionExplanationEvidence> {
     const projectId: ObjectID = exception.projectId!;
 
-    const [latest, resourceName, changes] = await Promise.all([
+    onProgress?.({
+      id: TelemetryAiStepId.ReadLatestOccurrence,
+      status: TelemetryAiStepStatus.Running,
+    });
+    onProgress?.({
+      id: TelemetryAiStepId.ReadDeploys,
+      status: TelemetryAiStepStatus.Running,
+    });
+
+    const occurrencePromise: Promise<
+      [ExceptionInstance | null, string | null]
+    > = Promise.all([
       ExceptionExplainer.readLatestOccurrence(exception, props),
       ExceptionExplainer.readResourceName(exception, props),
-      ExceptionExplainer.readChanges(exception, props),
+    ]).then(
+      ([latestOccurrence, name]: [ExceptionInstance | null, string | null]): [
+        ExceptionInstance | null,
+        string | null,
+      ] => {
+        const release: string | undefined =
+          latestOccurrence?.release?.toString() ||
+          exception.lastSeenInRelease?.toString() ||
+          undefined;
+
+        onProgress?.({
+          id: TelemetryAiStepId.ReadLatestOccurrence,
+          status: TelemetryAiStepStatus.Done,
+          detail: {
+            ...(name ? { serviceName: name } : {}),
+            ...(release ? { release } : {}),
+            hasTrace: Boolean(latestOccurrence?.traceId?.toString()),
+          },
+        });
+
+        return [latestOccurrence, name];
+      },
+    );
+
+    const changesPromise: Promise<Array<ExplanationChange>> =
+      ExceptionExplainer.readChanges(exception, props).then(
+        (foundChanges: Array<ExplanationChange>): Array<ExplanationChange> => {
+          onProgress?.({
+            id: TelemetryAiStepId.ReadDeploys,
+            status: TelemetryAiStepStatus.Done,
+            detail: {
+              count: foundChanges.length,
+            },
+          });
+
+          return foundChanges;
+        },
+      );
+
+    const [[latest, resourceName], changes] = await Promise.all([
+      occurrencePromise,
+      changesPromise,
     ]);
 
     const traceId: string = latest?.traceId?.toString() || "";
 
-    const [trace, logs] = traceId
-      ? await Promise.all([
-          ExceptionExplainer.readSpans({
+    let trace: {
+      spans: Array<ExplanationSpan>;
+      exceptionSpanAttributes: Dictionary<string>;
+    } = { spans: [], exceptionSpanAttributes: {} };
+    let logs: Array<ExplanationLog> = [];
+
+    if (traceId) {
+      onProgress?.({
+        id: TelemetryAiStepId.ReadTrace,
+        status: TelemetryAiStepStatus.Running,
+      });
+      onProgress?.({
+        id: TelemetryAiStepId.ReadLogs,
+        status: TelemetryAiStepStatus.Running,
+      });
+
+      const spansPromise: Promise<{
+        spans: Array<ExplanationSpan>;
+        exceptionSpanAttributes: Dictionary<string>;
+      }> = ExceptionExplainer.readSpans({
+        projectId,
+        traceId,
+        exceptionSpanId: latest?.spanId?.toString() || "",
+        props,
+      }).then(
+        (foundTrace: {
+          spans: Array<ExplanationSpan>;
+          exceptionSpanAttributes: Dictionary<string>;
+        }): {
+          spans: Array<ExplanationSpan>;
+          exceptionSpanAttributes: Dictionary<string>;
+        } => {
+          const errorSpanCount: number = foundTrace.spans.filter(
+            (span: ExplanationSpan): boolean => {
+              return span.statusCode === 2;
+            },
+          ).length;
+
+          onProgress?.({
+            id: TelemetryAiStepId.ReadTrace,
+            status: TelemetryAiStepStatus.Done,
+            detail: {
+              count: foundTrace.spans.length,
+              ...(errorSpanCount > 0 ? { errorSpanCount } : {}),
+            },
+          });
+
+          return foundTrace;
+        },
+      );
+
+      const logsPromise: Promise<Array<ExplanationLog>> =
+        ExceptionExplainer.readLogs({ projectId, traceId, props }).then(
+          (foundLogs: Array<ExplanationLog>): Array<ExplanationLog> => {
+            onProgress?.({
+              id: TelemetryAiStepId.ReadLogs,
+              status: TelemetryAiStepStatus.Done,
+              detail: {
+                count: foundLogs.length,
+              },
+            });
+
+            return foundLogs;
+          },
+        );
+
+      [trace, logs] = await Promise.all([spansPromise, logsPromise]);
+    } else {
+      onProgress?.({
+        id: TelemetryAiStepId.ReadTrace,
+        status: TelemetryAiStepStatus.Skipped,
+        detail: { hasTrace: false },
+      });
+      onProgress?.({
+        id: TelemetryAiStepId.ReadLogs,
+        status: TelemetryAiStepStatus.Skipped,
+        detail: { hasTrace: false },
+      });
+    }
+
+    const primaryRelease: string | null =
+      latest?.release?.toString() ||
+      exception.lastSeenInRelease?.toString() ||
+      null;
+    const fallbackRelease: string | null =
+      exception.firstSeenInRelease?.toString() || null;
+
+    const enrichedStack: EnrichedExceptionStackTrace | null =
+      exception.primaryEntityId &&
+      exception.stackTrace &&
+      (primaryRelease || fallbackRelease)
+        ? await ExceptionStackFrameEnricher.enrich({
             projectId,
-            traceId,
-            exceptionSpanId: latest?.spanId?.toString() || "",
-            props,
-          }),
-          ExceptionExplainer.readLogs({ projectId, traceId, props }),
-        ])
-      : [{ spans: [], exceptionSpanAttributes: {} }, []];
+            serviceId: exception.primaryEntityId,
+            serviceVersion: primaryRelease,
+            fallbackServiceVersion: fallbackRelease,
+            stackTrace: exception.stackTrace,
+            includeSnippets: false,
+          })
+        : null;
+
+    const effectiveStackTrace: string =
+      enrichedStack && enrichedStack.resolvedCount > 0
+        ? enrichedStack.enrichedStackTrace
+        : exception.stackTrace || "";
+
+    const codeOwners: ExceptionExplanationCodeOwners | undefined =
+      await ExceptionExplainer.readCodeOwners({
+        projectId,
+        stackTrace: effectiveStackTrace || undefined,
+        serviceName: resourceName,
+        props,
+      });
 
     return {
       exceptionType: exception.exceptionType || "",
       message: exception.message || "",
-      stackTrace: exception.stackTrace || "",
+      stackTrace: effectiveStackTrace,
       resourceName: resourceName || undefined,
       resourceType: exception.primaryEntityType || undefined,
       environment: exception.environment || undefined,
@@ -279,7 +478,43 @@ export default class ExceptionExplainer {
       spans: trace.spans,
       logs,
       changes,
+      ...(codeOwners ? { codeOwners } : {}),
     };
+  }
+
+  /*
+   * Best-effort CODEOWNERS lookup for the exception's stack trace frames,
+   * strictly under the caller's read scope (`props`). Never throws.
+   */
+  private static async readCodeOwners(data: {
+    projectId: ObjectID;
+    stackTrace?: string | undefined;
+    serviceName: string | null;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<ExceptionExplanationCodeOwners | undefined> {
+    if (!data.stackTrace) {
+      return undefined;
+    }
+
+    try {
+      const routing: CodeOwnersTriageRouting | null =
+        await CodeOwnersTriageContext.resolveForException({
+          projectId: data.projectId,
+          stackTrace: data.stackTrace,
+          serviceName: data.serviceName,
+          props: data.props,
+        });
+
+      return routing ? toExceptionExplanationCodeOwners(routing) : undefined;
+    } catch (error) {
+      logger.debug(
+        `ExceptionExplainer: could not resolve CODEOWNERS for exception: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+
+      return undefined;
+    }
   }
 
   /*

@@ -28,7 +28,7 @@ Databasen gemmer en kendt tekst, krypteret med `ENCRYPTION_SECRET`, første gang
 - **Den kan dekrypteres**: intet at sige.
 - **Den kan ikke**: OneUptime starter ikke, så intet skrives med den forkerte nøgle. Dens log siger hvorfor, på én linje ved enhver `LOG_LEVEL` undtagen `OFF`, og det gør `npm run doctor` og `diagnose.sh` også.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+En installation, der kørte en udgivelse fra før dette tjek, har endnu ingen kendt tekst. Dens første start læser i stedet et udsnit af de loginoplysninger, den gemmer, og skriver kun den kendte tekst, når hver eneste af dem kan dekrypteres med `ENCRYPTION_SECRET`. Når de ikke kan, siger siden **OneUptime-tilstand** i Admin Dashboard og loggen, at `ENCRYPTION_SECRET` ikke er nøglen, og OneUptime starter alligevel.
 
 `npm run restore` tjekker en backup på samme måde, før den ændrer noget, og Enterprise Editions gendannelse beder dig sætte et flueben, før den gendanner en backup, der er taget med en anden `ENCRYPTION_SECRET`.
 
@@ -36,7 +36,7 @@ An installation that ran a release before this check has no known text yet. Its 
 
 OneUptime siger:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET er ikke den nøgle, denne database blev krypteret med: gemte loginoplysninger læses som tomme, login med adgangskode mislykkes, og API-, sonde- og indtagelsesnøgler passer ikke.
 
 Det sker, når `ENCRYPTION_SECRET` er ændret, efter at dataene blev skrevet: en flytning til en ny server med en ny `config.env`, en backup gendannet på en anden installation, en geninstallation med Helm, der lavede en ny Secret `<release>-secrets`, eller en tastefejl.
 

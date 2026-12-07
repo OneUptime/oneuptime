@@ -1,6 +1,7 @@
 import SubjectPullRequestTaskHandler from "./SubjectPullRequestTaskHandler";
 import { SubjectTaskDetails } from "../Utils/BackendAPI";
 import ProductionTelemetryPrompt from "../Utils/ProductionTelemetryPrompt";
+import { ReproductionSubject } from "../Utils/ReproductionVerification";
 import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 
 /*
@@ -29,6 +30,9 @@ export default class FixPerformanceTaskHandler extends SubjectPullRequestTaskHan
     "Could not resolve a repository for this performance fix task. Connect the right repository in Code.";
 
   protected override readonly usesProductionTelemetry: boolean = true;
+  protected override readonly usesReproductionVerification: boolean = true;
+  protected override readonly reproductionSubject: ReproductionSubject =
+    "performance";
 
   // Build the prompt for the code agent
   protected buildPrompt(

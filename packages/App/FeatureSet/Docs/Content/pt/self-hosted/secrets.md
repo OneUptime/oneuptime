@@ -28,7 +28,7 @@ O banco de dados guarda um texto conhecido, criptografado com o `ENCRYPTION_SECR
 - **Ele é descriptografado**: nada a dizer.
 - **Ele não é**: o OneUptime não inicia, para que nada seja gravado com a chave errada. O log dele diz por quê, em uma linha, em qualquer `LOG_LEVEL` exceto `OFF`, e o `npm run doctor` e o `diagnose.sh` também.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+Uma instalação que rodou uma versão anterior a essa verificação ainda não tem um texto conhecido. Em vez disso, a primeira inicialização dela lê uma amostra das credenciais que ela armazena, e só grava o texto conhecido quando cada uma delas é descriptografada com o `ENCRYPTION_SECRET`. Quando não são, a página **Integridade do OneUptime** do Admin Dashboard e o log dizem que o `ENCRYPTION_SECRET` não é a chave, e o OneUptime inicia mesmo assim.
 
 O `npm run restore` verifica um backup da mesma forma antes de mudar qualquer coisa, e a restauração da Enterprise Edition pede que você marque uma caixa antes de restaurar um backup feito com outro `ENCRYPTION_SECRET`.
 
@@ -36,7 +36,7 @@ O `npm run restore` verifica um backup da mesma forma antes de mudar qualquer co
 
 O OneUptime diz:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET não é a chave com que este banco de dados foi criptografado: as credenciais armazenadas são lidas como vazias, os logins com senha falham e as chaves de ingestão, de API e de sonda não correspondem.
 
 Isso acontece quando o `ENCRYPTION_SECRET` mudou depois que os dados foram gravados: uma mudança para um servidor novo com um `config.env` novo, um backup restaurado em outra instalação, uma reinstalação do Helm que criou um novo Secret `<release>-secrets`, ou um erro de digitação.
 

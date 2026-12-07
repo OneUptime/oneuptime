@@ -86,8 +86,9 @@ const TWICE: string = "Rojo";
 
 // Every placeholder below, in English: each worded "Red" here.
 const PLACEHOLDERS: ReadonlyArray<string> = [
-  // Code's context dialog: an incident's picker, the logs' and a profile's.
-  "Search incidents by title",
+  // Code's context dialog: an incident's and exception's pickers, the logs' and a profile's.
+  "Search incidents by title or number",
+  "Search exceptions by type or message",
   "Any service",
   "Pick a service",
   // A note's file picker.
@@ -196,6 +197,7 @@ describe("the placeholders here", () => {
 describe("Code's context dialog", () => {
   test.each([
     ["an incident's record picker", CodeTaskContextType.Incident],
+    ["an exception's record picker", CodeTaskContextType.Exception],
     ["the logs' service picker", CodeTaskContextType.Logs],
     ["a profile's service picker", CodeTaskContextType.Profile],
   ])(

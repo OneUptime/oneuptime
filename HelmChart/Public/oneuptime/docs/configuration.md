@@ -1465,12 +1465,15 @@ finds; it cannot see per-service ones.
 
 
 The bundled databases (`postgresql`, `valkey`, `clickhouse` and the ClickHouse
-Keeper) and the `cronJobs.cleanup` jobs deliberately do not take these. The
+Keeper), the `cronJobs.cleanup` jobs and the scheduled doctor
+(`doctor.schedule`) deliberately do not take these. The
 databases are servers rather than clients, already expose their TLS and tuning
 settings as first-class values, and have operator-managed twins whose pods come
 from a CR rather than from these templates — so the setting would apply to only
-half of an install. The cleanup jobs run kubectl against the
-in-cluster API server, which is trusted through the ServiceAccount CA.
+half of an install. The cleanup jobs and the doctor run kubectl against the
+in-cluster API server, which is trusted through the ServiceAccount CA; the
+doctor's only other connections are to the release's own app, over the
+cluster's network.
 
 ### Example: trust an internal CA
 
@@ -2879,6 +2882,9 @@ together and says which to clear. `slackApp`, `microsoftTeamsApp`, `zoomApp`,
 
 | Parameter                          | Description                              | Default |
 |------------------------------------|------------------------------------------|---------|
+| `externalMcp.connectTimeoutInMs`   | Outbound timeout (ms) for External MCP handshakes, SSE opens, and OAuth token requests (1000–300000). Sets `EXTERNAL_MCP_CONNECT_TIMEOUT_MS`. | `20000` |
+| `externalMcp.listTimeoutInMs`      | Outbound timeout (ms) for each External MCP `tools/list` page (1000–300000). Sets `EXTERNAL_MCP_LIST_TIMEOUT_MS`. | `30000` |
+| `externalMcp.toolCallTimeoutInMs`  | Default outbound timeout (ms) for one External MCP `tools/call` request when the server does not set a per-server override in Project Settings (1000–3600000). Sets `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS`. | `300000` |
 | `extraTemplates`                   | Extra templates to add to the deployment.| `[]`    |
 | `script.workflowScriptTimeoutInMs` | Timeout for workflow scripts.            | `5000`  |
 | `script.workflowTimeoutInMs`       | Wall-clock timeout for a workflow execution attempt. | `120000` |

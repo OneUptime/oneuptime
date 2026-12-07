@@ -28,7 +28,7 @@
 - **能解密**：沒有任何訊息。
 - **無法解密**：OneUptime 不會啟動，因此不會用錯誤的金鑰寫入任何東西。它的日誌會用一行說明原因（`LOG_LEVEL` 為 `OFF` 以外的任何值時都會），`npm run doctor` 和 `diagnose.sh` 也會說明。
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+在這項檢查之前就執行過某個版本的安裝，還沒有已知文字。它第一次啟動時會改為讀取它所儲存的部分認證資訊作為樣本，並且只有在每一項都能以 `ENCRYPTION_SECRET` 解密時，才會寫入已知文字。無法全部解密時，Admin Dashboard 的 **OneUptime 健康狀態** 頁面和日誌會說明 `ENCRYPTION_SECRET` 不是正確的金鑰，而 OneUptime 仍會啟動。
 
 `npm run restore` 會在做出任何變更之前以相同方式檢查備份，而 Enterprise Edition 的還原在還原以另一個 `ENCRYPTION_SECRET` 建立的備份之前，會要求你勾選一個方塊。
 

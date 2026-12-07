@@ -10,7 +10,7 @@ OneUptime は 5 分ごとに自身を確認します: データベース、バ�
 - [ClickHouse のヘルス](#clickhouse-のヘルス): 拒否された挿入、ミューテーション、パーツ、ディスク、スキーマ。
 - [テレメトリと時刻](#テレメトリと時刻): 拒否されたテレメトリと、合わない時計。
 - [プローブ](#プローブ): バッチ、ping、合成モニターのブラウザー、レプリカ。
-- [Address and certificates](#アドレスと証明書): Visitor addresses, live updates, the proxy in front of OneUptime, TLS and custom domains' certificates.
+- [アドレスと証明書](#アドレスと証明書): 訪問者のアドレス、ライブ更新、OneUptime の前段にあるプロキシ、TLS、独自の認証局。
 - [設定、ライセンス、メッセージング](#設定ライセンスメッセージング): 環境変数、起動時のマイグレーション、マスター管理者の二要素認証、Enterprise ライセンス、メッセージングとカスタムチャネル、Slack と Microsoft Teams。
 - [ホストとクラスターから見たもの](#ホストとクラスターから見たもの): スケジュールされた doctor がサーバーやクラスターで見つけたものと、そのレポートが途絶えたとき。
 - [実行できなかったチェック](#実行できなかったチェック): OneUptime が確認対象を読み取れなかったとき。
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL が `max_connections` に近づいています。すべての接続が使われると、新しい接続を拒否し、リクエストとバックグラウンドジョブが失敗します。
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+OneUptime のヘルスは、すべての接続を OneUptime のロールが開ける数と比べて数え、検出結果、 **ヘルス > 容量** とそのメール、停止の通知のすべてで、同じ一つのルールで判定します。80% からは確認する価値があります: 容量のページは上限に近いと示し、マスター管理者にメールを送ります。90% からは直すべきものです: 容量のメールはクリティカルと示され、停止の通知が送られます。接続数が 80% を下回ると、通知は終わったと伝えます。
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 ### Valkey メモリ
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey が `maxmemory` に近づいているか、`maxmemory` が設定されていません。いっぱいになると書き込みを拒否します: バックグラウンドジョブをキューに入れられなくなり、テレメトリも拒否されます。
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime のヘルスは、検出結果、 **ヘルス > 容量** とそのメール、停止の通知のすべてで、これを同じ一つのルールで判定します。`maxmemory` の 70% からは確認する価値があります: 容量のページは上限に近いと示し、マスター管理者にメールを送ります。85% からは直すべきものです: OneUptime はそこでテレメトリを拒否し (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`。これをより低く設定した場合は、その値から直すべきものになります)、容量のメールはクリティカルと示され、停止の通知が送られます。Valkey が 70% を下回ると、通知は終わったと伝えます。`maxmemory` のない Valkey も確認する価値があります: サーバーのメモリがなくなるまで大きくなり、その後強制終了されます。
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey が空きを作るためにキーを削除し、それとともにバックグラウンドジョブ、レート制限のカウンター、ロックが失われました。退避ポリシーが `noeviction` でなく、メモリがいっぱいのときに起きます。[Valkey の退避ポリシー](#valkey-の退避ポリシー) と [Valkey メモリ](#valkey-メモリ) のとおり、両方を直してください。
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey は、起動した時点から退避したキーを数えます。OneUptime のヘルスは、直近 30 分間に退避された数を、起動以降の数とともに示します: 数分ごとに Valkey のカウンターの読み取り値を Valkey に保存し、それらを比べます。最後の退避から 30 分たつと、Valkey を再起動しなくても検出結果は消え、停止の通知も終わります。以前の読み取り値がない場合、起動から一時間未満の Valkey の数は最近のものとして数えます。それより長く動いている Valkey の数は、いつ起きたかを OneUptime が判断できないため、示しません。
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey が `maxclients` に達したため、接続を拒否しました。アプリ、ワーカー、プローブの各接続が数えられます。
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+退避されたキーと同じように、OneUptime のヘルスは直近 30 分間に拒否された数を示し、最後の拒否から 30 分たつと検出結果は消えます。その間に 100 件からは直すべきものです。
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 ボリュームがいっぱいの場合: `valkey.master.persistence.size` を引き上げてから、`helm upgrade` を実行します。
 :::
 
-### Valkey restarted
+### Valkey が再起動しました
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+OneUptime のキューを保持する Valkey が、直近一日以内に再起動しました: そのコンテナーまたはポッドが再起動された、メモリのために強制終了された、別のノードに移された、またはサーバーが再起動されたためです。既定では Valkey はディスクに何も保存しないため、空の状態で戻り、そこで待っていたジョブはすべて失われます: 開いたばかりのインシデントのメール、SMS、電話など、まだ送信されていない通知、ワークフローの実行、順番を待っていた再試行、まだ処理されていないモニターの結果とテレメトリです。スケジュールされたジョブは失われません: Valkey が戻ると、各 OneUptime サーバーがもう一度追加します。
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+検出結果は、Valkey がいつ再起動したかを、その後一日のあいだ示します。Valkey が append-only ファイルを保持している場合は、キューのジョブが保たれたと示します。OneUptime の実行中に Valkey が保持していたものを失うと、OneUptime はどのキューがジョブを保持していたかとその数も記録し、失われたテレメトリの検出結果と「ダウンタイムと失われたテレメトリ」カードがそれらを示します。
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+ジョブを保つにはコストがかかります: Valkey はすべての変更を、毎秒同期される append-only ファイルとしてディスクに書き込むため、ディスク容量を使い、遅いディスクではわずかに遅延が増えます。Kubernetes では、ファイルを書き直す余地を残すため、メモリの上限も低めに設定されます。
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+再起動をまたいでキューのジョブを保つには、`config.env` で `VALKEY_APPEND_ONLY=yes` を設定してから、`npm start` を実行します。これをオンにするために Valkey は一度再起動し、その再起動では保持していたものは保たれません。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+再起動をまたいでキューのジョブを保つには、ディスクに保存されるキュー専用の Valkey でキューを動かす (`valkey.queue.enabled: true`) か、`valkey.master.persistence.enabled: true` を設定し、どちらも速いディスクで使ってから、`helm upgrade` を実行します。Kubernetes ではアップグレードで Valkey の StatefulSet にボリュームを追加できないため、その前に、ポッドを動かしたまま StatefulSet を削除します: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
 :::
 
 ## ClickHouse のヘルス
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## アドレスと証明書
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+Admin Dashboard の **OneUptime のヘルス** にある **ネットワークとドメイン** は、このセクションがチェックするものを、失敗した各項目の直し方とともに一つのページに示します: 訪問者と同じ方法で開いたアドレス (その名前、OneUptime に届くときのホスト名と HTTPS、WebSocket、50 MB のリクエスト、gRPC 経由の OTLP、HSTS、利用者が受け取る証明書)、OneUptime が訪問者のアドレスをどう区別しているか、プロジェクトのカスタムドメインの数と、そのうち証明書の更新に失敗しているものや期限が切れるものの数、およびその理由、そして設定が使うサーバー外の各サービス (直接、または送信プロキシを通して接続) です。問い合わせるのは、設定に名前がある宛先だけです。カスタムドメインはどれも名前を挙げずに数えるだけで、各ドメインはそのプロジェクトのものなので、何が問題かはプロジェクトの **セットアップのヘルス** が示します。ページを開くと、チェックが最後に見つけたものが表示され、直近一日にチェックが実行されていなければ実行します。 **再実行** で今すぐ実行します。 **サポート用にコピー** はそのすべてをコピーし、サポートバンドルの `networkAndDomains` にも同じ内容が入ります。
 
 ### 共有ビジターアドレス
 
@@ -978,7 +978,7 @@ AWS Classic Load Balancer など、接続を自身で終端するロードバラ
 
 ### ライブ更新
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+ページは `/realtime/socket` への接続を通して自動で更新されます。`Upgrade` と `Connection` ヘッダーを渡さない、OneUptime の前段にあるプロキシは WebSocket を止めます。開いたままの接続を閉じるプロキシは WebSocket を切断します。ページのロングポーリングのリクエストを複数の App サーバーに振り分けるプロキシは、フォールバックを壊します。丸一日の接続のどれにも WebSocket がなかった場合、OneUptime は前段のプロキシが WebSocket をブロックしていると示し、 [アドレスのチェック](#oneuptime-の前段にあるプロキシ) が最後に名前を挙げたプロキシの直し方を添えます。WebSocket の接続が一つあれば、この検出結果は消えます。
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 OneUptime のゲートウェイは WebSocket を渡します。独自の ingress コントローラーの背後では、その読み取りと送信のタイムアウトを一分より長くし、WebSocket を渡すようにします: [ライブ更新がブラウザーに届かない](/docs/installation/kubernetes#ライブ更新がブラウザーに届かない) を参照してください。
 :::
 
-### The proxy in front of OneUptime
+### OneUptime の前段にあるプロキシ
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` と `diagnose.sh` は、ブラウザーやエクスポーターと同じように、前段にあるものを通して、利用者が開くアドレスを OneUptime に開かせます。通らなかったものはそれぞれ検出結果となり、応答したプロキシで変更する行が示されます:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#独自のプロキシを通して) shows.
+- **ホスト名。** OneUptime は、自身のアドレス、ステータスページ、カスタムドメインを `Host` ヘッダーで区別するため、プロキシはブラウザーが送ったものを渡す必要があります。Nginx: `proxy_set_header Host $host;`。Apache: `ProxyPreserveHost On`。
+- **HTTPS。** TLS を終端するプロキシは `X-Forwarded-Proto: https` を送る必要があります。送らないと、OneUptime は `http://` のリンクを作り、サインイン用の Cookie を HTTPS 上に保ちません。Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`。
+- **WebSocket。** ライブ更新は `/realtime/` で WebSocket を開きます。WebSocket がないと、ページはロングポーリングに切り替わります。これは遅く、各ページのリクエストが同じ App サーバーに届く必要があります。Nginx: `proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;`、`proxy_set_header Connection "upgrade";`。Cloudflare: **Network** の **WebSockets**。
+- **50 MB のリクエスト。** OneUptime は最大 50 MB のリクエストを受け付けます: 添付ファイル、プローブのスクリーンショット、テレメトリのバッチです。Nginx は、指定しない限り 1 MB を超えるものを拒否します: `client_max_body_size 50M;`。ingress-nginx: アノテーション `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
+- **gRPC 経由の OTLP。** エクスポーターがこのアドレスに gRPC で OTLP を送らない限り、変更するものはありません。送る場合は、 [独自のプロキシを通して](/docs/installation/docker-compose#独自のプロキシを通して) のとおり、プロキシが HTTP/2 を話し、`/opentelemetry.proto.collector.` をポート 4317 に渡す必要があります。
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime は応答からプロキシを見分けます: `Server` と `Via` ヘッダー、そしてエラーページです。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare、AWS と Google Cloud のロードバランサーには、それぞれ専用の行が示されます。それ以外のプロキシには、よく使われるものの行が示されます。このチェックはプロキシを通して約 55 MB を送りますが、OneUptime は何も保存しません。`localhost` など、サーバー自身の `HOST` はチェックしません。
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#プロキシを構成する) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+検出結果が示す行をプロキシで変更し、プロキシを再読み込みしてから、もう一度 `npm run doctor` を実行します。 [プロキシを構成する](/docs/installation/docker-compose#プロキシを構成する) に、すべてを通す Caddy と Nginx の設定があります。独自のプロキシがない場合は OneUptime の ingress が応答し、すべてを通します。
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#インストールを確認する) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` は、リリースの前段にあるものを通して、app のポッドからチェックを実行します: 入手方法は [インストールを確認する](/docs/installation/kubernetes#インストールを確認する) にあります。チャートのゲートウェイはすべてを通し、チャートが Ingress に設定するアノテーションを使えば、`nginx` クラスの ingress コントローラー (`ingress.enabled`) もすべてを通します。ほかのクラスでは、そのコントローラーが必要とするものを Helm の values の `ingress.annotations` に追加してから、`helm upgrade` と `diagnose.sh` をもう一度実行します。クラスターの前段にあるロードバランサーや CDN は、それぞれのコンソールで設定します。
 :::
 
 ### TLS 証明書
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 各手順は [独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する) にあります。
-
-### カスタムドメインの証明書
-
-OneUptime は、プロジェクトが追加する各カスタムドメインの証明書を Let's Encrypt に注文し、自分で更新します。ドメインの注文が失敗し続けると、検出結果は、原因がどちらの側にあるかによってそのドメインを示します:
-
-- DNS や CAA レコードなど、ドメインのプロジェクトだけが直せる原因: このサーバーでは何も変わりません。プロジェクトの **カスタムドメイン** ページにあるドメインの **ステータス** が理由を示し、OneUptime は試行を続けます。
-- Let's Encrypt が到達できないポート 80 や、ここから到達できない Let's Encrypt など、このサーバー側の原因: 各注文は、ドメインとともに Let's Encrypt の理由をログに記録します。それを直せば、OneUptime が自分で更新します。
-
-プロジェクトがアップロードした証明書は、そのプロジェクトだけが更新します: プロジェクトは更新したものを **カスタムドメイン** ページでアップロードします。
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker` コンテナーが動いている場合は、`npm run logs --services=worker` も読みます。このサーバーのポート 80 をインターネットに開き、サーバーが Let's Encrypt に到達できるようにします。
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker.enabled` の場合は、`kubectl logs deploy/my-oneuptime-worker` も読みます。ロードバランサーや ingress を通して Let's Encrypt がポート 80 に到達でき、ポッドが Let's Encrypt に到達できるようにします。
-:::
 
 ## 設定、ライセンス、メッセージング
 
@@ -1412,5 +1386,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | このサーバーに届かない Twilio のコールバック | [プライベートなデプロイからコールバックを公開する](/docs/self-hosted/twilio-integration#プライベートなデプロイからコールバックを公開する) |
 | Kubernetes での Helm チャート | [チャートの警告](/docs/installation/kubernetes#チャートの警告) |
 | テレメトリの書き込み | [既定値が変わった設定](/docs/installation/upgrading#既定値が変わった設定) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#クイックスタートをアップデートする) |
+| バージョン、進行中のアップグレード、新しいバージョンが移行したデータベース | [アップグレード](/docs/installation/upgrading)、スタンドアロン・クイックスタートでは [クイックスタートをアップデートする](/docs/installation/docker-compose#クイックスタートをアップデートする) |
 | データストアのバージョン: OneUptime が動作するものより古い、サポート終了を迎えた、または OneUptime がテストしたものより新しい | [データストアのバージョン](/docs/installation/upgrading#データストアのバージョン) |

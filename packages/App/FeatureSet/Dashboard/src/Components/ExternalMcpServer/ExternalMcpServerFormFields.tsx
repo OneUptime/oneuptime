@@ -5,7 +5,12 @@ import {
 import ExternalMcpServer from "Common/Models/DatabaseModels/ExternalMcpServer";
 import ExternalMcpServerAuthType from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import {
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+} from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerLimits";
+import {
   getExternalMcpServerHeadersProblem,
+  getExternalMcpServerToolCallTimeoutProblem,
   getExternalMcpServerUrlProblem,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
 import Dictionary from "Common/Types/Dictionary";
@@ -142,6 +147,13 @@ export function getFormUrlProblem(values: unknown): string | null {
   return getExternalMcpServerUrlProblem(url, "The URL");
 }
 
+// Why the server's Tool Call Timeout (Seconds) cannot be saved, or null.
+export function getFormToolCallTimeoutProblem(values: unknown): string | null {
+  return getExternalMcpServerToolCallTimeoutProblem(
+    asValues(values)["toolCallTimeoutInSeconds"],
+  );
+}
+
 /*
  * The headers, one row each: a name and its value, both text. The shared
  * key/value editor, with text values only - a header has no number or
@@ -272,6 +284,28 @@ export const getExternalMcpServerFormFields: () => Array<
       hideColumnDescription: true,
       placeholder: EXTERNAL_MCP_SERVER_FIELD_COPY.descriptionPlaceholder,
       collapsibleSection: serverMore,
+    },
+    {
+      field: {
+        toolCallTimeoutInSeconds: true,
+      },
+      title: "Tool Call Timeout (Seconds)",
+      description: EXTERNAL_MCP_SERVER_FIELD_COPY.toolCallTimeoutHint,
+      stepId: "server",
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      hideColumnDescription: true,
+      validation: {
+        minValue: MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+        maxValue: MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS,
+      },
+      customValidation: (
+        values: FormValues<ExternalMcpServer>,
+      ): string | null => {
+        return getFormToolCallTimeoutProblem(values);
+      },
+      collapsibleSection: serverMore,
+      dataTestId: "external-mcp-server-tool-call-timeout",
     },
     {
       field: {

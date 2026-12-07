@@ -1,3 +1,4 @@
+import logger from "../../Logger";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import {
@@ -41,10 +42,29 @@ import {
   CodeHostPullRequestSummary,
   CodeHostRepository,
   CodeHostRepositoryPage,
+  CodeHostReviewerRequestResult,
   CodeHostServerInfo,
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
 import CodeHostFilesMovedError from "./CodeHostFilesMovedError";
+import CiFailureLogSanitizer, {
+  CiFailureSection,
+  DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+} from "../../AI/CodeFix/CiFailureLogSanitizer";
+
+export interface ForgejoFailingStatus {
+  context: string;
+  state: string;
+  description?: string | undefined;
+  targetUrl?: string | undefined;
+}
+
+export interface ForgejoFailingStatusReport {
+  headSha?: string | undefined;
+  failingCheckNames: Array<string>;
+  failingStatuses: Array<ForgejoFailingStatus>;
+  summaryText: string;
+}
 
 /*
  * What Forgejo and Gitea say when they refuse a commit held to the files
@@ -664,6 +684,96 @@ export default class ForgejoApi {
       : [];
 
     return ForgejoApi.summarizeStatuses(statuses);
+  }
+
+  /*
+   * Reads bounded, redacted failing commit statuses for a Forgejo/Gitea ref
+   * so CI auto-repair can see which checks failed and their status text.
+   */
+  public async getFailingStatuses(data: {
+    owner: string;
+    name: string;
+    ref: string;
+    maxStatuses?: number | undefined;
+  }): Promise<ForgejoFailingStatusReport> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/commits/${CodeHostUrl.encodePath(data.ref)}/status`,
+    );
+
+    const combined: JSONObject = ForgejoApi.asObject(
+      answer.json,
+      "the commit's status",
+    );
+    const headSha: string = CodeHostText.readString(combined["sha"]);
+    const rawStatuses: JSONArray = Array.isArray(combined["statuses"])
+      ? (combined["statuses"] as JSONArray)
+      : [];
+    const maxStatuses: number = Math.max(
+      1,
+      Math.min(20, data.maxStatuses ?? 5),
+    );
+    const failingStatuses: Array<ForgejoFailingStatus> = [];
+    const sections: Array<CiFailureSection> = [];
+
+    for (const entry of rawStatuses) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const item: JSONObject = entry as JSONObject;
+      const state: string = CodeHostText.readString(
+        item["status"] ?? item["state"],
+      ).toLowerCase();
+
+      if (!FAILED_STATES.includes(state)) {
+        continue;
+      }
+
+      const context: string =
+        CiFailureLogSanitizer.redactText(
+          CodeHostText.readString(item["context"]),
+        ).trim() || "CI check";
+      const description: string = CiFailureLogSanitizer.redactText(
+        CodeHostText.readString(item["description"]),
+      ).trim();
+      const targetUrl: string = CodeHostText.readString(item["target_url"]);
+
+      failingStatuses.push({
+        context,
+        state,
+        ...(description ? { description } : {}),
+        ...(targetUrl ? { targetUrl } : {}),
+      });
+
+      const bodyLines: Array<string> = [`State: ${state}`];
+
+      if (description) {
+        bodyLines.push(`Description: ${description}`);
+      }
+
+      sections.push({
+        title: `Status: ${context}`,
+        body: bodyLines.join("\n"),
+      });
+
+      if (failingStatuses.length >= maxStatuses) {
+        break;
+      }
+    }
+
+    return {
+      ...(headSha ? { headSha } : {}),
+      failingCheckNames: failingStatuses.map(
+        (status: ForgejoFailingStatus): string => {
+          return status.context;
+        },
+      ),
+      failingStatuses,
+      summaryText: CiFailureLogSanitizer.formatFailureSummary(
+        sections,
+        DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+      ),
+    };
   }
 
   public static summarizeStatuses(statuses: JSONArray): CodeHostCiSummary {
@@ -1295,6 +1405,94 @@ export default class ForgejoApi {
   }
 
   /*
+   * Best-effort request for Forgejo / Gitea pull request reviewers via
+   * `POST /repos/{owner}/{name}/pulls/{index}/requested_reviewers`.
+   * Non-blocking: never throws on API errors.
+   */
+  public async requestPullRequestReviewers(data: {
+    owner: string;
+    name: string;
+    number: number;
+    reviewers?: ReadonlyArray<string> | undefined;
+    teamReviewers?: ReadonlyArray<string> | undefined;
+  }): Promise<CodeHostReviewerRequestResult> {
+    const clean: (
+      items?: ReadonlyArray<string> | undefined,
+    ) => Array<string> = (
+      items?: ReadonlyArray<string> | undefined,
+    ): Array<string> => {
+      const result: Array<string> = [];
+      const seen: Set<string> = new Set<string>();
+
+      for (const raw of items || []) {
+        const handle: string = (raw || "").trim().replace(/^@+/, "");
+
+        if (!handle) {
+          continue;
+        }
+
+        const key: string = handle.toLowerCase();
+
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(handle);
+        }
+
+        if (result.length >= 15) {
+          break;
+        }
+      }
+
+      return result;
+    };
+
+    const reviewers: Array<string> = clean(data.reviewers);
+    const teamReviewers: Array<string> = clean(data.teamReviewers);
+    const pullNumber: number = Math.floor(data.number);
+
+    if (
+      !Number.isSafeInteger(pullNumber) ||
+      pullNumber <= 0 ||
+      (reviewers.length === 0 && teamReviewers.length === 0)
+    ) {
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+      };
+    }
+
+    try {
+      await this.client.postJson(
+        `${ForgejoApi.repositoryPath(data.owner, data.name)}/pulls/${pullNumber}/requested_reviewers`,
+        {
+          ...(reviewers.length > 0 ? { reviewers } : {}),
+          ...(teamReviewers.length > 0
+            ? { team_reviewers: teamReviewers }
+            : {}),
+        },
+      );
+
+      return {
+        requestedReviewers: reviewers,
+        requestedTeamReviewers: teamReviewers,
+      };
+    } catch (error) {
+      const message: string =
+        error instanceof Error ? error.message : String(error);
+
+      logger.warn(
+        `${this.client.getProviderName()} did not request reviewers for pull request #${pullNumber} in ${data.owner}/${data.name}: ${message}`,
+      );
+
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: message,
+      };
+    }
+  }
+
+  /*
    * The open pull request from one branch of the repository into another,
    * or null when there is none: what OneUptime finds when the server says
    * one is open already (409), so asking again for a fix's pull request
@@ -1462,6 +1660,105 @@ export default class ForgejoApi {
   }
 
   /*
+   * One commit and its changed files with unified diff patches when the
+   * server serves `/git/commits/{sha}.diff`, degrading gracefully to the
+   * patchless file list from `getCommit` on servers without the diff route.
+   */
+  public async getCommitWithPatches(data: {
+    owner: string;
+    name: string;
+    sha: string;
+  }): Promise<{
+    commit: CodeHostCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }> {
+    const base: {
+      commit: CodeHostCommitSummary;
+      files: Array<CodeHostCommitFile>;
+    } = await this.getCommit(data);
+
+    try {
+      const diffAnswer: CodeHostApiAnswer = await this.client.getText(
+        `${ForgejoApi.repositoryPath(data.owner, data.name)}/git/commits/${encodeURIComponent(data.sha)}.diff`,
+      );
+      const parsed: CodeHostChangedFiles = UnifiedDiff.splitFiles(
+        diffAnswer.text || "",
+        CODE_HOST_MAX_FILES,
+      );
+
+      if (parsed.files.length > 0) {
+        return {
+          commit: base.commit,
+          files: parsed.files,
+        };
+      }
+    } catch (error) {
+      if (error instanceof CodeHostHttpError && error.isCredentialRefusal()) {
+        throw error;
+      }
+      // Fall back to the file list without patches.
+    }
+
+    return {
+      commit: base.commit,
+      files: base.files.map((file: CodeHostCommitFile): CodeHostChangedFile => {
+        return {
+          filename: file.path,
+          status: file.status || "modified",
+          additions: file.additions ?? 0,
+          deletions: file.deletions ?? 0,
+          patch: null,
+        };
+      }),
+    };
+  }
+
+  // Recent commits touching a specific repository file path, newest first.
+  public async listCommitsForFile(data: {
+    owner: string;
+    name: string;
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<CodeHostCommitSummary>> {
+    const limit: number = Math.max(
+      1,
+      Math.min(CODE_HOST_MAX_COMMITS, Math.floor(data.limit ?? 10)),
+    );
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/commits`,
+      {
+        path: data.filePath,
+        page: 1,
+        limit,
+        stat: false,
+        verification: false,
+        files: false,
+        ...(data.ref && data.ref.trim() ? { sha: data.ref.trim() } : {}),
+      },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<CodeHostCommitSummary> = [];
+
+    for (const entry of entries) {
+      const commit: CodeHostCommitSummary | null = ForgejoApi.readCommit(entry);
+
+      if (commit) {
+        commits.push(commit);
+      }
+
+      if (commits.length >= limit) {
+        break;
+      }
+    }
+
+    return commits;
+  }
+
+  /*
    * The pull request a commit was merged with: the server knows it for a
    * pull request's merge commit (and its squash commit), and for no other.
    * None when it says nothing - a server older than the API answers 404
@@ -1515,6 +1812,171 @@ export default class ForgejoApi {
         url: CodeHostText.readString(pullRequest["html_url"]),
       },
     ];
+  }
+
+  // Chronological commits on a Forgejo/Gitea pull request.
+  public async listPullRequestCommits(data: {
+    owner: string;
+    name: string;
+    number: number;
+  }): Promise<
+    Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorLogin?: string | undefined;
+      authorEmail?: string | undefined;
+    }>
+  > {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/pulls/${Math.floor(data.number)}/commits`,
+      { limit: FORGEJO_PAGE_SIZE, page: 1 },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorLogin?: string | undefined;
+      authorEmail?: string | undefined;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const sha: string = CodeHostText.readString(obj["sha"]);
+
+      if (!CodeHostText.isCommitSha(sha)) {
+        continue;
+      }
+
+      const commitObj: JSONObject = (obj["commit"] as JSONObject) || {};
+      const commitAuthor: JSONObject =
+        (commitObj["author"] as JSONObject) || {};
+      const userObj: JSONObject = (obj["author"] as JSONObject) || {};
+      const login: string = CodeHostText.readString(userObj["login"]);
+      const email: string = CodeHostText.readString(commitAuthor["email"]);
+      const fullMessage: string = CodeHostText.readString(commitObj["message"]);
+
+      commits.push({
+        sha,
+        message: (fullMessage.split("\n")[0] || "").trim(),
+        authorName:
+          CodeHostText.readString(commitAuthor["name"]) || login || "unknown",
+        ...(login ? { authorLogin: login } : {}),
+        ...(email ? { authorEmail: email } : {}),
+      });
+    }
+
+    return commits;
+  }
+
+  // Review summaries and issue comments on a Forgejo/Gitea pull request.
+  public async listPullRequestComments(data: {
+    owner: string;
+    name: string;
+    number: number;
+    maxComments?: number | undefined;
+  }): Promise<
+    Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      createdAt: string;
+      isReviewSummary?: boolean | undefined;
+      reviewState?: string | undefined;
+    }>
+  > {
+    const limit: number = Math.min(Math.max(data.maxComments ?? 50, 1), 100);
+    const repoPath: string = ForgejoApi.repositoryPath(data.owner, data.name);
+    const prNum: number = Math.floor(data.number);
+    const comments: Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      createdAt: string;
+      isReviewSummary?: boolean | undefined;
+      reviewState?: string | undefined;
+    }> = [];
+
+    const readList: (path: string) => Promise<JSONArray> = async (
+      path: string,
+    ): Promise<JSONArray> => {
+      try {
+        const answer: CodeHostApiAnswer = await this.client.getJson(path, {
+          limit,
+        });
+        return Array.isArray(answer.json) ? (answer.json as JSONArray) : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const [reviewsRaw, issueRaw]: [JSONArray, JSONArray] = await Promise.all([
+      readList(`${repoPath}/pulls/${prNum}/reviews`),
+      readList(`${repoPath}/issues/${prNum}/comments`),
+    ]);
+
+    for (const entry of reviewsRaw) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const login: string = CodeHostText.readString(user["login"]);
+      const state: string = CodeHostText.readString(obj["state"]);
+
+      comments.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: login,
+        isBot: Boolean(user["is_bot"]),
+        createdAt: CodeHostText.readString(obj["submitted_at"]),
+        isReviewSummary: true,
+        ...(state ? { reviewState: state } : {}),
+      });
+    }
+
+    for (const entry of issueRaw) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const login: string = CodeHostText.readString(user["login"]);
+
+      comments.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: login,
+        isBot: Boolean(user["is_bot"]),
+        createdAt: CodeHostText.readString(obj["created_at"]),
+      });
+    }
+
+    return comments.slice(0, limit);
   }
 
   /*

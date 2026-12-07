@@ -160,7 +160,7 @@ flowchart TB
 - در **آنکال** > **پیشرفته** > **گزارش اجراها**، برای همهٔ سیاست‌ها، جایی که فراخوانی‌های مستقیم از گردش‌های کار و چت با عنوان **فراخوانی مستقیم** فهرست می‌شوند؛
 - در صفحهٔ **اجراهای آنکال** یک حادثه یا یک هشدار.
 
-Each row shows what triggered the run, when, its **Status** and who acknowledged it. **View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person. A level that paged nobody says why, with **Moved on at once** under it: the policy did not wait for it. So does a level none of whose pages was delivered, which shows **No page at this level was delivered**. Someone another policy, or a page sent to them directly, was paging already shows **Already Paged**: see [When several policies page](#وقتی-چند-سیاست-فرا-میخوانند). On OneUptime Cloud, execution logs need the **Growth** plan.
+هر ردیف نشان می‌دهد چه چیزی اجرا را آغاز کرد، کی، **وضعیت** آن و چه کسی آن را تأیید کرد. با **مشاهده خط زمانی**، **خط زمانی اجرا** باز می‌شود: هر قاعدهٔ تشدید، چه کسی را فراخواند، از راه کدام زمان‌بندی، و هر فراخوان چگونه پایان یافت. **اطلاع‌رسانی از طریق** نشان می‌دهد هر فراخوان چگونه به فرد خود رسید: تماس تلفنی، پیامک، ایمیل، اعلان پوش و مانند آن. زمان‌بندی‌ای که کسی در آن آنکال نیست به‌جای یک فرد **هیچ‌کس آنکال نبود** را نشان می‌دهد. سطحی که کسی را فرا نخواند می‌گوید چرا، با **بی‌درنگ ادامه یافت** زیر آن: سیاست منتظرش نماند. سطحی هم که هیچ‌یک از فراخوان‌هایش تحویل داده نشد چنین است، و **هیچ فراخوانی در این سطح تحویل داده نشد** را نشان می‌دهد. کسی که سیاست دیگری، یا فراخوانی که مستقیم برایش فرستاده شده بود، از پیش او را فرا می‌خواند **پیش‌تر فراخوانده شده** را نشان می‌دهد: [وقتی چند سیاست فرا می‌خوانند](#وقتی-چند-سیاست-فرا-میخوانند) را ببینید. در OneUptime Cloud، لاگ‌های اجرا به طرح **Growth** نیاز دارند.
 
 ## بایگانی یا حذف یک سیاست
 
@@ -210,7 +210,7 @@ OneUptime سیاست‌های در حال اجرا را هر دقیقه یک ب�
 :::details سطح بعدی بی‌درنگ و بدون انتظار فراخوانده شد
 سطح پیش از آن کسی برای فراخواندن نداشت: پاسخ‌دهنده‌ای نداشت، کسی در زمان‌بندی‌هایش آنکال نبود، یا کسی در دسترس نبود. سطحی که کسی را فرا نمی‌خواند انتظاری ندارد، پس سطح بعدی همین که سیاست به آن برسد فراخوانده می‌شود. **مشاهده خط زمانی** نشان می‌دهد چرا آن سطح کسی را فرا نخواند.
 
-Or every page the level before it sent was reported undelivered, such as an SMS the carrier could not deliver, and its people had nothing left to send: nobody could see the page to acknowledge it. The incident's or alert's feed says so, after a line for each page that failed, and **Who Was Told** on the incident or alert says why each one failed. See [How the levels page people](/docs/on-call/escalation-rules#سطحها-چگونه-افراد-را-خبر-میکنند).
+یا هر فراخوانی که سطح پیش از آن فرستاد تحویل‌نشده گزارش شد، مانند پیامکی که اپراتور نتوانست تحویل دهد، و افرادش چیزی برای فرستادن باقی نداشتند: کسی نمی‌توانست فراخوان را ببیند تا آن را تأیید کند. فید حادثه یا هشدار این را می‌گوید، پس از خطی برای هر فراخوانی که ناموفق ماند، و **چه کسانی مطلع شدند** در حادثه یا هشدار می‌گوید هر کدام چرا ناموفق ماند. [سطح‌ها چگونه افراد را خبر می‌کنند](/docs/on-call/escalation-rules#سطحها-چگونه-افراد-را-خبر-میکنند) را ببینید.
 :::
 
 :::details یک حادثه سیاستی را نشان می‌دهد که کسی را فرا نخواند

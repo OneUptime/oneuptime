@@ -28,7 +28,7 @@ De database bewaart een bekende tekst, versleuteld met `ENCRYPTION_SECRET` de ee
 - **Het ontsleutelen lukt**: niets te melden.
 - **Het lukt niet**: OneUptime start niet, zodat er niets met de verkeerde sleutel wordt geschreven. Het log zegt waarom, op één regel bij elk `LOG_LEVEL` behalve `OFF`, en dat doen `npm run doctor` en `diagnose.sh` ook.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+Een installatie die een release van vóór deze controle draaide, heeft nog geen bekende tekst. De eerste start leest in plaats daarvan een steekproef van de inloggegevens die ze opslaat, en schrijft de bekende tekst alleen wanneer elk ervan met `ENCRYPTION_SECRET` kan worden ontsleuteld. Lukt dat niet, dan zeggen de pagina **OneUptime-gezondheid** van het Admin Dashboard en het log dat `ENCRYPTION_SECRET` niet de sleutel is, en start OneUptime toch.
 
 `npm run restore` controleert een back-up op dezelfde manier voordat het iets wijzigt, en het terugzetten van de Enterprise Edition vraagt u een vakje aan te vinken voordat het een back-up terugzet die met een andere `ENCRYPTION_SECRET` is gemaakt.
 
@@ -36,7 +36,7 @@ An installation that ran a release before this check has no known text yet. Its 
 
 OneUptime zegt:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET is niet de sleutel waarmee deze database is versleuteld: opgeslagen inloggegevens worden als leeg gelezen, aanmeldingen met een wachtwoord mislukken, en API-, sonde- en ingestiesleutels komen niet overeen.
 
 Dit gebeurt wanneer `ENCRYPTION_SECRET` is gewijzigd nadat de gegevens zijn geschreven: een verhuizing naar een nieuwe server met een nieuwe `config.env`, een back-up die op een andere installatie is teruggezet, een Helm-herinstallatie die een nieuw Secret `<release>-secrets` maakte, of een typefout.
 

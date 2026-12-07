@@ -726,4 +726,70 @@ export const getDisplaySectionTestId: (id: DisplaySectionId) => string = (
   return `status-page-display-section-${id}`;
 };
 
+/*
+ * Read-only view of the display settings that shape the Status Page Live
+ * Preview (navigation tabs, uptime window length, and overall uptime readout),
+ * kept here so every display-setting column stays declared in one place.
+ */
+export interface StatusPagePreviewDisplaySettings {
+  showIncidents: boolean;
+  showAnnouncements: boolean;
+  showScheduledMaintenance: boolean;
+  uptimeHistoryDays: number;
+  showOverallUptimePercent: boolean;
+  overallUptimePrecision: UptimePrecision;
+}
+
+export const getStatusPagePreviewDisplaySelect: () => Select<StatusPage> =
+  (): Select<StatusPage> => {
+    return {
+      showIncidentsOnStatusPage: true,
+      showAnnouncementsOnStatusPage: true,
+      showScheduledMaintenanceEventsOnStatusPage: true,
+      showUptimeHistoryInDays: true,
+      showOverallUptimePercentOnStatusPage: true,
+      overallUptimePercentPrecision: true,
+    };
+  };
+
+export const readStatusPagePreviewDisplaySettings: (
+  statusPage: StatusPage | null,
+) => StatusPagePreviewDisplaySettings = (
+  statusPage: StatusPage | null,
+): StatusPagePreviewDisplaySettings => {
+  const rawDays: number | undefined = statusPage?.showUptimeHistoryInDays;
+  const defaultDays: number = getDisplaySettingDefault(
+    "showUptimeHistoryInDays",
+  ) as number;
+  const clampedDays: number =
+    typeof rawDays === "number" && Number.isFinite(rawDays) && rawDays >= 1
+      ? Math.min(Math.round(rawDays), MAX_UPTIME_HISTORY_DAYS)
+      : defaultDays;
+
+  return {
+    showIncidents:
+      statusPage?.showIncidentsOnStatusPage ??
+      (getDisplaySettingDefault("showIncidentsOnStatusPage") as boolean),
+    showAnnouncements:
+      statusPage?.showAnnouncementsOnStatusPage ??
+      (getDisplaySettingDefault("showAnnouncementsOnStatusPage") as boolean),
+    showScheduledMaintenance:
+      statusPage?.showScheduledMaintenanceEventsOnStatusPage ??
+      (getDisplaySettingDefault(
+        "showScheduledMaintenanceEventsOnStatusPage",
+      ) as boolean),
+    uptimeHistoryDays: clampedDays,
+    showOverallUptimePercent:
+      statusPage?.showOverallUptimePercentOnStatusPage ??
+      (getDisplaySettingDefault(
+        "showOverallUptimePercentOnStatusPage",
+      ) as boolean),
+    overallUptimePrecision:
+      statusPage?.overallUptimePercentPrecision ||
+      (getDisplaySettingDefault(
+        "overallUptimePercentPrecision",
+      ) as UptimePrecision),
+  };
+};
+
 export default StatusPageDisplaySettingsCopy;

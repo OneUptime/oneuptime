@@ -137,13 +137,16 @@ export default class CallerPlan {
    * create or update writes a column that names one (PlanGates). Every other
    * operation needs no plan, and its props come back as they are.
    *
-   * Nor is it read for a read by someone not signed in, with no API key,
-   * of a table not read by Public (PublicPermission.isRefusedAsNotSignedIn):
-   * the read refuses them before it weighs a plan (BasePermission), so its
-   * plan decides nothing. A count, a grouped count (#12436) or any other
-   * aggregate asks for it before that refusal, and with billing on read the
-   * plan of whichever project an anonymous request named - each a miss of
-   * the cache, so the database - before refusing it.
+   * Nor is it read for an operation by someone not signed in, with no API
+   * key, on a table not Public for it (PublicPermission
+   * .isRefusedAsNotSignedIn): every check refuses them before it weighs a
+   * plan - a read in BasePermission, a write in TablePermission and
+   * DatabaseService.checkCallerBeforeHooks - so their plan decides nothing.
+   * A count, a grouped count (#12436) or any other aggregate asked for it
+   * before that refusal, and so did ModelPermission's update and delete
+   * checks, which API handlers and services call themselves: with billing
+   * on, each read the plan of whichever project an anonymous request named
+   * - a miss of the cache, so the database - before refusing it.
    */
   public static async withPlanFor(data: {
     props: DatabaseCommonInteractionProps;
@@ -154,12 +157,11 @@ export default class CallerPlan {
   }): Promise<DatabaseCommonInteractionProps> {
     if (
       !CallerPlan.isPlanMissing(data.props) ||
-      (data.type === DatabaseRequestType.Read &&
-        PublicPermission.isRefusedAsNotSignedIn(
-          data.modelType,
-          data.props,
-          data.type,
-        )) ||
+      PublicPermission.isRefusedAsNotSignedIn(
+        data.modelType,
+        data.props,
+        data.type,
+      ) ||
       !PlanGates.isPlanAtStake(new data.modelType(), data.type, data.data)
     ) {
       return data.props;

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import AIInsightEvidence, {
+  AIInsightCorrelationEvidence,
+  AIInsightImpactPriorityEvidence,
   DeployRegressionInsightEvidence,
   ExceptionInsightEvidence,
   ExceptionStackTraceInsightEvidence,
@@ -8,7 +10,10 @@ import AIInsightEvidence, {
   LogSpikeInsightEvidence,
   MetricDriftInsightEvidence,
   MetricInsightEvidence,
+  ProductFunnelDropInsightEvidence,
   ProfileInsightEvidence,
+  RumFrustrationInsightEvidence,
+  RumWebVitalsInsightEvidence,
   TraceInsightEvidence,
 } from "../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../Types/AI/AIInsightType";
@@ -23,7 +28,10 @@ import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
  * section survives a JSON round trip with its real numbers intact.
  */
 
-type EvidenceSection = keyof AIInsightEvidence;
+type EvidenceSection = Exclude<
+  keyof AIInsightEvidence,
+  "impactPriority" | "codeOwners" | "correlation"
+>;
 
 /*
  * The compiler rejects this map if an AIInsightType is added without deciding
@@ -49,6 +57,9 @@ const SECTION_FOR_TYPE: Record<AIInsightType, EvidenceSection> = {
   [AIInsightType.MetricHistogramBuckets]: "metric",
   [AIInsightType.MetricMissingMetrics]: "metric",
   [AIInsightType.MetricMissingRequestMetrics]: "metric",
+  [AIInsightType.RumFrustrationSpike]: "rumFrustration",
+  [AIInsightType.RumWebVitalsRegression]: "rumWebVitals",
+  [AIInsightType.ProductFunnelDrop]: "productFunnel",
 };
 
 const ALL_SECTIONS: Array<EvidenceSection> = [
@@ -63,6 +74,9 @@ const ALL_SECTIONS: Array<EvidenceSection> = [
   "exceptionStackTrace",
   "log",
   "metric",
+  "rumFrustration",
+  "rumWebVitals",
+  "productFunnel",
 ];
 
 const setSections: (evidence: AIInsightEvidence) => Array<string> = (
@@ -277,6 +291,103 @@ const metricEvidence: MetricInsightEvidence = {
   hasOverflow: true,
 };
 
+const rumFrustrationEvidence: RumFrustrationInsightEvidence = {
+  rumApplicationId: "7e6a3c1a-1111-4222-8333-944455556666",
+  rumApplicationName: "storefront-web",
+  route: "/checkout",
+  elementOrSignal: "Submit Payment Button",
+  dominantSignal: "rageClick",
+  windowStartTime: "2026-12-07T14:00:00.000Z",
+  windowEndTime: "2026-12-07T15:00:00.000Z",
+  baselineStartTime: "2026-12-06T14:00:00.000Z",
+  baselineEndTime: "2026-12-07T14:00:00.000Z",
+  recentSessionCount: 120,
+  recentFrustratedSessionCount: 36,
+  recentFrustrationEventCount: 54,
+  recentFrustrationRatePerSession: 0.45,
+  recentSignals: {
+    rageClicks: 42,
+    deadClicks: 8,
+    errorClicks: 4,
+    refreshRage: 0,
+    customFrustrationSignals: 0,
+  },
+  baselineSessionCount: 2400,
+  baselineFrustratedSessionCount: 96,
+  baselineFrustrationEventCount: 120,
+  baselineFrustrationRatePerSession: 0.05,
+  baselineSignals: {
+    rageClicks: 80,
+    deadClicks: 30,
+    errorClicks: 10,
+    refreshRage: 0,
+    customFrustrationSignals: 0,
+  },
+  spikeMultiplier: 10.5,
+  sampleSessionIds: ["0123456789abcdef0123456789abcdef"],
+  releaseCorrelation: {
+    appVersion: "2.4.0",
+    previousAppVersion: "2.3.9",
+  },
+};
+
+const rumWebVitalsEvidence: RumWebVitalsInsightEvidence = {
+  rumApplicationId: "7e6a3c1a-1111-4222-8333-944455556666",
+  rumApplicationName: "storefront-web",
+  vitalKey: "lcp",
+  vitalLabel: "Largest Contentful Paint",
+  metricName: "web_vital.lcp",
+  unit: "ms",
+  route: "/products/:id",
+  routeAttribute: "app.route",
+  windowStartTime: "2026-12-07T14:00:00.000Z",
+  windowEndTime: "2026-12-07T15:00:00.000Z",
+  baselineStartTime: "2026-12-06T14:00:00.000Z",
+  baselineEndTime: "2026-12-07T14:00:00.000Z",
+  recentP75: 4450,
+  baselineP75: 2800,
+  recentSampleCount: 85,
+  baselineSampleCount: 1400,
+  absoluteDelta: 1650,
+  relativeChangePercent: 58.93,
+  recentRating: "Poor",
+  baselineRating: "Needs Improvement",
+  reasons: [
+    "p75 LCP crossed into Poor (2800 ms -> 4450 ms, Poor threshold > 4000 ms)",
+  ],
+};
+
+const productFunnelEvidence: ProductFunnelDropInsightEvidence = {
+  rumApplicationId: "7e6a3c1a-1111-4222-8333-944455556666",
+  rumApplicationName: "storefront-web",
+  savedViewId: "8f0e1d2c-3b4a-4596-8877-665544332211",
+  funnelName: "Checkout Funnel",
+  funnelSource: "saved-funnel",
+  stepIndex: 2,
+  fromStepKind: "page",
+  fromStepName: "/checkout",
+  toStepKind: "custom",
+  toStepName: "order_completed",
+  windowStartTime: "2026-12-07T08:00:00.000Z",
+  windowEndTime: "2026-12-07T14:00:00.000Z",
+  baselineStartTime: "2026-12-06T08:00:00.000Z",
+  baselineEndTime: "2026-12-07T08:00:00.000Z",
+  recentEnteredCount: 200,
+  recentConvertedCount: 70,
+  recentConversionRatePercent: 35,
+  baselineEnteredCount: 800,
+  baselineConvertedCount: 480,
+  baselineConversionRatePercent: 60,
+  percentagePointDrop: 25,
+  relativeDropPercent: 41.67,
+  correlation: {
+    recentErrorSessionRatePercent: 18.5,
+    baselineErrorSessionRatePercent: 2.1,
+    errorRateDeltaPercentagePoints: 16.4,
+    reasons: ["client error session rate rose from 2.1% to 18.5% (+16.4pp)"],
+  },
+};
+
 describe("AIInsightEvidence", () => {
   test("every insight type maps to a known evidence section", () => {
     for (const type of Object.values(AIInsightType)) {
@@ -309,6 +420,9 @@ describe("AIInsightEvidence", () => {
     ],
     ["log", { log: logEvidence }],
     ["metric", { metric: metricEvidence }],
+    ["rumFrustration", { rumFrustration: rumFrustrationEvidence }],
+    ["rumWebVitals", { rumWebVitals: rumWebVitalsEvidence }],
+    ["productFunnel", { productFunnel: productFunnelEvidence }],
   ] as Array<[EvidenceSection, AIInsightEvidence]>)(
     "%s evidence survives a JSON round trip with exactly one section set",
     (section: EvidenceSection, evidence: AIInsightEvidence) => {
@@ -527,5 +641,138 @@ describe("AIInsightEvidence", () => {
         },
       ),
     ).toEqual(["checkout", "payments"]);
+  });
+
+  test("deployRegression.response round-trips offending PRs, posted comments, rollback, and git revert metadata", () => {
+    const withResponse: DeployRegressionInsightEvidence = {
+      ...deployRegressionEvidence,
+      response: {
+        respondedAt: "2026-10-19T09:35:00.000Z",
+        commitSha: "1a2b3c4d5e6f789012345678901234567890abcd",
+        previousCommitSha: "00112233445566778899aabbccddeeff00112233",
+        compareStatus: "ahead",
+        codeRepositoryId: "7e6a3c1a-1111-4222-8333-944455556666",
+        repositoryFullName: "acme/checkout",
+        offendingPullRequests: [
+          {
+            number: 412,
+            title: "Adjust checkout timeout",
+            url: "https://github.com/acme/checkout/pull/412",
+            authorLogin: "alice",
+            commitShas: ["1a2b3c4d5e6f789012345678901234567890abcd"],
+          },
+        ],
+        commentedPullRequests: [
+          {
+            pullRequestNumber: 412,
+            commentId: 9001,
+            commentUrl:
+              "https://github.com/acme/checkout/pull/412#issuecomment-9001",
+            posting: "Review",
+            postedAt: "2026-10-19T09:35:01.000Z",
+          },
+        ],
+        kubernetesRollback: {
+          status: "Proposed",
+          suggestionId: "8f0e1d2c-3b4a-4596-8877-665544332211",
+          namespace: "prod",
+          deploymentName: "checkout",
+          command: "kubectl rollout undo deployment/checkout -n prod",
+        },
+      },
+    };
+
+    expect(roundTrip({ deployRegression: withResponse })).toEqual({
+      deployRegression: withResponse,
+    });
+  });
+
+  test("impactPriority metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const impactPriority: AIInsightImpactPriorityEvidence = {
+      score: 86.5,
+      band: "Critical",
+      explanation:
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+      explanationSentences: [
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+        "Affects 420 unique users.",
+        "Burning SLO error budget at 12x.",
+      ],
+      availableFactorCount: 4,
+      totalFactorCount: 7,
+      factors: [
+        {
+          key: "affectedUsers",
+          label: "Affected Users",
+          rawScore: 87.4,
+          normalizedWeight: 0.3235,
+          contribution: 28.3,
+          summary: "420 affected users",
+        },
+      ],
+      affectedUsers: 420,
+      sloBurnRate: 12,
+      serviceTier: "Tier 1 (Critical)",
+      connectedServiceCount: 5,
+      dependentServiceCount: 3,
+      scoredAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      impactPriority,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
+  });
+
+  test("correlation metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const correlation: AIInsightCorrelationEvidence = {
+      episodeKey: "ep-1a2b3c4d5e6f7890",
+      isPrimary: false,
+      primaryFingerprint: "deploy-regression:svc-checkout:chg-42",
+      correlatedCount: 4,
+      correlatedTypes: [
+        AIInsightType.DeployRegression,
+        AIInsightType.NewException,
+        AIInsightType.TraceLatencyRegression,
+        AIInsightType.ErrorLogSpike,
+      ],
+      correlatedSummaries: [
+        {
+          fingerprint: "deploy-regression:svc-checkout:chg-42",
+          insightType: AIInsightType.DeployRegression,
+          title: "Deploy 2.3.1 regressed checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: true,
+        },
+        {
+          fingerprint: "new-exception:typeerror-checkout",
+          insightType: AIInsightType.NewException,
+          title: "New exception: TypeError in checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: false,
+        },
+      ],
+      unifiedSummary:
+        "Correlated episode (4 findings across checkout): primary DeployRegression — Deploy 2.3.1 regressed checkout.",
+      correlatedServices: ["checkout"],
+      commitSha: "1a2b3c4",
+      releaseVersion: "2.3.1",
+      suppressDuplicateFixDispatch: true,
+      truncatedSiblingCount: 2,
+      correlatedAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      correlation,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
   });
 });

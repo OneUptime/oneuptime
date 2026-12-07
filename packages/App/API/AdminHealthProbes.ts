@@ -69,6 +69,17 @@ import {
 import { readClickhouseRetentionBacklog } from "Common/Server/Utils/AnalyticsDatabase/ClickhousePartitionFootprint";
 import { addClickhouseDiskOutlooks } from "Common/Server/Utils/InstanceHealth/ClickhouseDiskForecasts";
 import { ClickhouseRetentionBacklog } from "Common/Types/AnalyticsDatabase/ClickhouseRetention";
+import {
+  classifyQueueJobFailure,
+  computeQueueJobTimings,
+  extractLastExecutionStep,
+  extractQueueJobRepeatInfo,
+  isSyntheticTimerStackTrace,
+  QueueJobFailureCategory,
+  QueueJobRepeatInfo,
+  QueueJobTimingSummary,
+} from "Common/Types/InstallationHealth/QueueFailureDiagnostics";
+import JobDictionary from "../FeatureSet/Workers/Utils/JobDictionary";
 
 /*
  * ---------------------------------------------------------------------------
@@ -522,6 +533,7 @@ export async function getQueueStats(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        scheduled: queueStats.scheduled,
         repeatable: queueStats.repeatable,
         total: queueStats.total,
         ...workers,
@@ -819,6 +831,41 @@ function redactFullFailedJob(job: {
     (job.stackTrace || []).join("\n"),
   ).substring(0, MAX_STACK_TRACE_LENGTH);
 
+  const failedReason: string = scrubSecretsFromText(
+    job.failedReason || "",
+  ).substring(0, MAX_FAILED_REASON_LENGTH);
+
+  const redactedOptions: JSONValue = capSerializedSize(
+    deepRedactValue(job.opts, 0),
+    MAX_JOB_VALUE_BYTES,
+    "Job options",
+  );
+
+  const failureCategory: QueueJobFailureCategory = classifyQueueJobFailure({
+    failedReason,
+    stackTrace,
+    stalledCounter: job.stalledCounter,
+  });
+
+  const timings: QueueJobTimingSummary = computeQueueJobTimings({
+    createdAt: job.createdAt,
+    processedAt: job.processedOn,
+    finishedAt: job.finishedOn,
+    delayMs: job.delay,
+  });
+
+  const repeatInfo: QueueJobRepeatInfo | null =
+    extractQueueJobRepeatInfo(redactedOptions);
+
+  const lastStep: string | null = extractLastExecutionStep({
+    logs,
+    failedReason,
+  });
+
+  const configuredTimeoutMs: number | null = JobDictionary.has(job.name)
+    ? JobDictionary.getTimeoutInMs(job.name)
+    : null;
+
   return {
     id: job.id,
     name: job.name,
@@ -827,10 +874,17 @@ function redactFullFailedJob(job: {
     stalledCounter: job.stalledCounter,
     priority: job.priority,
     delayMs: job.delay,
-    failedReason: scrubSecretsFromText(job.failedReason || "").substring(
-      0,
-      MAX_FAILED_REASON_LENGTH,
-    ),
+    failedReason: failedReason,
+    failureCategory: failureCategory,
+    isSyntheticTimerStackTrace: isSyntheticTimerStackTrace(stackTrace),
+    lastStep: lastStep,
+    waitDurationMs: timings.waitDurationMs,
+    runDurationMs: timings.runDurationMs,
+    totalDurationMs: timings.totalDurationMs,
+    configuredTimeoutMs: configuredTimeoutMs,
+    repeatPattern: repeatInfo?.pattern ?? null,
+    repeatEveryMs: repeatInfo?.everyMs ?? null,
+    repeatCount: repeatInfo?.count ?? null,
     stackTrace: stackTrace || null,
     logs: logs,
     progress: deepRedactValue(job.progress, 0),
@@ -848,11 +902,7 @@ function redactFullFailedJob(job: {
       MAX_JOB_VALUE_BYTES,
       "Job body",
     ),
-    options: capSerializedSize(
-      deepRedactValue(job.opts, 0),
-      MAX_JOB_VALUE_BYTES,
-      "Job options",
-    ),
+    options: redactedOptions,
     returnValue: capSerializedSize(
       deepRedactValue(job.returnValue, 0),
       MAX_JOB_VALUE_BYTES,
@@ -898,6 +948,7 @@ export async function getQueueDiagnostics(): Promise<JSONArray> {
         completed: queueStats.completed,
         failed: queueStats.failed,
         delayed: queueStats.delayed,
+        scheduled: queueStats.scheduled,
         repeatable: queueStats.repeatable,
         total: queueStats.total,
         recentFailedJobsReturned: recentFailedJobs.length,

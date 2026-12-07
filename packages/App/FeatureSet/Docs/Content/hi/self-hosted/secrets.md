@@ -28,7 +28,7 @@
 - **डिक्रिप्ट हो जाता है**: कहने को कुछ नहीं।
 - **नहीं होता**: OneUptime शुरू नहीं होता, इसलिए गलत कुंजी से कुछ नहीं लिखा जाता। उसका लॉग एक पंक्ति में कारण बताता है, `OFF` को छोड़कर किसी भी `LOG_LEVEL` पर, और `npm run doctor` और `diagnose.sh` भी।
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+जिस इंस्टॉलेशन ने इस जाँच से पहले की कोई रिलीज़ चलाई थी, उसके पास अभी कोई ज्ञात टेक्स्ट नहीं होता। उसकी पहली शुरुआत इसके बजाय उसके सहेजे क्रेडेंशियल का एक नमूना पढ़ती है, और ज्ञात टेक्स्ट तभी लिखती है जब उनमें से हर एक `ENCRYPTION_SECRET` से डिक्रिप्ट हो जाए। जब ऐसा नहीं होता, तो Admin Dashboard का **OneUptime स्वास्थ्य** पेज और लॉग बताते हैं कि `ENCRYPTION_SECRET` सही कुंजी नहीं है, और OneUptime फिर भी शुरू हो जाता है।
 
 `npm run restore` कुछ भी बदलने से पहले बैकअप को इसी तरह जाँचता है, और Enterprise Edition का रीस्टोर किसी दूसरे `ENCRYPTION_SECRET` से बने बैकअप को रीस्टोर करने से पहले आपसे एक बॉक्स चुनने को कहता है।
 
@@ -36,7 +36,7 @@ An installation that ran a release before this check has no known text yet. Its 
 
 OneUptime कहता है:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET वह कुंजी नहीं है जिससे यह डेटाबेस एन्क्रिप्ट किया गया था: सहेजे गए क्रेडेंशियल खाली पढ़े जाते हैं, पासवर्ड से साइन-इन विफल होते हैं, और API, प्रोब और इंजेशन कुंजियाँ मेल नहीं खातीं।
 
 ऐसा तब होता है जब डेटा लिखे जाने के बाद `ENCRYPTION_SECRET` बदल गया हो: नए `config.env` के साथ नए सर्वर पर स्थानांतरण, किसी दूसरे इंस्टॉलेशन पर रीस्टोर किया गया बैकअप, Helm का ऐसा रीइंस्टॉल जिसने नया `<release>-secrets` Secret बनाया, या टाइपिंग की कोई गलती।
 

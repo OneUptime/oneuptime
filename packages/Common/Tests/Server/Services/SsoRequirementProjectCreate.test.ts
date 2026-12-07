@@ -153,6 +153,7 @@ const SEEDERS: Array<string> = [
   "addDefaultNetworkDeviceRoles",
   "addDefaultSecurityCasePriorities",
   "addDefaultSecurityCaseStatuses",
+  "addDefaultSecuritySources",
   // The server's retention of resolved incidents and alerts (#6941).
   "applyServerRetentionDefaults",
 ];

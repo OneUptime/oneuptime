@@ -40,6 +40,10 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_AUTHENTICATION] as Route,
             ),
           }}
+          activeRoutes={[
+            new Route("/admin/settings"),
+            new Route("/admin/settings/host"),
+          ]}
           icon={IconProp.Lock}
         />
         {/*
@@ -56,6 +60,14 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_SSO] as Route,
             ),
           }}
+          activeRoutes={[
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_GLOBAL_SSO_VIEW] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_GLOBAL_OIDC_VIEW] as Route,
+            ),
+          ]}
           icon={IconProp.ShieldCheck}
         />
         {EnterpriseAuthSettingsItems ? <EnterpriseAuthSettingsItems /> : <></>}
@@ -72,21 +84,6 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
             ),
           }}
           icon={IconProp.Squares}
-        />
-        {/*
-         * Where the server sends its people for help (#10864-#10866): Help's
-         * support address, chat and demo, the footer's link, Give feedback,
-         * the mobile app prompts and the sign-in screen's message.
-         */}
-        <SideMenuItem
-          link={{
-            title: t("sideMenu.settingsHelpAndSupport"),
-            isTitleTranslated: true,
-            to: RouteUtil.populateRouteParams(
-              RouteMap[PageMap.SETTINGS_HELP_AND_SUPPORT] as Route,
-            ),
-          }}
-          icon={IconProp.Lifebuoy}
         />
         {EnterpriseSettingsItems ? <EnterpriseSettingsItems /> : <></>}
       </SideMenuSection>
@@ -225,7 +222,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_DATA_RETENTION] as Route,
             ),
           }}
-          icon={IconProp.Database}
+          icon={IconProp.Archive}
         />
         <SideMenuItem
           link={{
@@ -245,7 +242,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_API_KEY] as Route,
             ),
           }}
-          icon={IconProp.Code}
+          icon={IconProp.Key}
         />
         {/*
          * Every setting the server runs with, where each value comes from

@@ -118,13 +118,18 @@ const OUTSIDE_ADDRESS_WORKFLOW_TOOLS: Array<string> = [
 
 /*
  * The tools written by hand that change something in a system outside
- * OneUptime, through a connection the project made (#10378): a response on
- * a data store changes the store's settings in its cloud account, and Fix
- * with AI opens a pull request in the project's repository.
+ * OneUptime, through a connection the project made (#10378, #13202): a response
+ * on a data store changes the store's settings in its cloud account, Fix with
+ * AI and start_code_task open pull requests in the project's repository, and
+ * trigger_runbook / trigger_workflow invoke configured runbooks and workflows
+ * that may reach external infrastructure, webhooks, or integrations.
  */
 const OUTSIDE_SYSTEM_WORKFLOW_TOOLS: Array<string> = [
   "respond_on_data_store",
   "fix_data_security_issue_with_ai",
+  "trigger_runbook",
+  "trigger_workflow",
+  "start_code_task",
 ];
 
 // The longest tool name the Claude Connectors Directory accepts.

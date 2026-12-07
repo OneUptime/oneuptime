@@ -4495,3 +4495,223 @@ describe("what no monitor alerts on (#12553)", () => {
     }
   });
 });
+
+describe("dashboard and form custom domains (#13012)", () => {
+  const DASHBOARD_ID: string = "13012000-0000-4000-8000-0000000000d1";
+  const DASHBOARD_DOMAIN_ID: string = "13012000-0000-4000-8000-0000000000d2";
+  const FORM_ID: string = "13012000-0000-4000-8000-0000000000f1";
+  const FORM_DOMAIN_ID: string = "13012000-0000-4000-8000-0000000000f2";
+
+  test("flags expired, failed, and unverified custom domains for dashboards and forms while ignoring healthy or uploaded certificates", () => {
+    const findings: Array<SetupHealthFinding> = getSetupHealthFindings(
+      facts({
+        dashboardDomains: [
+          {
+            id: DASHBOARD_DOMAIN_ID,
+            fullDomain: "dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            isCustomCertificate: false,
+            certificate: {
+              expiresAt: "2026-11-01T00:00:00.000Z",
+              hasOrderFailed: true,
+            },
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000d3",
+            fullDomain: "unverified-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: false,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000d4",
+            fullDomain: "healthy-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            certificate: {
+              expiresAt: "2027-02-01T00:00:00.000Z",
+              hasOrderFailed: false,
+            },
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000d5",
+            fullDomain: "uploaded-dash.acme.com",
+            dashboardId: DASHBOARD_ID,
+            dashboardName: "Executive Overview",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            isCustomCertificate: true,
+            certificate: {
+              expiresAt: "2026-10-02T00:00:00.000Z",
+              hasOrderFailed: true,
+            },
+          },
+        ],
+        formDomains: [
+          {
+            id: FORM_DOMAIN_ID,
+            fullDomain: "intake.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: true,
+            createdAt: "2026-10-01T00:00:00.000Z",
+            isCustomCertificate: false,
+            certificate: {
+              expiresAt: null,
+              hasOrderFailed: true,
+            },
+          },
+          {
+            id: "13012000-0000-4000-8000-0000000000f3",
+            fullDomain: "unverified-form.acme.com",
+            formId: FORM_ID,
+            formName: "Incident Intake",
+            isCnameVerified: false,
+            createdAt: "2026-10-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+
+    expect(
+      findings.map((finding: SetupHealthFinding) => {
+        return {
+          check: finding.check,
+          reason: finding.reason,
+          level: finding.level,
+          record: finding.record,
+          related: finding.related,
+          fix: finding.fix,
+          fixRecordId: finding.fixRecordId,
+          sentence: finding.sentence,
+        };
+      }),
+    ).toEqual([
+      {
+        check: SetupHealthCheck.DashboardDomainNotVerified,
+        reason: "",
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: "13012000-0000-4000-8000-0000000000d3",
+          name: "unverified-dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Executive Overview",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        sentence:
+          "unverified-dash.acme.com doesn't open dashboard Executive Overview yet: its CNAME record isn't verified.",
+      },
+      {
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.Expired,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: DASHBOARD_DOMAIN_ID,
+          name: "dash.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: DASHBOARD_ID,
+            name: "Executive Overview",
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: DASHBOARD_ID,
+        sentence:
+          "dash.acme.com doesn't open dashboard Executive Overview over HTTPS: its SSL certificate expired and couldn't be renewed.",
+      },
+      {
+        check: SetupHealthCheck.FormDomainNotVerified,
+        reason: "",
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: "13012000-0000-4000-8000-0000000000f3",
+          name: "unverified-form.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        sentence:
+          "unverified-form.acme.com doesn't open form Incident Intake yet: its CNAME record isn't verified.",
+      },
+      {
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        reason: SetupHealthCertificateReason.NotIssued,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: FORM_DOMAIN_ID,
+          name: "intake.acme.com",
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: FORM_ID,
+            name: "Incident Intake",
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: FORM_ID,
+        sentence:
+          "intake.acme.com doesn't open form Incident Intake over HTTPS yet: its free SSL certificate couldn't be issued.",
+      },
+    ]);
+
+    // Readability follows the parent dashboard or form.
+    const visibleToDashboardReader: Array<SetupHealthFinding> =
+      redactSetupHealthFindings(findings, {
+        monitorIds: new Set<string>(),
+        policyIds: new Set<string>(),
+        scheduleIds: new Set<string>(),
+        statusPageIds: new Set<string>(),
+        dashboardIds: new Set<string>([DASHBOARD_ID]),
+        formIds: new Set<string>(),
+        ingestionKeyIds: new Set<string>(),
+        canReadResponders: false,
+      });
+
+    expect(
+      visibleToDashboardReader.map((finding: SetupHealthFinding) => {
+        return finding.check;
+      }),
+    ).toEqual([
+      SetupHealthCheck.DashboardDomainNotVerified,
+      SetupHealthCheck.DashboardDomainCertificateFailed,
+    ]);
+
+    expect(
+      doesSetupHealthFindingConcernRecord(findings[1]!, {
+        kind: SetupHealthRecordKind.Dashboard,
+        id: DASHBOARD_ID,
+      }),
+    ).toBe(true);
+    expect(
+      doesSetupHealthFindingConcernRecord(findings[3]!, {
+        kind: SetupHealthRecordKind.Form,
+        id: FORM_ID,
+      }),
+    ).toBe(true);
+  });
+});
