@@ -1265,6 +1265,55 @@ describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () 
     expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}\n`);
   });
 
+  /*
+   * The line it adds ends as the file's other lines do, and the file keeps
+   * its final newline, or its lack of one (#13236): a config.env saved on
+   * Windows with no final newline was left with an LF among its CRLFs, and
+   * a lone CR at its end.
+   */
+  test.each([
+    [
+      "saved on Windows, with a final newline",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\n",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<key>\r\n",
+    ],
+    [
+      "saved on Windows, with no final newline",
+      "HOST=example.com\r\nPROVISION_SSL=true",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<key>",
+    ],
+    [
+      "saved on Windows, its last line ending in half of CRLF",
+      "HOST=example.com\r\nPROVISION_SSL=true\r",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<key>",
+    ],
+    [
+      "with LF line endings, with no final newline",
+      "HOST=example.com\nPROVISION_SSL=true",
+      "HOST=example.com\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=<key>",
+    ],
+  ])(
+    "a config.env %s gets LETS_ENCRYPT_ACCOUNT_KEY with its own line endings",
+    (_how, input, expected) => {
+      const fakeKey = Buffer.from(
+        "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+      ).toString("base64");
+      const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+        return fakeKey;
+      });
+
+      expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+      expect(result.contents).toBe(expected.replace("<key>", fakeKey));
+
+      // A second run changes nothing.
+      expect(
+        replacePlaceholderSecrets(result.contents, fakeSecret, () => {
+          return "SHOULD_NOT_BE_CALLED";
+        }).contents,
+      ).toBe(result.contents);
+    },
+  );
+
   test("leaves LETS_ENCRYPT_ACCOUNT_KEY untouched when PROVISION_SSL=false", () => {
     const input = "PROVISION_SSL=false\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
     const result = replacePlaceholderSecrets(input, fakeSecret, () => {
