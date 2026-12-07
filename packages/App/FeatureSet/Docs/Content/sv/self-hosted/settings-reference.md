@@ -222,7 +222,7 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `ONEUPTIME_SKIP_BACKUP` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SKIP_DISK_CHECK` | true lets npm run update pull the new release's images when the disk has less room than they need. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_SKIP_PREFLIGHT` |  | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SKIP_PREFLIGHT` | true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPDATE_TO` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | npm start / helm upgrade |

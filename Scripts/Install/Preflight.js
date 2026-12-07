@@ -114,8 +114,9 @@ const { postgresDataFindings } = require("./PostgresDataVersion");
  * address writes as [2001:db8::1]) or the app stops at (such as
  * oneuptime,example.com), a tier config.env hands work to that would not
  * run. The rest is said and OneUptime starts. A check
- * that cannot tell says nothing. ONEUPTIME_SKIP_PREFLIGHT=true skips every
- * check, and a fault of this script's own never stops a start.
+ * that cannot tell says nothing. ONEUPTIME_SKIP_PREFLIGHT=true, in the shell
+ * for one start or in config.env for every start, skips every check, and a
+ * fault of this script's own never stops a start.
  *
  * It is the first command of the start script in package.json (not a
  * prestart hook: npm skips those when ignore-scripts is set), and
@@ -1838,6 +1839,23 @@ const prepareConfig = (cwd) => {
   };
 };
 
+/*
+ * What config.env sets `name` to, "" when it does not set it or cannot be
+ * read: read only, as nothing has been checked yet (config.env this user
+ * cannot read is said by the checks).
+ */
+const configSettingOf = (cwd, name) => {
+  try {
+    return String(
+      readSettings(fs.readFileSync(path.join(cwd, CONFIG_FILE), "utf8")).get(
+        name,
+      ) || "",
+    );
+  } catch (error) {
+    return "";
+  }
+};
+
 const lineOf = (finding) => {
   if (finding.level === "ok") {
     return ok(finding.message);
@@ -1877,6 +1895,19 @@ const run = async (options) => {
   if (isTruthy(env[SKIP_SETTING])) {
     log(
       `Not checking this server before OneUptime starts: ${SKIP_SETTING} is set.`,
+    );
+    return 0;
+  }
+
+  /*
+   * In config.env too, where the Settings Reference puts every setting
+   * (#13036): set there, it skipped nothing, and a check that was wrong
+   * about the server went on stopping every start. It stays until it is
+   * deleted, so the line says where it is.
+   */
+  if (isTruthy(configSettingOf(cwd, SKIP_SETTING))) {
+    log(
+      `Not checking this server before OneUptime starts: ${SKIP_SETTING} is set in ${CONFIG_FILE}. Delete it from ${CONFIG_FILE} to have each start checked again.`,
     );
     return 0;
   }

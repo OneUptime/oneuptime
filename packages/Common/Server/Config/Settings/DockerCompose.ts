@@ -130,9 +130,12 @@ const DockerComposeSettings: SettingGroupDefinition = {
         "true lets npm run upgrade start when npm run doctor finds something to fix.",
       readBy: [SettingReader.Scripts],
     },
+    // npm start (Scripts/Install/Preflight.js): from config.env too (#13036).
     {
       name: "ONEUPTIME_SKIP_PREFLIGHT",
       type: SettingType.String,
+      description:
+        "true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start.",
       readBy: [SettingReader.Scripts],
     },
     {
