@@ -1715,6 +1715,171 @@ export default class ForgejoApi {
     ];
   }
 
+  // Chronological commits on a Forgejo/Gitea pull request.
+  public async listPullRequestCommits(data: {
+    owner: string;
+    name: string;
+    number: number;
+  }): Promise<
+    Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorLogin?: string | undefined;
+      authorEmail?: string | undefined;
+    }>
+  > {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/pulls/${Math.floor(data.number)}/commits`,
+      { limit: FORGEJO_PAGE_SIZE, page: 1 },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorLogin?: string | undefined;
+      authorEmail?: string | undefined;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const sha: string = CodeHostText.readString(obj["sha"]);
+
+      if (!CodeHostText.isCommitSha(sha)) {
+        continue;
+      }
+
+      const commitObj: JSONObject = (obj["commit"] as JSONObject) || {};
+      const commitAuthor: JSONObject =
+        (commitObj["author"] as JSONObject) || {};
+      const userObj: JSONObject = (obj["author"] as JSONObject) || {};
+      const login: string = CodeHostText.readString(userObj["login"]);
+      const email: string = CodeHostText.readString(commitAuthor["email"]);
+      const fullMessage: string = CodeHostText.readString(commitObj["message"]);
+
+      commits.push({
+        sha,
+        message: (fullMessage.split("\n")[0] || "").trim(),
+        authorName:
+          CodeHostText.readString(commitAuthor["name"]) || login || "unknown",
+        ...(login ? { authorLogin: login } : {}),
+        ...(email ? { authorEmail: email } : {}),
+      });
+    }
+
+    return commits;
+  }
+
+  // Review summaries and issue comments on a Forgejo/Gitea pull request.
+  public async listPullRequestComments(data: {
+    owner: string;
+    name: string;
+    number: number;
+    maxComments?: number | undefined;
+  }): Promise<
+    Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      createdAt: string;
+      isReviewSummary?: boolean | undefined;
+      reviewState?: string | undefined;
+    }>
+  > {
+    const limit: number = Math.min(Math.max(data.maxComments ?? 50, 1), 100);
+    const repoPath: string = ForgejoApi.repositoryPath(data.owner, data.name);
+    const prNum: number = Math.floor(data.number);
+    const comments: Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      createdAt: string;
+      isReviewSummary?: boolean | undefined;
+      reviewState?: string | undefined;
+    }> = [];
+
+    const readList: (path: string) => Promise<JSONArray> = async (
+      path: string,
+    ): Promise<JSONArray> => {
+      try {
+        const answer: CodeHostApiAnswer = await this.client.getJson(path, {
+          limit,
+        });
+        return Array.isArray(answer.json) ? (answer.json as JSONArray) : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const [reviewsRaw, issueRaw]: [JSONArray, JSONArray] = await Promise.all([
+      readList(`${repoPath}/pulls/${prNum}/reviews`),
+      readList(`${repoPath}/issues/${prNum}/comments`),
+    ]);
+
+    for (const entry of reviewsRaw) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const login: string = CodeHostText.readString(user["login"]);
+      const state: string = CodeHostText.readString(obj["state"]);
+
+      comments.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: login,
+        isBot: Boolean(user["is_bot"]),
+        createdAt: CodeHostText.readString(obj["submitted_at"]),
+        isReviewSummary: true,
+        ...(state ? { reviewState: state } : {}),
+      });
+    }
+
+    for (const entry of issueRaw) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const login: string = CodeHostText.readString(user["login"]);
+
+      comments.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: login,
+        isBot: Boolean(user["is_bot"]),
+        createdAt: CodeHostText.readString(obj["created_at"]),
+      });
+    }
+
+    return comments.slice(0, limit);
+  }
+
   /*
    * The SHA of the file at a path on a branch - what an update of it names -
    * or null when there is none. A folder there cannot be written as a file.

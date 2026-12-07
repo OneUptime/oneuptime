@@ -1868,6 +1868,202 @@ export default class GitLabApi {
     return mergeRequests;
   }
 
+  /*
+   * Chronological commits on a merge request (oldest first), with author email
+   * for distinguishing OneUptime AI commits from human follow-up commits.
+   */
+  public async listMergeRequestCommits(data: {
+    project: string;
+    iid: number;
+  }): Promise<
+    Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorEmail?: string | undefined;
+    }>
+  > {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/commits`,
+      { per_page: GITLAB_PAGE_SIZE, page: 1 },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorEmail?: string | undefined;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const sha: string = CodeHostText.readString(obj["id"]);
+
+      if (!CodeHostText.isCommitSha(sha)) {
+        continue;
+      }
+
+      const message: string =
+        CodeHostText.readString(obj["message"]) ||
+        CodeHostText.readString(obj["title"]);
+      const authorEmail: string = CodeHostText.readString(obj["author_email"]);
+
+      commits.push({
+        sha,
+        message: (message.split("\n")[0] || "").trim(),
+        authorName: CodeHostText.readString(obj["author_name"]) || "unknown",
+        ...(authorEmail ? { authorEmail } : {}),
+      });
+    }
+
+    // GitLab returns merge request commits newest first; reverse to chronological.
+    return commits.reverse();
+  }
+
+  // Compares two commits on GitLab and preserves unified diff patches.
+  public async compareCommitsWithPatches(data: {
+    project: string;
+    base: string;
+    head: string;
+  }): Promise<Array<CodeHostChangedFile>> {
+    const forward: JSONObject = await this.readCompare({
+      project: data.project,
+      from: data.base,
+      to: data.head,
+    });
+    const rawDiffs: unknown = forward["diffs"];
+
+    if (!Array.isArray(rawDiffs)) {
+      return [];
+    }
+
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of rawDiffs as JSONArray) {
+      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (file) {
+        files.push(file);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return files;
+  }
+
+  // One commit's changed files with unified diff patches.
+  public async getCommitWithPatches(data: {
+    project: string;
+    sha: string;
+  }): Promise<Array<CodeHostChangedFile>> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}/diff`,
+      { per_page: GITLAB_PAGE_SIZE, page: 1 },
+    );
+
+    if (!Array.isArray(answer.json)) {
+      return [];
+    }
+
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of answer.json as JSONArray) {
+      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (file) {
+        files.push(file);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return files;
+  }
+
+  // Non-system notes (review & discussion comments) on a merge request.
+  public async listMergeRequestNotes(data: {
+    project: string;
+    iid: number;
+    maxNotes?: number | undefined;
+  }): Promise<
+    Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      filePath?: string | undefined;
+      createdAt: string;
+    }>
+  > {
+    const limit: number = Math.min(Math.max(data.maxNotes ?? 50, 1), 100);
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/notes`,
+      { sort: "desc", order_by: "created_at", per_page: limit },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const notes: Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      filePath?: string | undefined;
+      createdAt: string;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+
+      if (obj["system"] === true) {
+        continue;
+      }
+
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const author: JSONObject = (obj["author"] as JSONObject) || {};
+      const position: JSONObject | undefined =
+        obj["position"] && typeof obj["position"] === "object"
+          ? (obj["position"] as JSONObject)
+          : undefined;
+      const filePath: string = CodeHostText.readString(
+        position?.["new_path"] || position?.["old_path"],
+      );
+
+      notes.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: CodeHostText.readString(author["username"]),
+        isBot: author["bot"] === true,
+        ...(filePath ? { filePath } : {}),
+        createdAt: CodeHostText.readString(obj["created_at"]),
+      });
+    }
+
+    return notes.reverse().slice(0, limit);
+  }
+
   // GitLab's compare of two commits, as it answers it.
   private async readCompare(data: {
     project: string;
