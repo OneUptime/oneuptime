@@ -401,6 +401,15 @@ export enum SetupHealthCertificateReason {
 }
 
 /*
+ * A free certificate's reasons, the ones a dashboard's or form's custom
+ * domain is told of: Setup health does not read when a certificate
+ * uploaded for one of them expires (#12972 reads it for status pages).
+ */
+export type SetupHealthFreeCertificateReason =
+  | SetupHealthCertificateReason.NotIssued
+  | SetupHealthCertificateReason.Expired;
+
+/*
  * Why a custom domain's free certificate is about to stop working
  * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
  * found and emailed the project's owners of (CustomDomainCertificateNotice).
@@ -535,11 +544,11 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   >;
   dashboardDomainNotVerified: string;
   dashboardDomainCertificateFailed: Readonly<
-    Record<SetupHealthCertificateReason, string>
+    Record<SetupHealthFreeCertificateReason, string>
   >;
   formDomainNotVerified: string;
   formDomainCertificateFailed: Readonly<
-    Record<SetupHealthCertificateReason, string>
+    Record<SetupHealthFreeCertificateReason, string>
   >;
   oneOwner: string;
   workspaceNotUsed: string;
@@ -2328,7 +2337,11 @@ export function getStatusPageDomainFindings(
 export function getDomainCertificateReason(
   domain: Pick<
     SetupHealthDomainFact,
-    "isCnameVerified" | "isCustomCertificate" | "createdAt" | "certificate"
+    | "isCnameVerified"
+    | "isCustomCertificate"
+    | "createdAt"
+    | "certificate"
+    | "uploadedCertificateExpiresAt"
   >,
   now: number,
 ): SetupHealthCertificateReason | null {
@@ -2374,7 +2387,7 @@ export function getDomainCertificateReason(
  * read keeps serving as it did.
  */
 export function getUploadedCertificateReason(
-  domain: SetupHealthDomainFact,
+  domain: Pick<SetupHealthDomainFact, "uploadedCertificateExpiresAt">,
   now: number,
 ): SetupHealthCertificateReason | null {
   const stage: UploadedCertificateStage | null =
@@ -2607,7 +2620,12 @@ export function getDashboardDomainCertificateFindings(
     const reason: SetupHealthCertificateReason | null =
       getDomainCertificateReason(domain, now);
 
-    if (!reason) {
+    // An uploaded certificate's expiry is not read for a dashboard's domain.
+    if (
+      !reason ||
+      reason === SetupHealthCertificateReason.UploadedExpiring ||
+      reason === SetupHealthCertificateReason.UploadedExpired
+    ) {
       continue;
     }
 
@@ -2719,7 +2737,12 @@ export function getFormDomainCertificateFindings(
     const reason: SetupHealthCertificateReason | null =
       getDomainCertificateReason(domain, now);
 
-    if (!reason) {
+    // An uploaded certificate's expiry is not read for a form's domain.
+    if (
+      !reason ||
+      reason === SetupHealthCertificateReason.UploadedExpiring ||
+      reason === SetupHealthCertificateReason.UploadedExpired
+    ) {
       continue;
     }
 
