@@ -2,8 +2,9 @@ import { IsBillingEnabled } from "../../EnvironmentConfig";
 import ProjectCallSMSConfigService from "../../Services/ProjectCallSMSConfigService";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import ServerSendingStatus from "./ServerSendingStatus";
-import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
 import TwilioPhoneNumbers from "../../../Types/CallAndSMS/TwilioPhoneNumbers";
+import { ResolvedCallAndSmsProviderConfig } from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import ObjectID from "../../../Types/ObjectID";
 import {
   PROJECT_CAN_SEND_EVERYTHING,
@@ -87,12 +88,20 @@ export default class ProjectCanSendReader {
       return true;
     }
 
-    const projectConfig: TwilioConfig | undefined =
-      await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+    const projectConfig: ResolvedCallAndSmsProviderConfig | undefined =
+      await ProjectCallSMSConfigService.getProjectDefaultProviderConfig(
         data.projectId,
         data.kind,
       );
 
-    return TwilioPhoneNumbers.canSend(projectConfig, data.kind);
+    if (!projectConfig) {
+      return false;
+    }
+
+    if (projectConfig.providerType === CallAndSmsProviderType.Twilio) {
+      return TwilioPhoneNumbers.canSend(projectConfig.twilioConfig, data.kind);
+    }
+
+    return true;
   }
 }

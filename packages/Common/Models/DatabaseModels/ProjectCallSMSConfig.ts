@@ -27,6 +27,12 @@ import {
   TwilioConfigUse,
   USED_FOR_TITLE,
 } from "../../Types/CallAndSMS/TwilioConfigUse";
+import {
+  CALL_AND_SMS_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+  DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import { JSONObject } from "../../Types/JSON";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
@@ -791,4 +797,111 @@ export default class ProjectCallSMSConfig extends BaseModel {
     default: false,
   })
   public isProjectDefaultForCalls?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.ShortText,
+    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    canReadOnRelationQuery: true,
+    title: "Provider Type",
+    description:
+      "The SMS or voice call provider used by this configuration (for example Twilio, Telnyx, Vonage, AWS End User Messaging, SMPP, HTTP Template, or SIP Voice Gateway).",
+    defaultValue: DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
+    example: CallAndSmsProviderType.Twilio,
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: false,
+    unique: false,
+    default: DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
+  })
+  public providerType?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectCallSMSConfig,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Provider Configuration",
+    description:
+      "Non-secret settings for the selected SMS or voice provider (such as region, host, port, endpoint URL, sender ID, or HTTP template).",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public providerConfig?: JSONObject = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateProjectCallSMSConfig,
+    ],
+    read: [],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditProjectCallSMSConfig,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    secret: true,
+    title: "Provider Secrets",
+    description:
+      "Write-only encrypted JSON credentials for the selected SMS or voice provider (such as API keys, passwords, or private keys). Never returned by API reads.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+    unique: false,
+  })
+  public providerSecrets?: string = undefined;
 }

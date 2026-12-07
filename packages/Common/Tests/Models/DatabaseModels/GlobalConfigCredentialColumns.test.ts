@@ -36,6 +36,8 @@ const ENCRYPTED_FROM_THE_START: ReadonlyArray<string> = [
   "mailgunApiKey",
   "postmarkServerToken",
   "resendApiKey",
+  "smsProviderSecrets",
+  "callProviderSecrets",
 ];
 
 /*

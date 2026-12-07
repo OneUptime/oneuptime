@@ -67,6 +67,20 @@ import CallAndSmsProviders, {
   CALL_AND_SMS_GATEWAY_URL_TITLE,
   DEFAULT_CALL_AND_SMS_PROVIDER,
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import {
+  extractProviderOutboundUrls,
+  validateProviderConfiguration,
+} from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import {
+  extractProviderBucket,
+  mergeKeyedProviderConfig,
+  mergeKeyedProviderSecrets,
+  stringifyProviderSecretsJSON,
+} from "../../Types/CallAndSMS/ProviderSecretMerge";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import SSRFProtection from "../Utils/SSRFProtection";
 import URL from "../../Types/API/URL";
 import TelemetryIngestionBudgetSettings from "../Utils/Telemetry/TelemetryIngestionBudgetSettings";
@@ -2460,6 +2474,334 @@ export class Service extends DatabaseService<Model> {
     Service.completeCallAndSmsGateway(data, data);
   }
 
+  private assertIndependentSmsAndCallProvidersValid(
+    data: CreateBy<Model>["data"] | UpdateBy<Model>["data"],
+  ): void {
+    const record: Record<string, unknown> = data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    const smsError: string | null =
+      CallAndSmsProviderTypes.getProviderTypeError(record["smsProvider"], {
+        fieldTitle: "SMS Provider",
+        channel: TwilioMessageKind.SMS,
+      });
+
+    if (smsError) {
+      throw new BadDataException(smsError);
+    }
+
+    const callError: string | null =
+      CallAndSmsProviderTypes.getProviderTypeError(record["callProvider"], {
+        fieldTitle: "Call Provider",
+        channel: TwilioMessageKind.Call,
+      });
+
+    if (callError) {
+      throw new BadDataException(callError);
+    }
+  }
+
+  private static touchesIndependentSmsOrCallProvider(
+    data: Record<string, unknown>,
+  ): boolean {
+    return (
+      data["smsProvider"] !== undefined ||
+      data["smsProviderConfig"] !== undefined ||
+      data["smsProviderSecrets"] !== undefined ||
+      data["callProvider"] !== undefined ||
+      data["callProviderConfig"] !== undefined ||
+      data["callProviderSecrets"] !== undefined
+    );
+  }
+
+  private static async validateAndNormalizeGlobalChannelProvider(data: {
+    channel: TwilioMessageKind;
+    provider: CallAndSmsProviderType | null;
+    existingConfig: unknown;
+    existingSecrets: unknown;
+    incomingConfig: unknown;
+    incomingSecrets: unknown;
+  }): Promise<{
+    nextConfig?: JSONObject | null | undefined;
+    nextSecrets?: string | null | undefined;
+  }> {
+    const provider: CallAndSmsProviderType | null = data.provider;
+    let nextConfig: JSONObject | null | undefined = undefined;
+    let nextSecrets: string | null | undefined = undefined;
+
+    if (data.incomingConfig !== undefined) {
+      nextConfig = mergeKeyedProviderConfig(
+        data.existingConfig,
+        data.incomingConfig,
+        provider || undefined,
+      );
+    }
+
+    if (data.incomingSecrets !== undefined) {
+      const mergedSecretsObj: JSONObject = mergeKeyedProviderSecrets(
+        data.existingSecrets,
+        data.incomingSecrets,
+        provider || undefined,
+      );
+      nextSecrets = stringifyProviderSecretsJSON(mergedSecretsObj);
+    }
+
+    if (
+      provider &&
+      provider !== CallAndSmsProviderType.Twilio &&
+      (data.incomingConfig !== undefined || data.incomingSecrets !== undefined)
+    ) {
+      const effectiveConfigRaw: unknown =
+        nextConfig !== undefined ? nextConfig : data.existingConfig;
+      const effectiveSecretsRaw: unknown =
+        nextSecrets !== undefined ? nextSecrets : data.existingSecrets;
+
+      const bucketConfig: JSONObject = extractProviderBucket(
+        effectiveConfigRaw,
+        provider,
+      );
+      const bucketSecrets: JSONObject = extractProviderBucket(
+        effectiveSecretsRaw,
+        provider,
+      );
+
+      if (
+        (provider === CallAndSmsProviderType.AwsEndUserMessaging ||
+          provider === CallAndSmsProviderType.AmazonSns) &&
+        bucketConfig["authenticationType"] === "Server IAM Role"
+      ) {
+        if (bucketConfig["accessKeyId"] !== undefined) {
+          delete bucketConfig["accessKeyId"];
+          nextConfig = mergeKeyedProviderConfig(
+            effectiveConfigRaw,
+            { [provider]: bucketConfig },
+            provider,
+          );
+        }
+
+        if (bucketSecrets["secretAccessKey"] !== undefined) {
+          delete bucketSecrets["secretAccessKey"];
+          const updatedSecretsObj: JSONObject = mergeKeyedProviderSecrets(
+            effectiveSecretsRaw,
+            { [provider]: { secretAccessKey: null } },
+            provider,
+          );
+          nextSecrets = stringifyProviderSecretsJSON(updatedSecretsObj);
+        }
+      }
+
+      if (
+        provider === CallAndSmsProviderType.Gateway &&
+        typeof bucketConfig["url"] === "string" &&
+        bucketConfig["url"].trim() &&
+        (!bucketSecrets["secret"] ||
+          (typeof bucketSecrets["secret"] === "string" &&
+            !bucketSecrets["secret"].trim()))
+      ) {
+        const generated: string = Service.generateCallAndSmsGatewaySecret();
+        const updatedSecretsObj: JSONObject = mergeKeyedProviderSecrets(
+          effectiveSecretsRaw,
+          { [provider]: { secret: generated } },
+          provider,
+        );
+        nextSecrets = stringifyProviderSecretsJSON(updatedSecretsObj);
+      }
+
+      const structuralError: string | null = validateProviderConfiguration({
+        providerType: provider,
+        config: bucketConfig,
+        secrets: bucketSecrets,
+        scope: "global",
+        kind: data.channel,
+        requireCredentials: false,
+      });
+
+      if (structuralError) {
+        throw new BadDataException(structuralError);
+      }
+
+      const urls: Array<string> = extractProviderOutboundUrls(
+        provider,
+        bucketConfig,
+      );
+
+      for (const url of urls) {
+        await SSRFProtection.validateWebhookTargetIsSafe(url, {
+          allowPrivateNetworkTargets: true,
+        });
+      }
+    }
+
+    return { nextConfig, nextSecrets };
+  }
+
+  private async prepareIndependentSmsAndCallProviders(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!Service.touchesIndependentSmsOrCallProvider(data)) {
+      return;
+    }
+
+    const rows: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        smsProvider: true,
+        callProvider: true,
+        smsProviderConfig: true,
+        smsProviderSecrets: true,
+        callProviderConfig: true,
+        callProviderSecrets: true,
+      },
+    );
+
+    const existing: Model | undefined = rows[0];
+
+    const effectiveSmsProvider: CallAndSmsProviderType | null =
+      data["smsProvider"] !== undefined
+        ? CallAndSmsProviderTypes.isProviderType(data["smsProvider"])
+          ? data["smsProvider"]
+          : null
+        : existing?.smsProvider || null;
+
+    const effectiveCallProvider: CallAndSmsProviderType | null =
+      data["callProvider"] !== undefined
+        ? CallAndSmsProviderTypes.isProviderType(data["callProvider"])
+          ? data["callProvider"]
+          : null
+        : existing?.callProvider || null;
+
+    if (
+      data["smsProvider"] !== undefined ||
+      data["smsProviderConfig"] !== undefined ||
+      data["smsProviderSecrets"] !== undefined
+    ) {
+      const smsRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.SMS,
+        provider: effectiveSmsProvider,
+        existingConfig: existing?.smsProviderConfig,
+        existingSecrets: existing?.smsProviderSecrets,
+        incomingConfig: data["smsProviderConfig"],
+        incomingSecrets: data["smsProviderSecrets"],
+      });
+
+      if (smsRes.nextConfig !== undefined) {
+        data["smsProviderConfig"] = smsRes.nextConfig;
+      }
+
+      if (smsRes.nextSecrets !== undefined) {
+        data["smsProviderSecrets"] = smsRes.nextSecrets;
+      }
+    }
+
+    if (
+      data["callProvider"] !== undefined ||
+      data["callProviderConfig"] !== undefined ||
+      data["callProviderSecrets"] !== undefined
+    ) {
+      const callRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.Call,
+        provider: effectiveCallProvider,
+        existingConfig: existing?.callProviderConfig,
+        existingSecrets: existing?.callProviderSecrets,
+        incomingConfig: data["callProviderConfig"],
+        incomingSecrets: data["callProviderSecrets"],
+      });
+
+      if (callRes.nextConfig !== undefined) {
+        data["callProviderConfig"] = callRes.nextConfig;
+      }
+
+      if (callRes.nextSecrets !== undefined) {
+        data["callProviderSecrets"] = callRes.nextSecrets;
+      }
+    }
+  }
+
+  private async prepareIndependentSmsAndCallProvidersForCreate(
+    createBy: CreateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = createBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!Service.touchesIndependentSmsOrCallProvider(data)) {
+      return;
+    }
+
+    const smsProvider: CallAndSmsProviderType | null =
+      CallAndSmsProviderTypes.isProviderType(data["smsProvider"])
+        ? data["smsProvider"]
+        : null;
+    const callProvider: CallAndSmsProviderType | null =
+      CallAndSmsProviderTypes.isProviderType(data["callProvider"])
+        ? data["callProvider"]
+        : null;
+
+    if (
+      data["smsProviderConfig"] !== undefined ||
+      data["smsProviderSecrets"] !== undefined
+    ) {
+      const smsRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.SMS,
+        provider: smsProvider,
+        existingConfig: undefined,
+        existingSecrets: undefined,
+        incomingConfig: data["smsProviderConfig"],
+        incomingSecrets: data["smsProviderSecrets"],
+      });
+
+      if (smsRes.nextConfig !== undefined) {
+        data["smsProviderConfig"] = smsRes.nextConfig;
+      }
+
+      if (smsRes.nextSecrets !== undefined) {
+        data["smsProviderSecrets"] = smsRes.nextSecrets;
+      }
+    }
+
+    if (
+      data["callProviderConfig"] !== undefined ||
+      data["callProviderSecrets"] !== undefined
+    ) {
+      const callRes: {
+        nextConfig?: JSONObject | null | undefined;
+        nextSecrets?: string | null | undefined;
+      } = await Service.validateAndNormalizeGlobalChannelProvider({
+        channel: TwilioMessageKind.Call,
+        provider: callProvider,
+        existingConfig: undefined,
+        existingSecrets: undefined,
+        incomingConfig: data["callProviderConfig"],
+        incomingSecrets: data["callProviderSecrets"],
+      });
+
+      if (callRes.nextConfig !== undefined) {
+        data["callProviderConfig"] = callRes.nextConfig;
+      }
+
+      if (callRes.nextSecrets !== undefined) {
+        data["callProviderSecrets"] = callRes.nextSecrets;
+      }
+    }
+  }
+
   @CaptureSpan()
   protected override async onBeforeFind(
     findBy: FindBy<Model>,
@@ -2510,6 +2852,7 @@ export class Service extends DatabaseService<Model> {
     this.assertProjectCallVoicesAreOffered(createBy.data);
     this.assertUnverifiedAdminPhoneNotificationsOffered(createBy.data);
     this.assertCallAndSmsProviderIsValid(createBy.data);
+    this.assertIndependentSmsAndCallProvidersValid(createBy.data);
     Service.assertSessionLengthsAreValid(createBy.data);
     Service.applyTelemetryIngestionBudgetRules(
       createBy.data as unknown as Record<string, unknown>,
@@ -2525,6 +2868,7 @@ export class Service extends DatabaseService<Model> {
       createBy.data as unknown as Record<string, unknown>,
     );
     await this.prepareCallAndSmsGatewayForCreate(createBy);
+    await this.prepareIndependentSmsAndCallProvidersForCreate(createBy);
 
     return {
       createBy,
@@ -2574,6 +2918,7 @@ export class Service extends DatabaseService<Model> {
     this.assertUnverifiedAdminPhoneNotificationsOffered(updateBy.data);
     await this.assertTwilioNumbersKeptForUse(updateBy);
     this.assertCallAndSmsProviderIsValid(updateBy.data);
+    this.assertIndependentSmsAndCallProvidersValid(updateBy.data);
     Service.assertSessionLengthsAreValid(updateBy.data);
     Service.applyTelemetryIngestionBudgetRules(
       updateBy.data as unknown as Record<string, unknown>,
@@ -2587,6 +2932,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data as unknown as Record<string, unknown>,
     );
     await this.prepareCallAndSmsGateway(updateBy);
+    await this.prepareIndependentSmsAndCallProviders(updateBy);
 
     if (updateBy.data.telegramWebhookSecretToken !== undefined) {
       const secret: unknown = updateBy.data.telegramWebhookSecretToken;

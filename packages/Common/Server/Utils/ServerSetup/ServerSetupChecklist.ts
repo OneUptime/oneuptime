@@ -37,6 +37,13 @@ import {
 } from "../../../Types/Backup/BackupRunTypes";
 import { readBackupScriptRun } from "../../../Types/Backup/BackupScriptRun";
 import CallAndSmsProviders from "../../../Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderResolver, {
+  GlobalProviderSettings,
+} from "../../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "../../../Types/CallAndSMS/CallAndSmsProviderType";
+import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 import MailTransportType from "../../../Types/Email/MailTransportType";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
@@ -140,7 +147,36 @@ export const getEmailSentThrough: (
  */
 export const getCallAndSmsSentThrough: (
   config: Partial<GlobalConfig> | null,
-) => string = (config: Partial<GlobalConfig> | null): string => {
+  kind?: TwilioMessageKind | undefined,
+) => string = (
+  config: Partial<GlobalConfig> | null,
+  kind?: TwilioMessageKind | undefined,
+): string => {
+  if (config && kind) {
+    const providerType: CallAndSmsProviderType =
+      CallAndSmsProviderResolver.resolveGlobalProvider(config, kind);
+
+    if (providerType === CallAndSmsProviderType.Gateway) {
+      const settings: GlobalProviderSettings =
+        CallAndSmsProviderResolver.getGlobalProviderSettings(config, kind);
+
+      if (settings.gateway) {
+        try {
+          return (
+            new globalThis.URL(settings.gateway.url).hostname ||
+            "your SMS and call gateway"
+          );
+        } catch {
+          return "your SMS and call gateway";
+        }
+      }
+    }
+
+    if (providerType !== CallAndSmsProviderType.Twilio) {
+      return CallAndSmsProviderTypes.getCapabilities(providerType).label;
+    }
+  }
+
   const gateway: { url: string } | null = config
     ? CallAndSmsProviders.getGateway(config)
     : null;
@@ -309,7 +345,14 @@ export default class ServerSetupChecklist {
         ),
       ]);
 
-    const callAndSmsSentThrough: string = getCallAndSmsSentThrough(config);
+    const smsSentThrough: string = getCallAndSmsSentThrough(
+      config,
+      TwilioMessageKind.SMS,
+    );
+    const callSentThrough: string = getCallAndSmsSentThrough(
+      config,
+      TwilioMessageKind.Call,
+    );
 
     return {
       isHttpsSetUp: HttpProtocol === Protocol.HTTPS,
@@ -318,8 +361,8 @@ export default class ServerSetupChecklist {
       sms: statusOf(ServerSendingChannel.SMS),
       call: statusOf(ServerSendingChannel.Call),
       emailSentThrough: getEmailSentThrough(config),
-      smsSentThrough: callAndSmsSentThrough,
-      callSentThrough: callAndSmsSentThrough,
+      smsSentThrough: smsSentThrough,
+      callSentThrough: callSentThrough,
       globalProbes: globalProbes,
       updateChecks: {
         isDisabled: DisableUpdateCheck,

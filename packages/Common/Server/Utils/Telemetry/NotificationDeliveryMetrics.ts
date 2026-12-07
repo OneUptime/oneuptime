@@ -1,6 +1,7 @@
 import AppMetrics from "./AppMetrics";
 import logger from "../Logger";
 import MailTransportType from "../../../Types/Email/MailTransportType";
+import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import SmsStatus from "../../../Types/SmsStatus";
 import WhatsAppStatus from "../../../Types/WhatsAppStatus";
@@ -77,6 +78,17 @@ export enum NotificationDeliveryProvider {
   Twilio = "twilio",
   // The installation's own HTTP gateway for SMS and calls (CallAndSmsProvider).
   SmsAndCallGateway = "sms_and_call_gateway",
+  HttpTemplate = "http_template",
+  Smpp = "smpp",
+  Snpp = "snpp",
+  AwsEndUserMessaging = "aws_end_user_messaging",
+  AmazonSns = "amazon_sns",
+  Telnyx = "telnyx",
+  Vonage = "vonage",
+  Plivo = "plivo",
+  AzureCommunicationServices = "azure_communication_services",
+  Sinch = "sinch",
+  SipVoiceGateway = "sip_voice_gateway",
   SMTP = "smtp",
   SendGrid = "sendgrid",
   AmazonSES = "amazon_ses",
@@ -844,6 +856,15 @@ export default class NotificationDeliveryMetrics {
       MAIL_PROVIDER_OF_TRANSPORT[transport] || NotificationDeliveryProvider.SMTP
     );
   }
+
+  public static getCallAndSmsProvider(
+    providerType: CallAndSmsProviderType,
+  ): NotificationDeliveryProvider {
+    return (
+      CALL_AND_SMS_PROVIDER_OF_TYPE[providerType] ||
+      NotificationDeliveryProvider.Twilio
+    );
+  }
 }
 
 /*
@@ -881,4 +902,28 @@ const MAIL_PROVIDER_OF_TRANSPORT: Record<
   [MailTransportType.Mailgun]: NotificationDeliveryProvider.Mailgun,
   [MailTransportType.Postmark]: NotificationDeliveryProvider.Postmark,
   [MailTransportType.Resend]: NotificationDeliveryProvider.Resend,
+};
+
+const CALL_AND_SMS_PROVIDER_OF_TYPE: Record<
+  CallAndSmsProviderType,
+  NotificationDeliveryProvider
+> = {
+  [CallAndSmsProviderType.Twilio]: NotificationDeliveryProvider.Twilio,
+  [CallAndSmsProviderType.Gateway]:
+    NotificationDeliveryProvider.SmsAndCallGateway,
+  [CallAndSmsProviderType.HttpTemplate]:
+    NotificationDeliveryProvider.HttpTemplate,
+  [CallAndSmsProviderType.Smpp]: NotificationDeliveryProvider.Smpp,
+  [CallAndSmsProviderType.Snpp]: NotificationDeliveryProvider.Snpp,
+  [CallAndSmsProviderType.AwsEndUserMessaging]:
+    NotificationDeliveryProvider.AwsEndUserMessaging,
+  [CallAndSmsProviderType.AmazonSns]: NotificationDeliveryProvider.AmazonSns,
+  [CallAndSmsProviderType.Telnyx]: NotificationDeliveryProvider.Telnyx,
+  [CallAndSmsProviderType.Vonage]: NotificationDeliveryProvider.Vonage,
+  [CallAndSmsProviderType.Plivo]: NotificationDeliveryProvider.Plivo,
+  [CallAndSmsProviderType.AzureCommunicationServices]:
+    NotificationDeliveryProvider.AzureCommunicationServices,
+  [CallAndSmsProviderType.Sinch]: NotificationDeliveryProvider.Sinch,
+  [CallAndSmsProviderType.SipVoiceGateway]:
+    NotificationDeliveryProvider.SipVoiceGateway,
 };
