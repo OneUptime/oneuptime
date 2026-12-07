@@ -69202,5 +69202,8 @@
   "Steps Used": "الخطوات المستخدمة",
   "Structured Output": "المخرجات المهيكلة",
   "Use Observability Tools": "استخدام أدوات قابلية الملاحظة",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة.",
+  "Feature Flag Regression": "تراجع بسبب علم ميزة",
+  "Checking feature flag impact": "جارٍ فحص تأثير علم الميزة",
+  "Checked feature flag impact": "تم فحص تأثير علم الميزة"
 }

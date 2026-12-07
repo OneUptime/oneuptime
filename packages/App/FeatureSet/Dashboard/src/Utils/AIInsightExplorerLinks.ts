@@ -80,6 +80,7 @@ export const LATENCY_REGRESSION_WINDOW_MINUTES: number = 60;
 export const METRIC_DRIFT_WINDOW_MINUTES: number = 14 * 24 * 60;
 export const EXCEPTION_INSIGHT_WINDOW_MINUTES: number = 24 * 60;
 export const DEPLOY_REGRESSION_WINDOW_MINUTES: number = 2 * 60;
+export const FEATURE_FLAG_REGRESSION_WINDOW_MINUTES: number = 60;
 // Common/Utils/Logs/LogInsight's LOG_INSIGHT_WINDOW_MINUTES (pinned in tests).
 export const LOG_FINDING_WINDOW_MINUTES: number = 60;
 // Utils/Metrics/MetricInsight: each look reads one whole hour.
@@ -297,6 +298,9 @@ export const getInsightDetectionWindow: GetInsightDetectionWindowFunction =
         break;
       case AIInsightType.DeployRegression:
         windowMinutes = DEPLOY_REGRESSION_WINDOW_MINUTES;
+        break;
+      case AIInsightType.FeatureFlagRegression:
+        windowMinutes = FEATURE_FLAG_REGRESSION_WINDOW_MINUTES;
         break;
       case AIInsightType.MetricDrift:
         windowMinutes = METRIC_DRIFT_WINDOW_MINUTES;
@@ -885,9 +889,10 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
         };
       }
 
-      // A deploy regression is proven or disproven in its service's spans too.
+      // A deploy or feature-flag regression is proven or disproven in its service's spans too.
       case AIInsightType.TraceLatencyRegression:
-      case AIInsightType.DeployRegression: {
+      case AIInsightType.DeployRegression:
+      case AIInsightType.FeatureFlagRegression: {
         const window: InsightDetectionWindow | null = getInsightDetectionWindow(
           {
             insightType: input.insightType,

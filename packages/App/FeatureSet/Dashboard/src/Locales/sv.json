@@ -69202,5 +69202,8 @@
   "Steps Used": "Använda steg",
   "Structured Output": "Strukturerad utdata",
   "Use Observability Tools": "Använd observerbarhetsverktyg",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validerad JSON som matchar Utdata-JSON-schema, direkt användbar i Om / Annars- och Val / Fall-steg."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Validerad JSON som matchar Utdata-JSON-schema, direkt användbar i Om / Annars- och Val / Fall-steg.",
+  "Feature Flag Regression": "Regression från funktionsflagga",
+  "Checking feature flag impact": "Kontrollerar påverkan av funktionsflagga",
+  "Checked feature flag impact": "Kontrollerade påverkan av funktionsflagga"
 }

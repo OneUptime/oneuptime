@@ -69202,5 +69202,8 @@
   "Steps Used": "Brugte trin",
   "Structured Output": "Struktureret output",
   "Use Observability Tools": "Brug observabilitetsværktøjer",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Valideret JSON, der matcher Output-JSON-skema, kan bruges direkte i Hvis / Ellers- og Valg / Sag-trin."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Valideret JSON, der matcher Output-JSON-skema, kan bruges direkte i Hvis / Ellers- og Valg / Sag-trin.",
+  "Feature Flag Regression": "Regression fra featureflag",
+  "Checking feature flag impact": "Tjekker effekt af featureflag",
+  "Checked feature flag impact": "Tjekkede effekt af featureflag"
 }

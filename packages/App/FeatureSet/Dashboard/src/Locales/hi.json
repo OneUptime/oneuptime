@@ -69202,5 +69202,8 @@
   "Steps Used": "उपयोग किए गए चरण",
   "Structured Output": "संरचित आउटपुट",
   "Use Observability Tools": "अवलोकनीयता टूल का उपयोग करें",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "आउटपुट JSON स्कीमा से मेल खाने वाला मान्य JSON, जिसे सीधे अगर / वरना और चुनाव / केस चरणों में उपयोग किया जा सकता है।"
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "आउटपुट JSON स्कीमा से मेल खाने वाला मान्य JSON, जिसे सीधे अगर / वरना और चुनाव / केस चरणों में उपयोग किया जा सकता है।",
+  "Feature Flag Regression": "फीचर फ्लैग के कारण गिरावट",
+  "Checking feature flag impact": "फीचर फ्लैग का प्रभाव जांचा जा रहा है",
+  "Checked feature flag impact": "फीचर फ्लैग का प्रभाव जांचा गया"
 }

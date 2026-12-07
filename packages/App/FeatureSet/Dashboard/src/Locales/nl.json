@@ -69202,5 +69202,8 @@
   "Steps Used": "Gebruikte stappen",
   "Structured Output": "Gestructureerde uitvoer",
   "Use Observability Tools": "Observability-hulpmiddelen gebruiken",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Gevalideerde JSON die overeenkomt met Uitvoer-JSON-schema, direct bruikbaar in Als / Anders- en Keuze / Geval-stappen."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Gevalideerde JSON die overeenkomt met Uitvoer-JSON-schema, direct bruikbaar in Als / Anders- en Keuze / Geval-stappen.",
+  "Feature Flag Regression": "Featureflag-regressie",
+  "Checking feature flag impact": "Impact van featureflag controleren",
+  "Checked feature flag impact": "Impact van featureflag gecontroleerd"
 }

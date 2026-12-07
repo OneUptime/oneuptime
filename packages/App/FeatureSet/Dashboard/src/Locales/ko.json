@@ -69202,5 +69202,8 @@
   "Steps Used": "사용된 단계 수",
   "Structured Output": "구조화된 출력",
   "Use Observability Tools": "관측 가능성 도구 사용",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "출력 JSON 스키마와 일치하는 검증된 JSON으로, 조건 분기 및 케이스 분기 단계에서 바로 사용할 수 있습니다."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "출력 JSON 스키마와 일치하는 검증된 JSON으로, 조건 분기 및 케이스 분기 단계에서 바로 사용할 수 있습니다.",
+  "Feature Flag Regression": "피처 플래그로 인한 악화",
+  "Checking feature flag impact": "피처 플래그 영향 확인 중",
+  "Checked feature flag impact": "피처 플래그 영향 확인 완료"
 }

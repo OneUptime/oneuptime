@@ -69202,5 +69202,8 @@
   "Steps Used": "Использовано шагов",
   "Structured Output": "Структурированный вывод",
   "Use Observability Tools": "Использовать инструменты наблюдаемости",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Проверенный JSON, соответствующий JSON-схеме вывода, который можно использовать напрямую в шагах Если / Иначе и Выбор / Вариант."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "Проверенный JSON, соответствующий JSON-схеме вывода, который можно использовать напрямую в шагах Если / Иначе и Выбор / Вариант.",
+  "Feature Flag Regression": "Ухудшение из-за фича-флага",
+  "Checking feature flag impact": "Проверка влияния фича-флага",
+  "Checked feature flag impact": "Проверено влияние фича-флага"
 }

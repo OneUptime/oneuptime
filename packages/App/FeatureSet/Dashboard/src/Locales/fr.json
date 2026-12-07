@@ -69202,5 +69202,8 @@
   "Steps Used": "Étapes utilisées",
   "Structured Output": "Sortie structurée",
   "Use Observability Tools": "Utiliser les outils d'observabilité",
-  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validé correspondant à Schéma JSON de sortie, utilisable directement dans les étapes Si / Sinon et Selon / Cas."
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validé correspondant à Schéma JSON de sortie, utilisable directement dans les étapes Si / Sinon et Selon / Cas.",
+  "Feature Flag Regression": "Régression liée à un indicateur de fonctionnalité",
+  "Checking feature flag impact": "Vérification de l'impact de l'indicateur de fonctionnalité",
+  "Checked feature flag impact": "Impact de l'indicateur de fonctionnalité vérifié"
 }
