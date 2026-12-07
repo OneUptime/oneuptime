@@ -43,7 +43,7 @@
     "Status",
     "Status:"
   ],
-  "no": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:"],
+  "no": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:", "Valkey"],
   "sv": [
     "Incident",
     "Incident - {{title}}",

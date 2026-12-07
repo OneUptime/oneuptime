@@ -304,6 +304,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     "Shard",
     "Shard {{shard}}",
+    /*
+     * The Norwegian Dashboard says these as English too: App, OK, Webhook
+     * and {{count}} monitor in its i18n/Progress/no.json, and Global Runner
+     * in src/Locales/no.json.
+     */
+    "App",
+    "Global Runner",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   sv: [
     "Version",
