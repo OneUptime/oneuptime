@@ -810,16 +810,18 @@ describe("the locale keys", () => {
     );
   });
 
-  test("the keys sit after VMware's, which stay right after Proxmox's", () => {
-    const lines: Array<string> = fs
-      .readFileSync(path.join(LOCALES_DIR, "en.json"), "utf8")
-      .split("\n");
-    const vmware: number = lines.findIndex((line: string): boolean => {
-      return line.includes('"vmwareDescription":');
-    });
+  /*
+   * The Dashboard's locale files keep their keys sorted (#13335), so the
+   * entry's two keys sit side by side, in their sorted place among the
+   * other products'.
+   */
+  test("the keys sit together, in their sorted place among the products'", () => {
+    const keys: Array<string> = Object.keys(items);
 
-    expect(lines[vmware + 1]).toContain('"openstackTitle": "OpenStack"');
-    expect(lines[vmware + 2]).toContain('"openstackDescription":');
+    expect(keys[keys.indexOf("openstackDescription") + 1]).toBe(
+      "openstackTitle",
+    );
+    expect(keys).toEqual([...keys].sort());
   });
 });
 
