@@ -156,17 +156,21 @@ describe("the agent's .goreleaser.yaml", () => {
  * A stand-in syft: the CycloneDX document syft writes, on one line, with a
  * random serial number and the time it ran, as syft does, and the artifact's
  * SHA-256 so another artifact makes another document. It reads a `file:`
- * source as syft does (build-msi.sh names its programs so).
+ * source as syft does (build-msi.sh names its programs so). Like syft
+ * v1.57.2, it writes the CycloneDX version it is asked for, and 1.7 when it
+ * is not (#13141).
  */
 const FAKE_SYFT = `#!/usr/bin/env python3
 import hashlib, sys, uuid, datetime
 artifact, output = sys.argv[1], sys.argv[3]
-assert sys.argv[2] == "--output" and output.startswith("cyclonedx-json="), sys.argv
+form, _, document = output.partition("=")
+assert sys.argv[2] == "--output" and form in ("cyclonedx-json", "cyclonedx-json@1.6", "cyclonedx-json@1.7"), sys.argv
+spec = form.partition("@")[2] or "1.7"
 source = artifact[len("file:"):] if artifact.startswith("file:") else artifact
 digest = hashlib.sha256(open(source, "rb").read()).hexdigest()
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-open(output[len("cyclonedx-json="):], "w").write(
-    '{"$schema":"http://cyclonedx.org/schema/bom-1.7.schema.json","bomFormat":"CycloneDX","specVersion":"1.7",'
+open(document, "w").write(
+    '{"$schema":"http://cyclonedx.org/schema/bom-' + spec + '.schema.json","bomFormat":"CycloneDX","specVersion":"' + spec + '",'
     '"serialNumber":"' + uuid.uuid4().urn + '","version":1,'
     '"metadata":{"timestamp":"' + now + '","tools":{"components":[{"type":"application","author":"anchore","name":"syft","version":"1.57.2"}]},'
     '"component":{"bom-ref":"x","type":"file","name":"agent \\\\u003cbinary\\\\u003e"}},'
@@ -223,6 +227,20 @@ describe("sbom.sh: syft's SBOM, the same bytes for the same file", () => {
     );
   });
 
+  /*
+   * The version the Grype of the Vulnerability gate, the release's scan and
+   * the nightly Vulnerability Re-scan reads, as the image SBOMs are. It
+   * refuses the 1.7 syft v1.57.2 writes unless told, and from 18.1.0 the
+   * re-scan read none of the agent's SBOMs (#13141).
+   */
+  test("is CycloneDX 1.6, which the scans' Grype reads, not the 1.7 syft writes unless told", () => {
+    const document = JSON.parse(sbomOf("an archive"));
+    expect(document.specVersion).toBe("1.6");
+    expect(document.$schema).toBe(
+      "http://cyclonedx.org/schema/bom-1.6.schema.json",
+    );
+  });
+
   test("another file is another document, with another serial number", () => {
     const one = JSON.parse(sbomOf("one archive"));
     const other = JSON.parse(sbomOf("another archive"));
@@ -241,7 +259,7 @@ describe("sbom.sh: syft's SBOM, the same bytes for the same file", () => {
       text.indexOf('"metadata"'),
     );
     expect(text).toMatch(
-      /^\{"\$schema":"http:\/\/cyclonedx\.org\/schema\/bom-1\.7\.schema\.json","bomFormat":"CycloneDX","specVersion":"1\.7","serialNumber":"urn:uuid:/,
+      /^\{"\$schema":"http:\/\/cyclonedx\.org\/schema\/bom-1\.6\.schema\.json","bomFormat":"CycloneDX","specVersion":"1\.6","serialNumber":"urn:uuid:/,
     );
   });
 
@@ -279,7 +297,7 @@ describe("sbom.sh: syft's SBOM, the same bytes for the same file", () => {
     fs.mkdirSync(other);
     fs.writeFileSync(
       path.join(other, "syft"),
-      `#!/bin/sh\nprintf '%s\\n' '{"bomFormat":"CycloneDX","metadata":{"timestamp":"now"}}' > "\${3#cyclonedx-json=}"\n`,
+      `#!/bin/sh\nprintf '%s\\n' '{"bomFormat":"CycloneDX","metadata":{"timestamp":"now"}}' > "\${3#*=}"\n`,
       { mode: 0o755 },
     );
     const refused = runSbom([artifact, path.join(dir, "b.cdx.json")], {
@@ -861,6 +879,28 @@ describe("the agent built twice from the same commit", () => {
           name: "oneuptime-infrastructure-agent",
         },
       ]);
+
+      // Every SBOM, the archives', the binaries' and the MSIs', as the
+      // pinned syft writes it: CycloneDX 1.6, which the scans' Grype reads,
+      // whatever that syft writes unless told (#13141).
+      const sboms = [...first.keys()].filter((file) => {
+        return file.endsWith(".cdx.json");
+      });
+      expect(sboms.length).toBeGreaterThan(0);
+      for (const file of sboms) {
+        const document = JSON.parse(
+          fs.readFileSync(path.join(builds.dists[0], file), "utf8"),
+        );
+        expect({
+          file,
+          specVersion: document.specVersion,
+          schema: document.$schema,
+        }).toEqual({
+          file,
+          specVersion: "1.6",
+          schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
+        });
+      }
     },
     900000,
   );
