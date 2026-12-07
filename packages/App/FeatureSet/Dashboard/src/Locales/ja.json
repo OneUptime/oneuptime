@@ -69292,5 +69292,8 @@
   "Email Bounced": "メールがバウンス",
   "Their mail server refused their invitation email.": "相手のメールサーバーが招待メールを拒否しました。",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} に残る方法は最近の呼び出しが配信されなかった番号だけになるため、別の方法を追加するまで呼び出しが届かない可能性があります。",
-  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} は、最近の呼び出しが配信されなかった番号でしか呼び出されません。"
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} は、最近の呼び出しが配信されなかった番号でしか呼び出されません。",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "相手のメールサーバーが {{email}} への招待メールを拒否しました。メールアドレスを確認してください。正しければ、このリンクをコピーして、ご自身で送ってください。このアドレス専用で、7 日以内に 1 回だけ使えます。",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "相手のメールサーバーが {{email}} への招待メールを拒否しました。メールアドレスを確認してください。すでにアカウントをお持ちで、メンバーになっています。このリンクを送ってサインインしてもらってください。",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account: send them this link to sign in and accept the invitation.": "相手のメールサーバーが {{email}} への招待メールを拒否しました。メールアドレスを確認してください。すでにアカウントをお持ちです。このリンクを送ってサインインしてもらうと、そこから招待を承諾できます。"
 }

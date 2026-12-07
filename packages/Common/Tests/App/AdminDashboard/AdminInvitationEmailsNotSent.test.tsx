@@ -560,6 +560,46 @@ describe.each(TABLES)(
       });
     });
 
+    // The regression: #13093, in the dialog.
+    test("a row whose invitation email bounced offers Get Invitation Link, in a dialog that says their mail server refused it, and to check the address", async () => {
+      notSentInvitees = [
+        {
+          projectId: ACME,
+          userId: GRACE,
+          statusMessage: BOUNCE,
+          isBounced: true,
+        },
+      ];
+
+      await renderPage(Page, tableId);
+      await rowsFetched(tableId, [GRACE_ROW, ALAN_ROW]);
+
+      await waitFor(() => {
+        expect(
+          isOffered(tableId, INVITATION_LINK_COPY.getLink, GRACE_ROW),
+        ).toBe(true);
+      });
+
+      await act(async (): Promise<void> => {
+        actionTitled(tableId, INVITATION_LINK_COPY.getLink).onClick(
+          GRACE_ROW,
+          () => {},
+          () => {},
+        );
+      });
+
+      expect(
+        await screen.findByTestId("invitation-link-value"),
+      ).toHaveTextContent(LINK);
+      expect(
+        screen.getByText(
+          "Their mail server refused the invitation email to grace@example.com. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.",
+        ),
+      ).toBeInTheDocument();
+      // It was sent.
+      expect(screen.queryByText(/was not sent/)).toBeNull();
+    });
+
     test("every pending row offers Resend Invitation, sent in no project; a member's row does not", async () => {
       await renderPage(Page, tableId);
 

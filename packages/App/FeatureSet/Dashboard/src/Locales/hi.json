@@ -69292,5 +69292,8 @@
   "Email Bounced": "ईमेल बाउंस हुआ",
   "Their mail server refused their invitation email.": "उनके मेल सर्वर ने आमंत्रण ईमेल अस्वीकार कर दिया।",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} के पास सिर्फ़ ऐसे नंबर बचेंगे जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए, इसलिए जब तक वे कोई और विधि नहीं जोड़ते, पेज शायद उन तक न पहुँचें।",
-  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} को सिर्फ़ उन नंबरों पर पेज किया जाता है जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए।"
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} को सिर्फ़ उन नंबरों पर पेज किया जाता है जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए।",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "उनके मेल सर्वर ने {{email}} को भेजा गया आमंत्रण ईमेल अस्वीकार कर दिया। उनका ईमेल पता जाँचें। अगर वह सही है, तो यह लिंक कॉपी करें और खुद उन्हें भेजें। यह केवल इसी पते के लिए, 7 दिनों तक, एक बार काम करता है।",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "उनके मेल सर्वर ने {{email}} को भेजा गया आमंत्रण ईमेल अस्वीकार कर दिया। उनका ईमेल पता जाँचें। उनका पहले से खाता है और अब वे सदस्य हैं: साइन इन करने के लिए उन्हें यह लिंक भेजें।",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account: send them this link to sign in and accept the invitation.": "उनके मेल सर्वर ने {{email}} को भेजा गया आमंत्रण ईमेल अस्वीकार कर दिया। उनका ईमेल पता जाँचें। उनका पहले से खाता है: साइन इन करने के लिए उन्हें यह लिंक भेजें, वहीं से वे निमंत्रण स्वीकार करेंगे।"
 }

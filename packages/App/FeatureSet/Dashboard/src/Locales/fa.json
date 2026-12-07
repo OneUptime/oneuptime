@@ -69292,5 +69292,8 @@
   "Email Bounced": "ایمیل برگشت خورد",
   "Their mail server refused their invitation email.": "سرور ایمیلش ایمیل دعوت را رد کرد.",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "تنها روش‌هایی که برای {{name}} باقی می‌ماند شماره‌هایی است که آخرین فراخوانی‌هایشان تحویل داده نشد، پس تا وقتی روش دیگری اضافه نکند ممکن است فراخوانی‌ها به او نرسد.",
-  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} فقط روی شماره‌هایی فراخوانده می‌شود که آخرین فراخوانی‌هایشان تحویل داده نشد."
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} فقط روی شماره‌هایی فراخوانده می‌شود که آخرین فراخوانی‌هایشان تحویل داده نشد.",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "سرور ایمیلش ایمیل دعوت به {{email}} را رد کرد. نشانی ایمیلش را بررسی کنید. اگر درست است، این پیوند را کپی کنید و خودتان برایشان بفرستید. فقط یک بار، فقط برای همین نشانی و تا ۷ روز کار می‌کند.",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "سرور ایمیلش ایمیل دعوت به {{email}} را رد کرد. نشانی ایمیلش را بررسی کنید. آن‌ها از قبل حساب دارند و اکنون عضو هستند: این پیوند را برای ورود برایشان بفرستید.",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account: send them this link to sign in and accept the invitation.": "سرور ایمیلش ایمیل دعوت به {{email}} را رد کرد. نشانی ایمیلش را بررسی کنید. آن‌ها از قبل حساب دارند: این پیوند را برای ورود برایشان بفرستید تا دعوت را از همان‌جا بپذیرند."
 }

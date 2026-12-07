@@ -69292,5 +69292,8 @@
   "Email Bounced": "E-mail afvist",
   "Their mail server refused their invitation email.": "Deres mailserver afviste invitationsmailen.",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} har så kun numre tilbage, hvor de seneste tilkald ikke blev leveret, så tilkald når måske ikke frem til vedkommende, før der er tilføjet en anden metode.",
-  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} tilkaldes kun på numre, hvor de seneste tilkald ikke blev leveret."
+  "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} tilkaldes kun på numre, hvor de seneste tilkald ikke blev leveret.",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "Deres mailserver afviste invitationsmailen til {{email}}. Tjek deres e-mailadresse. Er den rigtig, så kopiér dette link, og send det selv til dem. Det virker én gang, kun for denne adresse, i 7 dage.",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "Deres mailserver afviste invitationsmailen til {{email}}. Tjek deres e-mailadresse. De har allerede en konto og er nu medlem: send dem dette link til at logge ind.",
+  "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account: send them this link to sign in and accept the invitation.": "Deres mailserver afviste invitationsmailen til {{email}}. Tjek deres e-mailadresse. De har allerede en konto: send dem dette link til at logge ind, så accepterer de invitationen derfra."
 }

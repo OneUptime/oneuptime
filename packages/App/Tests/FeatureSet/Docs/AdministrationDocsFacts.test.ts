@@ -1216,7 +1216,7 @@ describe("Inviting People", () => {
     it("hands a master admin the invitation link dialog after Invite, and stays on the Users list on Done", () => {
       // After Invite: a master admin gets the dialog for a single invite; anyone else stays on the Users list with a toast.
       expect(usersPage).toContain(
-        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id && emails.length <= 1 ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: null, isEmailNotSent: false, }); }",
+        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id && emails.length <= 1 ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: null, isEmailNotSent: false, isEmailBounced: false, }); }",
       );
       // Done closes the dialog and opens the route if one was supplied.
       expect(usersPage).toContain(
@@ -1342,11 +1342,13 @@ describe("Inviting People", () => {
       /*
        * The Users list offers it on a pending row, to a master admin, on a
        * server that cannot send email - or whose latest invitation email
-       * was not sent (#9511) - beside Resend Invitation (#9519), and, for
-       * an owner, a member's Clear Sign-In Settings (#9993).
+       * was not sent (#9511), its dialog saying so, or that their mail
+       * server refused one that bounced (#13093) - beside Resend Invitation
+       * (#9519), and, for an owner, a member's Clear Sign-In Settings
+       * (#9993).
        */
       expect(usersPage).toContain(
-        "actionButtons={[ getInvitationLinkRowAction<TeamMember>({ isAvailable: canGetInvitationLinks(serverEmail), isNotSignedUp: membersNotSignedUp.isNotSignedUp, isEmailNotSent: canGetLinksOfInvitationsNotSent(serverEmail) ? (item: TeamMember): boolean => { return Boolean(invitationEmailsNotSent.getNotSent(item)); } : undefined, onOpen: (teamMemberId: ObjectID, item: TeamMember) => { setInvitationLinkFor({ teamMemberId: teamMemberId, viewPageRoute: null, isEmailNotSent: !cannotSendEmail(serverEmail) && Boolean(invitationEmailsNotSent.getNotSent(item)), }); }, }), getResendInvitationRowAction<TeamMember>({ isAvailable: canResendInvitations(serverEmail), getRequestHeaders: () => { return ModelAPI.getCommonHeaders(); }, }), getClearMemberSavedSignInSettingsRowAction({ savedSignInSettings: savedSignInSettings, }), ]}",
+        "actionButtons={[ getInvitationLinkRowAction<TeamMember>({ isAvailable: canGetInvitationLinks(serverEmail), isNotSignedUp: membersNotSignedUp.isNotSignedUp, isEmailNotSent: canGetLinksOfInvitationsNotSent(serverEmail) ? (item: TeamMember): boolean => { return Boolean(invitationEmailsNotSent.getNotSent(item)); } : undefined, onOpen: (teamMemberId: ObjectID, item: TeamMember) => { setInvitationLinkFor({ teamMemberId: teamMemberId, viewPageRoute: null, isEmailNotSent: !cannotSendEmail(serverEmail) && Boolean(invitationEmailsNotSent.getNotSent(item)), isEmailBounced: !cannotSendEmail(serverEmail) && invitationEmailsNotSent.getNotSent(item)?.isBounced === true, }); }, }), getResendInvitationRowAction<TeamMember>({ isAvailable: canResendInvitations(serverEmail), getRequestHeaders: () => { return ModelAPI.getCommonHeaders(); }, }), getClearMemberSavedSignInSettingsRowAction({ savedSignInSettings: savedSignInSettings, }), ]}",
       );
       expect(serverEmail).toContain(
         "return cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin;",
