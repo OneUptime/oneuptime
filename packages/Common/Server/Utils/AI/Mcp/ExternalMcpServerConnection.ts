@@ -15,6 +15,11 @@ import McpClient, {
   McpToolList,
 } from "./McpClient";
 import McpClientError from "./McpClientError";
+import {
+  getExternalMcpConnectTimeoutMs,
+  getExternalMcpListTimeoutMs,
+  resolveExternalMcpToolCallTimeoutMs,
+} from "./ExternalMcpTimeouts";
 import { McpHttpTransport } from "./McpHttpTransport";
 import McpSignIn, { McpSignInSettings } from "./McpSignIn";
 
@@ -48,6 +53,7 @@ export const EXTERNAL_MCP_SERVER_CONNECTION_SELECT: Select<ExternalMcpServer> =
     oauthClientSecret: true,
     oauthScope: true,
     oauthAudience: true,
+    toolCallTimeoutInSeconds: true,
     isEnabled: true,
   };
 
@@ -62,6 +68,7 @@ export default class ExternalMcpServerConnection {
   public readonly serverId: string;
   public readonly name: string;
   public readonly description: string | undefined;
+  public readonly callTimeoutMs: number;
   private readonly signIn: McpSignIn;
   private readonly authType: ExternalMcpServerAuthType;
   private readonly createClient: () => McpClient;
@@ -71,6 +78,7 @@ export default class ExternalMcpServerConnection {
     serverId: string;
     name: string;
     description?: string | undefined;
+    callTimeoutMs: number;
     signIn: McpSignIn;
     authType: ExternalMcpServerAuthType;
     createClient: () => McpClient;
@@ -78,6 +86,7 @@ export default class ExternalMcpServerConnection {
     this.serverId = data.serverId;
     this.name = data.name;
     this.description = data.description;
+    this.callTimeoutMs = data.callTimeoutMs;
     this.signIn = data.signIn;
     this.authType = data.authType;
     this.createClient = data.createClient;
@@ -113,6 +122,12 @@ export default class ExternalMcpServerConnection {
           : undefined,
     };
 
+    const connectTimeoutMs: number = getExternalMcpConnectTimeoutMs();
+    const listTimeoutMs: number = getExternalMcpListTimeoutMs();
+    const callTimeoutMs: number = resolveExternalMcpToolCallTimeoutMs({
+      serverTimeoutInSeconds: server.toolCallTimeoutInSeconds,
+    });
+
     const signIn: McpSignIn = new McpSignIn({
       settings,
       cacheKey: ExternalMcpServerConnection.getTokenCacheKey(
@@ -120,6 +135,7 @@ export default class ExternalMcpServerConnection {
         settings,
       ),
       transport: options?.transport,
+      tokenRequestTimeoutMs: connectTimeoutMs,
     });
 
     const createClient: () => McpClient = (): McpClient => {
@@ -138,6 +154,9 @@ export default class ExternalMcpServerConnection {
         },
         userAgent: OutboundUserAgent.get(),
         transport: options?.transport,
+        connectTimeoutMs,
+        listTimeoutMs,
+        callTimeoutMs,
       });
     };
 
@@ -145,6 +164,7 @@ export default class ExternalMcpServerConnection {
       serverId,
       name: server.name || "MCP server",
       description: server.description || undefined,
+      callTimeoutMs,
       signIn,
       authType,
       createClient,
@@ -198,6 +218,7 @@ export default class ExternalMcpServerConnection {
     name: string;
     arguments: JSONObject;
     timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
   }): Promise<McpToolCallResultJson> {
     return await this.withFreshTokenOnRefusal(async () => {
       return await this.client.callTool(data);

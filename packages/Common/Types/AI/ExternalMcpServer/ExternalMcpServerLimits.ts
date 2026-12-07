@@ -41,12 +41,31 @@ export const MAX_EXTERNAL_MCP_TOOL_SCHEMA_CHARS: number = 4000;
 
 // Connecting: the InitializeRequest, and the event stream of an SSE server.
 export const EXTERNAL_MCP_CONNECT_TIMEOUT_MS: number = 20 * 1000;
+export const MIN_EXTERNAL_MCP_CONNECT_TIMEOUT_MS: number = 1 * 1000;
+export const MAX_EXTERNAL_MCP_CONNECT_TIMEOUT_MS: number = 5 * 60 * 1000;
 
 // Listing the tools.
 export const EXTERNAL_MCP_LIST_TIMEOUT_MS: number = 30 * 1000;
+export const MIN_EXTERNAL_MCP_LIST_TIMEOUT_MS: number = 1 * 1000;
+export const MAX_EXTERNAL_MCP_LIST_TIMEOUT_MS: number = 5 * 60 * 1000;
 
-// One tool call.
-export const EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: number = 60 * 1000;
+/*
+ * One tool call: 5 minutes by default, so external MCP tools backed by slower
+ * operations or external AI agents (such as kAgent's invoke_agent) do not fail
+ * at 60 seconds (issue #13148). Operators can override the deployment default
+ * with EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS, and project admins can override it
+ * per server (ExternalMcpServer.toolCallTimeoutInSeconds), within these bounds.
+ */
+export const EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: number = 5 * 60 * 1000;
+export const MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: number = 1 * 1000;
+export const MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: number = 60 * 60 * 1000;
+
+export const DEFAULT_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS: number =
+  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS / 1000;
+export const MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS: number =
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS / 1000;
+export const MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_SECONDS: number =
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS / 1000;
 
 /*
  * The most one answer may hold, in bytes: a bigger one is cut off and the

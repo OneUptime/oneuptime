@@ -250,6 +250,11 @@ export interface ObservabilityAssistantRequest {
    * means the hour it meant then.
    */
   currentTime?: Date | undefined;
+  /*
+   * Aborted when the caller's run is cancelled or superseded, so an in-flight
+   * external MCP tool call closes promptly instead of waiting for its timeout.
+   */
+  signal?: AbortSignal | undefined;
 }
 
 // One tool call the loop ran, and what the model read back.
@@ -335,6 +340,11 @@ export interface ObservabilityAssistantExtraTool {
  */
 export interface ExtraToolCall {
   runDeadlineAtMs?: number | undefined;
+  /*
+   * Aborted when the enclosing run is cancelled or superseded so long-running
+   * external tool calls (such as external MCP tools) tear down promptly.
+   */
+  signal?: AbortSignal | undefined;
   /*
    * Set by Ask AI's turn when it runs a call a person approved on its card
    * (ChatAgentRunner.executeResume), and never otherwise: a tool that must
@@ -853,6 +863,7 @@ export default class ObservabilityAssistant {
                   runLimits,
                   startedAtMs,
                 ),
+                ...(request.signal ? { signal: request.signal } : {}),
               });
             } catch (err) {
               const errorMessage: string =
