@@ -42,6 +42,7 @@ import React, {
   FunctionComponent,
   MutableRefObject,
   ReactElement,
+  useEffect,
   useRef,
   useState,
 } from "react";
@@ -258,6 +259,12 @@ export interface NotificationMatrixProps {
   channels: ReadonlyArray<OfferedChannel>;
   rowsByEvent: RowsByEvent;
   setChannel: (request: SetChannelRequest) => Promise<void>;
+  /*
+   * Events highlighted by a deep-link anchor (e.g. `#shift-reminders` from
+   * Calendar Feed's "Choose how reminders reach you"). The first matching row
+   * in this card scrolls into view once, and matching rows get a calm highlight.
+   */
+  highlightedEventTypes?: ReadonlySet<NotificationSettingEventType> | undefined;
   // More of an event's own, under its description (New security case's priority).
   renderEventDetail?:
     | ((
@@ -393,6 +400,45 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
     width: matrixBoxWidth.boxWidth ?? matrixBoxWidth.windowWidth,
     channelCount: shownChannels.length,
   });
+
+  const firstHighlightedEventType: NotificationSettingEventType | undefined =
+    props.highlightedEventTypes && props.highlightedEventTypes.size > 0
+      ? props.section.events.find((event: NotificationMatrixEvent): boolean => {
+          return Boolean(props.highlightedEventTypes?.has(event.type));
+        })?.type
+      : undefined;
+
+  const firstHighlightedRowRef: MutableRefObject<HTMLElement | null> =
+    useRef<HTMLElement | null>(null);
+  const lastScrolledHighlightRef: MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    if (!firstHighlightedEventType) {
+      lastScrolledHighlightRef.current = null;
+      return;
+    }
+
+    if (lastScrolledHighlightRef.current === firstHighlightedEventType) {
+      return;
+    }
+
+    const rowElement: HTMLElement | null = firstHighlightedRowRef.current;
+
+    if (rowElement && typeof rowElement.scrollIntoView === "function") {
+      lastScrolledHighlightRef.current = firstHighlightedEventType;
+      const prefersReducedMotion: boolean =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      rowElement.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
+    }
+  }, [firstHighlightedEventType, isTableShown]);
 
   /*
    * Every write of the card goes through here, so the card says "Saving…"
@@ -714,14 +760,33 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
             <></>
           )}
           {props.section.events.map((event: NotificationMatrixEvent) => {
+            const isHighlighted: boolean = Boolean(
+              props.highlightedEventTypes?.has(event.type),
+            );
+            const isFirstHighlighted: boolean =
+              event.type === firstHighlightedEventType;
+
             return (
               <tr
                 key={event.type}
-                className="group transition-colors hover:bg-gray-50/60"
+                ref={
+                  isFirstHighlighted
+                    ? (element: HTMLTableRowElement | null): void => {
+                        firstHighlightedRowRef.current = element;
+                      }
+                    : undefined
+                }
+                data-event-type={event.type}
+                data-highlighted={isHighlighted ? "true" : undefined}
+                className="group transition-colors"
               >
                 <th
                   scope="row"
-                  className="sticky left-0 z-0 bg-white py-4 pr-4 text-left align-top font-normal transition-colors group-hover:bg-gray-50/60"
+                  className={
+                    isHighlighted
+                      ? "sticky left-0 z-0 border-l-2 border-indigo-500 bg-indigo-50 py-4 pl-3 pr-4 text-left align-top font-normal transition-colors"
+                      : "sticky left-0 z-0 bg-white py-4 pr-4 text-left align-top font-normal transition-colors group-hover:bg-gray-50/60"
+                  }
                 >
                   {renderEventText(event)}
                 </th>
@@ -729,7 +794,11 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
                   return (
                     <td
                       key={channel.definition.key}
-                      className="px-2 py-4 text-center align-middle"
+                      className={
+                        isHighlighted
+                          ? "bg-indigo-50 px-2 py-4 text-center align-middle transition-colors"
+                          : "px-2 py-4 text-center align-middle transition-colors group-hover:bg-gray-50/60"
+                      }
                     >
                       <div className="flex justify-center">
                         {renderCellSwitch({
@@ -799,11 +868,29 @@ const NotificationMatrix: FunctionComponent<NotificationMatrixProps> = (
       {props.section.events.map((event: NotificationMatrixEvent) => {
         const eventName: string =
           translator.translateText(event.label) || event.label;
+        const isHighlighted: boolean = Boolean(
+          props.highlightedEventTypes?.has(event.type),
+        );
+        const isFirstHighlighted: boolean =
+          event.type === firstHighlightedEventType;
 
         return (
           <li
             key={event.type}
-            className="py-4 last:pb-0"
+            ref={
+              isFirstHighlighted
+                ? (element: HTMLLIElement | null): void => {
+                    firstHighlightedRowRef.current = element;
+                  }
+                : undefined
+            }
+            data-event-type={event.type}
+            data-highlighted={isHighlighted ? "true" : undefined}
+            className={
+              isHighlighted
+                ? "-mx-2 rounded-md border-l-2 border-indigo-500 bg-indigo-50 px-3 py-4"
+                : "py-4 last:pb-0"
+            }
             data-testid={NOTIFICATION_MATRIX_EVENT_TEST_ID}
           >
             {renderEventText(event)}

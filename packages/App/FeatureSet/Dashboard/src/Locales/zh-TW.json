@@ -5940,7 +5940,6 @@
   "Attackers": "攻擊者",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "你的應用程式所回應請求中的攻擊、試圖取得雲端憑證的請求，以及針對你的 LLM 功能的提示注入。",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "攻擊往往會出現在你已傳送到 OneUptime 的日誌中。無需安裝任何東西。",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "攻擊也會出現在你的追蹤、網路流量、稽核日誌、工作階段重播和雲端帳戶中。開啟 OneUptime 應監看的項目。",
   "Attacks that reached the database": "到達資料庫的攻擊",
   "Attempt": "嘗試",
   "Attempt Count": "Attempt Count",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "連接 Podman 主機",
   "Connect a Proxmox Cluster": "Connect a Proxmox Cluster",
   "Connect a Repository": "連接儲存庫",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "連線 SIEM、EDR / XDR、雲端安全、網路安全或身分類產品後，OneUptime 會將每筆新的警示、發現項目或日誌事件作為 OCSF 安全事件匯入。",
   "Connect a Slack user group": "連線 Slack 使用者群組",
   "Connect a Storage Array": "連接儲存陣列",
   "Connect a cloud": "連線雲端",
@@ -69146,5 +69144,11 @@
   "{{count}} similar exceptions_one": "{{count}} 個相似例外",
   "{{count}} spans ({{errors}} with errors)": "{{count}} 個跨度（{{errors}} 個含錯誤）",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} 個跨度（{{errors}} 個含錯誤）",
-  "{{service}} · release {{release}}": "{{service}} · 版本 {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · 版本 {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "攻擊也會出現在你的追蹤、網路流量、稽核日誌、工作階段重播和雲端帳戶中。選擇 OneUptime 監看的項目。",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "連線 SIEM、EDR / XDR、雲端安全、網路安全或身分類產品後，OneUptime 會將每筆新的警示、發現項目或日誌事件作為安全事件匯入。",
+  "Turn all on": "全部開啟",
+  "No cloud account": "無雲端帳戶",
+  "Filter by category": "依類別篩選",
+  "Sends alerts": "傳送警示"
 }

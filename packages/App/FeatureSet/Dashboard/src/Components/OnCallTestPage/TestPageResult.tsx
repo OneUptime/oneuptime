@@ -1,5 +1,5 @@
 import AppLink from "../AppLink/AppLink";
-import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { RouteUtil } from "../../Utils/RouteMap";
 import OnCallTestPageApi from "./OnCallTestPageApi";
 import {
   ACKNOWLEDGED_BY_SENTENCES,
@@ -11,7 +11,6 @@ import {
   getFixLink,
   getResultLineSentence,
 } from "./OnCallTestPageWords";
-import Route from "Common/Types/API/Route";
 import Color from "Common/Types/Color";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -321,7 +320,10 @@ const DeliveryLine: FunctionComponent<{
       )}
       {fix ? (
         <AppLink
-          to={RouteUtil.populateRouteParams(RouteMap[fix.pageMap] as Route)}
+          to={RouteUtil.getPageRoute(
+            fix.pageMap,
+            fix.query ? { query: fix.query } : undefined,
+          )}
           className="inline-flex w-fit items-center gap-1 text-sm font-medium text-indigo-700 hover:text-indigo-800"
         >
           <>

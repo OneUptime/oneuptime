@@ -5940,7 +5940,6 @@
   "Attackers": "مهاجمان",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "حمله‌ها در درخواست‌هایی که برنامه‌هایتان پاسخ می‌دهند، درخواست‌هایی که به دنبال اعتبارنامه‌های ابری‌اند، و تزریق پرامپت در قابلیت‌های LLM شما.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "حمله‌ها اغلب در لاگ‌هایی دیده می‌شوند که همین حالا به OneUptime می‌فرستید. نیازی به نصب چیزی نیست.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "حمله‌ها در ترِیس‌ها، ترافیک شبکه، لاگ ممیزی، بازپخش نشست‌ها و حساب‌های ابری شما هم دیده می‌شوند. آنچه OneUptime باید زیر نظر بگیرد را روشن کنید.",
   "Attacks that reached the database": "حمله‌هایی که به پایگاه داده رسیدند",
   "Attempt": "تلاش",
   "Attempt Count": "تعداد تلاش",
@@ -10218,7 +10217,6 @@
   "Connect a Podman Host": "اتصال یک میزبان Podman",
   "Connect a Proxmox Cluster": "اتصال یک خوشه Proxmox",
   "Connect a Repository": "اتصال یک مخزن",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "یک محصول SIEM، EDR / XDR، امنیت ابری، امنیت شبکه یا هویت را متصل کنید تا OneUptime هر هشدار، یافته یا رویداد لاگ جدید را به‌عنوان یک رویداد امنیتی OCSF وارد کند.",
   "Connect a Slack user group": "اتصال گروه کاربری Slack",
   "Connect a Storage Array": "اتصال یک آرایه ذخیره‌سازی",
   "Connect a cloud": "اتصال یک ابر",
@@ -69146,5 +69144,11 @@
   "{{count}} similar exceptions_one": "{{count}} استثنای مشابه",
   "{{count}} spans ({{errors}} with errors)": "{{count}} اسپن ({{errors}} مورد دارای خطا)",
   "{{count}} spans ({{errors}} with errors)_one": "{{count}} اسپن ({{errors}} مورد دارای خطا)",
-  "{{service}} · release {{release}}": "{{service}} · نسخه {{release}}"
+  "{{service}} · release {{release}}": "{{service}} · نسخه {{release}}",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "حمله‌ها در ترِیس‌ها، ترافیک شبکه، لاگ ممیزی، بازپخش نشست‌ها و حساب‌های ابری شما هم دیده می‌شوند. انتخاب کنید OneUptime چه چیزهایی را زیر نظر بگیرد.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "یک محصول SIEM، EDR / XDR، امنیت ابری، امنیت شبکه یا هویت را متصل کنید تا OneUptime هر هشدار، یافته یا رویداد لاگ جدید را به‌عنوان یک رویداد امنیتی وارد کند.",
+  "Turn all on": "روشن کردن همه",
+  "No cloud account": "بدون حساب ابری",
+  "Filter by category": "فیلتر بر اساس دسته‌بندی",
+  "Sends alerts": "هشدار ارسال می‌کند"
 }

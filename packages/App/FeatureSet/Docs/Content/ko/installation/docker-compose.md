@@ -108,6 +108,55 @@ docker compose -f compose.quickstart.yml up -d
 
 첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. 사용자 지정 `HOST`, HTTPS, 포트 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
 
+:::details Unraid에서 Compose Manager로 독립 실행 빠른 시작 실행하기
+Unraid의 Apps 탭에서 Compose Manager(또는 Compose Manager Plus)를 설치한 뒤, PostgreSQL, ClickHouse 및 생성된 시크릿이 `docker.img` 밖에 저장되도록 SSD 또는 캐시 기반 `appdata` 공유에 영구 폴더를 만듭니다.
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Unraid에서 Docker를 열고 Add Stack을 클릭합니다. Compose 탭에 `https://oneuptime.com/compose.quickstart.yml`을 붙여 넣고 맨 아래 `volumes:` 블록을 각 볼륨이 해당 폴더에 바인딩되도록 교체합니다.
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid WebGUI가 포트 80과 443을 사용하므로 ENV 탭에서 OneUptime을 다른 포트로 옮기고 `HOST`에 Unraid 주소와 포트를 설정합니다(리버스 프록시 뒤에 두는 경우 `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, `TRUSTED_PROXY_HOPS=2`를 설정합니다).
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+`compose.quickstart.yml`에서는 `probe-1`이 내부 `oneuptime` 브리지 네트워크로 `ingress`에 연결되므로 호스트 포트를 바꿔도 기본 프로브 연결이 끊어지지 않습니다. Compose Up을 클릭하고 `http://192.168.1.50:8080`을 엽니다.
+:::
+
 ### 전체 저장소 설치
 
 :::steps

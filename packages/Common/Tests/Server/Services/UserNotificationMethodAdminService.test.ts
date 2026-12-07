@@ -904,6 +904,10 @@ describe("removing", () => {
 
     // Still the mask: the owner's own number is not echoed back over SMTP.
     expect(mail.vars.message).toContain(`+1 ${IDENTIFIER_MASK}`);
+    // Direct Contact is the default tab: bare address without ?tab=.
+    expect(mail.vars.message).toContain(
+      `/${projectId.toString()}/user-settings/notification-methods"`,
+    );
     expectNothingRawIn(mail.vars);
   });
 
@@ -943,6 +947,10 @@ describe("removing", () => {
 
     expect(mail.subject).toContain("removed");
     expect(mail.vars.message).toContain(`op${IDENTIFIER_MASK}`);
+    // Workspace Apps tab deep-link for a Slack method removal.
+    expect(mail.vars.message).toContain(
+      `/${projectId.toString()}/user-settings/notification-methods?tab=workspace-apps"`,
+    );
     expectNothingRawIn(mail.vars);
   });
 
