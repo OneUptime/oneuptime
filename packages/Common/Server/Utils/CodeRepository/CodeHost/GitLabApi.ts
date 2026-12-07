@@ -2045,37 +2045,6 @@ export default class GitLabApi {
     return files;
   }
 
-  // One commit's changed files with unified diff patches.
-  public async getCommitWithPatches(data: {
-    project: string;
-    sha: string;
-  }): Promise<Array<CodeHostChangedFile>> {
-    const answer: CodeHostApiAnswer = await this.client.getJson(
-      `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}/diff`,
-      { per_page: GITLAB_PAGE_SIZE, page: 1 },
-    );
-
-    if (!Array.isArray(answer.json)) {
-      return [];
-    }
-
-    const files: Array<CodeHostChangedFile> = [];
-
-    for (const entry of answer.json as JSONArray) {
-      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
-
-      if (file) {
-        files.push(file);
-      }
-
-      if (files.length >= CODE_HOST_MAX_FILES) {
-        break;
-      }
-    }
-
-    return files;
-  }
-
   // Non-system notes (review & discussion comments) on a merge request.
   public async listMergeRequestNotes(data: {
     project: string;

@@ -1433,19 +1433,24 @@ export default class CodeRepositoryLessonStore {
         getCommitWithPatches: async (
           sha: string,
         ): Promise<Array<ChangedFileSnapshot>> => {
-          const files: Array<CodeHostChangedFile> = await api.call(() => {
+          const read: {
+            commit: CodeHostCommitSummary;
+            files: Array<CodeHostChangedFile>;
+          } = await api.call(() => {
             return gitLab.getCommitWithPatches({ project, sha });
           });
-          return files.map((file: CodeHostChangedFile): ChangedFileSnapshot => {
-            return {
-              path: file.filename,
-              status: file.status,
-              previousPath: file.previousFilename || undefined,
-              additions: file.additions,
-              deletions: file.deletions,
-              patch: file.patch,
-            };
-          });
+          return read.files.map(
+            (file: CodeHostChangedFile): ChangedFileSnapshot => {
+              return {
+                path: file.filename,
+                status: file.status,
+                previousPath: file.previousFilename || undefined,
+                additions: file.additions,
+                deletions: file.deletions,
+                patch: file.patch,
+              };
+            },
+          );
         },
         listReviewComments: async (): Promise<
           Array<PullRequestReviewCommentInput>
@@ -1607,14 +1612,25 @@ export default class CodeRepositoryLessonStore {
       getCommitWithPatches: async (
         sha: string,
       ): Promise<Array<ChangedFileSnapshot>> => {
-        const read: { files: Array<GitHubChangedFileWithPatch> } =
+        const read: { files: Array<CodeHostChangedFile> } =
           await GitHubCommits.getCommitWithPatches({
             token,
             owner: data.organizationName,
             repository: data.repositoryName,
             sha,
           });
-        return read.files;
+        return read.files.map(
+          (file: CodeHostChangedFile): ChangedFileSnapshot => {
+            return {
+              path: file.filename,
+              status: file.status,
+              previousPath: file.previousFilename || undefined,
+              additions: file.additions,
+              deletions: file.deletions,
+              patch: file.patch,
+            };
+          },
+        );
       },
       listReviewComments: async (): Promise<
         Array<PullRequestReviewCommentInput>
