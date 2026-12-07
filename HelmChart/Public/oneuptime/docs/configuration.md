@@ -1414,23 +1414,23 @@ to apply to just that one:
 | `extraEnv`                       | Extra environment variables added to every workload.                             | `[]`    |
 | `extraVolumes`                   | Extra pod volumes added to every workload.                                       | `[]`    |
 | `extraVolumeMounts`              | Extra container volume mounts added to every workload.                           | `[]`    |
-| `<service>.extraEnv`             | Extra environment variables for one service. Replaces the chart-wide list.        | `[]`    |
-| `<service>.extraVolumes`         | Extra pod volumes for one service. Replaces the chart-wide list.                  | `[]`    |
-| `<service>.extraVolumeMounts`    | Extra container volume mounts for one service. Replaces the chart-wide list.      | `[]`    |
+| `<service>.extraEnv`             | Extra environment variables for one service, added to the chart-wide list. One of the same `name` replaces the chart-wide entry. | `[]`    |
+| `<service>.extraVolumes`         | Extra pod volumes for one service, added to the chart-wide list. One of the same `name` replaces the chart-wide entry. | `[]`    |
+| `<service>.extraVolumeMounts`    | Extra container volume mounts for one service, added to the chart-wide list. One at the same `mountPath` replaces the chart-wide entry. | `[]`    |
 
 `<service>` is any of `app`, `worker`, `criticalWorker`, `probes.<name>`,
 `home`, `telemetryWriter`, `nginx`, `pgbouncer`, `testServer`, `migrate`,
 `vllm` or `cronJobs.e2e`. The bundled global Runner (`globalRunner`) takes only its own
 lists, never the chart-wide ones: see [Global Runner](#global-runner).
 
-A service's list **replaces** the chart-wide one — the two are not merged. That
-is the precedence the chart already uses for `hostAliases`, `nodeSelector` and
-the security contexts, and for volumes it is the only safe one: concatenating
-would produce two volumes with the same `name` as soon as you narrowed a
-chart-wide volume for one service, and the API server rejects that pod outright.
-Setting a service's list to `[]` inherits the chart-wide list rather than
-clearing it, so a service cannot opt out of a chart-wide entry — scope the entry
-per-service instead of chart-wide when only some services should get it.
+A service's list is **merged** with the chart-wide one: the entries of both are
+kept. An entry in the service's list with the same `name` as a chart-wide one
+(the same `mountPath`, for a mount) replaces it, so the pod never gets two
+volumes of one name, which the API server would refuse. A service cannot drop a
+chart-wide entry, only replace it by name: a service's list set to `[]` keeps
+the chart-wide list. When only some services should get an entry, set it under
+each of them rather than chart-wide. The chart's own test,
+`tests/extra-env-volumes-precedence_test.yaml`, holds the rule.
 
 `extraEnv` entries are appended after the variables the chart sets itself, so
 Kubernetes — which applies the last entry for a repeated name — uses yours. Of
