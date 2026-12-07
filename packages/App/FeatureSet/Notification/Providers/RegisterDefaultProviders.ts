@@ -2,10 +2,25 @@ import GatewaySmsProvider from "./GatewaySmsProvider";
 import GatewayOutboundCallProvider from "./GatewayOutboundCallProvider";
 import HttpTemplateSmsProvider from "./HttpTemplate/HttpTemplateSmsProvider";
 import HttpTemplateCallProvider from "./HttpTemplate/HttpTemplateCallProvider";
+import SmppSmsProvider from "./Smpp/SmppSmsProvider";
 import SmsProviderRegistry from "./SmsProviderRegistry";
 import OutboundCallProviderRegistry from "./OutboundCallProviderRegistry";
+import { ISmsProvider } from "./ISmsProvider";
+import { IOutboundCallProvider } from "./IOutboundCallProvider";
 
 let registered: boolean = false;
+
+function registerSmsIfMissing(provider: ISmsProvider): void {
+  if (!SmsProviderRegistry.has(provider.providerType)) {
+    SmsProviderRegistry.register(provider);
+  }
+}
+
+function registerCallIfMissing(provider: IOutboundCallProvider): void {
+  if (!OutboundCallProviderRegistry.has(provider.providerType)) {
+    OutboundCallProviderRegistry.register(provider);
+  }
+}
 
 export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   if (registered) {
@@ -14,9 +29,10 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
 
   registered = true;
 
-  SmsProviderRegistry.register(GatewaySmsProvider);
-  SmsProviderRegistry.register(HttpTemplateSmsProvider);
+  registerSmsIfMissing(GatewaySmsProvider);
+  registerSmsIfMissing(HttpTemplateSmsProvider);
+  registerSmsIfMissing(SmppSmsProvider);
 
-  OutboundCallProviderRegistry.register(GatewayOutboundCallProvider);
-  OutboundCallProviderRegistry.register(HttpTemplateCallProvider);
+  registerCallIfMissing(GatewayOutboundCallProvider);
+  registerCallIfMissing(HttpTemplateCallProvider);
 }
