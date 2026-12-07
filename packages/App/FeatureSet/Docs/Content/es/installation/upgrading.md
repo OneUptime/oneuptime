@@ -240,7 +240,7 @@ A Redis or a managed cache in Valkey's place says no Valkey version, and OneUpti
 
 To move PostgreSQL to a newer major version, which takes a dump and a restore:
 
-- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
+- On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#pasar-postgresql-a-una-versión-principal-más-reciente) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
 - On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
 - A PostgreSQL of your own moves as its provider describes. Back up first.
 

@@ -82,7 +82,7 @@ Las alertas y su reconocimiento no necesitan nada entrante. Meta envía los acus
 
 ### Correo electrónico
 
-Enviar correo no necesita nada entrante. Para leer los rebotes y las quejas de spam, el servicio de correo del servidor los envía a `POST /api/notification/email/events/<mail service>`, como `/api/notification/email/events/sendgrid`; sin ellos, un correo que rebotó después de que el servicio de correo lo aceptara se queda en **Éxito** en el Registro de correos. Cada servicio de correo firma sus eventos, y OneUptime rechaza cualquier evento que no esté firmado con lo que guardaste: consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Enviar correo no necesita nada entrante. Para leer los rebotes y las quejas de spam, el servicio de correo del servidor los envía a `POST /api/notification/email/events/<mail service>`, como `/api/notification/email/events/sendgrid`; sin ellos, un correo que rebotó después de que el servicio de correo lo aceptara se queda en **Éxito** en el Registro de correos. Cada servicio de correo firma sus eventos, y OneUptime rechaza cualquier evento que no esté firmado con lo que guardaste: consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam).
 
 ### Slack y Microsoft Teams
 

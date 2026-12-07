@@ -133,7 +133,7 @@ Los estados solo llegan donde el proveedor puede informarlos:
 - SMS y llamadas: a través de Twilio, cuando Twilio puede llegar a tu servidor en su `HOST` (consulta [Integración de Twilio](/docs/self-hosted/twilio-integration#3-configura-el-acceso-a-la-red)). La pasarela de SMS y llamadas no informa de ninguno.
 - WhatsApp: cuando el webhook de Meta está configurado para tu instalación.
 - Push: a partir de los recibos de Expo, que OneUptime lee unos 15 minutos después del push, también a través del relé de push. Lo cuenta la instalación que envió el push.
-- Correo: para un correo enviado con los ajustes del propio servidor, cuando el servidor lee los eventos de su servicio de correo (consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#read-bounces-and-spam-complaints)).
+- Correo: para un correo enviado con los ajustes del propio servidor, cuando el servidor lee los eventos de su servicio de correo (consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#leer-los-rebotes-y-las-quejas-de-spam)).
 - Telegram, los webhooks, el chat y los canales personalizados no informan de ningún estado final.
 
 ## Cómo se mide un aviso
