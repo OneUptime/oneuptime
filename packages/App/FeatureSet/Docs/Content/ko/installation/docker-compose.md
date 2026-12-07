@@ -351,7 +351,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다. `LETS_ENCRYPT_ACCOUNT_KEY`를 비워 두면 `npm start`가 자동으로 생성하며, `LETS_ENCRYPT_NOTIFICATION_EMAIL`로 Let's Encrypt 갱신 알림이 발송됩니다.
+`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다. `LETS_ENCRYPT_ACCOUNT_KEY`를 비워 두면 OneUptime이 Let's Encrypt 계정 키를 직접 만들어 `ENCRYPTION_SECRET`으로 암호화한 뒤 데이터베이스에 보관하므로, 데이터베이스 백업에도 키가 함께 남습니다. `npm start`는 `config.env`에 키를 쓰지 않습니다. `LETS_ENCRYPT_NOTIFICATION_EMAIL`로 Let's Encrypt 갱신 알림이 발송됩니다.
 
 #### 새 설정으로 다시 시작
 
@@ -1255,11 +1255,11 @@ PostgreSQL과 함께 ClickHouse를 복원하려면 `npm run restore -- --with-cl
 
 대신 네이티브 백업을 복원하려면 `npm run restore -- --clickhouse-native-restore`를 실행하세요. 같은 방식으로 복원됩니다. 백업은 저장 위치를 키 없이 덤프 옆의 `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt`에 기록하므로, S3에 있는 백업은 `CLICKHOUSE_BACKUP_DESTINATION`의 키로 복원됩니다. 백업에 내보낸 데이터가 없으면 `--with-clickhouse`도 이 백업을 복원합니다. 다른 위치에서 복원하려면 위치를 지정하세요: `npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`.
 
-PostgreSQL을 복원하려면 PostgreSQL을 실행 중인 상태로 두고 `config.env`에 `DATABASE_RESTORE_*`를 설정하세요(`DATABASE_RESTORE_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 재사용합니다). 그런 다음 `npm run restore`(또는 `bash restore.sh`)를 실행하세요. `Backups` 폴더의 가장 최근 백업을 복원하며, 확인을 묻기 전에 그 백업이 언제 만들어졌는지, 얼마나 오래되었는지, 그 크기와 그것을 만든 버전을 보여 주고, 가장 최근 백업 다섯 개를 나열합니다. 다른 백업을 복원하려면 `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`처럼 그 이름을 지정하거나, `DATABASE_RESTORE_FILENAME`을 그 이름으로 설정하세요. 이전 릴리스가 `db-<day of the month>.backup`이라는 이름으로 만든 백업도 같은 방식으로 복원됩니다. 확인을 묻기 전에 `ENCRYPTION_SECRET`이 백업을 암호화한 키인지도 확인하고, 아니면 멈춥니다. 그럴 때는 `ENCRYPTION_SECRET`을 백업을 만든 설치에서 쓰던 값으로 설정한 다음 다시 실행하세요.
+PostgreSQL을 복원하려면 PostgreSQL을 실행 중인 상태로 두고 `config.env`에 `DATABASE_RESTORE_*`를 설정하세요(`DATABASE_RESTORE_PASSWORD`를 비워 두면 `DATABASE_PASSWORD`를 재사용합니다). 그런 다음 `npm run restore`(또는 `bash restore.sh`)를 실행하세요. `Backups` 폴더의 가장 최근 백업을 복원하며, 확인을 묻기 전에 그 백업이 언제 만들어졌는지, 얼마나 오래되었는지, 그 크기와 그것을 만든 버전을 보여 주고, 가장 최근 백업 다섯 개를 나열합니다. 다른 백업을 복원하려면 `npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`처럼 그 이름을 지정하거나, `DATABASE_RESTORE_FILENAME`을 그 이름으로 설정하세요. 이전 릴리스가 `db-<day of the month>.backup`이라는 이름으로 만든 백업도 같은 방식으로 복원됩니다. 확인을 묻기 전에 `ENCRYPTION_SECRET`이 백업을 암호화한 키인지도 확인하고, 아니면 멈춥니다. 그럴 때는 `ENCRYPTION_SECRET`을 백업을 만든 설치에서 쓰던 값으로 설정한 다음 다시 실행하세요. `ENCRYPTION_SECRET`을 교체하는 동안 만든 백업에는 그 교체의 두 키가 모두 필요하며, 백업을 만든 설치에 있던 그대로 설정해야 합니다. 새 키는 `ENCRYPTION_SECRET`으로, 그 키가 대체한 키는 `ENCRYPTION_SECRET_PREVIOUS`로 설정하세요.
 
 복원은 OneUptime을 직접 멈췄다가 마지막에 다시 시작하므로, OneUptime은 실행 중인 상태로 두세요. 무엇이든 바꾸기 전에 현재 데이터베이스를 `Backups/before-restore-<date>T<time>Z-v<version>.backup`에 저장합니다(`npm run restore -- --no-safety-backup`은 이 단계를 건너뜁니다). 백업을 새 데이터베이스에 복원하고 설치된 OneUptime 버전까지 올린 다음에야 OneUptime의 데이터베이스 자리에 놓으며, 기존 데이터베이스는 `oneuptimedb_old_<time>`으로 보관합니다. 어느 단계든 실패하면 어느 단계인지 알려 주며, OneUptime의 데이터베이스는 그대로 남습니다. 복원된 데이터에 문제가 없으면 복원이 마지막에 출력하는 명령으로 기존 데이터베이스를 삭제하세요.
 
-백업은 그것을 만든 OneUptime 버전이나 그보다 새로운 버전에 복원됩니다. 이전 버전으로 돌아가려면 먼저 `config.env`의 `APP_TAG`를 그 버전으로 설정하고 `npm run update`를 실행한 다음, 그 버전이 만든 백업을 복원하세요. 직접 운영하는 PostgreSQL(`DATABASE_RESTORE_HOST`)이라면 그 사용자에게 데이터베이스를 만들 권한(`ALTER USER <user> CREATEDB;`)이 있어야 하며, 사용자가 OneUptime의 데이터베이스를 소유하거나 슈퍼유저여야 합니다.
+백업은 그것을 만든 OneUptime 버전이나 그보다 새로운 버전에 복원됩니다. 이전 버전이 만든 백업으로 그 버전으로 돌아가려면 `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`을 실행하세요. [Docker Compose에서 되돌리기](/docs/installation/upgrading#docker-compose에서-되돌리기)에서 설명하듯이 그 버전을 체크아웃하고, 시작하기 전에 백업을 데이터베이스 자리에 넣습니다. `npm run rollback`은 14.0.94까지 되돌아갈 수 있습니다. 그보다 이전 버전이라면 그 절에서 말하는 대로 태그를 체크아웃하고 `APP_TAG`를 그 버전으로 설정한 다음, 그 버전이 만든 백업을 복원하세요. 직접 운영하는 PostgreSQL(`DATABASE_RESTORE_HOST`)이라면 그 사용자에게 데이터베이스를 만들 권한(`ALTER USER <user> CREATEDB;`)이 있어야 하며, 사용자가 OneUptime의 데이터베이스를 소유하거나 슈퍼유저여야 합니다.
 
 > [!CAUTION]
 > `restore.sh`는 데이터베이스 전체를 백업으로 바꿉니다. 백업이 만들어진 뒤 바뀐 것은 모두 OneUptime에서 사라집니다. 시작하기 전에 묻습니다. 보여 주는 백업과 데이터베이스 이름을 확인하세요.
@@ -1563,7 +1563,7 @@ npm run update
 
 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때, 응답하기 전에 실행됩니다. 대부분은 몇 초면 끝나지만, 큰 테이블에 인덱스를 만들거나 잠금을 기다리는 마이그레이션은 수십 분이 걸릴 수도 있습니다. Docker는 앱이 준비되기까지 20분을 주며, 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. 그동안 `npm run doctor`는 실행 중인 마이그레이션의 이름을 앱의 마지막 로그 줄과 함께 보여 주며, 앱의 `/status/ready`는 그 이름과 시작 시각을 담아 `503`으로 응답합니다. 끝날 때까지 기다리세요. 앱을 다시 시작하면 마이그레이션이 롤백되고, 다음 시작 때 다시 실행됩니다. 마이그레이션이 20분보다 오래 걸리면 `npm run update`가 `dependency failed to start`로 멈추며, doctor가 아직 실행 중인 마이그레이션을 알려 줍니다. 끝나면 `npm start`를 실행해 나머지를 시작하세요.
 
-`npm run update`는 이미지를 받기 전에 Docker가 이미지를 두는 디스크에 새 이미지를 위한 공간이 있는지 확인합니다. 지금 실행 중인 OneUptime 이미지가 차지하는 만큼에 데이터베이스를 위한 2 GB를 더한 정도입니다. 공간이 부족하면 아무것도 바꾸기 전에 멈추고 얼마나 비워야 하는지 알려 줍니다. `ONEUPTIME_SKIP_DISK_CHECK=true npm run update`는 그래도 업데이트합니다. 새 릴리스가 실행되면 어떤 컨테이너도 쓰지 않는 이전 릴리스의 이미지를 삭제하므로, 업데이트할 때마다 디스크가 차 가지 않습니다. 삭제하는 것은 OneUptime의 이미지와 이 설치가 실행했던 이미지뿐이며, 컨테이너가 쓰는 이미지나 볼륨은 절대 삭제하지 않습니다. 이미지를 남겨 두려면 `npm run update -- --keep-old-images`를 실행하거나 `config.env`에 `ONEUPTIME_KEEP_OLD_IMAGES=true`를 설정하세요. `npm run cleanup`은 실행할 때마다 그 이미지를 삭제합니다.
+`npm run update`는 이미지를 받기 전에 Docker가 이미지를 두는 디스크에 새 이미지를 위한 공간이 있는지 확인합니다. 지금 실행 중인 OneUptime 이미지가 차지하는 만큼에 데이터베이스를 위한 2 GB를 더한 정도입니다. 공간이 부족하면 아무것도 바꾸기 전에 멈추고 얼마나 비워야 하는지 알려 줍니다. `ONEUPTIME_SKIP_DISK_CHECK=true npm run update`는 그래도 업데이트합니다. 새 릴리스가 실행되면 어떤 컨테이너도 쓰지 않는 이전 릴리스의 이미지를 삭제하므로, 업데이트할 때마다 디스크가 차 가지 않습니다. 삭제하는 것은 태그가 없어진 OneUptime의 이미지와 이 설치가 실행했던 이미지뿐이며, 컨테이너가 쓰는 이미지나 볼륨은 절대 삭제하지 않습니다. 태그가 있는 이미지는 멈춰 둔 스테이징 사본처럼 서버의 다른 설치가 아직 필요로 할 수 있는 동안 남겨 두고, 더 이상 필요하지 않을 때 그것을 삭제하는 `docker image rm`과 함께 그 이름을 알려 줍니다. 이미지를 남겨 두려면 `npm run update -- --keep-old-images`를 실행하거나 `config.env`에 `ONEUPTIME_KEEP_OLD_IMAGES=true`를 설정하세요. `npm run cleanup`은 실행할 때마다 그 이미지를 삭제합니다.
 
 `npm run update`는 무엇이든 바꾸기 전에 `npm run backup`을 실행할지 묻습니다. Enterprise Edition의 백업이 설정되어 있고 예약된 백업이 켜져 있으면, 새 릴리스에 실행할 데이터베이스 마이그레이션이 있을 때 대신 실행 중인 앱이 PostgreSQL을 백업하게 하고 그 백업을 기다립니다. 백업이 실패하면 업데이트는 그 오류와 함께 멈추고 아무것도 바꾸지 않습니다. `npm run backup`이 매일 밤 예약되어 있고 cron 작업처럼 터미널에서 답할 사람이 없으면, 새 릴리스에 실행할 마이그레이션이 없는 경우를 빼고 먼저 `npm run backup`을 실행합니다. `ONEUPTIME_SKIP_BACKUP=true npm run update`는 백업을 전혀 하지 않으며, `SKIP_PRE_UPGRADE_BACKUP=true npm run update`는 Enterprise Edition의 백업을 하지 않습니다.
 

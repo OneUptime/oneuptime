@@ -4,6 +4,8 @@ import WorkspacePostRefusalUtil, {
   WorkspacePostRefusalScope,
 } from "../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import { SlackRefusalException } from "../../../../Server/Utils/Workspace/Slack/SlackRefusal";
+import { MattermostRequestError } from "../../../../Server/Utils/Workspace/Mattermost/Mattermost";
+import { MattermostChannelRefusedException } from "../../../../Server/Utils/Workspace/Mattermost/MattermostRefusal";
 import {
   SLACK_NOT_CONNECTED_ERRORS,
   SLACK_UNAVAILABLE_ERRORS,
@@ -15,10 +17,10 @@ import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
  * WHAT A REFUSED POST SAYS OF THE PROJECT'S CONNECTION OR OF ONE CHANNEL
  * (#12939).
  *
- * The answers Slack and Microsoft Teams refuse a post with, read as the
- * connection's (every post fails until it is connected again), one
- * channel's (that rule's posts fail), or neither (they could not answer
- * now): only the first two are written down.
+ * The answers Slack, Microsoft Teams and Mattermost (#13055) refuse a post
+ * with, read as the connection's (every post fails until it is connected
+ * again), one channel's (that rule's posts fail), or neither (they could
+ * not answer now): only the first two are written down.
  */
 
 const connection: (code: string) => WorkspacePostRefusal = (
@@ -149,7 +151,7 @@ describe("a Slack refusal", () => {
     ).toBeNull();
   });
 
-  test("of() reads Slack's for a Slack post, and nothing for Mattermost", () => {
+  test("of() reads Slack's for a Slack post, and a Slack refusal is no answer of Mattermost's", () => {
     expect(
       WorkspacePostRefusalUtil.of({
         workspaceType: WorkspaceType.Slack,
@@ -319,5 +321,117 @@ describe("a Microsoft Teams refusal", () => {
 
     expect(refusal?.scope).toBe(WorkspacePostRefusalScope.Connection);
     expect(refusal?.code.length).toBe(200);
+  });
+});
+
+/*
+ * #13055: Mattermost refuses a post with an HTTP status and the id of its
+ * error (MattermostRequestError). A revoked token or a deactivated bot is
+ * the connection's, an archived, private or deleted channel the rule's,
+ * and Mattermost not answering now is neither.
+ */
+describe("a Mattermost refusal", () => {
+  // What Mattermost.ts throws for a refused call.
+  const answered: (
+    statusCode: number,
+    errorId: string,
+  ) => MattermostRequestError = (
+    statusCode: number,
+    errorId: string,
+  ): MattermostRequestError => {
+    return new MattermostRequestError({
+      message: `Mattermost refused the request. Mattermost said: HTTP ${statusCode}`,
+      statusCode: statusCode,
+      errorId: errorId,
+    });
+  };
+
+  test("a 401 - the bot's access token revoked, the bot deactivated - is the connection's", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        answered(401, "api.context.session_expired.app_error"),
+      ),
+    ).toEqual(connection("401 api.context.session_expired.app_error"));
+    // A 401 with no id of Mattermost's is the connection's all the same.
+    expect(WorkspacePostRefusalUtil.ofMattermost(answered(401, ""))).toEqual(
+      connection("401"),
+    );
+  });
+
+  test("an archived channel, a 403 or a 404 is the rule's channel's", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        answered(400, "api.post.create_post.can_not_post_to_deleted.error"),
+      ),
+    ).toEqual(
+      channel("400 api.post.create_post.can_not_post_to_deleted.error"),
+    );
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        answered(403, "api.context.permissions.app_error"),
+      ),
+    ).toEqual(channel("403 api.context.permissions.app_error"));
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        answered(404, "app.channel.get.existing.app_error"),
+      ),
+    ).toEqual(channel("404 app.channel.get.existing.app_error"));
+  });
+
+  test("OneUptime's own words for a channel Mattermost refused keep Mattermost's answer", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        new MattermostChannelRefusedException({
+          message:
+            "OneUptime's bot is not a member of the private Mattermost channel Secret. Add the bot to the channel in Mattermost, then try again.",
+          statusCode: 403,
+          errorId: "api.context.permissions.app_error",
+        }),
+      ),
+    ).toEqual(channel("403 api.context.permissions.app_error"));
+  });
+
+  test("Mattermost not answering now - a 429, a 5xx - marks nothing", () => {
+    for (const statusCode of [429, 500, 502, 503, 504]) {
+      expect(
+        WorkspacePostRefusalUtil.ofMattermost(answered(statusCode, "")),
+      ).toBeNull();
+    }
+  });
+
+  test("a refusal of the message itself, OneUptime's own exceptions and no answer at all mark nothing", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        answered(400, "model.post.is_valid.msg.app_error"),
+      ),
+    ).toBeNull();
+    expect(WorkspacePostRefusalUtil.ofMattermost(answered(413, ""))).toBeNull();
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(
+        new BadDataException(
+          "Mattermost answered with a post OneUptime could not read.",
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(new Error("socket hang up")),
+    ).toBeNull();
+    expect(WorkspacePostRefusalUtil.ofMattermost(undefined)).toBeNull();
+  });
+
+  test("of() reads Mattermost's for a Mattermost post", () => {
+    expect(
+      WorkspacePostRefusalUtil.of({
+        workspaceType: WorkspaceType.Mattermost,
+        error: answered(401, "api.context.session_expired.app_error"),
+      }),
+    ).toEqual(connection("401 api.context.session_expired.app_error"));
+  });
+
+  test("a very long id is cut to what the column keeps", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMattermost(answered(403, "x".repeat(600)))
+        ?.code.length,
+    ).toBe(200);
   });
 });

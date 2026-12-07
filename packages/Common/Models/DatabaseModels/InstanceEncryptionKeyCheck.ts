@@ -78,7 +78,9 @@ export default class InstanceEncryptionKeyCheck extends BaseModel {
    * rotates to (#12875): written when it begins, so a rotation run again,
    * after an interruption, carries on the one begun - and leaves alone the
    * list it made of the credentials still to hash again
-   * (EncryptionSecretPendingRehash). Null before any rotation.
+   * (EncryptionSecretPendingRehash). Null before any rotation, and once one
+   * has ended: OneUptime, started without ENCRYPTION_SECRET_PREVIOUS after it
+   * finished, clears it and empties the list (RotationEnd, #13025).
    */
   @ColumnAccessControl({
     create: [],

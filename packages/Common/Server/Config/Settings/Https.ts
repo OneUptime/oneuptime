@@ -102,7 +102,7 @@ const HttpsSettings: SettingGroupDefinition = {
       name: "LETS_ENCRYPT_ACCOUNT_KEY",
       type: SettingType.Secret,
       description:
-        "The Let's Encrypt account's key: npm start makes one when PROVISION_SSL=true.",
+        "The Let's Encrypt account's key: left empty, OneUptime makes one and keeps it in its database.",
       helm: "letsEncrypt.accountKey",
       template: {
         value: "",

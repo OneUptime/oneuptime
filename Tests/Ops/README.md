@@ -408,6 +408,20 @@ new values. The installer's own change is in `HomeInstallScript.test.js`, and
 the app's reading of the placeholder in `packages/Common`
 (`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
 
+### `StopTurnedOffServices.test.js`
+
+`Scripts/Install/StopTurnedOffServices.js`, a step of `npm start` before
+`docker compose up`. The low-RAM overlay turns the global Runner off by putting
+its service under a profile nothing turns on, and `docker compose up
+--remove-orphans` left the container of a server that ran the full stack
+running, with the memory the overlay frees (#13069). With a faked Docker, the
+step stops, then removes, each container of this project whose service Compose
+no longer starts, and says so; with the full stack, or when Docker does not
+answer, nothing is stopped and nothing said, and a stop or removal Docker
+refuses is said with its reason. Where Compose is installed, it renders the
+compose files to show the overlay leaves out the `global-runner` service and
+its profile brings it back.
+
 ### `ComposeVisitorAddresses.test.js`
 
 The compose files keep OneUptime's network exactly as installs created it

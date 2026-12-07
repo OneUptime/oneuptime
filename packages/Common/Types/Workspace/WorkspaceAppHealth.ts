@@ -38,7 +38,15 @@ import { translationKey } from "../Translator";
  *   - the Teams bot's posts (WorkspaceBrokenState): the Bot Framework
  *     refusing the bot itself, with a 401 or BotNotRegistered, until a post
  *     goes out (#13054). Every project posts as the one bot, so that is the
- *     server's to put right, never a project's connection.
+ *     server's to put right, never a project's connection;
+ *   - what Teams sends the bot (BotFrameworkIncomingTokens): the bot
+ *     refusing every activity's token because it is for another app ID
+ *     than MICROSOFT_TEAMS_APP_CLIENT_ID, or from the Bot Framework of the
+ *     other Azure cloud (#13057). Entra signs the bot in all the same, so
+ *     nothing else shows it. Only a token whose signature the Bot Framework
+ *     made counts, from a tenant a project here is connected to - anyone
+ *     can send the route a token - and only several of them, with none
+ *     accepted since the first.
  *
  * News is written at once, the same news at most once an hour. Each entry is
  * marked with keyed hashes of the settings it was learned with, so settings
@@ -91,6 +99,10 @@ export enum WorkspaceAppProblem {
   SignInRefused = "sign-in-refused",
   // The Bot Framework refuses the Teams bot's posts, every project's: 401, BotNotRegistered (#13054).
   BotRefused = "bot-refused",
+  // Teams sends the bot tokens for another app ID than MICROSOFT_TEAMS_APP_CLIENT_ID (#13057),
+  BotAppIdMismatch = "bot-app-id-mismatch",
+  // or from the Bot Framework of the other Azure cloud than MICROSOFT_TEAMS_CLOUD names.
+  BotCloudMismatch = "bot-cloud-mismatch",
 }
 
 /*
@@ -151,6 +163,21 @@ export interface MicrosoftTeamsAppHealthEntry {
   botRefusedSince: string | null;
   lastBotRefusedAt: string | null;
   botRefusal: string | null;
+  /*
+   * The tokens of what Teams sends the bot that it refused (#13057), each
+   * signed by the Bot Framework: the first, the last, how many were noted,
+   * why, and the token's own word for it - the app ID it is for, or the
+   * Bot Framework that issued it. Marked with a keyed hash of the settings
+   * the bot checks a token with (MICROSOFT_TEAMS_APP_CLIENT_ID and
+   * MICROSOFT_TEAMS_CLOUD), not those the rest is marked with: a new client
+   * secret changes nothing here.
+   */
+  incomingFingerprint: string | null;
+  incomingRefusedSince: string | null;
+  lastIncomingRefusedAt: string | null;
+  incomingRefusedCount: number;
+  incomingProblem: WorkspaceAppProblem | null;
+  incomingRefusal: string | null;
 }
 
 /*
@@ -181,6 +208,21 @@ export type MicrosoftTeamsPostOutcome =
   | { isPosted: true }
   | { isPosted: false; refusal: string };
 
+/*
+ * How the bot's check of a token Teams sent went (#13057): accepted, or
+ * refused although the Bot Framework signed it, and why - with the app ID
+ * the token is for, or the Bot Framework that issued it.
+ */
+export type MicrosoftTeamsIncomingOutcome =
+  | { isAccepted: true }
+  | {
+      isAccepted: false;
+      problem:
+        | WorkspaceAppProblem.BotAppIdMismatch
+        | WorkspaceAppProblem.BotCloudMismatch;
+      refusal: string;
+    };
+
 // How a Slack token exchange went.
 export type SlackExchangeOutcome =
   | { isExchanged: true }
@@ -197,6 +239,8 @@ export interface WorkspaceAppFailure {
   error: string | null;
   // The settings that are not set, by their variables' names: SLACK_APP_CLIENT_ID, SLACK_APP_CLIENT_SECRET.
   setting: string | null;
+  // The app ID the server runs with, beside the one Teams' tokens are for (#13057): no secret.
+  appId?: string | null | undefined;
 }
 
 // An app, where it stands, for the checklist and OneUptime Health.
@@ -267,6 +311,17 @@ export const MICROSOFT_TEAMS_CHECK_INTERVAL_MS: number = 24 * 60 * 60 * 1000;
 
 // And once an hour while it fails, or while it could not check.
 export const MICROSOFT_TEAMS_RECHECK_INTERVAL_MS: number = 60 * 60 * 1000;
+
+/*
+ * How many tokens of what Teams sends the bot has to refuse, each signed by
+ * the Bot Framework and none accepted since the first, before they say its
+ * settings do not match the Azure Bot (#13057): one could be a stray. Each
+ * is noted until then, however close together.
+ */
+export const MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT: number = 3;
+
+// After that, a refusal for another reason or app ID is noted at most this often.
+export const MICROSOFT_TEAMS_INCOMING_NOTE_INTERVAL_MS: number = 5 * 60 * 1000;
 
 // The settings of each app, by their variables' names, in the order they are read.
 export const WORKSPACE_APP_SETTING_NAMES: Readonly<
@@ -399,6 +454,22 @@ export const WORKSPACE_APP_PROBLEM_WORDS: Readonly<
     ),
     fix: translationKey(
       "Open the Azure Bot in the Azure portal: its Configuration must show MICROSOFT_TEAMS_APP_CLIENT_ID as its Microsoft App ID and MICROSOFT_TEAMS_APP_TENANT_ID as its App Tenant ID, its type of app must be Single Tenant, and Microsoft Teams must be one of its Channels. The finding clears at the next post that goes out.",
+    ),
+  },
+  [WorkspaceAppProblem.BotAppIdMismatch]: {
+    words: translationKey(
+      "Microsoft Teams has sent this server messages for the app ID {{code}} since {{since}}, not for MICROSOFT_TEAMS_APP_CLIENT_ID ({{appId}}), so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
+    ),
+    fix: translationKey(
+      "In the Azure portal, open the Azure Bot whose messaging endpoint is this server: its Configuration shows the Microsoft App ID Teams' messages are for. Set MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID to that app's registration, then restart OneUptime. The finding clears when the bot next accepts a message from Teams: send it one.",
+    ),
+  },
+  [WorkspaceAppProblem.BotCloudMismatch]: {
+    words: translationKey(
+      "Microsoft Teams has sent this server messages from the Bot Framework of another Azure cloud ({{code}}) since {{since}}, not the one MICROSOFT_TEAMS_CLOUD names, so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.",
+    ),
+    fix: translationKey(
+      "Set MICROSOFT_TEAMS_CLOUD (Helm: microsoftTeamsApp.cloud) to the cloud your Azure Bot is in: leave it empty, or set gcc, for Azure's public cloud; set gcc-high or dod for Azure Government. Then restart OneUptime. The finding clears when the bot next accepts a message from Teams: send it one.",
     ),
   },
 };
@@ -565,6 +636,34 @@ const EMPTY_TEAMS_ENTRY: MicrosoftTeamsAppHealthEntry = {
   botRefusedSince: null,
   lastBotRefusedAt: null,
   botRefusal: null,
+  incomingFingerprint: null,
+  incomingRefusedSince: null,
+  lastIncomingRefusedAt: null,
+  incomingRefusedCount: 0,
+  incomingProblem: null,
+  incomingRefusal: null,
+};
+
+// What Teams' refused tokens can say (#13057): no other problem is read back from them.
+const INCOMING_PROBLEMS: ReadonlyArray<WorkspaceAppProblem> = [
+  WorkspaceAppProblem.BotAppIdMismatch,
+  WorkspaceAppProblem.BotCloudMismatch,
+];
+
+// The refusals of Teams' tokens, as an entry's own: none, when none are noted.
+const NO_INCOMING_REFUSALS: Pick<
+  MicrosoftTeamsAppHealthEntry,
+  | "incomingRefusedSince"
+  | "lastIncomingRefusedAt"
+  | "incomingRefusedCount"
+  | "incomingProblem"
+  | "incomingRefusal"
+> = {
+  incomingRefusedSince: null,
+  lastIncomingRefusedAt: null,
+  incomingRefusedCount: 0,
+  incomingProblem: null,
+  incomingRefusal: null,
 };
 
 export default class WorkspaceAppHealthUtil {
@@ -605,6 +704,21 @@ export default class WorkspaceAppHealthUtil {
       return { ...EMPTY_TEAMS_ENTRY };
     }
 
+    /*
+     * Refusals of Teams' tokens are read whole or not at all (#13057): a
+     * run without its start, or for a reason they cannot say, is none.
+     */
+    const incomingProblem: unknown = value["incomingProblem"];
+    const incomingRefusedSince: string | null = readDate(
+      value["incomingRefusedSince"],
+    );
+    const lastIncomingRefusedAt: string | null = readDate(
+      value["lastIncomingRefusedAt"],
+    );
+    const isIncomingRun: boolean =
+      Boolean(incomingRefusedSince && lastIncomingRefusedAt) &&
+      INCOMING_PROBLEMS.includes(incomingProblem as WorkspaceAppProblem);
+
     return {
       fingerprint: readText(value["fingerprint"]),
       lastSignedInAt: readDate(value["lastSignedInAt"]),
@@ -618,6 +732,16 @@ export default class WorkspaceAppHealthUtil {
       botRefusedSince: readDate(value["botRefusedSince"]),
       lastBotRefusedAt: readDate(value["lastBotRefusedAt"]),
       botRefusal: readText(value["botRefusal"]),
+      incomingFingerprint: readText(value["incomingFingerprint"]),
+      ...(isIncomingRun
+        ? {
+            incomingRefusedSince: incomingRefusedSince,
+            lastIncomingRefusedAt: lastIncomingRefusedAt,
+            incomingRefusedCount: readCount(value["incomingRefusedCount"]),
+            incomingProblem: incomingProblem as WorkspaceAppProblem,
+            incomingRefusal: readText(value["incomingRefusal"]),
+          }
+        : NO_INCOMING_REFUSALS),
     };
   }
 
@@ -658,16 +782,44 @@ export default class WorkspaceAppHealthUtil {
     return current;
   }
 
-  // The Teams entry, as far as it was learned with the settings now.
+  /*
+   * The Teams entry, as far as it was learned with the settings now. Given
+   * the fingerprint of the settings the bot checks Teams' tokens with, the
+   * refusals of those tokens (#13057) are judged by it alone: kept when
+   * only the client secret or tenant changed, read as none when the app ID
+   * or the cloud did.
+   */
   public static getCurrentMicrosoftTeamsEntry(
     entry: MicrosoftTeamsAppHealthEntry,
     fingerprint: string,
+    incomingFingerprint?: string | undefined,
   ): MicrosoftTeamsAppHealthEntry {
-    if (entry.fingerprint === fingerprint) {
-      return { ...entry };
+    const current: MicrosoftTeamsAppHealthEntry =
+      entry.fingerprint === fingerprint
+        ? { ...entry }
+        : { ...EMPTY_TEAMS_ENTRY, fingerprint: fingerprint };
+
+    if (incomingFingerprint === undefined) {
+      return current;
     }
 
-    return { ...EMPTY_TEAMS_ENTRY, fingerprint: fingerprint };
+    if (entry.incomingFingerprint !== incomingFingerprint) {
+      return {
+        ...current,
+        incomingFingerprint: incomingFingerprint,
+        ...NO_INCOMING_REFUSALS,
+      };
+    }
+
+    return {
+      ...current,
+      incomingFingerprint: entry.incomingFingerprint,
+      incomingRefusedSince: entry.incomingRefusedSince,
+      lastIncomingRefusedAt: entry.lastIncomingRefusedAt,
+      incomingRefusedCount: entry.incomingRefusedCount,
+      incomingProblem: entry.incomingProblem,
+      incomingRefusal: entry.incomingRefusal,
+    };
   }
 
   /*
@@ -1131,6 +1283,84 @@ export default class WorkspaceAppHealthUtil {
     return age === null || age >= WORKSPACE_APP_REWRITE_INTERVAL_MS;
   }
 
+  /*
+   * Whether the tokens Teams sends say the bot's settings do not match its
+   * Azure Bot (#13057): MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT of
+   * them refused at least, each signed by the Bot Framework, and none
+   * accepted since the first. However far apart: a token for another app
+   * ID is never accepted until someone changes a setting.
+   */
+  public static isMicrosoftTeamsIncomingRefused(
+    entry: MicrosoftTeamsAppHealthEntry,
+  ): boolean {
+    return (
+      Boolean(entry.incomingRefusedSince && entry.incomingProblem) &&
+      entry.incomingRefusedCount >=
+        MICROSOFT_TEAMS_INCOMING_REFUSALS_FAILING_COUNT
+    );
+  }
+
+  /*
+   * The Teams entry after the bot checked a token Teams sent: one accepted
+   * ends the refusals; one refused is counted on them, with its reason and
+   * the token's word for it, the last one's.
+   */
+  public static withMicrosoftTeamsIncoming(
+    entry: MicrosoftTeamsAppHealthEntry,
+    outcome: MicrosoftTeamsIncomingOutcome,
+    now: Date,
+  ): MicrosoftTeamsAppHealthEntry {
+    if (outcome.isAccepted) {
+      return { ...entry, ...NO_INCOMING_REFUSALS };
+    }
+
+    const at: string = now.toISOString();
+
+    return {
+      ...entry,
+      incomingRefusedSince: entry.incomingRefusedSince || at,
+      lastIncomingRefusedAt: at,
+      incomingRefusedCount: Math.min(entry.incomingRefusedCount + 1, MAX_COUNT),
+      incomingProblem: outcome.problem,
+      incomingRefusal: readText(outcome.refusal),
+    };
+  }
+
+  /*
+   * Whether a token the bot checked is news: one accepted while refusals
+   * are noted; each refused one until they say the settings do not match,
+   * so they are counted; after that, one for another reason or app ID at
+   * most every few minutes, and the same an hour later. A token accepted
+   * while nothing is refused is never news: Entra's sign-ins say when the
+   * app last worked.
+   */
+  public static isMicrosoftTeamsIncomingNews(
+    entry: MicrosoftTeamsAppHealthEntry,
+    outcome: MicrosoftTeamsIncomingOutcome,
+    now: Date,
+  ): boolean {
+    if (outcome.isAccepted) {
+      return Boolean(entry.incomingRefusedSince);
+    }
+
+    if (!WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingRefused(entry)) {
+      return true;
+    }
+
+    const isChanged: boolean =
+      entry.incomingProblem !== outcome.problem ||
+      entry.incomingRefusal !== readText(outcome.refusal);
+    const age: number | null = ageOf(entry.lastIncomingRefusedAt, now);
+
+    return (
+      age === null ||
+      age >=
+        (isChanged
+          ? MICROSOFT_TEAMS_INCOMING_NOTE_INTERVAL_MS
+          : WORKSPACE_APP_REWRITE_INTERVAL_MS)
+    );
+  }
+
   // The Teams entry after the server's own check, and why it could not ask, if it could not.
   public static withMicrosoftTeamsCheck(
     entry: MicrosoftTeamsAppHealthEntry,
@@ -1305,15 +1535,18 @@ export default class WorkspaceAppHealthUtil {
 
   /*
    * Where the Teams app stands: not set up while none of its settings is,
-   * failing while one is not, while Entra refuses its sign-in, or while the
-   * Bot Framework refuses its posts (#13054); working once Entra signed it
-   * in with these settings - unless the server's last check, made since,
-   * could not ask, which leaves it not checked.
+   * failing while one is not, while Entra refuses its sign-in, while the
+   * Bot Framework refuses its posts (#13054), or while the bot refuses the
+   * tokens Teams sends (#13057); working once Entra signed it in with these
+   * settings - unless the server's last check, made since, could not ask,
+   * which leaves it not checked.
    */
   public static getMicrosoftTeamsStatus(data: {
     settings: Array<WorkspaceAppSetting>;
     // The entry as getCurrentMicrosoftTeamsEntry gives it.
     entry: MicrosoftTeamsAppHealthEntry;
+    // MICROSOFT_TEAMS_APP_CLIENT_ID, said beside the app ID Teams' tokens are for.
+    clientId?: string | null | undefined;
   }): WorkspaceAppStatus {
     const settings: { isAnySet: boolean; missing: string | null } =
       WorkspaceAppHealthUtil.getMissingSetting(data.settings);
@@ -1351,6 +1584,22 @@ export default class WorkspaceAppHealthUtil {
         code: entry.botRefusal,
         error: null,
         setting: null,
+      });
+    }
+
+    if (
+      entry.incomingProblem &&
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingRefused(entry)
+    ) {
+      failures.push({
+        problem: entry.incomingProblem,
+        since: entry.incomingRefusedSince,
+        code: entry.incomingRefusal,
+        error: null,
+        setting: null,
+        ...(entry.incomingProblem === WorkspaceAppProblem.BotAppIdMismatch
+          ? { appId: readText(data.clientId) }
+          : {}),
       });
     }
 
@@ -1461,6 +1710,14 @@ export default class WorkspaceAppHealthUtil {
 
     if (failure.setting) {
       values["setting"] = failure.setting;
+    }
+
+    if (
+      failure.appId ||
+      failure.problem === WorkspaceAppProblem.BotAppIdMismatch
+    ) {
+      // Always the server's own: the setting's name when it is not to hand.
+      values["appId"] = failure.appId || "MICROSOFT_TEAMS_APP_CLIENT_ID";
     }
 
     return {
@@ -1599,12 +1856,15 @@ export default class WorkspaceAppHealthUtil {
           return isObject(failure) && isProblem(failure["problem"]);
         })
         .map((failure: Record<string, unknown>): WorkspaceAppFailure => {
+          const appId: string | null = readText(failure["appId"]);
+
           return {
             problem: failure["problem"] as WorkspaceAppProblem,
             since: readDate(failure["since"]),
             code: readText(failure["code"]),
             error: readText(failure["error"]),
             setting: readText(failure["setting"]),
+            ...(appId ? { appId: appId } : {}),
           };
         });
 

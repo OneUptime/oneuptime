@@ -148,6 +148,11 @@ const GOOGLE_ASSERTION_SIGNERS: Array<string> = [
  */
 const VENDOR_TOKEN_VERIFIERS: Array<string> = [
   "packages/Common/Server/Utils/Marketplace/RemoteJwtVerifier.ts",
+  /*
+   * The Bot Framework's tokens on what Teams sends the bot, read again when
+   * the SDK refused one: was it for another app ID or cloud (#13057).
+   */
+  "packages/Common/Server/Utils/Workspace/MicrosoftTeams/BotFrameworkIncomingTokens.ts",
 ];
 
 const JWT_LIBRARY_USERS: Array<string> = [

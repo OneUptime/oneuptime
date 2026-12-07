@@ -24,7 +24,10 @@
 # ENCRYPTION_SECRET in config.env is the one of the installation that made the
 # backup: without it, the secrets the backup holds cannot be read. The restore
 # checks it before it asks, and stops when it does not match
-# (Scripts/Install/EncryptionKeyCheck.js, #12874).
+# (Scripts/Install/EncryptionKeyCheck.js, #12874). A backup made while
+# ENCRYPTION_SECRET was being rotated needs both of the rotation's keys: the
+# new one as ENCRYPTION_SECRET, and the one it replaced as
+# ENCRYPTION_SECRET_PREVIOUS (#13025).
 #
 # HOW IT RESTORES (#12896)
 #
@@ -562,14 +565,24 @@ fi
 # Whether ENCRYPTION_SECRET in config.env is the key this backup was
 # encrypted with (#12874), asked before the restore asks, so before anything
 # is stopped or dropped. pg_restore, with no database to connect to, writes
-# the data of the backup's key check (and, for a backup made before it, of a
-# few small tables with credentials) to its standard output;
-# Scripts/Install/EncryptionKeyCheck.js decrypts it with ENCRYPTION_SECRET
-# and answers 0 (it is the key), 3 (it is not) or anything else (it cannot
-# tell). A restore with the wrong key reads every credential as empty, fails
-# every password sign-in, and OneUptime then will not start on it, so 3
-# stops here. ALLOW_ENCRYPTION_SECRET_MISMATCH=true restores anyway.
+# the data of the backup's key check, of the list a rotation of
+# ENCRYPTION_SECRET keeps (#12875), and, for a backup made before the check,
+# of a few small tables with credentials, to its standard output;
+# Scripts/Install/EncryptionKeyCheck.js decrypts it with ENCRYPTION_SECRET,
+# and with ENCRYPTION_SECRET_PREVIOUS while a rotation is under way, as
+# OneUptime reads it. It answers 0 (they are the keys), 3 (they are not), 4
+# (a backup made during a rotation, and config.env holds only one of its two
+# keys, #13025) or anything else (it cannot tell). A restore with the wrong
+# key reads every credential as empty, fails every password sign-in, and
+# OneUptime then will not start on it, so 3 and 4 stop here, with exit
+# code 3. ALLOW_ENCRYPTION_SECRET_MISMATCH=true restores anyway. Going back
+# (--rollback), the release that made the backup reads it, which may be one
+# from before ENCRYPTION_SECRET_PREVIOUS: the check is told so.
 KEY_CHECK_STATUS=0
+KEY_CHECK_ROLLBACK=""
+if [ "$ROLLBACK" = "true" ]; then
+    KEY_CHECK_ROLLBACK="--rollback"
+fi
 if command -v node >/dev/null 2>&1; then
     # node's answer is the pipeline's, whatever pg_restore's was.
     (
@@ -578,6 +591,7 @@ if command -v node >/dev/null 2>&1; then
             --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
             "$POSTGRES_IMAGE" /usr/bin/pg_restore --data-only \
             --table=InstanceEncryptionKeyCheck \
+            --table=EncryptionSecretPendingRehash \
             --table=GlobalConfig \
             --table=ProjectSMTPConfig \
             --table=ProjectCallSMSConfig \
@@ -588,7 +602,7 @@ if command -v node >/dev/null 2>&1; then
             --table=WorkflowVariable \
             --table=MonitorSecret \
             "/var/lib/postgresql/data/$DUMP_NAME" 2>/dev/null \
-            | node ./Scripts/Install/EncryptionKeyCheck.js
+            | node ./Scripts/Install/EncryptionKeyCheck.js ${KEY_CHECK_ROLLBACK:+"$KEY_CHECK_ROLLBACK"}
     ) || KEY_CHECK_STATUS=$?
 else
     echo "Node.js is not installed on this server, so this backup's ENCRYPTION_SECRET was not checked."
@@ -601,6 +615,14 @@ if [ "$KEY_CHECK_STATUS" -eq 3 ]; then
     else
         echo "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with. Restored, its stored credentials would read as empty, password sign-ins would fail, and API, probe and ingestion keys would not match." >&2
         echo "Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env." >&2
+        exit 3
+    fi
+elif [ "$KEY_CHECK_STATUS" -eq 4 ]; then
+    if [ "${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}" = "true" ]; then
+        echo "This backup was made during a rotation of ENCRYPTION_SECRET, config.env does not hold both of its keys, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. What the missing key encrypted will read as empty, and the passwords and API keys it hashed will not match, until config.env holds both."
+    else
+        echo "Restore stopped, and nothing was changed: this backup was made during a rotation of ENCRYPTION_SECRET, and config.env does not hold both of its keys. Restored, what the missing key encrypted would read as empty, and the passwords and API keys it hashed would not match." >&2
+        echo "Set ENCRYPTION_SECRET in config.env to the key that rotation went to, and ENCRYPTION_SECRET_PREVIOUS to the key it replaced, as the installation that made this backup had them (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env." >&2
         exit 3
     fi
 elif [ "$KEY_CHECK_STATUS" -ne 0 ]; then
@@ -1079,7 +1101,15 @@ if [ "$RESTORE_CLICKHOUSE_STATE" = "switched" ]; then
         echo "ClickHouse's $CLICKHOUSE_DB holds $CLICKHOUSE_RESTORED_FROM."
     fi
 fi
-if [ "$KEY_CHECK_STATUS" -eq 0 ]; then
+if [ "$KEY_CHECK_STATUS" -eq 0 ] && [ -n "${ENCRYPTION_SECRET_PREVIOUS:-}" ] && [ "$ENCRYPTION_SECRET_PREVIOUS" != "${ENCRYPTION_SECRET:-secret}" ]; then
+    # OneUptime reads with ENCRYPTION_SECRET_PREVIOUS too, as the check did:
+    # the installed release, or going back, the release that made the backup.
+    if [ "$ROLLBACK" = "true" ]; then
+        echo "The keys in config.env read this backup, as its key check said before the restore."
+    else
+        echo "ENCRYPTION_SECRET and ENCRYPTION_SECRET_PREVIOUS in config.env read this backup. Run npm run rotate-encryption-secret -- --apply to encrypt again with ENCRYPTION_SECRET what it holds under ENCRYPTION_SECRET_PREVIOUS, and keep ENCRYPTION_SECRET_PREVIOUS until it lists nothing left to hash again."
+    fi
+elif [ "$KEY_CHECK_STATUS" -eq 0 ]; then
     echo "ENCRYPTION_SECRET in config.env is this backup's key."
 else
     echo "Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup."

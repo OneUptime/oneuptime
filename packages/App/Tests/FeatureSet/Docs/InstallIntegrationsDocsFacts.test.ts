@@ -151,6 +151,7 @@ const SOURCES: Record<string, string> = {
   backupOffsiteCheck: "Scripts/Install/BackupOffsiteCheck.js",
   doctor: "Scripts/Install/Doctor.js",
   restore: "restore.sh",
+  rollback: "Scripts/Install/Rollback.js",
   ingressConfig: "packages/Nginx/default.conf.template",
   ingressTemplates: "packages/Nginx/envsubst-on-templates.sh",
   provisionPrimaryDomain:
@@ -2981,9 +2982,19 @@ describe("Docker Compose, against the compose files and scripts", () => {
     expect(page).toContain(
       "The restore stops OneUptime itself, and starts it again at the end, so leave it running. Before it changes anything, it saves the database as it is to `Backups/before-restore-<date>T<time>Z-v<version>.backup` (`npm run restore -- --no-safety-backup` skips this). It restores the backup into a new database, brings that up to the version of OneUptime installed, and only then puts it in the place of OneUptime's database, which it keeps as `oneuptimedb_old_<time>`. If a step fails, it says which, and OneUptime's database stays as it was.",
     );
-    expect(page).toContain(
-      "A backup restores onto the version of OneUptime that made it, or a newer one. To go back to an older version, set `APP_TAG` in `config.env` to it and run `npm run update` first, then restore a backup that version made. With PostgreSQL of your own (`DATABASE_RESTORE_HOST`), its user needs the right to create databases (`ALTER USER <user> CREATEDB;`), and has to own OneUptime's database or be a superuser.",
+    /*
+     * Going back on a backup an older version made is npm run rollback's
+     * (#12887), which checks out that version and restores before it
+     * starts it, not npm run update and a restore after (#13042).
+     */
+    expect(scriptsOf("rootPackage")["rollback"]).toContain(
+      "node ./Scripts/Install/Rollback.js",
     );
+    expect(readSource("rollback")).toContain("env.ONEUPTIME_ROLLBACK_RESTORE");
+    expect(page).toContain(
+      "A backup restores onto the version of OneUptime that made it, or a newer one. To go back to an older version on a backup it made, run `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`: it checks out that version and puts the backup in the database's place before it starts it, as [Going back on Docker Compose](/docs/installation/upgrading#going-back-on-docker-compose) describes. `npm run rollback` goes back as far as 14.0.94: for an older version, check out its tag and set `APP_TAG` to it, as that section says, then restore a backup that version made. With PostgreSQL of your own (`DATABASE_RESTORE_HOST`), its user needs the right to create databases (`ALTER USER <user> CREATEDB;`), and has to own OneUptime's database or be a superuser.",
+    );
+    expect(page).not.toContain("and run `npm run update` first, then restore");
     expect(page).toContain(
       "`restore.sh` replaces the whole database with the backup: whatever changed since the backup was made is gone from OneUptime. It asks before it starts; check the backup and the database name it shows.",
     );
@@ -3013,6 +3024,13 @@ describe("Docker Compose, against the compose files and scripts", () => {
 
     expect(page).toContain(
       "Before it asks, it also checks that `ENCRYPTION_SECRET` is the key the backup was encrypted with, and stops when it is not: set `ENCRYPTION_SECRET` to the value it had on the installation that made the backup, then run it again.",
+    );
+
+    // A backup made during a rotation of ENCRYPTION_SECRET restores with both of its keys (#13025).
+    expect(restore).toContain("--table=EncryptionSecretPendingRehash");
+    expect(restore).toContain('elif [ "$KEY_CHECK_STATUS" -eq 4 ]; then');
+    expect(page).toContain(
+      "A backup made while `ENCRYPTION_SECRET` was being rotated needs both of that rotation's keys, as the installation that made it had them: the new one as `ENCRYPTION_SECRET`, and the one it replaced as `ENCRYPTION_SECRET_PREVIOUS`.",
     );
   });
 

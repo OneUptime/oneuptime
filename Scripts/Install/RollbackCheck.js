@@ -47,6 +47,14 @@ const DATED_BACKUP =
 const ROLLING_BACK_URL =
   "https://oneuptime.com/docs/installation/upgrading#rolling-back";
 
+/*
+ * The command that goes back (Rollback.js), which it hands Update.js: what
+ * a rollback stopped there says to run again names it, as an upgrade's
+ * names npm run upgrade (#13098). npm run update would go to no older
+ * release, run no rollback check and restore no backup.
+ */
+const ROLLBACK_COMMAND = "npm run rollback";
+
 // How many of the migrations that break it are named, at most.
 const NAMED_AT_MOST = 5;
 
@@ -263,6 +271,7 @@ const refusalLines = (options) => {
 module.exports = {
   MIGRATIONS_FOLDER,
   ROLLING_BACK_URL,
+  ROLLBACK_COMMAND,
   migrationsAt,
   checkGoingBack,
   versionOfBackup,

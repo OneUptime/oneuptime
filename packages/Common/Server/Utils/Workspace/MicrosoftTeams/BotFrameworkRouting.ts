@@ -1,5 +1,6 @@
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import BotConnectorHttpClient from "./BotConnectorHttpClient";
+import BotFrameworkIncomingTokens from "./BotFrameworkIncomingTokens";
 import BotFrameworkOpenIdMetadata from "./BotFrameworkOpenIdMetadata";
 import BotFrameworkCredentialsFactory from "./BotFrameworkTokenRequests";
 import {
@@ -74,15 +75,19 @@ export default class BotFrameworkRouting {
     BotFrameworkRouting.refuseProxySettingThePipelineCannotRead();
     BotFrameworkOpenIdMetadata.routeEveryDocument();
 
-    return new ConfigurationBotFrameworkAuthentication(
-      options,
-      new BotFrameworkCredentialsFactory(options),
-      // The SDK's own: no endorsements of its own, no claims checked.
-      undefined,
-      // Skills, which OneUptime never calls.
-      undefined,
-      BotFrameworkRouting.getConnectorClientOptions(),
-    );
+    const authentication: ConfigurationBotFrameworkAuthentication =
+      new ConfigurationBotFrameworkAuthentication(
+        options,
+        new BotFrameworkCredentialsFactory(options),
+        // The SDK's own: no endorsements of its own, no claims checked.
+        undefined,
+        // Skills, which OneUptime never calls.
+        undefined,
+        BotFrameworkRouting.getConnectorClientOptions(),
+      );
+
+    // Whether each token Teams sends is taken, for OneUptime Health (#13057).
+    return BotFrameworkIncomingTokens.watch(authentication, options);
   }
 
   /*

@@ -163,7 +163,9 @@ export default class MattermostAPI {
      * (MattermostConnection). The bot's other teams are kept beside it, for
      * rules to name (MattermostTeams). A project connected to a team keeps
      * it: connecting another team is refused until the first is
-     * disconnected (refreshAuthToken).
+     * disconnected (refreshAuthToken). Connecting again, with a new token,
+     * keeps the connection stored under its team while the bot is still in
+     * it, the team chosen being the default (getTeamToStoreUnder).
      */
     router.post(
       "/mattermost/connect",
@@ -212,6 +214,14 @@ export default class MattermostAPI {
             teamsReadAt: OneUptimeDate.toString(OneUptimeDate.getCurrentDate()),
           };
 
+          // Connecting again keeps the team the connection is stored under (#13055).
+          const workspaceProjectId: string =
+            await MattermostAPI.getTeamToStoreUnder({
+              projectId: projectId,
+              teams: teams,
+              chosen: team,
+            });
+
           await WorkspaceProjectAuthTokenService.refreshAuthToken({
             projectId: projectId,
             workspaceType: WorkspaceType.Mattermost,
@@ -221,7 +231,7 @@ export default class MattermostAPI {
               teamId: team.id,
               botUserId: bot.id,
             }),
-            workspaceProjectId: team.id,
+            workspaceProjectId: workspaceProjectId,
             miscData: miscData,
             isConnecting: true,
           });
@@ -874,6 +884,42 @@ export default class MattermostAPI {
     }
 
     return team;
+  }
+
+  /*
+   * The team a connection is stored under. Connecting again (Connect
+   * Again, #13055) keeps it under the team it was stored under while the
+   * bot is still in it, with the team chosen as the default, as Make
+   * default leaves it: a new token for a project whose default team was
+   * changed is taken, not refused as another workspace's. Otherwise -
+   * nothing stored, or a team the bot was taken out of - it is the team
+   * chosen, which refreshAuthToken refuses while the project is connected
+   * to another.
+   */
+  private static async getTeamToStoreUnder(data: {
+    projectId: ObjectID;
+    teams: Array<MattermostTeam>;
+    chosen: MattermostTeam;
+  }): Promise<string> {
+    const connected: WorkspaceProjectAuthToken | null =
+      await WorkspaceProjectAuthTokenService.getProjectAuth({
+        projectId: data.projectId,
+        workspaceType: WorkspaceType.Mattermost,
+      });
+
+    const storedTeamId: string | undefined =
+      connected?.workspaceProjectId || undefined;
+
+    if (
+      storedTeamId &&
+      data.teams.some((team: MattermostTeam): boolean => {
+        return team.id === storedTeamId;
+      })
+    ) {
+      return storedTeamId;
+    }
+
+    return data.chosen.id;
   }
 
   // The project's connection to Mattermost, or a refusal saying how to make one.
