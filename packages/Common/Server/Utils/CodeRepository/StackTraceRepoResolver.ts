@@ -23,6 +23,7 @@ import {
   isDigitCode,
   isWordCode,
 } from "../../../Utils/RegExpCharacterClasses";
+import { ResolvedStackFrame } from "../../../Types/Telemetry/SourceMap";
 
 const WINDOWS_DRIVE_RE: RegExp = /^[A-Za-z]:\//;
 const FILE_EXTENSION_RE: RegExp = /\.[A-Za-z0-9]+$/;
@@ -676,11 +677,110 @@ const resolveViaStackTrace: ResolveViaStackTraceFunction = (
   };
 };
 
+export type StackTraceEnricherFunction = (
+  stackTrace: string,
+) => Promise<Array<ResolvedStackFrame> | string | null>;
+
+const SCHEME_PREFIX_RE: RegExp = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+const LEADING_RELATIVE_SEGMENTS_RE: RegExp = /^(\.\.?\/)+/;
+
+function cleanResolvedFramePath(rawPath: string): string {
+  let cleaned: string = (rawPath || "").trim().replace(/\\/g, "/");
+
+  const schemeMatch: RegExpMatchArray | null = cleaned.match(SCHEME_PREFIX_RE);
+  if (schemeMatch) {
+    const afterScheme: string = cleaned.substring(schemeMatch[0].length);
+    const firstSlash: number = afterScheme.indexOf("/");
+    cleaned = firstSlash >= 0 ? afterScheme.substring(firstSlash + 1) : "";
+  }
+
+  const queryIndex: number = cleaned.indexOf("?");
+  if (queryIndex >= 0) {
+    cleaned = cleaned.substring(0, queryIndex);
+  }
+
+  const hashIndex: number = cleaned.indexOf("#");
+  if (hashIndex >= 0) {
+    cleaned = cleaned.substring(0, hashIndex);
+  }
+
+  return cleaned.replace(LEADING_RELATIVE_SEGMENTS_RE, "");
+}
+
+export type ExtractCandidatePathsFromResolvedFramesFunction = (
+  frames: Array<ResolvedStackFrame>,
+) => Array<string>;
+
+/*
+ * Extracts repository-matchable candidate paths from source-map-resolved stack
+ * frames (top of stack first), preferring originalFileName when resolved and
+ * falling back to the raw fileName for unresolved frames. Dependency paths
+ * (node_modules, vendor, etc.) are filtered out by normalizeCandidatePath.
+ */
+export const extractCandidatePathsFromResolvedFrames: ExtractCandidatePathsFromResolvedFramesFunction =
+  (frames: Array<ResolvedStackFrame>): Array<string> => {
+    const candidates: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const frame of frames) {
+      const rawPath: string =
+        frame.resolved && frame.originalFileName
+          ? frame.originalFileName
+          : frame.fileName;
+
+      if (!rawPath) {
+        continue;
+      }
+
+      const normalized: string | null = normalizeCandidatePath(
+        cleanResolvedFramePath(rawPath),
+      );
+
+      if (!normalized || seen.has(normalized)) {
+        continue;
+      }
+
+      seen.add(normalized);
+      candidates.push(normalized);
+
+      if (candidates.length >= MAX_CANDIDATE_PATHS) {
+        return candidates;
+      }
+    }
+
+    return candidates;
+  };
+
+function mergeCandidatePaths(
+  primary: Array<string>,
+  secondary: Array<string>,
+): Array<string> {
+  const merged: Array<string> = [];
+  const seen: Set<string> = new Set<string>();
+
+  for (const path of [...primary, ...secondary]) {
+    if (!path || seen.has(path)) {
+      continue;
+    }
+
+    seen.add(path);
+    merged.push(path);
+
+    if (merged.length >= MAX_CANDIDATE_PATHS) {
+      break;
+    }
+  }
+
+  return merged;
+}
+
 export type ResolveRepositoryForExceptionFixFunction = (data: {
   stackTrace: string | null;
   serviceName: string | null;
   repositories: Array<ResolvableRepository>;
   getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+  resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+  enrichStackTrace?: StackTraceEnricherFunction | undefined;
 }) => Promise<RepoResolution | null>;
 
 export const resolveRepositoryForExceptionFix: ResolveRepositoryForExceptionFixFunction =
@@ -689,13 +789,17 @@ export const resolveRepositoryForExceptionFix: ResolveRepositoryForExceptionFixF
     serviceName: string | null;
     repositories: Array<ResolvableRepository>;
     getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+    resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+    enrichStackTrace?: StackTraceEnricherFunction | undefined;
   }): Promise<RepoResolution | null> => {
     return await createRepositoryResolver({
       repositories: data.repositories,
       getTreePaths: data.getTreePaths,
+      enrichStackTrace: data.enrichStackTrace,
     }).resolve({
       stackTrace: data.stackTrace,
       serviceName: data.serviceName,
+      resolvedFrames: data.resolvedFrames,
     });
   };
 
@@ -710,18 +814,22 @@ export interface RepositoryResolver {
   resolve(data: {
     stackTrace: string | null;
     serviceName: string | null;
+    resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+    enrichStackTrace?: StackTraceEnricherFunction | undefined;
   }): Promise<RepoResolution | null>;
 }
 
 export type CreateRepositoryResolverFunction = (data: {
   repositories: Array<ResolvableRepository>;
   getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+  enrichStackTrace?: StackTraceEnricherFunction | undefined;
 }) => RepositoryResolver;
 
 export const createRepositoryResolver: CreateRepositoryResolverFunction =
   (data: {
     repositories: Array<ResolvableRepository>;
     getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+    enrichStackTrace?: StackTraceEnricherFunction | undefined;
   }): RepositoryResolver => {
     let indexedTrees: Promise<Array<RepositoryMatchState>> | null = null;
 
@@ -770,11 +878,59 @@ export const createRepositoryResolver: CreateRepositoryResolverFunction =
       resolve: async (facts: {
         stackTrace: string | null;
         serviceName: string | null;
+        resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+        enrichStackTrace?: StackTraceEnricherFunction | undefined;
       }): Promise<RepoResolution | null> => {
         // Method 1 — stack trace vs. repository trees.
-        if (facts.stackTrace && data.repositories.length > 0) {
-          const candidatePaths: Array<string> =
-            extractCandidatePathsFromStackTrace(facts.stackTrace);
+        if (
+          data.repositories.length > 0 &&
+          (facts.stackTrace ||
+            (facts.resolvedFrames && facts.resolvedFrames.length > 0))
+        ) {
+          const rawCandidates: Array<string> = facts.stackTrace
+            ? extractCandidatePathsFromStackTrace(facts.stackTrace)
+            : [];
+
+          let candidatePaths: Array<string> = rawCandidates;
+
+          if (facts.resolvedFrames && facts.resolvedFrames.length > 0) {
+            candidatePaths = mergeCandidatePaths(
+              extractCandidatePathsFromResolvedFrames(facts.resolvedFrames),
+              rawCandidates,
+            );
+          } else if (facts.stackTrace) {
+            const enricher: StackTraceEnricherFunction | undefined =
+              facts.enrichStackTrace || data.enrichStackTrace;
+
+            if (enricher) {
+              try {
+                const enriched: Array<ResolvedStackFrame> | string | null =
+                  await enricher(facts.stackTrace);
+
+                if (Array.isArray(enriched) && enriched.length > 0) {
+                  const hasResolved: boolean = enriched.some(
+                    (frame: ResolvedStackFrame): boolean => {
+                      return frame.resolved;
+                    },
+                  );
+
+                  if (hasResolved) {
+                    candidatePaths = mergeCandidatePaths(
+                      extractCandidatePathsFromResolvedFrames(enriched),
+                      rawCandidates,
+                    );
+                  }
+                } else if (typeof enriched === "string" && enriched.trim()) {
+                  candidatePaths = mergeCandidatePaths(
+                    extractCandidatePathsFromStackTrace(enriched),
+                    rawCandidates,
+                  );
+                }
+              } catch {
+                // Fall back gracefully to raw stack-trace paths.
+              }
+            }
+          }
 
           // No candidates → no reason to fetch any tree.
           if (candidatePaths.length > 0) {

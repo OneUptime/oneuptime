@@ -44,6 +44,9 @@ import CodeOwnersTriageContext, {
   CodeOwnersTriageRouting,
   toExceptionExplanationCodeOwners,
 } from "../../CodeRepository/CodeOwnersTriageContext";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import AiContextReader from "../AiContext/AiContextReader";
 import { withAiContext } from "../AiContext/AiContextPrompt";
 import {
@@ -221,7 +224,7 @@ export default class ExceptionExplainer {
       const explanation: ExceptionAIExplanation | null =
         parseExceptionExplanationResponse(
           response.content,
-          exception.stackTrace || "",
+          evidence.stackTrace || exception.stackTrace || "",
         );
 
       if (!explanation) {
@@ -413,10 +416,36 @@ export default class ExceptionExplainer {
       });
     }
 
+    const primaryRelease: string | null =
+      latest?.release?.toString() ||
+      exception.lastSeenInRelease?.toString() ||
+      null;
+    const fallbackRelease: string | null =
+      exception.firstSeenInRelease?.toString() || null;
+
+    const enrichedStack: EnrichedExceptionStackTrace | null =
+      exception.primaryEntityId &&
+      exception.stackTrace &&
+      (primaryRelease || fallbackRelease)
+        ? await ExceptionStackFrameEnricher.enrich({
+            projectId,
+            serviceId: exception.primaryEntityId,
+            serviceVersion: primaryRelease,
+            fallbackServiceVersion: fallbackRelease,
+            stackTrace: exception.stackTrace,
+            includeSnippets: false,
+          })
+        : null;
+
+    const effectiveStackTrace: string =
+      enrichedStack && enrichedStack.resolvedCount > 0
+        ? enrichedStack.enrichedStackTrace
+        : exception.stackTrace || "";
+
     const codeOwners: ExceptionExplanationCodeOwners | undefined =
       await ExceptionExplainer.readCodeOwners({
         projectId,
-        stackTrace: exception.stackTrace,
+        stackTrace: effectiveStackTrace || undefined,
         serviceName: resourceName,
         props,
       });
@@ -424,7 +453,7 @@ export default class ExceptionExplainer {
     return {
       exceptionType: exception.exceptionType || "",
       message: exception.message || "",
-      stackTrace: exception.stackTrace || "",
+      stackTrace: effectiveStackTrace,
       resourceName: resourceName || undefined,
       resourceType: exception.primaryEntityType || undefined,
       environment: exception.environment || undefined,

@@ -5,6 +5,7 @@ import ProductionReviewFindings, {
   lastNameSegment,
   maskOperationName,
   matchExceptionFrames,
+  matchResolvedExceptionFrames,
   operationServesRoute,
   readFrameLine,
 } from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewFindings";
@@ -18,6 +19,10 @@ import ExceptionInstanceService from "../../../../../Server/Services/ExceptionIn
 import IncidentService from "../../../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../../../Server/Services/IncidentStateService";
 import TelemetryExceptionService from "../../../../../Server/Services/TelemetryExceptionService";
+import TelemetrySourceMapService from "../../../../../Server/Services/TelemetrySourceMapService";
+import ExceptionStackFrameEnricher from "../../../../../Server/Utils/Telemetry/ExceptionStackFrameEnricher";
+import TelemetrySourceMap from "../../../../../Models/DatabaseModels/TelemetrySourceMap";
+import { ResolvedStackFrame } from "../../../../../Types/Telemetry/SourceMap";
 import Incident from "../../../../../Models/DatabaseModels/Incident";
 import IncidentSeverity from "../../../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../../../Models/DatabaseModels/IncidentState";
@@ -662,6 +667,7 @@ describe("ProductionReviewFindings.findMention", () => {
 
 describe("ProductionReviewFindings reads", () => {
   afterEach(() => {
+    ExceptionStackFrameEnricher.clearCache();
     jest.restoreAllMocks();
   });
 
@@ -1094,5 +1100,255 @@ describe("ProductionReviewFindings reads", () => {
     expect(incidents).not.toHaveBeenCalled();
     expect(result.services).toEqual([]);
     expect(result.exceptions).toEqual([]);
+  });
+});
+
+describe("ProductionReviewFindings — source-map-resolved frames (#13185)", () => {
+  afterEach(() => {
+    ExceptionStackFrameEnricher.clearCache();
+    jest.restoreAllMocks();
+  });
+
+  test("matchResolvedExceptionFrames matches changed line, changed function, and changed file from resolved original locations", () => {
+    const lineMatch: ExceptionFrameMatch | null = matchResolvedExceptionFrames({
+      frames: [
+        {
+          functionName: "e.a",
+          fileName: "https://shop.example.com/assets/main.a8f1b2.js",
+          lineNumber: 1,
+          columnNumber: 48219,
+          inApp: true,
+          resolved: true,
+          originalFileName: "src/billing/charge.ts",
+          originalLineNumber: 41,
+          originalColumnNumber: 12,
+          originalFunctionName: "chargeCard",
+        },
+      ],
+      changed: changed(),
+    });
+
+    expect(lineMatch?.path).toBe("services/checkout/src/billing/charge.ts");
+    expect(lineMatch?.line).toBe(41);
+    expect(lineMatch?.functionName).toBe("chargeCard");
+    expect(lineMatch?.where).toBe(ProductionReviewWhere.ChangedLine);
+
+    const fnMatch: ExceptionFrameMatch | null = matchResolvedExceptionFrames({
+      frames: [
+        {
+          functionName: "e.b",
+          fileName: "dist/main.a8f1b2.js",
+          lineNumber: 1,
+          columnNumber: 1200,
+          inApp: true,
+          resolved: true,
+          originalFileName: "src/billing/charge.ts",
+          originalLineNumber: 125,
+          originalFunctionName: "refundCard",
+        },
+      ],
+      changed: changed(),
+    });
+
+    expect(fnMatch?.where).toBe(ProductionReviewWhere.ChangedFunction);
+    expect(fnMatch?.functionName).toBe("refundCard");
+
+    const fileMatch: ExceptionFrameMatch | null = matchExceptionFrames({
+      stackTrace: "Error: x\n    at e (dist/main.a8f1b2.js:1:48219)",
+      resolvedFrames: [
+        {
+          functionName: "e",
+          fileName: "dist/main.a8f1b2.js",
+          lineNumber: 1,
+          columnNumber: 48219,
+          inApp: true,
+          resolved: true,
+          originalFileName: "src/billing/charge.ts?v=1",
+          originalLineNumber: 5,
+          originalFunctionName: "helper",
+        },
+      ],
+      changed: changed(),
+    });
+
+    expect(fileMatch?.where).toBe(ProductionReviewWhere.ChangedFile);
+    expect(fileMatch?.path).toBe("services/checkout/src/billing/charge.ts");
+
+    // Dependency frames are still ignored even when resolved.
+    const depMatch: ExceptionFrameMatch | null = matchResolvedExceptionFrames({
+      frames: [
+        {
+          functionName: "e",
+          fileName: "dist/vendor.js",
+          lineNumber: 1,
+          columnNumber: 10,
+          inApp: false,
+          resolved: true,
+          originalFileName: "node_modules/pkg/src/billing/charge.ts",
+          originalLineNumber: 41,
+          originalFunctionName: "chargeCard",
+        },
+      ],
+      changed: changed(),
+    });
+    expect(depMatch).toBeNull();
+  });
+
+  test("readExceptions discovers minified production exceptions for source-mapped services and matches PR changed lines without leaking snippets or messages", async () => {
+    const mapRow: TelemetrySourceMap = new TelemetrySourceMap();
+    mapRow.serviceId = new ObjectID(CHECKOUT);
+
+    jest
+      .spyOn(TelemetrySourceMapService, "findBy")
+      .mockResolvedValue([mapRow] as never);
+
+    const minifiedException: TelemetryException = new TelemetryException();
+    minifiedException._id = "2b3c4d5e-0000-4000-8000-000000000099";
+    minifiedException.primaryEntityId = new ObjectID(CHECKOUT);
+    minifiedException.exceptionType = "TypeError";
+    minifiedException.message =
+      "Cannot read properties of undefined for secret-user@example.com";
+    minifiedException.stackTrace =
+      "TypeError: boom for secret-user@example.com\n    at e.c (https://shop.example.com/assets/main.a8f1b2.js:1:48219)";
+    minifiedException.fingerprint = "fp-minified";
+    minifiedException.occuranceCount = 910;
+    minifiedException.firstSeenAt = new Date("2026-10-21T10:00:00.000Z");
+    minifiedException.lastSeenAt = new Date("2026-10-22T09:00:00.000Z");
+    minifiedException.lastSeenInRelease = "web-2.4.0";
+    minifiedException.unhandled = true;
+
+    /*
+     * Substring searches for charge.ts/orders.ts miss minified stack traces;
+     * the source-mapped service read returns the minified exception group.
+     */
+    const findBy: jest.SpyInstance = jest
+      .spyOn(TelemetryExceptionService, "findBy")
+      .mockImplementation((async (args: { query: JSONObject }) => {
+        if (args.query["stackTrace"]) {
+          return [];
+        }
+        return [minifiedException];
+      }) as never);
+
+    const resolvedFrame: ResolvedStackFrame = {
+      functionName: "e.c",
+      fileName: "https://shop.example.com/assets/main.a8f1b2.js",
+      lineNumber: 1,
+      columnNumber: 48219,
+      inApp: true,
+      resolved: true,
+      originalFileName: "src/billing/charge.ts",
+      originalLineNumber: 41,
+      originalColumnNumber: 15,
+      originalFunctionName: "chargeCard",
+      sourceCodeSnippet: {
+        startLine: 40,
+        highlightLine: 41,
+        lines: [
+          "export function chargeCard(card) {",
+          "  const id = card.id; // SECRET_SNIPPET_MARKER",
+        ],
+      },
+    };
+
+    jest
+      .spyOn(TelemetrySourceMapService, "resolveFramesForService")
+      .mockResolvedValue({
+        frames: [resolvedFrame],
+        resolvedCount: 1,
+        sourceMapCount: 1,
+        sourceMapsSkippedForSize: 0,
+      });
+
+    jest
+      .spyOn(ExceptionInstanceService, "countBy")
+      .mockResolvedValue(new PositiveNumber(320));
+
+    const exceptions: Awaited<
+      ReturnType<typeof ProductionReviewFindings.readExceptions>
+    > = await ProductionReviewFindings.readExceptions({
+      projectId: PROJECT_ID,
+      changed: changed(),
+      servicesById: servicesById(),
+      now: NOW,
+    });
+
+    // 2 per-filename reads + 1 bounded read for the source-mapped service.
+    expect(findBy).toHaveBeenCalledTimes(3);
+    expect(exceptions).toEqual([
+      {
+        exceptionId: "2b3c4d5e-0000-4000-8000-000000000099",
+        type: "TypeError",
+        serviceId: CHECKOUT,
+        serviceName: "checkout-api",
+        path: "services/checkout/src/billing/charge.ts",
+        line: 41,
+        functionName: "chargeCard",
+        where: ProductionReviewWhere.ChangedLine,
+        occurrences: 320,
+        isWindowCount: true,
+        isUnhandled: true,
+        isNew: true,
+        firstSeenAt: "2026-10-21T10:00:00.000Z",
+        lastSeenAt: "2026-10-22T09:00:00.000Z",
+      },
+    ]);
+
+    // Privacy invariant: neither message nor sourceCodeSnippet leaks into the PR review JSON.
+    const serialized: string = JSON.stringify(exceptions);
+    expect(serialized).not.toContain("secret-user@example.com");
+    expect(serialized).not.toContain("SECRET_SNIPPET_MARKER");
+  });
+
+  test("readExceptions degrades gracefully when source map lookup finds no maps for the release", async () => {
+    const mapRow: TelemetrySourceMap = new TelemetrySourceMap();
+    mapRow.serviceId = new ObjectID(CHECKOUT);
+
+    jest
+      .spyOn(TelemetrySourceMapService, "findBy")
+      .mockResolvedValue([mapRow] as never);
+
+    const minifiedException: TelemetryException = new TelemetryException();
+    minifiedException._id = "2b3c4d5e-0000-4000-8000-000000000098";
+    minifiedException.primaryEntityId = new ObjectID(CHECKOUT);
+    minifiedException.exceptionType = "TypeError";
+    minifiedException.stackTrace =
+      "TypeError: x\n    at e (https://shop.example.com/assets/main.a8f1b2.js:1:48219)";
+    minifiedException.lastSeenInRelease = "web-missing-map";
+
+    jest
+      .spyOn(TelemetryExceptionService, "findBy")
+      .mockImplementation((async (args: { query: JSONObject }) => {
+        return args.query["stackTrace"] ? [] : [minifiedException];
+      }) as never);
+
+    jest
+      .spyOn(TelemetrySourceMapService, "resolveFramesForService")
+      .mockResolvedValue({
+        frames: [
+          {
+            functionName: "e",
+            fileName: "https://shop.example.com/assets/main.a8f1b2.js",
+            lineNumber: 1,
+            columnNumber: 48219,
+            inApp: true,
+            resolved: false,
+          },
+        ],
+        resolvedCount: 0,
+        sourceMapCount: 0,
+        sourceMapsSkippedForSize: 0,
+      });
+
+    const exceptions: Awaited<
+      ReturnType<typeof ProductionReviewFindings.readExceptions>
+    > = await ProductionReviewFindings.readExceptions({
+      projectId: PROJECT_ID,
+      changed: changed(),
+      servicesById: servicesById(),
+      now: NOW,
+    });
+
+    expect(exceptions).toEqual([]);
   });
 });
