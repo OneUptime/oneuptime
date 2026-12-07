@@ -10,6 +10,12 @@ import {
 } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import logger from "Common/Server/Utils/Logger";
 import GlobalRunnerMode from "./Utils/GlobalRunnerMode";
+import {
+  RunnerSandboxCapabilityReport,
+  RunnerSandboxConfig,
+  RunnerSandboxManager,
+  parseRunnerSandboxConfigFromEnv,
+} from "./Sandbox/RunnerSandboxDriver";
 
 /*
  * OneUptime Runner — the single agent a customer installs.
@@ -292,6 +298,48 @@ export const RUNNER_POD_NAMESPACE: string | null =
   (process.env[RUNNER_POD_NAMESPACE_ENV] || "").trim().toLowerCase() || null;
 
 /*
+ * Code-agent & verification sandbox configuration
+ * (Sandbox/RunnerSandboxDriver).
+ *
+ * Defaults to `host` (un-sandboxed host process fallback for self-hosted
+ * Project Runners). Operators running multi-tenant Global Runners or
+ * hardened Project Runners may select a strict per-job container or microVM
+ * runtime (`docker`, `podman`, `gvisor`, `kata`) via
+ * `ONEUPTIME_RUNNER_SANDBOX_MODE`.
+ *
+ * An unrecognised mode value fails closed: it logs once at start-up and
+ * falls back to `host` with `invalidModeValue` set, so Global Runner command
+ * execution can never activate on a typo.
+ */
+export const RUNNER_SANDBOX_CONFIG: RunnerSandboxConfig =
+  parseRunnerSandboxConfigFromEnv(process.env);
+
+if (RUNNER_SANDBOX_CONFIG.invalidModeValue !== null) {
+  logger.warn(
+    `ONEUPTIME_RUNNER_SANDBOX_MODE="${RUNNER_SANDBOX_CONFIG.invalidModeValue}" is not a recognised sandbox mode; falling back to un-sandboxed host mode (refused on Global Runners). Valid values: host, docker, podman, gvisor, kata.`,
+  );
+}
+
+RunnerSandboxManager.configure(RUNNER_SANDBOX_CONFIG);
+
+/*
+ * Whether a verified, isolated container or microVM sandbox driver is
+ * currently active on this Runner. Un-sandboxed `host` mode, unverified
+ * container modes, and failed verifications all return false (fail closed).
+ */
+export function isVerifiedCodeFixSandboxActive(): boolean {
+  return RunnerSandboxManager.isVerifiedIsolatedSandboxActive();
+}
+
+/*
+ * Capability advertisement for the code-agent sandbox driver, reported on
+ * heartbeats (Jobs/Heartbeat) and checked at startup.
+ */
+export function getRunnerSandboxCapabilityReport(): RunnerSandboxCapabilityReport {
+  return RunnerSandboxManager.getCapabilityReport();
+}
+
+/*
  * Whether this Runner may execute project-authored or model-composed shell
  * commands as part of a code fix: the repository's Setup/Build/Test
  * verification commands (BuildVerification), and the code agent's
@@ -300,22 +348,26 @@ export const RUNNER_POD_NAMESPACE: string | null =
  * A PROJECT'S Runner runs them. It is a host the operator installed in
  * their own network, holds only that one project's credentials, and runs
  * that project's own repository commands — the same trust model as a runbook
- * Bash step, which this Runner already executes.
+ * Bash step, which this Runner already executes. If the operator configured
+ * a container/microVM sandbox driver on it, those commands run inside the
+ * sandbox automatically.
  *
- * A GLOBAL Runner does NOT. It serves AI code fixes for every project that
- * uses global Runners, beside every project's JavaScript steps, so nothing
- * one project configures, and nothing a model composes, runs on it. It
- * writes the fix with its file tools (which stay inside the repository's
- * working tree, see WorkspaceFileAccess) and opens it for review; the
- * repository's own CI and the human reviewer run the tests. The
- * kubernetes-agent Runner never runs the code-fix loop at all (its
- * filesystem is read-only), so being global is the whole condition.
+ * A GLOBAL Runner does NOT run them on the host. It serves AI code fixes for
+ * every project that uses global Runners, beside every project's JavaScript
+ * steps, so nothing one project configures, and nothing a model composes,
+ * may ever execute directly on the host. Only when an isolated container or
+ * microVM sandbox driver (`docker`, `podman`, `gvisor`, `kata`) is active
+ * AND verified (`isVerifiedCodeFixSandboxActive()`) may a Global Runner
+ * enable `BuildVerification` and `run_command`. Without one, it writes the
+ * fix with its file tools alone (which stay inside the repository's working
+ * tree, see WorkspaceFileAccess) and opens it for review.
  *
  * Asked when a fix runs, never at import: only the server says a Runner is
- * global (GlobalRunnerMode), at registration and on every heartbeat.
+ * global (GlobalRunnerMode), at registration and on every heartbeat, and
+ * sandbox verification runs asynchronously at startup.
  */
 export function runsProjectAuthoredCommands(): boolean {
-  return !GlobalRunnerMode.isActive();
+  return !GlobalRunnerMode.isActive() || isVerifiedCodeFixSandboxActive();
 }
 
 /*
