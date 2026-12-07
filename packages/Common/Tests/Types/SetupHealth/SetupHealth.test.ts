@@ -547,7 +547,7 @@ describe("the monitors' chains, as findings", () => {
       SetupHealthResponderReason.OptedOut,
       "Ana Lopez opted out of some pages an on-call policy sends them.",
     ],
-    // Paged only on numbers whose last pages were not delivered (#13085), as Readiness says it (#12946).
+    // Paged only where their last pages were not delivered (#13085, #13086), as Readiness says it (#12946).
     [
       WhoIsToldPersonProblem.PagesNotDelivered,
       SetupHealthResponderReason.PagesNotDelivered,

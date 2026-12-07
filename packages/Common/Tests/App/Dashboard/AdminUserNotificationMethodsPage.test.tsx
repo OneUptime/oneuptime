@@ -1959,7 +1959,7 @@ describe("the deletion preview's arithmetic", () => {
       "will have no verified notification method left",
     );
     expect(document.body.textContent).not.toContain(
-      "numbers whose last pages were not delivered",
+      "ones whose last pages were not delivered",
     );
   });
 
@@ -1986,7 +1986,7 @@ describe("the deletion preview's arithmetic", () => {
     const preview: HTMLElement = await screen.findByTestId("deletion-preview");
 
     expect(preview.textContent).toContain(
-      `The only methods ${TARGET_USER_FIRST_NAME} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.`,
+      `The only methods ${TARGET_USER_FIRST_NAME} will have left are ones whose last pages were not delivered, so pages may not reach them until they add another method.`,
     );
     expect(preview.textContent).not.toContain(
       "will have no verified notification method left",

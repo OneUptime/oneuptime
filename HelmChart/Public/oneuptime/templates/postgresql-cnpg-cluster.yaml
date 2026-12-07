@@ -187,6 +187,7 @@ spec:
 */}}
 {{- include "oneuptime.cnpg.validateSynchronous" . }}
 {{- include "oneuptime.cnpg.validateRecovery" . }}
+{{- include "oneuptime.cnpg.validateImage" . }}
 {{- $cnpgCluster := "" }}
 {{- if include "oneuptime.cnpg.clusterRendered" . }}
 {{- $cnpgCluster = include "oneuptime.cnpg.cluster" . }}
@@ -198,7 +199,8 @@ spec:
 {{- if trim $cnpgBackup }}
 {{- $cnpgObjects = printf "%s\n---%s" $cnpgCluster $cnpgBackup }}
 {{- end }}
-{{- include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "cnpg" "Manifest" $cnpgObjects "ApiGroup" "postgresql.cnpg.io" "Resources" (list "clusters" "scheduledbackups") "What" "the CloudNativePG cluster" "Crd" "clusters.postgresql.cnpg.io") }}
+{{- /* Just before the migrate Job, which waits for this cluster as a post-install (or post-upgrade) hook with migrate.hook (#13023). */ -}}
+{{- include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "cnpg" "Manifest" $cnpgObjects "ApiGroup" "postgresql.cnpg.io" "Resources" (list "clusters" "scheduledbackups") "What" "the CloudNativePG cluster" "Crd" "clusters.postgresql.cnpg.io" "Weight" (sub (atoi (include "oneuptime.migrate.hookWeight" .)) 1)) }}
 {{- else }}
 {{- $cnpgCluster }}
 {{- end }}

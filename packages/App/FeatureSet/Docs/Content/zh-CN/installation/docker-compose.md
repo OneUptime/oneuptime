@@ -351,7 +351,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。 留空时 `npm start` 会自动生成 `LETS_ENCRYPT_ACCOUNT_KEY`，`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用于接收 Let's Encrypt 续期通知。
+`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。 `LETS_ENCRYPT_ACCOUNT_KEY` 留空时，OneUptime 会自己生成 Let's Encrypt 账户密钥，用 `ENCRYPTION_SECRET` 加密后保存在数据库中，因此数据库备份也会包含它：`npm start` 不会向 `config.env` 写入任何密钥。`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用于接收 Let's Encrypt 续期通知。
 
 #### 使用新设置重新启动
 
@@ -1255,11 +1255,11 @@ ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中。如�
 
 要改为恢复原生备份，请运行 `npm run restore -- --clickhouse-native-restore`：它会以同样的方式恢复。备份会把存放位置（不含密钥）写在转储旁边的 `Backups/clickhouse-<date>T<time>Z-v<version>/native-backup.txt` 中，因此 S3 中的备份会使用 `CLICKHOUSE_BACKUP_DESTINATION` 中的密钥恢复。当备份没有导出时，`--with-clickhouse` 也会恢复它。要从其他位置恢复，请指定该位置：`npm run restore -- --clickhouse-native-restore="File('clickhouse-2026-12-01T0215Z-v18.3.0/')"`。
 
-要恢复 PostgreSQL，请保持 PostgreSQL 运行，并在 `config.env` 中设置 `DATABASE_RESTORE_*`（`DATABASE_RESTORE_PASSWORD` 留空时会复用 `DATABASE_PASSWORD`）。然后运行 `npm run restore`（或 `bash restore.sh`）：它会恢复 `Backups` 文件夹中最新的备份；在询问之前，它会显示该备份的创建时间、已有多久、大小以及生成它的版本，并列出最新的五个。要恢复另一个备份，请指定它：`npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`，或把 `DATABASE_RESTORE_FILENAME` 设为它的名称。旧版本命名为 `db-<day of the month>.backup` 的备份也以同样的方式恢复。在询问之前，它还会检查 `ENCRYPTION_SECRET` 是否就是加密该备份时所用的密钥，如果不是就会停止：请把 `ENCRYPTION_SECRET` 设为它在生成该备份的安装上的值，然后再次运行。
+要恢复 PostgreSQL，请保持 PostgreSQL 运行，并在 `config.env` 中设置 `DATABASE_RESTORE_*`（`DATABASE_RESTORE_PASSWORD` 留空时会复用 `DATABASE_PASSWORD`）。然后运行 `npm run restore`（或 `bash restore.sh`）：它会恢复 `Backups` 文件夹中最新的备份；在询问之前，它会显示该备份的创建时间、已有多久、大小以及生成它的版本，并列出最新的五个。要恢复另一个备份，请指定它：`npm run restore -- db-2026-12-01T0215Z-v18.3.0.backup`，或把 `DATABASE_RESTORE_FILENAME` 设为它的名称。旧版本命名为 `db-<day of the month>.backup` 的备份也以同样的方式恢复。在询问之前，它还会检查 `ENCRYPTION_SECRET` 是否就是加密该备份时所用的密钥，如果不是就会停止：请把 `ENCRYPTION_SECRET` 设为它在生成该备份的安装上的值，然后再次运行。在轮换 `ENCRYPTION_SECRET` 期间生成的备份需要那次轮换的两个密钥，并按生成它的安装上的设置来设：新密钥作为 `ENCRYPTION_SECRET`，被它替换的密钥作为 `ENCRYPTION_SECRET_PREVIOUS`。
 
 恢复过程会自己停止 OneUptime，并在结束时重新启动它，所以请让 OneUptime 保持运行。在做出任何更改之前，它会把数据库的当前状态保存到 `Backups/before-restore-<date>T<time>Z-v<version>.backup`（`npm run restore -- --no-safety-backup` 会跳过这一步）。它把备份恢复到一个新数据库中，把它升级到已安装的 OneUptime 版本，然后才用它替换 OneUptime 的数据库，原数据库会以 `oneuptimedb_old_<time>` 的名称保留。如果某一步失败，它会说明是哪一步，OneUptime 的数据库会保持原样。确认恢复后的数据无误后，使用恢复结束时打印的命令删除旧数据库。
 
-备份可以恢复到生成它的 OneUptime 版本或更新的版本上。要回到旧版本，请先在 `config.env` 中把 `APP_TAG` 设为该版本并运行 `npm run update`，然后恢复由该版本生成的备份。使用你自己的 PostgreSQL（`DATABASE_RESTORE_HOST`）时，它的用户需要有创建数据库的权限（`ALTER USER <user> CREATEDB;`），并且必须拥有 OneUptime 的数据库或是超级用户。
+备份可以恢复到生成它的 OneUptime 版本或更新的版本上。要用旧版本生成的备份回到该版本，请运行 `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`：它会检出该版本，并在启动它之前把备份放到数据库的位置上，如 [在 Docker Compose 上回滚](/docs/installation/upgrading#在-docker-compose-上回滚) 所述。`npm run rollback` 最多只能回滚到 14.0.94：对于更旧的版本，请按该节所说检出它的标签，并把 `APP_TAG` 设为该版本，然后恢复由该版本生成的备份。使用你自己的 PostgreSQL（`DATABASE_RESTORE_HOST`）时，它的用户需要有创建数据库的权限（`ALTER USER <user> CREATEDB;`），并且必须拥有 OneUptime 的数据库或是超级用户。
 
 > [!CAUTION]
 > `restore.sh` 会用备份替换整个数据库：自备份生成以来的任何更改都会从 OneUptime 中消失。它在开始之前会询问；请检查它显示的备份和数据库名称。
@@ -1563,7 +1563,7 @@ npm run update
 
 新版本的数据库迁移会在应用启动时、开始响应之前运行。大多数迁移只需几秒钟。在大表上建立索引或等待锁的迁移可能需要很多分钟。Docker 给应用 20 分钟时间就绪，就绪后再启动 `ingress`、`probe-1` 和 `global-runner`。在此期间，`npm run doctor` 会指出正在运行的迁移，并附上应用的最后几行日志，应用的 `/status/ready` 会以 `503` 响应，并给出迁移的名称和开始时间。请让它运行完：重启应用会回滚该迁移，下次启动时会重新运行它。如果迁移耗时超过 20 分钟，`npm run update` 会以 `dependency failed to start` 停止，doctor 会指出仍在运行的是哪一个迁移。迁移完成后，运行 `npm start` 启动其余服务。
 
-拉取之前，`npm run update` 会检查 Docker 存放镜像的磁盘是否有足够空间容纳新镜像：大约是现在运行的 OneUptime 镜像所占的空间，再加上供数据库使用的 2 GB。空间不足时，它会在做出任何改动之前停止，并说明需要释放多少空间；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 则无论如何都会更新。新版本运行起来之后，它会删除没有任何容器使用的旧版本镜像，免得它们随着一次次更新占满磁盘。它只删除 OneUptime 的镜像和此安装运行过的镜像，绝不删除容器正在使用的镜像，也绝不删除卷。要保留它们，请运行 `npm run update -- --keep-old-images`，或在 `config.env` 中设置 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次运行时都会删除它们。
+拉取之前，`npm run update` 会检查 Docker 存放镜像的磁盘是否有足够空间容纳新镜像：大约是现在运行的 OneUptime 镜像所占的空间，再加上供数据库使用的 2 GB。空间不足时，它会在做出任何改动之前停止，并说明需要释放多少空间；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 则无论如何都会更新。新版本运行起来之后，它会删除没有任何容器使用的旧版本镜像，免得它们随着一次次更新占满磁盘。它只删除已没有标签的 OneUptime 镜像和此安装运行过的镜像，绝不删除容器正在使用的镜像，也绝不删除卷。带标签的镜像只要服务器上的另一个安装（例如已停止的预发布环境副本）可能还需要它，就会保留：它会被列出，并附上在不再需要它时将其删除的 `docker image rm`。要保留它们，请运行 `npm run update -- --keep-old-images`，或在 `config.env` 中设置 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次运行时都会删除它们。
 
 在做出任何更改之前，`npm run update` 会询问是否运行 `npm run backup`。如果设置了 Enterprise Edition 的备份并开启了计划备份，当新版本有数据库迁移要运行时，它会改为让正在运行的应用备份 PostgreSQL，并等待该备份完成：备份失败时，更新会因其错误而停止，不做任何更改。如果 `npm run backup` 已安排为每晚运行，而终端前没有人回答（例如在 cron 任务中），它会先运行 `npm run backup`，除非新版本没有要运行的迁移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不做备份，`SKIP_PRE_UPGRADE_BACKUP=true npm run update` 则不做 Enterprise Edition 的备份。
 
@@ -1638,6 +1638,8 @@ docker compose -f compose.quickstart.yml up -d
 ```
 
 每次都要重新下载文件：其中包含每个版本的设置及其默认值，新镜像需要它们。在升级到新的主版本之前，请阅读[升级](/docs/installation/upgrading)。
+
+The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#默认值已更改的设置) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 

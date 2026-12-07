@@ -10,6 +10,7 @@ import EncryptionKeyCheck, {
   EncryptionKeyCheckVerdict,
   ENCRYPTION_SECRET_MISMATCH_PROBLEM,
 } from "../Utils/EncryptionKeyCheck";
+import RotationEnd from "../Utils/EncryptionSecretRotation/RotationEnd";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { ENCRYPTED_VALUE_PREFIX } from "../../Types/Database/EncryptedValue";
@@ -118,6 +119,12 @@ export class Service extends DatabaseService<Model> {
    * when the check is stored and ENCRYPTION_SECRET does not read it, unless
    * ALLOW_ENCRYPTION_SECRET_MISMATCH=true. Never throws for a check it could
    * not read: that is logged, and the boot goes on.
+   *
+   * Then, once the key reads the check, a rotation of ENCRYPTION_SECRET that
+   * has finished ends in a process started without
+   * ENCRYPTION_SECRET_PREVIOUS: its list of credentials still to hash again
+   * goes with it (#13025, RotationEnd). One more query, without
+   * ENCRYPTION_SECRET_PREVIOUS only.
    */
   @CaptureSpan()
   public async checkAtBoot(
@@ -139,6 +146,17 @@ export class Service extends DatabaseService<Model> {
 
     if (action.refusesToStart) {
       throw new EncryptionSecretMismatchError();
+    }
+
+    if (result.verdict === EncryptionKeyCheckVerdict.Matches) {
+      const dataSource: DataSource | null = PostgresAppInstance.getDataSource();
+
+      if (dataSource) {
+        await RotationEnd.endIfOver({
+          dataSource,
+          keyCheckRowId: INSTANCE_ENCRYPTION_KEY_CHECK_ROW_ID,
+        });
+      }
     }
 
     return result;

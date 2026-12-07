@@ -200,6 +200,13 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertSubject.CustomChannels]: translationKey(
       "A custom notification channel stops delivering pages, and delivers again.",
     ),
+    // The server's own apps, which every project uses (#13056).
+    [ServerAlertSubject.SlackApp]: translationKey(
+      "This server's Slack app stops working for every project, and works again.",
+    ),
+    [ServerAlertSubject.MicrosoftTeamsApp]: translationKey(
+      "This server's Microsoft Teams app stops working for every project, and works again.",
+    ),
     [ServerAlertSubject.GlobalProbes]: translationKey(
       "Every global probe stops reporting, and one reports again.",
     ),

@@ -585,10 +585,10 @@ export interface CoverageLossCell {
  * left over — a user whose surviving methods are all on the four paid channels
  * — depends on project settings this preview does not read, and says so.
  *
- * A survivor that readiness marks isUndelivered — an SMS or WhatsApp number
- * whose last pages were not delivered (#12946) — reaches nobody, as readiness
- * counts it (#13085): with only such numbers left, the user is unreachable
- * too, though verified methods survive.
+ * A survivor that readiness marks isUndelivered — an SMS or WhatsApp number,
+ * or an email address, whose last pages were not delivered (#12946, #13086)
+ * — reaches nobody, as readiness counts it (#13085): with only such methods
+ * left, the user is unreachable too, though verified methods survive.
  */
 export enum PostDeletionReachability {
   /** A verified method on a channel no project setting can disable survives. */
@@ -603,10 +603,10 @@ export enum PostDeletionReachability {
   DependsOnProjectSettings = "DependsOnProjectSettings",
 
   /**
-   * Nothing verified survives, or nothing but numbers whose last pages were not
+   * Nothing verified survives, or nothing but methods whose last pages were not
    * delivered (#13085). This deletion is the one that takes away the last way
    * of reaching this person — no rule, and no fallback either, since the
-   * fallback needs a verified method too, and can only page such a number.
+   * fallback needs a verified method too, and can only page such a method.
    */
   NotReachable = "NotReachable",
 
@@ -653,7 +653,7 @@ export interface NotificationDeletionImpact {
 
   /**
    * Verified methods that would remain. Zero makes NotReachable true, and so
-   * does every one of them being a number whose last pages were not
+   * does every one of them being a method whose last pages were not
    * delivered (#13085): NotReachable with a count above zero says that.
    */
   verifiedMethodCountAfterDeletion: number;
@@ -4947,8 +4947,8 @@ export class Service extends ProjectReferencesService<Model> {
    * reach the most people for no money and no billing surprise, and there is
    * no reason to pick between them, so a user who has several gets all of them. Only a
    * user with none of these is worth spending on, and then just once, in
-   * escalating-intrusiveness order. Slack and Microsoft Teams count only while
-   * the project's connection to them works (#13053).
+   * escalating-intrusiveness order. Slack, Microsoft Teams and Mattermost
+   * count only while the project's connection to them works (#13053, #13055).
    *
    * Paid channels are additionally gated on the project's own enable flags.
    * SmsService and CallService enforce those at send time, but WhatsApp and
@@ -5061,33 +5061,6 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-    /*
-     * A person's Slack or Microsoft Teams method reaches nobody while the
-     * project's connection to that workspace is not working (#12939): Slack
-     * uninstalled, its token revoked. The method is kept, still verified,
-     * for when a Project Admin connects again, and skipped here, so the
-     * fallback goes on to what does reach the person - a paid channel when
-     * nothing else is left (#13053).
-     */
-    const notWorking: ReadonlySet<WorkspaceType> =
-      userSlack || userMicrosoftTeams
-        ? await this.getNotWorkingWorkspaceTypes(options.projectId)
-        : new Set<WorkspaceType>();
-
-    if (userSlack && !notWorking.has(WorkspaceType.Slack)) {
-      const rule: Model = this.buildUnsavedFallbackRule(options);
-      rule.userSlack = userSlack;
-      rule.userSlackId = userSlack.id!;
-      chosen.push({ channelName: "Slack", rule: rule });
-    }
-
-    if (userMicrosoftTeams && !notWorking.has(WorkspaceType.MicrosoftTeams)) {
-      const rule: Model = this.buildUnsavedFallbackRule(options);
-      rule.userMicrosoftTeams = userMicrosoftTeams;
-      rule.userMicrosoftTeamsId = userMicrosoftTeams.id!;
-      chosen.push({ channelName: "Microsoft Teams", rule: rule });
-    }
-
     const userMattermost: UserMattermost | null =
       await UserMattermostService.findOneBy({
         query: {
@@ -5106,7 +5079,34 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-    if (userMattermost) {
+    /*
+     * A person's Slack, Microsoft Teams or Mattermost method reaches nobody
+     * while the project's connection to that workspace is not working
+     * (#12939, #13055): Slack uninstalled, a token revoked. The method is
+     * kept, still verified, for when a Project Admin connects again, and
+     * skipped here, so the fallback goes on to what does reach the person -
+     * a paid channel when nothing else is left (#13053).
+     */
+    const notWorking: ReadonlySet<WorkspaceType> =
+      userSlack || userMicrosoftTeams || userMattermost
+        ? await this.getNotWorkingWorkspaceTypes(options.projectId)
+        : new Set<WorkspaceType>();
+
+    if (userSlack && !notWorking.has(WorkspaceType.Slack)) {
+      const rule: Model = this.buildUnsavedFallbackRule(options);
+      rule.userSlack = userSlack;
+      rule.userSlackId = userSlack.id!;
+      chosen.push({ channelName: "Slack", rule: rule });
+    }
+
+    if (userMicrosoftTeams && !notWorking.has(WorkspaceType.MicrosoftTeams)) {
+      const rule: Model = this.buildUnsavedFallbackRule(options);
+      rule.userMicrosoftTeams = userMicrosoftTeams;
+      rule.userMicrosoftTeamsId = userMicrosoftTeams.id!;
+      chosen.push({ channelName: "Microsoft Teams", rule: rule });
+    }
+
+    if (userMattermost && !notWorking.has(WorkspaceType.Mattermost)) {
       const rule: Model = this.buildUnsavedFallbackRule(options);
       rule.userMattermost = userMattermost;
       rule.userMattermostId = userMattermost.id!;
@@ -10754,11 +10754,12 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * A number whose last pages were not delivered reaches nobody, as
-     * readiness marks it (isUndelivered, #12946) - its verdict, never worked
-     * out again here (#13085). Pages are still sent to it, but with only such
-     * numbers left nothing is known to reach this user: deleting their email
-     * beside one said they were still reachable, and warned of nothing.
+     * A number or an email address whose last pages were not delivered
+     * reaches nobody, as readiness marks it (isUndelivered, #12946, #13086) -
+     * its verdict, never worked out again here (#13085). Pages are still sent
+     * to it, but with only such methods left nothing is known to reach this
+     * user: deleting their email beside one said they were still reachable,
+     * and warned of nothing.
      */
     const isAnyLeftDelivered: boolean = remainingVerifiedMethods.some(
       (method: ReadinessMethod): boolean => {
@@ -10831,17 +10832,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * Verified methods are left, and every one of them is a number whose last
-     * pages were not delivered (#13085): "the last verified method" would not
-     * be true, and saying nothing would be the false green this preview is
-     * for.
+     * Verified methods are left, and every one of them is a number or an
+     * email address whose last pages were not delivered (#13085, #13086):
+     * "the last verified method" would not be true, and saying nothing would
+     * be the false green this preview is for.
      */
     if (
       data.reachability === PostDeletionReachability.NotReachable &&
       data.remainingVerifiedMethods.length > 0
     ) {
       warnings.push(
-        "After this, the only verified methods left on this account are numbers whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those numbers.",
+        "After this, the only verified methods left on this account are ones whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those.",
       );
     }
 

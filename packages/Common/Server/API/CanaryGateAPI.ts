@@ -187,7 +187,9 @@ function parseAnalyzerConfig(
     rawNested !== null &&
     (typeof rawNested !== "object" || Array.isArray(rawNested))
   ) {
-    throw new BadDataException("analyzerConfig must be an object.");
+    throw new BadDataException(
+      "The analyzerConfig field must be an object. Send its settings as a JSON object, or leave it out to use the defaults.",
+    );
   }
 
   const config: CanaryAnalyzerConfig = {};
@@ -198,7 +200,9 @@ function parseAnalyzerConfig(
   );
   if (passThreshold !== undefined) {
     if (passThreshold < 0 || passThreshold > 100) {
-      throw new BadDataException("passThreshold must be between 0 and 100.");
+      throw new BadDataException(
+        "The passThreshold field must be between 0 and 100. Send a score in that range, or leave it out to use the default.",
+      );
     }
     config.passThreshold = passThreshold;
   }
@@ -210,7 +214,7 @@ function parseAnalyzerConfig(
   if (marginalThreshold !== undefined) {
     if (marginalThreshold < 0 || marginalThreshold > 100) {
       throw new BadDataException(
-        "marginalThreshold must be between 0 and 100.",
+        "The marginalThreshold field must be between 0 and 100. Send a score in that range, or leave it out to use the default.",
       );
     }
     config.marginalThreshold = marginalThreshold;
@@ -223,7 +227,7 @@ function parseAnalyzerConfig(
   if (defaultAlpha !== undefined) {
     if (defaultAlpha <= 0 || defaultAlpha >= 1) {
       throw new BadDataException(
-        "defaultAlpha must be strictly between 0 and 1.",
+        "The defaultAlpha field must be more than 0 and less than 1. Send a significance level such as 0.05, or leave it out to use the default.",
       );
     }
     config.defaultAlpha = defaultAlpha;
@@ -235,7 +239,9 @@ function parseAnalyzerConfig(
   );
   if (defaultMinSampleSize !== undefined) {
     if (defaultMinSampleSize < 1) {
-      throw new BadDataException("defaultMinSampleSize must be at least 1.");
+      throw new BadDataException(
+        "The defaultMinSampleSize field must be at least 1. Send a whole number of 1 or more, or leave it out to use the default.",
+      );
     }
     config.defaultMinSampleSize = defaultMinSampleSize;
   }
@@ -247,7 +253,7 @@ function parseAnalyzerConfig(
   if (defaultMinRateSampleSize !== undefined) {
     if (defaultMinRateSampleSize < 1) {
       throw new BadDataException(
-        "defaultMinRateSampleSize must be at least 1.",
+        "The defaultMinRateSampleSize field must be at least 1. Send a whole number of 1 or more, or leave it out to use the default.",
       );
     }
     config.defaultMinRateSampleSize = defaultMinRateSampleSize;
@@ -260,7 +266,7 @@ function parseAnalyzerConfig(
   if (minEvaluatedWeightFraction !== undefined) {
     if (minEvaluatedWeightFraction < 0 || minEvaluatedWeightFraction > 1) {
       throw new BadDataException(
-        "minEvaluatedWeightFraction must be between 0 and 1.",
+        "The minEvaluatedWeightFraction field must be between 0 and 1. Send a fraction in that range, or leave it out to use the default.",
       );
     }
     config.minEvaluatedWeightFraction = minEvaluatedWeightFraction;
@@ -312,7 +318,9 @@ export function parseCanaryGateRequestBody(
     requestedProjectIdRaw !== ""
   ) {
     if (typeof requestedProjectIdRaw !== "string") {
-      throw new BadDataException("projectId must be a string.");
+      throw new BadDataException(
+        "The projectId field must be text. Send the project's ID as a string, or leave it out to use the API key's project.",
+      );
     }
     requestedProjectId = requestedProjectIdRaw.trim();
   }
@@ -322,7 +330,9 @@ export function parseCanaryGateRequestBody(
     typeof serviceIdRaw === "string" ? serviceIdRaw.trim() : "";
 
   if (!serviceIdStr || !ObjectID.isValidUUID(serviceIdStr)) {
-    throw new BadDataException("serviceId must be a valid Service UUID.");
+    throw new BadDataException(
+      "The serviceId field is missing or is not the ID of a service. Send the ID of the service whose canary is evaluated.",
+    );
   }
 
   const baselineVersion: string =
@@ -335,16 +345,20 @@ export function parseCanaryGateRequestBody(
       : "";
 
   if (!baselineVersion) {
-    throw new BadDataException("baselineVersion is required.");
+    throw new BadDataException(
+      "The baselineVersion field is missing. Send the version the canary is compared with.",
+    );
   }
 
   if (!canaryVersion) {
-    throw new BadDataException("canaryVersion is required.");
+    throw new BadDataException(
+      "The canaryVersion field is missing. Send the version being rolled out.",
+    );
   }
 
   if (baselineVersion === canaryVersion) {
     throw new BadDataException(
-      "baselineVersion and canaryVersion must be different versions.",
+      "The baselineVersion and canaryVersion fields hold the same version. Send two different versions to compare.",
     );
   }
 
@@ -367,7 +381,7 @@ export function parseCanaryGateRequestBody(
       requestedWindowMinutes > MAX_CANARY_GATE_WINDOW_MINUTES)
   ) {
     throw new BadDataException(
-      `windowMinutes must be between ${MIN_CANARY_GATE_WINDOW_MINUTES} and ${MAX_CANARY_GATE_WINDOW_MINUTES}.`,
+      `The windowMinutes field must be between ${MIN_CANARY_GATE_WINDOW_MINUTES} and ${MAX_CANARY_GATE_WINDOW_MINUTES}. Send a window in that range, or leave it out to use ${DEFAULT_CANARY_GATE_WINDOW_MINUTES} minutes.`,
     );
   }
 
@@ -380,7 +394,9 @@ export function parseCanaryGateRequestBody(
 
   const windowMs: number = endTime.getTime() - startTime.getTime();
   if (windowMs <= 0) {
-    throw new BadDataException("endTime must be after startTime.");
+    throw new BadDataException(
+      "The endTime field must be after startTime. Send a window that starts before it ends.",
+    );
   }
 
   if (windowMs > MAX_CANARY_WINDOW_MS) {
@@ -397,7 +413,9 @@ export function parseCanaryGateRequestBody(
     versionAttributeKeyRaw !== ""
   ) {
     if (typeof versionAttributeKeyRaw !== "string") {
-      throw new BadDataException("versionAttributeKey must be a string.");
+      throw new BadDataException(
+        "The versionAttributeKey field must be text. Send the name of the attribute that holds the version, or leave it out to use the default.",
+      );
     }
     versionAttributeKey = versionAttributeKeyRaw.trim();
   }
@@ -457,7 +475,7 @@ export function parseCanaryGateRequestBody(
     !ALLOWED_GATE_FAILURE_HTTP_STATUS_CODES.has(failHttpStatusCode)
   ) {
     throw new BadDataException(
-      `failHttpStatusCode must be one of ${Array.from(ALLOWED_GATE_FAILURE_HTTP_STATUS_CODES).join(", ")}.`,
+      `The failHttpStatusCode field must be one of ${Array.from(ALLOWED_GATE_FAILURE_HTTP_STATUS_CODES).join(", ")}. Send one of those status codes, or leave it out to use the default.`,
     );
   }
 
@@ -470,7 +488,7 @@ export function parseCanaryGateRequestBody(
     !ALLOWED_GATE_FAILURE_HTTP_STATUS_CODES.has(holdHttpStatusCode)
   ) {
     throw new BadDataException(
-      `holdHttpStatusCode must be one of ${Array.from(ALLOWED_GATE_FAILURE_HTTP_STATUS_CODES).join(", ")}.`,
+      `The holdHttpStatusCode field must be one of ${Array.from(ALLOWED_GATE_FAILURE_HTTP_STATUS_CODES).join(", ")}. Send one of those status codes, or leave it out to use the default.`,
     );
   }
 

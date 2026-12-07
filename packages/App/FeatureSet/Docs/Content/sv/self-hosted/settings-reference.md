@@ -70,7 +70,7 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `HTTP_PROTOCOL` | How people reach OneUptime: http, or https once it has a certificate. | http or https | `http` | `httpProtocol` | npm start / helm upgrade |
 | `HSTS_MAX_AGE_SECONDS` | How long a browser keeps to HTTPS for HOST once OneUptime has told it to. | text |  | extraEnv | npm start / helm upgrade |
 | `LETS_ENCRYPT_NOTIFICATION_EMAIL` | Where Let's Encrypt writes when a certificate is about to expire. | text | `notifications@example.com` | `letsEncrypt.email` | npm start / helm upgrade |
-| `LETS_ENCRYPT_ACCOUNT_KEY` | The Let's Encrypt account's key: npm start makes one when PROVISION_SSL=true. | a secret |  | `letsEncrypt.accountKey` | npm start / helm upgrade |
+| `LETS_ENCRYPT_ACCOUNT_KEY` | The Let's Encrypt account's key: left empty, OneUptime makes one and keeps it in its database. | a secret |  | `letsEncrypt.accountKey` | npm start / helm upgrade |
 | `LETS_ENCRYPT_ACCOUNT_KEY_FILE` | A file that holds LETS_ENCRYPT_ACCOUNT_KEY, read in its place. | text |  |  | npm start / helm upgrade |
 
 ## Secrets
@@ -287,7 +287,7 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `PGBOUNCER_MAX_DB_CONNECTIONS` |  | a whole number |  | `pgbouncer.maxDbConnections` | npm start / helm upgrade |
 | `PGBOUNCER_SERVER_IDLE_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.serverIdleTimeoutSeconds` | npm start / helm upgrade |
 | `PGBOUNCER_QUERY_WAIT_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.queryWaitTimeoutSeconds` | npm start / helm upgrade |
-| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one. | true or false |  | `externalPostgres.ssl.verify`, `externalPostgres.ssl.rejectUnauthorized` | npm start / helm upgrade |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Whether PostgreSQL's certificate is checked. config.example.env sets it to true, and the Helm chart checks it on a new install. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one, as before. | true or false |  | `externalPostgres.ssl.verify`, `externalPostgres.ssl.rejectUnauthorized` | npm start / helm upgrade |
 | `DATABASE_SSL_CA` |  | a secret |  | `externalPostgres.ssl.ca` | npm start / helm upgrade |
 | `DATABASE_SSL_KEY` |  | a secret |  | `externalPostgres.ssl.key` | npm start / helm upgrade |
 | `DATABASE_SSL_CERT` |  | a secret |  | `externalPostgres.ssl.cert` | npm start / helm upgrade |

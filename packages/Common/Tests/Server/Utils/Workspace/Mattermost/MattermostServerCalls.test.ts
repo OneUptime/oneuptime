@@ -11,6 +11,7 @@ import {
   WorkspaceSendMessageResponse,
   WorkspaceChannel,
 } from "../../../../../Server/Utils/Workspace/WorkspaceBase";
+import { WorkspacePostRefusalScope } from "../../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import API from "../../../../../Utils/API";
 import HTTPResponse from "../../../../../Types/API/HTTPResponse";
 import HTTPErrorResponse from "../../../../../Types/API/HTTPErrorResponse";
@@ -20,7 +21,9 @@ import ObjectID from "../../../../../Types/ObjectID";
 import { JSONArray, JSONObject } from "../../../../../Types/JSON";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import WorkspaceType from "../../../../../Types/Workspace/WorkspaceType";
-import { WorkspaceMessageBlock } from "../../../../../Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceMessagePayload, {
+  WorkspaceMessageBlock,
+} from "../../../../../Types/Workspace/WorkspaceMessagePayload";
 import SlackActionType from "../../../../../Server/Utils/Workspace/Slack/Actions/ActionTypes";
 import WorkspaceRefusal from "../../../../../Utils/Workspace/WorkspaceRefusal";
 
@@ -1459,6 +1462,11 @@ describe("MattermostUtil: calls to the Mattermost server", () => {
       expect(response.errors?.[0]?.error).toContain(
         "Add the bot to the channel in Mattermost",
       );
+      // The rule's channel refuses its posts, in Mattermost's words (#13055).
+      expect(response.errors?.[0]?.refusal).toEqual({
+        scope: WorkspacePostRefusalScope.Channel,
+        code: "403 api.context.permissions.app_error",
+      });
       expect(
         calls.some((call: ServerCall) => {
           return call.path.endsWith("/members");
@@ -1497,6 +1505,12 @@ describe("MattermostUtil: calls to the Mattermost server", () => {
     });
 
     test("a channel name that names nothing is an error, and the other channels are posted to", async () => {
+      // The bot is in the one team, which has no channel of that name.
+      on(
+        "GET",
+        "/api/v4/users/me/teams",
+        ok([{ id: TEAM_ID, name: "engineering", display_name: "Engineering" }]),
+      );
       on("GET", `/api/v4/teams/${TEAM_ID}/channels`, ok([]));
       on("GET", `/api/v4/users/${BOT_ID}/teams/${TEAM_ID}/channels`, ok([]));
       on(
@@ -1523,6 +1537,169 @@ describe("MattermostUtil: calls to the Mattermost server", () => {
       expect(response.threads).toHaveLength(1);
       expect(response.errors).toHaveLength(1);
       expect(response.errors![0]!.channel.name).toBe("missing");
+      // The rule's channel takes none of its posts, as Slack's (#13055).
+      expect(response.errors![0]!.refusal).toEqual({
+        scope: WorkspacePostRefusalScope.Channel,
+        code: "channel_not_found",
+      });
+    });
+
+    /*
+     * #13055: what each refused lookup or post says of the project's
+     * connection or of the rule's channel, for WorkspaceBrokenState to
+     * write down. Mattermost not answering now says neither.
+     */
+    describe("what a refusal says of the connection or the channel", () => {
+      const send: (
+        payload: Partial<WorkspaceMessagePayload>,
+      ) => Promise<WorkspaceSendMessageResponse> = async (
+        payload: Partial<WorkspaceMessagePayload>,
+      ): Promise<WorkspaceSendMessageResponse> => {
+        return await MattermostUtil.sendMessage({
+          workspaceMessagePayload: {
+            _type: "WorkspaceMessagePayload",
+            workspaceType: WorkspaceType.Mattermost,
+            messageBlocks: blocks,
+            channelIds: [],
+            channelNames: [],
+            ...payload,
+          },
+          authToken: AUTH_TOKEN,
+          userId: "",
+          projectId: ObjectID.generate(),
+        });
+      };
+
+      const revoked: HTTPErrorResponse = refused(
+        401,
+        "api.context.session_expired.app_error",
+        "Invalid or expired session, please login again.",
+      );
+
+      test("a revoked token is the connection's, on every channel it refused", async () => {
+        on("GET", `/api/v4/channels/${PUBLIC_CHANNEL_ID}`, revoked);
+        on("GET", `/api/v4/teams/${TEAM_ID}/channels/name/incidents`, revoked);
+
+        const response: WorkspaceSendMessageResponse = await send({
+          channelIds: [PUBLIC_CHANNEL_ID],
+          channelNames: ["incidents"],
+        });
+
+        expect(response.threads).toHaveLength(0);
+        expect(
+          response.errors!.map(
+            (
+              error: NonNullable<
+                WorkspaceSendMessageResponse["errors"]
+              >[number],
+            ) => {
+              return error.refusal;
+            },
+          ),
+        ).toEqual([
+          {
+            scope: WorkspacePostRefusalScope.Connection,
+            code: "401 api.context.session_expired.app_error",
+          },
+          {
+            scope: WorkspacePostRefusalScope.Connection,
+            code: "401 api.context.session_expired.app_error",
+          },
+        ]);
+      });
+
+      test("a post the token is refused for is the connection's", async () => {
+        on(
+          "GET",
+          `/api/v4/channels/${PUBLIC_CHANNEL_ID}`,
+          ok(channel(PUBLIC_CHANNEL_ID, "incidents", "O")),
+        );
+        on("POST", "/api/v4/posts", revoked);
+
+        const response: WorkspaceSendMessageResponse = await send({
+          channelIds: [PUBLIC_CHANNEL_ID],
+        });
+
+        expect(response.errors).toEqual([
+          expect.objectContaining({
+            channel: expect.objectContaining({ id: PUBLIC_CHANNEL_ID }),
+            refusal: {
+              scope: WorkspacePostRefusalScope.Connection,
+              code: "401 api.context.session_expired.app_error",
+            },
+          }),
+        ]);
+      });
+
+      test("an archived channel, and one deleted, are the rule's", async () => {
+        on(
+          "GET",
+          `/api/v4/channels/${PUBLIC_CHANNEL_ID}`,
+          ok(channel(PUBLIC_CHANNEL_ID, "incidents", "O")),
+        );
+        on(
+          "GET",
+          `/api/v4/channels/${OTHER_CHANNEL_ID}`,
+          refused(
+            404,
+            "app.channel.get.existing.app_error",
+            "Unable to find the existing channel.",
+          ),
+        );
+        on(
+          "POST",
+          "/api/v4/posts",
+          refused(
+            400,
+            "api.post.create_post.can_not_post_to_deleted.error",
+            "Can not post to deleted channel.",
+          ),
+        );
+
+        const response: WorkspaceSendMessageResponse = await send({
+          channelIds: [PUBLIC_CHANNEL_ID, OTHER_CHANNEL_ID],
+        });
+
+        expect(response.errors).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              channel: expect.objectContaining({ id: OTHER_CHANNEL_ID }),
+              refusal: {
+                scope: WorkspacePostRefusalScope.Channel,
+                code: "404 app.channel.get.existing.app_error",
+              },
+            }),
+            expect.objectContaining({
+              channel: expect.objectContaining({ id: PUBLIC_CHANNEL_ID }),
+              refusal: {
+                scope: WorkspacePostRefusalScope.Channel,
+                code: "400 api.post.create_post.can_not_post_to_deleted.error",
+              },
+            }),
+          ]),
+        );
+        expect(response.errors).toHaveLength(2);
+      });
+
+      test("Mattermost not answering now marks nothing", async () => {
+        on(
+          "GET",
+          `/api/v4/channels/${PUBLIC_CHANNEL_ID}`,
+          ok(channel(PUBLIC_CHANNEL_ID, "incidents", "O")),
+        );
+        on(
+          "POST",
+          "/api/v4/posts",
+          refused(503, "api.server.unavailable", "Unavailable"),
+        );
+
+        const response: WorkspaceSendMessageResponse = await send({
+          channelIds: [PUBLIC_CHANNEL_ID],
+        });
+
+        expect(response.errors).toHaveLength(1);
+        expect(response.errors![0]!.refusal).toBeUndefined();
+      });
     });
 
     // The edit of a post, among the calls made: the channel may be read first.
@@ -2226,6 +2403,11 @@ describe("MattermostUtil: calls to the Mattermost server", () => {
               workspaceType: WorkspaceType.Mattermost,
             },
             error: NAMED_TEAM_LEFT,
+            // The rule's channel, with Mattermost's answer (#13055).
+            refusal: {
+              scope: WorkspacePostRefusalScope.Channel,
+              code: "403 api.context.permissions.app_error",
+            },
           },
         ]);
         expect(postsMade()).toEqual([]);

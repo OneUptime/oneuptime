@@ -25,6 +25,7 @@ import NotificationSettingsTab, {
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
+import { ReadinessMethodType } from "Common/Types/OnCallDutyPolicy/OnCallReadiness";
 import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import ProviderLogo from "Common/Types/ProviderLogo/ProviderLogo";
 import { formatNameList } from "Common/UI/Utils/NameList";
@@ -804,19 +805,37 @@ const buildReachabilitySteps: BuildStepsFunction = (
   /*
    * The last pages sent to a method of theirs were not delivered, for a
    * reason that is theirs: a number that changed hands, a phone off for
-   * days, a STOP sent back (#12946). Verified and on a channel that is on,
-   * so no step above catches it, and pages are still sent to it.
+   * days, a STOP sent back (#12946), an email address whose mailbox is
+   * gone or full (#13086). Verified and on a channel that is on, so no
+   * step above catches it, and pages are still sent to it.
    *
    * Asked only while it is so. This page cannot know that the next page
    * will arrive, only that the last ones did not, so it never says a
    * method's pages are delivered. The next page delivered to it ends it.
    */
   if (undeliveredMethods.length > 0) {
+    // What to check: the number, the email address, or each when both are among them.
+    const emailCount: number = undeliveredMethods.filter(
+      (method: ReadinessMethodWire): boolean => {
+        return method.methodType === ReadinessMethodType.Email;
+      },
+    ).length;
+
     steps.push({
       key: "pages-delivered",
       title: "Check the methods your pages did not reach",
       description:
-        "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.",
+        emailCount === 0
+          ? translationKey(
+              "Pages are still sent there, but the last ones were not delivered. Check that the number is yours and can get messages, or add another method.",
+            )
+          : emailCount === undeliveredMethods.length
+            ? translationKey(
+                "Pages are still sent there, but the last ones bounced. Check that the address is yours and can get email, or add another method.",
+              )
+            : translationKey(
+                "Pages are still sent there, but the last ones were not delivered. Check that each of them is yours and can get messages, or add another method.",
+              ),
       ...stepDetail({
         sentence: SetupStepDetailCopy.undeliveredMethods,
         values: {

@@ -409,6 +409,8 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 当 OneUptime 健康状况显示 Bot Framework 拒绝了 Microsoft Teams 机器人时，说明 Entra 已让机器人登录，但 Bot Framework 以 `401` 或 `BotNotRegistered` 拒绝了它的消息：Azure Bot 不接受这些设置所指定的应用。请在 Azure 门户中打开该 Azure Bot：其 **Configuration** 必须显示 `MICROSOFT_TEAMS_APP_CLIENT_ID` 作为 **Microsoft App ID**、`MICROSOFT_TEAMS_APP_TENANT_ID` 作为 **App Tenant ID**，其应用类型必须为 **Single Tenant**，如[第 4 步](#第-4-步创建-bot-service)所述；其 **Channels** 必须包含 **Microsoft Teams**，如[第 5 步](#第-5-步为机器人添加-microsoft-teams-频道)所述。所有项目都以这一个机器人发布消息，因此不会为此标记任何项目的 Microsoft Teams 卡片：重新连接也无济于事。下一条成功发出的消息会清除这一发现。
 
+当 OneUptime 健康状况显示 Microsoft Teams 发给此服务器的消息是发往另一个应用 ID 的，或来自另一个 Azure 云的 Bot Framework 时，机器人会以 `401` 拒绝 Teams 发给它的一切：卡片上按下的按钮、发给机器人的消息、把机器人添加到聊天。Entra 仍会让机器人登录，因此仅靠对应用的检查看不出这一点。OneUptime 只统计由 Bot Framework 签名、且来自此处某个项目所连接的 Microsoft 365 组织的消息；当有三条被拒绝且此后没有任何一条被接受时，才会显示。若是另一个应用 ID，请打开 **Messaging endpoint** 为此服务器的 Azure Bot：其 **Configuration** 显示这些消息所发往的 **Microsoft App ID**，即该发现中给出的 ID。将 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 设为该应用注册的值并应用配置，如[第 6 步](#第-6-步配置-oneuptime-环境变量)所述。若是另一个云，请将 `MICROSOFT_TEAMS_CLOUD` 设为你的 Azure Bot 所在的云，如[美国政府云](#美国政府云)所述。机器人接受下一条来自 Teams 的消息时，该发现即会清除：请给机器人发送一条消息。
+
 当服务器设置显示 OneUptime 无法检查 Microsoft Teams 应用时，说明 Entra 没有给出任何回复：出站代理或网络拒绝了请求，或者 Entra 不可用。这并不能说明凭据有问题。请检查服务器能否访问 `login.microsoftonline.com`（在 US Government 云中为 `login.microsoftonline.us`），有出站代理时则通过它访问：机器人会沿代理的路线获取它的令牌。
 
 ### 连接未完成

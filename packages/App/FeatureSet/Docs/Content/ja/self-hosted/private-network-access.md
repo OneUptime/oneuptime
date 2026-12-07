@@ -12,7 +12,7 @@ OneUptime は、プライベート、ループバック、リンクローカル�
 | --- | --- | --- |
 | ワークフロー、プロジェクトの Webhook、オンコールのユーザー Webhook | **API サーバー**の環境 | プライベートアドレスは拒否 |
 | データソース、LLM プロバイダー、SMTP サーバー、OIDC ディスカバリー、その他の接続 | **API サーバー**の環境 | プライベートアドレスは許可 |
-| API、Website、外部ステータスページ、カスタム JavaScript コード の**モニター** | **プローブ**自身の環境 | プライベートアドレスは拒否 |
+| API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプの**モニター** | **プローブ**自身の環境 | プライベートアドレスは拒否 |
 
 ```mermaid title="三つのスイッチ、それぞれが独自の種類の接続を担当"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["データソース、LLM<br/>プロバイダー、<br/>SMTP、<br/>その他の接続"]
     end
     subgraph Probe["各プローブ"]
-        Monitors["API、Website、<br/>External Status Page、<br/>Custom JavaScript Code の<br/>モニター"]
+        Monitors["API、ウェブサイト、<br/>外部ステータスページ、<br/>カスタム JavaScript コード、<br/>シンセティックモニターの<br/>各タイプのモニター"]
     end
     Private["あなたのプ<br/>ライベート<br/>ネットワーク"]
     Webhooks -->|"デフォル<br/>トでオフ"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"デフォル<br/>トでオフ"| Private
 ```
 
-Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイス、SQL クエリ、データベースのヘルス、Synthetic、Network Path といったネットワークネイティブなモニタータイプは、独自のトランスポートを使います。このページの設定が管理するのは、任意のレスポンス内容をプロジェクトに返す HTTP トランスポート、つまり API、Website、外部ステータスページ、カスタム JavaScript コード のモニターです。
+Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイス、SQL クエリ、データベースのヘルス、Network Path といったネットワークネイティブなモニタータイプは、独自のトランスポートを使います。このページの設定が管理するのは、任意のレスポンス内容をプロジェクトに返すリクエスト、つまり API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプのモニターのリクエストで、シンセティックモニターのブラウザーのリクエストも、そのスクリプトの HTTP リクエストも同様です。
 
 :::cards
 - [Webhook とワークフロー](#webhook-とワークフロー): Webhook からネットワーク内に送信できるようにします。
@@ -241,7 +241,7 @@ probes:
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."_ — プライベート (カスタム) プローブがモニターを実行し、そのスイッチがオフです。これは API サーバーではなくプローブで設定することに注意してください。
 - _"...private network address... Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."_ — 同梱の (グローバル) プローブがモニターを実行し、そのスイッチがオフです。インスタンス上のすべてのプロジェクトがそのネットワークに到達してよい場合は、上記の説明に従ってそのプローブでオンにします。そうでない場合は、モニターでプライベートプローブを選択します。
 - _"...Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."_ — 環境に `BILLING_ENABLED=true` を持つグローバルプローブがモニターを実行しました。そこでは、自動登録されたグローバルプローブはスイッチの設定にかかわらず公開専用のままです。宛先のネットワーク内にプライベートプローブをデプロイし、モニターでそれを選択してください。
-- _"Monitor target host ... could not be reached."_ — 宛先が**ホスト名**である API、Website、外部ステータスページ のモニターは、名前が拒否されたアドレスに解決された場合にも、DNS が失敗した場合にもこれを報告します。そのため、モニターを使ってどの内部名が存在するかを調べることはできません。一緒に表示されるエラーの詳細は、どちらの場合も `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` に言及しますが、どちらのケースに当たるかは示しません。名前がプライベートアドレスを指している場合は、プローブの起動ログでプライベートネットワークポリシーを確認してください。オフの場合、対処法は上記のメッセージと同じです。`LOG_LEVEL=DEBUG` では、プローブは拒否された各名前の正確な理由もログに記録します。
+- _"Monitor target host ... could not be reached."_ — 宛先が**ホスト名**である API、ウェブサイト、外部ステータスページ、シンセティックモニターの各タイプのモニターは、名前が拒否されたアドレスに解決された場合にも、DNS が失敗した場合にもこれを報告します。そのため、モニターを使ってどの内部名が存在するかを調べることはできません。一緒に表示されるエラーの詳細は、どちらの場合も `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` に言及しますが、どちらのケースに当たるかは示しません。名前がプライベートアドレスを指している場合は、プローブの起動ログでプライベートネットワークポリシーを確認してください。オフの場合、対処法は上記のメッセージと同じです。`LOG_LEVEL=DEBUG` では、プローブは拒否された各名前の正確な理由もログに記録します。
 - _"Request URL could not be reached."_ — **カスタム JavaScript コード** モニターにも同じルールが適用されます。**ホスト名**をリクエストするスクリプトは、名前が拒否されたアドレスに解決された場合にも、DNS が失敗した場合にもこれを受け取ります。`LOG_LEVEL=DEBUG` では、プローブが正確な理由をログに記録します。
 - _"Webhook URL could not be reached."_ または、ワークフローからは _"Request URL could not be reached."_ — インスタンスが `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true` (または `BILLING_ENABLED=true`) で実行されているため、拒否された**ホスト名**は説明されません。拒否されたアドレスに解決されたか、まったく解決されなかったかのどちらかです。`LOG_LEVEL=DEBUG` では、app または worker がそのどちらであったかと、アドレスをログに記録します。
 - _"...points to a private, loopback, or link-local address and is not allowed."_ — 宛先が禁止階層にあります。Webhook の場合、本当に必要なら `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` に正確なホストまたは CIDR を記載してください。モニターの場合、例外はありません。
@@ -252,7 +252,7 @@ probes:
 これを開放すると、OneUptime インスタンスに到達させられる範囲が実際に変わります。そのため、慎重に行う価値があります。
 
 - **包括的なブール値より許可リストを優先してください。** `mattermost.internal` を記載するのは、すべての RFC-1918 アドレスを開放するよりはるかに小さな許可です。
-- **ワークフロー、または API、Website、External Status Page、Custom JavaScript Code のモニターを作成できる人、あるいはステータスページの購読者を追加できる人は誰でも、あなたが許可したものすべてに到達できます。** それらのプロジェクトのメンバーシップは、それに応じて扱ってください。
+- **ワークフロー、または API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプのモニターを作成できる人、あるいはステータスページの購読者を追加できる人は誰でも、あなたが許可したものすべてに到達できます。** それらのプロジェクトのメンバーシップは、それに応じて扱ってください。
 - **レスポンス本文が返ってきます。** ワークフローの API コンポーネントはステータス、ヘッダー、本文をワークフローのログに返すため、許可したホストは書き込めるだけでなく読み取ることもできます。
 - **Webhook リクエストではリダイレクトを決してたどりません。** そのため、許可した公開ホストが二回目のホップでサーバーを内部ホストに転送することはできません。
 - **OneUptime はチェックしたアドレスに接続します。** Webhook のホスト名は URL をチェックするときに一度だけ名前解決され、リクエストはその名前解決で承認されたアドレスに送られます。そのため、少し後に別の答えを返す名前（DNS リバインディング）に接続が渡ることはありません。TLS は引き続き URL 内の名前で証明書を検証します。

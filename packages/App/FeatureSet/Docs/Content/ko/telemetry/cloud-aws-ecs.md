@@ -3,7 +3,7 @@
 Amazon ECS 태스크의 트레이스, 로그, 메트릭을 OneUptime으로 보냅니다. Fargate와 EC2 시작 유형 모두에서 동작합니다. `cloud.platform=aws_ecs`를 보고하는 모든 태스크는 서비스를 하나 실행하든 쉰 개 실행하든 AWS 계정과 리전마다 하나의 **클라우드 환경**(예: _AWS ECS · us-east-1 · 123456789012_)에 들어갑니다.
 
 :::cards
-- [작동 방식](#작동-방식): ECS 감지기와 사이드카 Collector가 하는 일.
+- [작동 방식](#작동-방식): ECS 감지기와 사이드카 컬렉터가 하는 일.
 - [설정](#설정): 토큰을 저장하고, 태스크 정의에 설정을 추가하고, 배포한 뒤 확인합니다.
 - [전체 태스크 정의](#전체-태스크-정의): 등록할 수 있는 완전한 Fargate 태스크 정의.
 - [문제 해결](#문제-해결): PENDING에 멈춘 태스크, 거부된 내보내기, 비어 있는 인스턴스나 타일.
@@ -11,7 +11,7 @@ Amazon ECS 태스크의 트레이스, 로그, 메트릭을 OneUptime으로 보�
 
 ## 작동 방식
 
-```mermaid title="사이드카 Collector가 있는 ECS 태스크"
+```mermaid title="사이드카 컬렉터가 있는 ECS 태스크"
 flowchart TB
     subgraph task["ECS 태스크"]
         app["앱"] -->|"OTLP로<br/>localhost:4318"| col["otel-collector<br/>사이드카"]
@@ -24,7 +24,7 @@ flowchart TB
 
 - **ECS 감지기가 환경의 이름을 정합니다.** SDK나 Collector에 있는 OpenTelemetry ECS 리소스 감지기가 ECS가 모든 컨테이너에 제공하는 태스크 메타데이터 엔드포인트를 읽고, 태스크가 보내는 모든 데이터에 계정, 리전, 태스크를 붙입니다. 하드코딩하는 것은 없습니다.
 - **태스크가 각 인스턴스의 이름이 됩니다.** 환경의 **인스턴스** 탭에는 실행 중인 태스크가 태스크 ID별로 CPU, 메모리와 함께 나열됩니다.
-- **사이드카 Collector가 CPU와 메모리를 더합니다.** Collector의 `awsecscontainermetrics` 수신기가 같은 엔드포인트에서 각 태스크의 CPU와 메모리를 읽고, 토큰은 Collector가 보관하므로 애플리케이션은 토큰을 볼 수 없습니다.
+- **사이드카 컬렉터가 CPU와 메모리를 더합니다.** Collector의 `awsecscontainermetrics` 수신기가 같은 엔드포인트에서 각 태스크의 CPU와 메모리를 읽고, 토큰은 Collector가 보관하므로 애플리케이션은 토큰을 볼 수 없습니다.
 
 ECS 감지기는 다음 리소스 속성을 설정합니다:
 
@@ -47,14 +47,14 @@ ECS 감지기는 다음 리소스 속성을 설정합니다:
 
 ## 텔레메트리가 태스크를 떠나는 방식 선택하기
 
-| | Sidecar collector | SDK direct |
+| | 사이드카 컬렉터 | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | 추가 컨테이너 | 모든 태스크의 `otel-collector` | 없음 |
 | 태스크별 CPU와 메모리 | 있음(`awsecscontainermetrics` 수신기에서) | 없음 |
 | 토큰 보관 | Collector | 애플리케이션 |
 | 시크릿에 담는 값 | 토큰만 | 헤더 전체 `x-oneuptime-token=...` |
 
-대부분의 팀은 사이드카 Collector를 씁니다. ECS를 전혀 모르는 라이브러리의 텔레메트리에도 `cloud.*` 속성을 붙여 주기 때문입니다. 서비스가 하나뿐이라면 SDK direct가 가장 간단합니다. 아래의 각 단계에는 두 방식의 탭이 있습니다. 하나를 고르면 모든 단계가 그 방식을 따릅니다.
+대부분의 팀은 사이드카 컬렉터를 씁니다. ECS를 전혀 모르는 라이브러리의 텔레메트리에도 `cloud.*` 속성을 붙여 주기 때문입니다. 서비스가 하나뿐이라면 SDK direct가 가장 간단합니다. 아래의 각 단계에는 두 방식의 탭이 있습니다. 하나를 고르면 모든 단계가 그 방식을 따릅니다.
 
 ## 설정
 
@@ -65,7 +65,7 @@ ECS 감지기는 다음 리소스 속성을 설정합니다:
 > 토큰은 시크릿입니다. AWS Secrets Manager에 보관하고, 태스크 정의에서는 `secrets`와 `valueFrom`으로 참조하세요. 일반 `environment` 항목에 넣은 토큰은 태스크 정의를 읽을 수 있는 누구에게나 보이며, `describe-task-definition` 출력과 CloudFormation diff에도 매번 나타납니다.
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS는 시크릿 값을 그대로 변수에 넣는데, `OTEL_EXPORTER_OTLP_HEADE
 ### 태스크 정의에 설정 추가하기
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → 패밀리 선택 → **Create new revision**.
 2. **Container - 1**(애플리케이션)에서 **Environment variables**를 펼치고 아래의 애플리케이션 변수를 추가합니다.
 3. **+ Add container**: 이름 `otel-collector`, 이미지 `otel/opentelemetry-collector-contrib:latest`(동작을 확인한 뒤 버전을 고정하세요), **Essential container: No**. **Docker configuration → Command**에 `--config=env:OTEL_COLLECTOR_CONFIG`를 입력합니다.
@@ -335,7 +335,7 @@ aws ecs update-service \
 :::
 
 :::details Collector 로그에 401이 남음
-시크릿에 잘못된 값이 들어 있습니다. 사이드카 Collector라면 토큰만, SDK direct라면 헤더 전체 `x-oneuptime-token=...`여야 합니다. 토큰 자체는 [연결 확인하기](#연결-확인하기)의 명령으로 확인하세요.
+시크릿에 잘못된 값이 들어 있습니다. 사이드카 컬렉터라면 토큰만, SDK direct라면 헤더 전체 `x-oneuptime-token=...`여야 합니다. 토큰 자체는 [연결 확인하기](#연결-확인하기)의 명령으로 확인하세요.
 :::
 
 :::details 환경은 나타나지만 인스턴스가 비어 있음

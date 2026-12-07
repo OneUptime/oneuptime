@@ -6,6 +6,7 @@ import WorkspaceAppHealthUtil, {
   MICROSOFT_TEAMS_CHECK_INTERVAL_MS,
   MICROSOFT_TEAMS_RECHECK_INTERVAL_MS,
   MicrosoftTeamsAppHealthEntry,
+  MicrosoftTeamsIncomingOutcome,
   MicrosoftTeamsPostOutcome,
   SLACK_REFUSALS_FAILING_AFTER_MS,
   SlackAppHealthEntry,
@@ -1026,6 +1027,411 @@ describe("the Bot Framework refusing the Teams bot (#13054)", () => {
       lastBotRefusedAt: null,
       botRefusal: null,
     });
+  });
+});
+
+describe("the tokens Teams sends the bot (#13057)", () => {
+  const OTHER_APP_ID: string = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const SERVER_APP_ID: string = "3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80";
+  const INCOMING_FINGERPRINT: string = "incoming-1";
+  const FOR_ANOTHER_APP: MicrosoftTeamsIncomingOutcome = {
+    isAccepted: false,
+    problem: WorkspaceAppProblem.BotAppIdMismatch,
+    refusal: OTHER_APP_ID,
+  };
+  const FROM_THE_OTHER_CLOUD: MicrosoftTeamsIncomingOutcome = {
+    isAccepted: false,
+    problem: WorkspaceAppProblem.BotCloudMismatch,
+    refusal: "https://api.botframework.us",
+  };
+
+  function signedIn(): MicrosoftTeamsAppHealthEntry {
+    return WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
+        WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(null),
+        TEAMS_FINGERPRINT,
+        INCOMING_FINGERPRINT,
+      ),
+      { isSignedIn: true },
+      at(0),
+    );
+  }
+
+  // Tokens as the server records them: each one that is news.
+  function after(
+    tokens: Array<{ offset: number; outcome: MicrosoftTeamsIncomingOutcome }>,
+    from: MicrosoftTeamsAppHealthEntry = signedIn(),
+  ): MicrosoftTeamsAppHealthEntry {
+    let entry: MicrosoftTeamsAppHealthEntry = from;
+
+    for (const token of tokens) {
+      const now: Date = at(token.offset);
+
+      if (
+        WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+          entry,
+          token.outcome,
+          now,
+        )
+      ) {
+        entry = WorkspaceAppHealthUtil.withMicrosoftTeamsIncoming(
+          entry,
+          token.outcome,
+          now,
+        );
+      }
+    }
+
+    return entry;
+  }
+
+  function statusWithClientId(
+    entry: MicrosoftTeamsAppHealthEntry,
+  ): WorkspaceAppStatus {
+    return WorkspaceAppHealthUtil.getMicrosoftTeamsStatus({
+      settings: allSet(WorkspaceApp.MicrosoftTeams),
+      entry: entry,
+      clientId: SERVER_APP_ID,
+    });
+  }
+
+  test("three refused, however close together or far apart, with none accepted: the Teams app fails, since the first; one accepted clears it", () => {
+    const twice: MicrosoftTeamsAppHealthEntry = after([
+      { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+      { offset: MINUTE + 1000, outcome: FOR_ANOTHER_APP },
+    ]);
+
+    expect(twice.incomingRefusedCount).toBe(2);
+    expect(WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingRefused(twice)).toBe(
+      false,
+    );
+    expect(statusWithClientId(twice)).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+    });
+
+    // A day later, the third: refusals of signed tokens are never strays.
+    const thrice: MicrosoftTeamsAppHealthEntry = after(
+      [{ offset: 24 * HOUR, outcome: FOR_ANOTHER_APP }],
+      twice,
+    );
+
+    expect(statusWithClientId(thrice)).toEqual({
+      app: WorkspaceApp.MicrosoftTeams,
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.BotAppIdMismatch,
+          since: iso(MINUTE),
+          code: OTHER_APP_ID,
+          error: null,
+          setting: null,
+          appId: SERVER_APP_ID,
+        },
+      ],
+      lastWorkedAt: iso(0),
+      lastCheckedAt: null,
+      checkProblem: null,
+    });
+
+    const accepted: MicrosoftTeamsAppHealthEntry = after(
+      [{ offset: 25 * HOUR, outcome: { isAccepted: true } }],
+      thrice,
+    );
+
+    expect(accepted).toMatchObject({
+      incomingRefusedSince: null,
+      lastIncomingRefusedAt: null,
+      incomingRefusedCount: 0,
+      incomingProblem: null,
+      incomingRefusal: null,
+    });
+    expect(statusWithClientId(accepted).state).toBe(WorkspaceAppState.Working);
+  });
+
+  test("a token accepted in between starts the count again", () => {
+    const entry: MicrosoftTeamsAppHealthEntry = after([
+      { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+      { offset: 2 * MINUTE, outcome: FOR_ANOTHER_APP },
+      { offset: 3 * MINUTE, outcome: { isAccepted: true } },
+      { offset: 4 * MINUTE, outcome: FOR_ANOTHER_APP },
+    ]);
+
+    expect(entry.incomingRefusedSince).toBe(iso(4 * MINUTE));
+    expect(entry.incomingRefusedCount).toBe(1);
+    expect(statusWithClientId(entry).state).toBe(WorkspaceAppState.Working);
+  });
+
+  test("news: each refusal until they fail, then another reason or app ID every few minutes and the same hourly; an accepted token only while refusals are noted", () => {
+    const fine: MicrosoftTeamsAppHealthEntry = signedIn();
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+        fine,
+        { isAccepted: true },
+        at(MINUTE),
+      ),
+    ).toBe(false);
+
+    const failing: MicrosoftTeamsAppHealthEntry = after([
+      { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+      { offset: MINUTE + 1, outcome: FOR_ANOTHER_APP },
+      { offset: MINUTE + 2, outcome: FOR_ANOTHER_APP },
+    ]);
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingRefused(failing),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+        failing,
+        FOR_ANOTHER_APP,
+        at(30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+        failing,
+        FOR_ANOTHER_APP,
+        at(2 * MINUTE + HOUR),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+        failing,
+        FROM_THE_OTHER_CLOUD,
+        at(3 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+        failing,
+        FROM_THE_OTHER_CLOUD,
+        at(7 * MINUTE),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+        failing,
+        { isAccepted: true },
+        at(2 * MINUTE),
+      ),
+    ).toBe(true);
+
+    // The last reason is the one said; the run is still one, since the first.
+    const changed: MicrosoftTeamsAppHealthEntry = after(
+      [{ offset: 7 * MINUTE, outcome: FROM_THE_OTHER_CLOUD }],
+      failing,
+    );
+
+    expect(statusWithClientId(changed).failures).toEqual([
+      {
+        problem: WorkspaceAppProblem.BotCloudMismatch,
+        since: iso(MINUTE),
+        code: "https://api.botframework.us",
+        error: null,
+        setting: null,
+      },
+    ]);
+  });
+
+  test("OneUptime Health's findings: the app ID the tokens are for beside the server's, or the other cloud's Bot Framework", () => {
+    const forAnotherApp: Array<WorkspaceAppFinding> =
+      WorkspaceAppHealthUtil.getFindings([
+        statusWithClientId(
+          after([
+            { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+            { offset: 2 * MINUTE, outcome: FOR_ANOTHER_APP },
+            { offset: 3 * MINUTE, outcome: FOR_ANOTHER_APP },
+          ]),
+        ),
+      ]);
+
+    expect(forAnotherApp).toEqual([
+      {
+        app: WorkspaceApp.MicrosoftTeams,
+        problem: WorkspaceAppProblem.BotAppIdMismatch,
+        title: "Microsoft Teams",
+        words:
+          WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.BotAppIdMismatch]
+            .words,
+        fix: WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.BotAppIdMismatch]
+          .fix,
+        values: {
+          app: "Microsoft Teams",
+          code: OTHER_APP_ID,
+          error: OTHER_APP_ID,
+          appId: SERVER_APP_ID,
+        },
+        times: { since: iso(MINUTE) },
+        guidePath: WORKSPACE_APP_GUIDES[WorkspaceApp.MicrosoftTeams].fix,
+      },
+    ]);
+    expect(
+      fillTemplate(forAnotherApp[0]!.words, {
+        ...forAnotherApp[0]!.values,
+        since: "then",
+      }),
+    ).toBe(
+      `Microsoft Teams has sent this server messages for the app ID ${OTHER_APP_ID} since then, not for MICROSOFT_TEAMS_APP_CLIENT_ID (${SERVER_APP_ID}), so the bot refuses them: buttons, commands and install events from Teams do nothing in any project.`,
+    );
+    expect(forAnotherApp[0]!.fix).toContain("Azure Bot");
+    expect(forAnotherApp[0]!.fix).toContain("MICROSOFT_TEAMS_APP_CLIENT_ID");
+
+    const fromTheOtherCloud: Array<WorkspaceAppFinding> =
+      WorkspaceAppHealthUtil.getFindings([
+        statusWithClientId(
+          after([
+            { offset: MINUTE, outcome: FROM_THE_OTHER_CLOUD },
+            { offset: 2 * MINUTE, outcome: FROM_THE_OTHER_CLOUD },
+            { offset: 3 * MINUTE, outcome: FROM_THE_OTHER_CLOUD },
+          ]),
+        ),
+      ]);
+
+    expect(fromTheOtherCloud[0]).toMatchObject({
+      problem: WorkspaceAppProblem.BotCloudMismatch,
+      values: {
+        app: "Microsoft Teams",
+        code: "https://api.botframework.us",
+        error: "https://api.botframework.us",
+      },
+    });
+    expect(fromTheOtherCloud[0]!.values).not.toHaveProperty("appId");
+    expect(fromTheOtherCloud[0]!.fix).toContain("MICROSOFT_TEAMS_CLOUD");
+    expect(fromTheOtherCloud[0]!.fix).toContain("gcc-high");
+  });
+
+  test("a status made without the server's app ID still reads whole", () => {
+    const failing: WorkspaceAppStatus = teamsStatus(
+      after([
+        { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+        { offset: 2 * MINUTE, outcome: FOR_ANOTHER_APP },
+        { offset: 3 * MINUTE, outcome: FOR_ANOTHER_APP },
+      ]),
+    );
+    const finding: WorkspaceAppFinding = WorkspaceAppHealthUtil.getFindings([
+      failing,
+    ])[0]!;
+
+    expect(
+      fillTemplate(finding.words, { ...finding.values, since: "then" }),
+    ).not.toContain("{{");
+  });
+
+  test("kept with a mark of the settings tokens are checked with: a new client secret keeps them, a new app ID or cloud forgets them", () => {
+    const failing: MicrosoftTeamsAppHealthEntry = after([
+      { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+      { offset: 2 * MINUTE, outcome: FOR_ANOTHER_APP },
+      { offset: 3 * MINUTE, outcome: FOR_ANOTHER_APP },
+    ]);
+    const stored: unknown = JSON.parse(
+      JSON.stringify(WorkspaceAppHealthUtil.toJSON(failing)),
+    );
+
+    expect(WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(stored)).toEqual(
+      failing,
+    );
+
+    // Only the client secret changed: the rest is forgotten, the tokens' refusals are not.
+    const newSecret: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
+        failing,
+        "teams-2",
+        INCOMING_FINGERPRINT,
+      );
+
+    expect(newSecret).toMatchObject({
+      fingerprint: "teams-2",
+      lastSignedInAt: null,
+      incomingFingerprint: INCOMING_FINGERPRINT,
+      incomingRefusedSince: iso(MINUTE),
+      incomingRefusedCount: 3,
+      incomingProblem: WorkspaceAppProblem.BotAppIdMismatch,
+      incomingRefusal: OTHER_APP_ID,
+    });
+
+    const newAppId: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
+        failing,
+        "teams-2",
+        "incoming-2",
+      );
+
+    expect(newAppId).toMatchObject({
+      incomingFingerprint: "incoming-2",
+      incomingRefusedSince: null,
+      lastIncomingRefusedAt: null,
+      incomingRefusedCount: 0,
+      incomingProblem: null,
+      incomingRefusal: null,
+    });
+  });
+
+  test("an entry kept before #13057 loses nothing, and a run read back only whole", () => {
+    const before: JSONObject = {
+      fingerprint: TEAMS_FINGERPRINT,
+      lastSignedInAt: iso(0),
+      botRefusedSince: iso(MINUTE),
+      lastBotRefusedAt: iso(MINUTE),
+      botRefusal: "401 Unauthorized",
+    };
+    const upgraded: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
+        WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(before),
+        TEAMS_FINGERPRINT,
+        INCOMING_FINGERPRINT,
+      );
+
+    expect(upgraded).toMatchObject({
+      lastSignedInAt: iso(0),
+      botRefusedSince: iso(MINUTE),
+      botRefusal: "401 Unauthorized",
+      incomingFingerprint: INCOMING_FINGERPRINT,
+      incomingRefusedCount: 0,
+    });
+
+    for (const broken of [
+      // No start.
+      {
+        lastIncomingRefusedAt: iso(MINUTE),
+        incomingRefusedCount: 5,
+        incomingProblem: WorkspaceAppProblem.BotAppIdMismatch,
+      },
+      // A reason the tokens cannot give.
+      {
+        incomingRefusedSince: iso(MINUTE),
+        lastIncomingRefusedAt: iso(MINUTE),
+        incomingRefusedCount: 5,
+        incomingProblem: WorkspaceAppProblem.SecretExpired,
+      },
+    ]) {
+      expect(
+        WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(broken),
+      ).toMatchObject({
+        incomingRefusedSince: null,
+        lastIncomingRefusedAt: null,
+        incomingRefusedCount: 0,
+        incomingProblem: null,
+        incomingRefusal: null,
+      });
+    }
+  });
+
+  test("the server's app ID is read back in a browser beside the failure", () => {
+    const status: WorkspaceAppStatus = statusWithClientId(
+      after([
+        { offset: MINUTE, outcome: FOR_ANOTHER_APP },
+        { offset: 2 * MINUTE, outcome: FOR_ANOTHER_APP },
+        { offset: 3 * MINUTE, outcome: FOR_ANOTHER_APP },
+      ]),
+    );
+
+    expect(
+      WorkspaceAppHealthUtil.parseStatuses(
+        JSON.parse(JSON.stringify([status])),
+      ),
+    ).toEqual([status]);
   });
 });
 

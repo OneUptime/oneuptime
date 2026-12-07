@@ -14,8 +14,10 @@ import path from "path";
  * look up, read from them here:
  *
  *   - in TypeScript, a translationKey("...") marker, a translateText("..."),
- *     translateTemplate("...") call, and a translatePlural({ one: "...",
- *     other: "..." }) call, in double quotes or single ones;
+ *     translateTemplate("...") call, a translatePlural({ one: "...",
+ *     other: "..." }) call, and a plural a module keeps with its two forms
+ *     marked, { one: translationKey("..."), other: translationKey("...") },
+ *     in double quotes or single ones;
  *   - in an email template, the email language helpers
  *     (Notification/Utils/EmailLanguage): t, tHtml, tt, ttHtml, ttMailtoHtml
  *     and tp.
@@ -324,6 +326,27 @@ const TYPESCRIPT_PLURAL_CALL: RegExp = new RegExp(
   "g",
 );
 
+/*
+ * A plural a module keeps as a constant, its two forms marked as keys as
+ * the frontends write them (#13096):
+ *
+ *   { one: translationKey("{{count}} second"),
+ *     other: translationKey("{{count}} seconds") }
+ *
+ * It is one sentence: the key "{{count}} seconds", its one form under the
+ * key plus "_one", which the translator reads for a count the language
+ * calls one - never two keys of their own, as the Dashboard's extractor
+ * reads it too (ExtractStrings' getPluralForms). Read with either form
+ * first, across lines and with the trailing commas Prettier writes. Three
+ * groups a form: its name, then TYPESCRIPT_STRING_LITERAL's two.
+ */
+const TYPESCRIPT_MARKED_FORM: string = `(one|other):\\s*translationKey\\(\\s*${TYPESCRIPT_STRING_LITERAL}\\s*,?\\s*\\)`;
+
+const TYPESCRIPT_MARKED_PLURAL: RegExp = new RegExp(
+  `\\{\\s*${TYPESCRIPT_MARKED_FORM}\\s*,\\s*${TYPESCRIPT_MARKED_FORM}\\s*,?\\s*\\}`,
+  "g",
+);
+
 const TEMPLATE_KEY_CALL: RegExp = new RegExp(
   `[({]\\s*(?:t|tHtml|tt|ttHtml|ttMailtoHtml)\\s+${STRING_LITERAL_BODY}`,
   "g",
@@ -395,7 +418,42 @@ export const findKeysInSource: (data: {
     ? TEMPLATE_PLURAL_CALL
     : TYPESCRIPT_PLURAL_CALL;
 
+  // The plurals kept with their forms marked, and where each is written.
+  const markedPlurals: Array<ServerTextKey> = [];
+  const markedSpans: Array<{ start: number; end: number }> = [];
+
+  if (!isTemplate) {
+    for (const match of data.text.matchAll(TYPESCRIPT_MARKED_PLURAL)) {
+      // { one: ..., one: ... } is no plural: its forms stay keys of their own.
+      if (match[1] === match[4]) {
+        continue;
+      }
+
+      const first: string = readTypeScriptLiteral(match, 2);
+      const second: string = readTypeScriptLiteral(match, 5);
+      const start: number = match.index || 0;
+
+      markedPlurals.push({
+        key: match[1] === "other" ? first : second,
+        one: match[1] === "one" ? first : second,
+        file: data.file,
+      });
+      markedSpans.push({ start: start, end: start + match[0].length });
+    }
+  }
+
   for (const match of data.text.matchAll(keyCall)) {
+    const at: number = match.index || 0;
+
+    // A marked plural's form is read with its plural, not as a key.
+    if (
+      markedSpans.some((span: { start: number; end: number }): boolean => {
+        return at >= span.start && at < span.end;
+      })
+    ) {
+      continue;
+    }
+
     keys.push({
       key: isTemplate
         ? readLiteral(match[1] || "")
@@ -415,6 +473,8 @@ export const findKeysInSource: (data: {
       file: data.file,
     });
   }
+
+  keys.push(...markedPlurals);
 
   return keys;
 };

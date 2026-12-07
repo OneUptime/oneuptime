@@ -227,7 +227,7 @@ Een back-up die is geschreven, is nog geen back-up die terug te zetten is. Zet *
 
 De oefening draait op het tijdstip van de back-ups op hun **Dag van de week**, zondag tenzij u wekelijkse back-ups op een andere dag laat draaien. Ze wacht op de back-up die dan draait, en zet dus die back-up terug. De pagina Back-ups toont naast het schema wanneer de oefening draait.
 
-Een oefening heeft ruimte nodig voor een tweede kopie van de gegevens. De tijdelijke database van PostgreSQL neemt evenveel schijfruimte op de PostgreSQL-server in als de database zelf. ClickHouse wordt alleen teruggezet wanneer de schijf ervan ongeveer 1.25 keer de grootte van de back-up vrij heeft. Anders zegt de stap waarom, en zet de oefening alleen PostgreSQL terug en controleert ze die.
+Een oefening heeft ruimte nodig voor een tweede kopie van de gegevens. De tijdelijke database van PostgreSQL neemt evenveel schijfruimte op de PostgreSQL-server in als de database zelf. ClickHouse wordt alleen teruggezet wanneer de schijf ervan ongeveer 1,25 keer de grootte van de back-up vrij heeft. Anders zegt de stap waarom, en zet de oefening alleen PostgreSQL terug en controleert ze die.
 
 De statuskaart toont hoe de laatste oefening verliep, **Hersteloefeningen** somt elke oefening op, en **Stappen bekijken** toont wat elke stap vond. Een oefening die mislukt, wordt naar elke hoofdbeheerder gemaild. Serverinstelling, in het Admin Dashboard, toont wanneer een oefening voor het laatst slaagde en hoe lang het terugzetten duurde. Staan oefeningen aan en is er in 30 dagen geen enkele geslaagd, dan zegt Serverinstelling dat niet is aangetoond dat de back-ups terug te zetten zijn, en waarschuwt OneUptime-gezondheid.
 

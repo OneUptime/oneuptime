@@ -41,7 +41,10 @@ import {
   HELP_AND_SUPPORT_SETTINGS_PAGE_PATH,
   HELP_AND_SUPPORT_SETTINGS_PAGE_TITLE,
 } from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportPaths";
-import { buildAdminPageCommands } from "@oneuptime/admin-dashboard/Components/CommandPalette/AdminPageSearchIndex";
+import {
+  AdminPaletteWords,
+  buildAdminPageCommands,
+} from "@oneuptime/admin-dashboard/Components/CommandPalette/AdminPageSearchIndex";
 import AdminCommunityPlugins from "@oneuptime/admin-dashboard/Enterprise/CommunityPlugins";
 import {
   EnterpriseSettingsPage,
@@ -68,6 +71,16 @@ const ADMIN_DASHBOARD_SRC: string = path.join(
 );
 
 const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
+
+// Every name in English, as written: the palette is handed the reader's words (#13121).
+const AS_WRITTEN: AdminPaletteWords = {
+  text: (english: string): string => {
+    return english;
+  },
+  key: (_key: string, english: string): string => {
+    return english;
+  },
+};
 // Core AdminDashboard must never route, import, or mount the Help and Support settings page.
 const MOUNTS_HELP_AND_SUPPORT_PAGE: RegExp =
   /Pages\/Settings\/HelpAndSupport|SETTINGS_HELP_AND_SUPPORT|\/admin\/settings\/help-and-support/;
@@ -195,6 +208,7 @@ describe("Settings > Help and Support in the Enterprise Admin Dashboard", () => 
   test("Cmd+K indexes Help and Support on Enterprise Edition, and omits it on Community Edition", () => {
     const enterpriseCommands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate: jest.fn(),
+      words: AS_WRITTEN,
       enterpriseSettingsPages: AdminEnterprisePlugins.SettingsPages,
     });
 
@@ -209,6 +223,7 @@ describe("Settings > Help and Support in the Enterprise Admin Dashboard", () => 
 
     const communityCommands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate: jest.fn(),
+      words: AS_WRITTEN,
       enterpriseSettingsPages: AdminCommunityPlugins.SettingsPages,
     });
 

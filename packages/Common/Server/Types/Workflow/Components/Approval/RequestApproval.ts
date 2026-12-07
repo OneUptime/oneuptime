@@ -82,7 +82,9 @@ export default class RequestApproval extends ComponentCode {
 
     if (!port) {
       throw options.onError(
-        new BadDataException(`Output port "${id}" not found`),
+        new BadDataException(
+          `This step's definition has no "${id}" output port, so the workflow could not go on past it. This is a fault in OneUptime, not in your workflow.`,
+        ),
       );
     }
 

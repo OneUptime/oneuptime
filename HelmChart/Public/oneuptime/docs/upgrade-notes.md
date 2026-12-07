@@ -76,6 +76,42 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — **A new install checks PostgreSQL's
+  certificate when you give a CA, too.** With `externalPostgres.ssl.verify`
+  empty and a CA, client certificate or key given, `helm install` now checks
+  the certificate, and PgBouncer connects with `verify-full`, where both
+  accepted any certificate. An install that runs already keeps what it does,
+  so this upgrade cuts off none whose certificate does not pass: one that
+  connected without checking goes on doing so, and `helm upgrade`, the
+  chart's findings and OneUptime Health warn until you set `verify: true`.
+  Before you set it, check that the certificate passes: signed by your CA, or
+  a public one, for `externalPostgres.host`. If it does not, OneUptime does
+  not connect, and its pods and the migrate Job log why; `verify: false`
+  connects as before. The chart keeps the ConfigMap
+  `<release>-external-postgres-tls` while the certificate is checked, so an
+  install that checks goes on checking. `helm template` (Argo CD) cannot tell
+  a new install from an old one, so with a CA it checks only when `verify`
+  says so: set it. On Docker Compose, `config.example.env` ships
+  `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, and `npm run update` moves a
+  `config.env` still at `false` only where it reaches PostgreSQL without TLS.
+  See [Check PostgreSQL's certificate](databases.md#check-postgresqls-certificate).
+- **Unreleased (after 18.3.0)** — **PostgreSQL checks the version of its data
+  before it starts.** An install that began on `postgres:latest`
+  (8.0.5124 until 18.1.0) holds the data of PostgreSQL 17 or 18, which the
+  pinned 15 cannot run, and its pod crash-looped after the upgrade. Now an
+  init container, `check-data-version`, stops the pod in `Init:Error` first,
+  with the `postgresql.image.tag` to set, and leaves the data as it was. With
+  CloudNativePG, `helm upgrade` refuses a `postgresOperator.cnpg.imageName` of
+  an older major version than the cluster runs, names the image to keep, and
+  changes nothing. Keep the data's major version before you upgrade, as
+  [PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810)
+  says.
+- **Unreleased (after 18.3.0)** — **PgBouncer presents your PostgreSQL's
+  client certificate.** With `externalPostgres.ssl.cert` and `key` (or
+  `existingSecret`'s `certKey` and `keyKey`), PgBouncer in front of
+  PostgreSQL now presents them to a server that asks for one, where such a
+  server turned it away and only the migrate Job connected. See
+  [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
 - **Unreleased (after 18.3.0)** — On an install that runs ClickHouse Keeper
   (with `clickhouseOperator.altinity`) or vLLM, changing `global.storageClass`,
   or Keeper's or vLLM's volume size, no longer fails `helm upgrade` or an Argo

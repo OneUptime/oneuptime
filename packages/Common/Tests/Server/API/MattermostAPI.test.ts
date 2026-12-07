@@ -457,6 +457,8 @@ describe("MattermostAPI", () => {
     });
 
     test("a bot in several teams is connected with the one chosen as the default, the others kept beside it", async () => {
+      // The project's first connection: nothing is stored yet.
+      getProjectAuth.mockResolvedValue(null);
       getTeams.mockResolvedValue([
         { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
         { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
@@ -502,6 +504,88 @@ describe("MattermostAPI", () => {
         MattermostConnection.fromAuthToken(written["authToken"] as string)
           .teamId,
       ).toBe(OTHER_TEAM_ID);
+    });
+
+    /*
+     * Connect Again (#13055): a new token for the bot of a project whose
+     * default team was changed (Make default) is taken. The connection
+     * stays stored under its team, as Make default left it, and the team
+     * chosen stays the default.
+     */
+    test("connecting again keeps the connection stored under its team, the team chosen being the default", async () => {
+      getProjectAuth.mockResolvedValue({
+        authToken: authToken,
+        workspaceProjectId: TEAM_ID,
+        miscData: { teamId: OTHER_TEAM_ID },
+      });
+      getTeams.mockResolvedValue([
+        { id: TEAM_ID, name: "engineering", displayName: "Engineering" },
+        { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+      ]);
+
+      const response: ProbeResponse = await call(
+        "POST",
+        "/mattermost/connect",
+        {
+          body: {
+            serverUrl: SERVER,
+            accessToken: ACCESS_TOKEN,
+            teamId: OTHER_TEAM_ID,
+          },
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expect(refreshProjectAuth).toHaveBeenCalledTimes(1);
+
+      const written: JSONObject = refreshProjectAuth.mock.calls[0][0];
+
+      expect(written["workspaceProjectId"]).toBe(TEAM_ID);
+      expect(written["isConnecting"]).toBe(true);
+      expect(written["miscData"]).toMatchObject({
+        teamId: OTHER_TEAM_ID,
+        teamName: "support",
+      });
+      expect(
+        MattermostConnection.fromAuthToken(written["authToken"] as string),
+      ).toEqual({
+        serverUrl: SERVER,
+        accessToken: ACCESS_TOKEN,
+        teamId: OTHER_TEAM_ID,
+        botUserId: BOT_ID,
+      });
+    });
+
+    test("a bot taken out of the team the connection is stored under connects the team chosen, which the project's connection refuses", async () => {
+      getProjectAuth.mockResolvedValue({
+        authToken: authToken,
+        workspaceProjectId: TEAM_ID,
+        miscData: { teamId: TEAM_ID },
+      });
+      getTeams.mockResolvedValue([
+        { id: OTHER_TEAM_ID, name: "support", displayName: "Support" },
+      ]);
+      refreshProjectAuth.mockRejectedValue(
+        new (
+          jest.requireActual("../../../Types/Exception/BadDataException") as any
+        ).default(
+          "This OneUptime project is already connected to a different Mattermost workspace.",
+        ),
+      );
+
+      const response: ProbeResponse = await call(
+        "POST",
+        "/mattermost/connect",
+        {
+          body: { serverUrl: SERVER, accessToken: ACCESS_TOKEN },
+        },
+      );
+
+      expect(refreshProjectAuth.mock.calls[0][0]["workspaceProjectId"]).toBe(
+        OTHER_TEAM_ID,
+      );
+      expect(response.status).toBe(400);
+      expect(message(response)).toContain("already connected to a different");
     });
 
     test("a team the bot is not in is refused, whatever the form says", async () => {

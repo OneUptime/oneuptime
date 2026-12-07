@@ -69,7 +69,7 @@ Hver metode, du bekræfter senere, får de samme regler: en regel for hver alvor
 
 | Sektion | Hvad den tjekker |
 | --- | --- |
-| **So we can reach you** | Du har en metode, hver tilføjet metode er bekræftet, mindst én af dem er på en kanal, projektet har slået til, og ingen er et nummer, hvis seneste tilkald ikke blev leveret |
+| **So we can reach you** | Du har en metode, hver tilføjet metode er bekræftet, mindst én af dem er på en kanal, projektet har slået til, og ingen er et nummer eller en e-mailadresse, hvis seneste tilkald ikke blev leveret |
 | **How you want to be paged** | Hver alvorlighed har en regel, på hver af de fire faner i **Sådan når man mig** |
 | **Staying informed** | Du får besked, når en vagt starter, og bag hver kanal, du har slået til i **Notifikationsindstillinger**, står en bekræftet metode |
 | **Nice to have** | Et nummer til indgående opkald, dine Slack- og Microsoft Teams-konti, et kalenderlink og dine profilfelter |
@@ -82,7 +82,7 @@ Hver metode, du bekræfter senere, får de samme regler: en regel for hver alvor
 | --- | --- |
 | **Alt er klar** | Tilkald når dig, og der er intet tilbage at gøre |
 | **Et par ting mangler stadig at blive sat op** | En alvorlighed har ingen regel, eller et trin er ikke gjort endnu |
-| **Intet kan nå dig endnu** | Ingen af dine metoder kan bruges: ingen er bekræftet, eller hver bekræftet metode er på en kanal, dette projekt har slået fra, eller er et nummer, hvis seneste tilkald ikke blev leveret |
+| **Intet kan nå dig endnu** | Ingen af dine metoder kan bruges: ingen er bekræftet, eller hver bekræftet metode er på en kanal, dette projekt har slået fra, eller er et nummer eller en e-mailadresse, hvis seneste tilkald ikke blev leveret |
 | **Du er sat op og har ikke vagt lige nu** | Alt er klar til den dag, en politik nævner dig |
 
 Så længe et trin mangler, åbner **Brugerindstillinger** på denne tjekliste, og på **Notifikationsmetoder**, når intet væsentligt mangler. Et link til en anden side i **Brugerindstillinger** åbner stadig den side.

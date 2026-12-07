@@ -9,6 +9,7 @@ import {
   MicrosoftTeamsAppClientId,
   MicrosoftTeamsAppClientSecret,
   MicrosoftTeamsAppTenantId,
+  MicrosoftTeamsCloudSetting,
   SlackAppClientId,
   SlackAppClientSecret,
   SlackAppSigningSecret,
@@ -42,9 +43,11 @@ import WorkspaceAppHealthUtil, {
  *   - what the code that uses them tells WorkspaceAppOutcomes: Slack's
  *     requests accepted or refused for their signature - a refused one only
  *     when it names a Slack workspace a project here is connected to
- *     (#13058) - its token exchanges, the Teams bot's token requests and
- *     its posts the Bot Framework took or refused (#13054) -
- *     recordOutcome, registered as the process starts
+ *     (#13058) - its token exchanges, the Teams bot's token requests, its
+ *     posts the Bot Framework took or refused (#13054) and the tokens
+ *     Teams sends it, accepted or refused though the Bot Framework signed
+ *     them - a refused one only from a tenant a project here is connected
+ *     to (#13057) - recordOutcome, registered as the process starts
  *     (startRecordingOutcomes, Notification/ProcessHooks);
  *   - the server's own check of its Teams app (checkMicrosoftTeamsApp), a
  *     token request the Workers make once a day, and once an hour while it
@@ -67,7 +70,8 @@ const FINGERPRINT_SCHEME: string = "workspace-app-health:1";
 
 /*
  * How long this process keeps the ids of the Slack workspaces projects here
- * are connected to (#13058): a flood of refused requests reads them once.
+ * are connected to (#13058), and of the Microsoft Teams tenants (#13057): a
+ * flood of refused requests reads them once.
  */
 export const SLACK_CONNECTED_WORKSPACES_CACHE_TTL_MS: number = 60 * 1000;
 
@@ -80,21 +84,23 @@ interface CachedEntries {
 export default class WorkspaceAppHealthStatus {
   private static cached: CachedEntries | null = null;
 
-  private static connectedSlackWorkspaces: {
-    ids: ReadonlySet<string>;
-    readAt: number;
-  } | null = null;
+  // The ids connections of each kind are stored under, as last read.
+  private static connectedWorkspaces: Map<
+    WorkspaceType,
+    { ids: ReadonlySet<string>; readAt: number }
+  > = new Map();
 
   // The read of them under way, which every refusal meanwhile waits for.
-  private static connectedSlackWorkspacesRead: Promise<
-    ReadonlySet<string>
-  > | null = null;
+  private static connectedWorkspacesReads: Map<
+    WorkspaceType,
+    Promise<ReadonlySet<string>>
+  > = new Map();
 
   // For tests: forget what this process read.
   public static clearCache(): void {
     WorkspaceAppHealthStatus.cached = null;
-    WorkspaceAppHealthStatus.connectedSlackWorkspaces = null;
-    WorkspaceAppHealthStatus.connectedSlackWorkspacesRead = null;
+    WorkspaceAppHealthStatus.connectedWorkspaces = new Map();
+    WorkspaceAppHealthStatus.connectedWorkspacesReads = new Map();
   }
 
   // The settings of each app the server runs with, by name, and whether each is set.
@@ -171,6 +177,15 @@ export default class WorkspaceAppHealthStatus {
     ]);
   }
 
+  // The settings the Teams bot checks the tokens Teams sends with (#13057).
+  public static getMicrosoftTeamsIncomingFingerprint(): string {
+    return WorkspaceAppHealthStatus.fingerprint([
+      "microsoft-teams-incoming",
+      MicrosoftTeamsAppClientId,
+      MicrosoftTeamsCloudSetting,
+    ]);
+  }
+
   // Whether every setting of the app is set: only then is anything learned of it.
   public static isSetUp(app: WorkspaceApp): boolean {
     return WorkspaceAppHealthStatus.getSettings()[app].every(
@@ -215,6 +230,7 @@ export default class WorkspaceAppHealthStatus {
         entry: WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry(
           config?.microsoftTeamsAppHealth,
         ),
+        clientId: MicrosoftTeamsAppClientId,
       }),
     ];
   }
@@ -240,6 +256,7 @@ export default class WorkspaceAppHealthStatus {
     return WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(
       WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(value),
       WorkspaceAppHealthStatus.getMicrosoftTeamsFingerprint(),
+      WorkspaceAppHealthStatus.getMicrosoftTeamsIncomingFingerprint(),
     );
   }
 
@@ -360,7 +377,9 @@ export default class WorkspaceAppHealthStatus {
       return WorkspaceAppHealthUtil.isRefusalCounted({
         workspaceIds: workspaceIds,
         connectedWorkspaceIds:
-          await WorkspaceAppHealthStatus.readConnectedSlackWorkspaces(),
+          await WorkspaceAppHealthStatus.readConnectedWorkspaces(
+            WorkspaceType.Slack,
+          ),
       });
     } catch (err) {
       logger.warn(
@@ -371,11 +390,52 @@ export default class WorkspaceAppHealthStatus {
     }
   }
 
-  private static async readConnectedSlackWorkspaces(): Promise<
-    ReadonlySet<string>
-  > {
-    const cached: { ids: ReadonlySet<string>; readAt: number } | null =
-      WorkspaceAppHealthStatus.connectedSlackWorkspaces;
+  /*
+   * Whether the activity of a token the Teams bot refused names a tenant a
+   * project on this server is connected to (#13057), as the Slack
+   * workspaces are read (#13058). A token the Bot Framework signed for
+   * another bot is one its owner can send here too; the tenant is one a
+   * stranger would have to know. False when it names none, or they cannot
+   * be read: a refusal not counted leaves the Teams app as it stands.
+   */
+  @CaptureSpan()
+  public static async isOfConnectedMicrosoftTeamsTenant(
+    tenantId: string | null | undefined,
+  ): Promise<boolean> {
+    // A tenant ID is a GUID, which no one case writes.
+    const id: string = (tenantId || "").trim().toLowerCase();
+
+    if (!id) {
+      return false;
+    }
+
+    try {
+      const connected: ReadonlySet<string> =
+        await WorkspaceAppHealthStatus.readConnectedWorkspaces(
+          WorkspaceType.MicrosoftTeams,
+        );
+
+      for (const connectedId of connected) {
+        if (connectedId.trim().toLowerCase() === id) {
+          return true;
+        }
+      }
+
+      return false;
+    } catch (err) {
+      logger.warn(
+        "Could not read the Microsoft Teams tenants this server is connected to.",
+      );
+      logger.warn(err);
+      return false;
+    }
+  }
+
+  private static async readConnectedWorkspaces(
+    workspaceType: WorkspaceType,
+  ): Promise<ReadonlySet<string>> {
+    const cached: { ids: ReadonlySet<string>; readAt: number } | undefined =
+      WorkspaceAppHealthStatus.connectedWorkspaces.get(workspaceType);
 
     if (
       cached &&
@@ -384,25 +444,32 @@ export default class WorkspaceAppHealthStatus {
       return cached.ids;
     }
 
-    if (!WorkspaceAppHealthStatus.connectedSlackWorkspacesRead) {
-      WorkspaceAppHealthStatus.connectedSlackWorkspacesRead =
-        WorkspaceAppHealthStatus.readConnectedSlackWorkspacesFromDatabase().finally(
-          (): void => {
-            WorkspaceAppHealthStatus.connectedSlackWorkspacesRead = null;
-          },
-        );
+    let read: Promise<ReadonlySet<string>> | undefined =
+      WorkspaceAppHealthStatus.connectedWorkspacesReads.get(workspaceType);
+
+    if (!read) {
+      read = WorkspaceAppHealthStatus.readConnectedWorkspacesFromDatabase(
+        workspaceType,
+      ).finally((): void => {
+        WorkspaceAppHealthStatus.connectedWorkspacesReads.delete(workspaceType);
+      });
+
+      WorkspaceAppHealthStatus.connectedWorkspacesReads.set(
+        workspaceType,
+        read,
+      );
     }
 
-    return await WorkspaceAppHealthStatus.connectedSlackWorkspacesRead;
+    return await read;
   }
 
-  private static async readConnectedSlackWorkspacesFromDatabase(): Promise<
-    ReadonlySet<string>
-  > {
+  private static async readConnectedWorkspacesFromDatabase(
+    workspaceType: WorkspaceType,
+  ): Promise<ReadonlySet<string>> {
     const connections: Array<WorkspaceProjectAuthToken> =
       await WorkspaceProjectAuthTokenService.findBy({
         query: {
-          workspaceType: WorkspaceType.Slack,
+          workspaceType: workspaceType,
         },
         select: {
           workspaceProjectId: true,
@@ -422,10 +489,10 @@ export default class WorkspaceAppHealthStatus {
       }
     }
 
-    WorkspaceAppHealthStatus.connectedSlackWorkspaces = {
+    WorkspaceAppHealthStatus.connectedWorkspaces.set(workspaceType, {
       ids: ids,
       readAt: Date.now(),
-    };
+    });
 
     return ids;
   }
@@ -526,6 +593,45 @@ export default class WorkspaceAppHealthStatus {
               entry: MicrosoftTeamsAppHealthEntry,
             ): MicrosoftTeamsAppHealthEntry => {
               return WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+                entry,
+                outcome.outcome,
+                now,
+              );
+            },
+          },
+        );
+        return;
+      }
+      case "microsoft-teams-incoming": {
+        if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.MicrosoftTeams)) {
+          return;
+        }
+
+        // A refused token counts only from a tenant a project here is connected to.
+        if (
+          !outcome.outcome.isAccepted &&
+          !(await WorkspaceAppHealthStatus.isOfConnectedMicrosoftTeamsTenant(
+            outcome.tenantId,
+          ))
+        ) {
+          return;
+        }
+
+        await WorkspaceAppHealthStatus.writeIfNews<MicrosoftTeamsAppHealthEntry>(
+          {
+            app: WorkspaceApp.MicrosoftTeams,
+            current: WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry,
+            isNews: (entry: MicrosoftTeamsAppHealthEntry): boolean => {
+              return WorkspaceAppHealthUtil.isMicrosoftTeamsIncomingNews(
+                entry,
+                outcome.outcome,
+                now,
+              );
+            },
+            next: (
+              entry: MicrosoftTeamsAppHealthEntry,
+            ): MicrosoftTeamsAppHealthEntry => {
+              return WorkspaceAppHealthUtil.withMicrosoftTeamsIncoming(
                 entry,
                 outcome.outcome,
                 now,

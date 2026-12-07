@@ -239,6 +239,7 @@ A mail service taking an email is not the email arriving: a mailbox deleted afte
 - The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
 - A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
 - **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- An on-call page's email that bounced is written on the page as not delivered: the on-call policy can then page its next level at once, and an address whose last pages bounced no longer counts as reaching its person. See [How the levels page people](/docs/on-call/escalation-rules#how-the-levels-page-people).
 - The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
 
 Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.
@@ -276,6 +277,8 @@ OneUptime tells them too, the same way, when a global probe stops reporting whil
 
 The server's own SMS, phone calls, push notifications, WhatsApp and Telegram are told of too when they stop going out, never through the one that stopped. A message about SMS or calls gives Twilio's error code and what it means.
 
+The server's own Slack and Microsoft Teams apps are told of too when one stops working for every project, such as when Slack refuses the Slack app's client ID or secret, or the Microsoft Teams app's client secret expired. Only an app that worked before is told of: one not set up, only partly set up or that never worked stays a finding in OneUptime Health. The message says what stopped the app, never a secret, and another says when it works again. See [When OneUptime Health says the Slack app does not work](/docs/self-hosted/slack-integration#when-oneuptime-health-says-the-slack-app-does-not-work) and [When OneUptime Health says the Microsoft Teams app does not work](/docs/self-hosted/microsoft-teams-integration#when-oneuptime-health-says-the-microsoft-teams-app-does-not-work).
+
 A backup that fails, or none made for a week, is told of too, as **Server Setup** in the Admin Dashboard says it, and so is anything else OneUptime Health finds to fix: once two checks have seen it, once a day while it stays, and once it is fixed, with how long it lasted. When the Enterprise Edition's scheduled backups stop, the message says why, and when a master admin turned them off it is sent once, not every day. What a capacity email already told every master admin is not emailed to them again.
 
 Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
@@ -302,7 +305,7 @@ Under **Alert Destinations**, below the **Outage Notifications** card, add up to
 - **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
 - **A project on this server**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, Microsoft Teams app, custom notification channels, background work, Valkey or PostgreSQL connections.
 
 A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
 

@@ -408,6 +408,20 @@ new values. The installer's own change is in `HomeInstallScript.test.js`, and
 the app's reading of the placeholder in `packages/Common`
 (`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
 
+### `StopTurnedOffServices.test.js`
+
+`Scripts/Install/StopTurnedOffServices.js`, a step of `npm start` before
+`docker compose up`. The low-RAM overlay turns the global Runner off by putting
+its service under a profile nothing turns on, and `docker compose up
+--remove-orphans` left the container of a server that ran the full stack
+running, with the memory the overlay frees (#13069). With a faked Docker, the
+step stops, then removes, each container of this project whose service Compose
+no longer starts, and says so; with the full stack, or when Docker does not
+answer, nothing is stopped and nothing said, and a stop or removal Docker
+refuses is said with its reason. Where Compose is installed, it renders the
+compose files to show the overlay leaves out the `global-runner` service and
+its profile brings it back.
+
 ### `ComposeVisitorAddresses.test.js`
 
 The compose files keep OneUptime's network exactly as installs created it
@@ -2321,16 +2335,18 @@ suite holds each job the same way - the tag it boots, the same in every step
 that names it, to the tags its stack's amd64 build legs push
 (`Scripts/GHA/build_docker_images.sh` run with a fake `docker`), and no step
 or env naming a tag a merge pushes (`<version>`, `enterprise-<version>`) -
-with the helpers in `Utils/E2eStack.js`. Since the release publishes the
-merged tags, `push-release-tags` still needs every merge and every e2e job,
-and runs `Scripts/GHA/check_tested_digests.sh` before the step that moves
-the tags, over the same images and version, with nothing letting the move run
-after it fails: the suite runs both steps for real against a fake registry,
-and holds the check to reading exactly the merged tags the move step moves
-`release` from, and each one's `-amd64` tag, from which its merge job
-(`merge_docker_manifests.sh`, run for real) builds it. The check itself (which
-image it compares, the attestation entries it skips, retries, a tag nobody
-pushed) is `Scripts/GHA/Tests/check_tested_digests_test.sh`'s.
+with the helpers in `Utils/E2eStack.js`, which run each pin step with a
+`GITHUB_ENV` file of its own, as `TestReleaseE2eImages.test.js` does. Since
+the release publishes the merged tags, `push-release-tags` still needs every
+merge and every e2e job, and runs `Scripts/GHA/check_tested_digests.sh`
+before the step that moves the tags, over the same images and version, with
+nothing letting the move run after it fails: the suite runs both steps for
+real against a fake registry, and holds the check to reading exactly the
+merged tags the move step moves `release` from, and each one's `-amd64` tag,
+from which its merge job (`merge_docker_manifests.sh`, run for real) builds
+it. The check itself (which image it compares, the attestation entries it
+skips, retries, a tag nobody pushed) is
+`Scripts/GHA/Tests/check_tested_digests_test.sh`'s.
 
 ### `ReleaseNotes.test.js`
 
@@ -2557,7 +2573,10 @@ its own, and the merges used to stand between the last build and the e2e jobs
 amd64 leg, with a fake `docker` on PATH that records every call, and holds the
 tag each e2e job boots - the same in every step that names it, the pin step's
 included, which it runs - to the tags that leg pushes, for every image of the
-job's stack and in the job's edition. No step of an e2e job, and no job env,
+job's stack and in the job's edition. It runs each pin step with a
+`GITHUB_ENV` file of its own, where the self-hosted job's step turns session
+replay on for its later steps, so it runs outside Actions too, and never
+writes into the env of the job running it. No step of an e2e job, and no job env,
 may name a tag a merge pushes (`<version>-test`, `enterprise-<version>-test`,
 `test`, `enterprise-test`), in a run line, an env entry or an action's input:
 the job does not wait for the merges, so until they run those tags still name

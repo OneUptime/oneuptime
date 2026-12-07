@@ -9,6 +9,8 @@
   Job to create the schema instead of crash-looping.
 */ -}}
 {{- $useHook := .Values.migrate.hook }}
+{{- /* post-install, pre-upgrade or post-upgrade (oneuptime.migrate.hook, #13023), or nothing without migrate.hook. */ -}}
+{{- $hookEvent := include "oneuptime.migrate.hook" . }}
 {{- /*
   The keys set in the values that this Job reads from <release>-secrets
   (oneuptime.releaseKeys.inline, #12865), for an upgrade with migrate.hook. As
@@ -16,16 +18,16 @@
   into <release>-secrets, which then holds the last release's, or none
   (globalRunner.key, kept there since #12865). So they come in a hook Secret
   of their own, made just before the Job and gone once the upgrade's hooks
-  succeed. On an install the Job is a post-install hook, which runs once
+  succeed. As a post-install or post-upgrade hook the Job runs once
   <release>-secrets is written: the Secret is made exactly when the Job is a
-  pre-upgrade hook, by the same test as its helm.sh/hook below.
+  pre-upgrade hook.
 */ -}}
 {{- $keysSecret := "" }}
-{{- if and $useHook (not .Release.IsInstall) }}
+{{- if eq $hookEvent "pre-upgrade" }}
 {{- $migrateKeys := pick (include "oneuptime.releaseKeys.inline" . | fromJson) "oneuptime-secret" "encryption-secret" "global-runner-key" }}
 {{- if $migrateKeys }}
 {{- $keysSecret = printf "%s-migrate-keys" .Release.Name }}
-{{- $migrateWeight := index (.Values.migrate.annotations | default dict) "helm.sh/hook-weight" | default "-5" }}
+{{- $migrateWeight := include "oneuptime.migrate.hookWeight" . }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -40,7 +42,7 @@ metadata:
   annotations:
     "helm.sh/hook": pre-upgrade
     # Just before the Job, whatever weight migrate.annotations gives it.
-    "helm.sh/hook-weight": {{ sub (atoi (toString $migrateWeight)) 1 | toString | quote }}
+    "helm.sh/hook-weight": {{ sub (atoi $migrateWeight) 1 | toString | quote }}
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 type: Opaque
 stringData:
@@ -92,10 +94,12 @@ metadata:
   {{- if $useHook }}
   # Blocking: a Helm hook — the deploy waits for migrations before rolling the
   # new pods (new code never runs against an un-migrated schema). post-install on
-  # a fresh install; pre-upgrade on an upgrade (only when migrate.hook=true).
-  # A post-install hook runs only after the release's pods exist (once they are
-  # ready, under `helm install --wait` and Argo CD), so on an install those pods
-  # do not wait for it (DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0, see _helpers.tpl).
+  # a fresh install; pre-upgrade on an upgrade (only when migrate.hook=true),
+  # or post-upgrade on an upgrade that brings the database itself
+  # (oneuptime.migrate.hook). A post-install or post-upgrade hook runs only
+  # after the release's pods exist (once they are ready, under `helm install
+  # --wait` and Argo CD), so those pods do not wait for it
+  # (DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0, see _helpers.tpl).
   {{- end }}
   {{- /*
     gitops: argocd makes the Job an Argo CD Sync hook, which Argo CD deletes and
@@ -111,7 +115,7 @@ metadata:
   {{- if or $useHook $annotations $argocdHook }}
   annotations:
     {{- if $useHook }}
-    "helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}
+    "helm.sh/hook": {{ $hookEvent }}
     {{- if not (hasKey $annotations "helm.sh/hook-weight") }}
     "helm.sh/hook-weight": "-5"
     {{- end }}

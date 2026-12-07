@@ -1,11 +1,22 @@
 {{- if eq (include "oneuptime.pgbouncer.enabled" .) "true" }}
 {{- $isExternal := and (not .Values.postgresql.enabled) (not (include "oneuptime.cnpg.on" .)) }}
 {{- $externalSsl := and $isExternal .Values.externalPostgres.ssl.enabled }}
-{{- /* The CA PgBouncer checks the server's certificate with: externalPostgres.ssl.ca, or the one in its existingSecret (#12856). */}}
-{{- $serverTlsCa := dict }}
+{{- /*
+  The CA PgBouncer checks the server's certificate with (#12856), and the
+  client certificate and key it presents to a server that asks for one
+  (#13106): externalPostgres.ssl's ca, cert and key, or the ones in its
+  existingSecret. All three come from one Secret, the chart's or yours. The
+  runtime pods reach PostgreSQL through PgBouncer and get no TLS settings of
+  their own, so without the certificate here such a server turned PgBouncer
+  away while the migrate Job, which connects directly, passed.
+*/}}
+{{- $serverTlsMaterial := dict }}
 {{- if $externalSsl }}
-{{- $serverTlsCa = (include "oneuptime.externalPostgres.tlsMaterial" . | fromYaml).ca | default dict }}
+{{- $serverTlsMaterial = include "oneuptime.externalPostgres.tlsMaterial" . | fromYaml }}
 {{- end }}
+{{- $serverTlsCa := $serverTlsMaterial.ca | default dict }}
+{{- $serverTlsClient := and $serverTlsMaterial.cert $serverTlsMaterial.key }}
+{{- $serverTlsSecret := (or $serverTlsMaterial.ca $serverTlsMaterial.cert $serverTlsMaterial.key | default dict).name }}
 {{- $pgbEffPoolSize := include "oneuptime.pgbouncer.effectiveDefaultPoolSize" . | int }}
 {{- $pgbEffMaxDbConn := include "oneuptime.pgbouncer.effectiveMaxDbConnections" . | int }}
 {{- $pgbEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "pgbouncer" "Configured" .Values.pgbouncer.resources) | fromYaml }}
@@ -81,6 +92,11 @@ data:
     server_tls_sslmode = {{ include "oneuptime.pgbouncer.serverTlsSslmode" . }}
     {{- if $serverTlsCa }}
     server_tls_ca_file = /etc/pgbouncer/tls/server-ca.crt
+    {{- end }}
+    {{- if $serverTlsClient }}
+    # The client certificate and key, for a server that asks for one.
+    server_tls_cert_file = /etc/pgbouncer/tls/client.crt
+    server_tls_key_file = /etc/pgbouncer/tls/client.key
     {{- end }}
     {{- else if .Values.pgbouncer.serverTls.sslmode }}
     server_tls_sslmode = {{ .Values.pgbouncer.serverTls.sslmode }}
@@ -188,7 +204,7 @@ spec:
           readOnly: true
         - name: tmp
           mountPath: /tmp
-        {{- if and $externalSsl $serverTlsCa }}
+        {{- if and $externalSsl (or $serverTlsCa $serverTlsClient) }}
         - name: server-tls
           mountPath: /etc/pgbouncer/tls
           readOnly: true
@@ -202,13 +218,21 @@ spec:
           name: {{ .Release.Name }}-pgbouncer-config
       - name: tmp
         emptyDir: {}
-      {{- if and $externalSsl $serverTlsCa }}
+      {{- if and $externalSsl (or $serverTlsCa $serverTlsClient) }}
       - name: server-tls
         secret:
-          secretName: {{ $serverTlsCa.name }}
+          secretName: {{ $serverTlsSecret }}
           items:
+          {{- if $serverTlsCa }}
           - key: {{ $serverTlsCa.key }}
             path: server-ca.crt
+          {{- end }}
+          {{- if $serverTlsClient }}
+          - key: {{ $serverTlsMaterial.cert.key }}
+            path: client.crt
+          - key: {{ $serverTlsMaterial.key.key }}
+            path: client.key
+          {{- end }}
       {{- end }}
       {{- if $pgbExtraVolumes }}
       {{- $pgbExtraVolumes | nindent 6 }}

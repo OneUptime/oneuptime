@@ -1,5 +1,10 @@
 import TwilioSendFailure from "../CallAndSMS/TwilioSendFailure";
 import { getTwilioErrorCodeMeaning } from "../CallAndSMS/TwilioErrorCode";
+import {
+  getEmailBounceAddressCode,
+  getEmailBounceAddressCodeMeaning,
+} from "../Email/EmailBounceCode";
+import MailStatus from "../Mail/MailStatus";
 import { ServerDeliveryFailureKind } from "../ServerSending/ServerDeliveryHealth";
 import UserNotificationStatus from "../UserNotification/UserNotificationStatus";
 import WhatsAppSendFailure, {
@@ -33,7 +38,13 @@ import { isOnCallNotificationNotDelivered } from "./OnCallUndeliveredLevel";
  *     on the SMS's log (SmsLog.errorCode), which is read for it;
  *   - a WhatsApp message: a Meta code of the number - not on WhatsApp
  *     (131026), or somebody who has not written in 24 hours (131047)
- *     (WhatsAppSendFailure.getDeliveryKind), from Meta's report.
+ *     (WhatsAppSendFailure.getDeliveryKind), from Meta's report;
+ *   - an email: a bounce the server's own mail service reported (#13086),
+ *     whose SMTP code is the address's - the mailbox does not exist
+ *     (5.1.1), is disabled (5.2.1) or full (5.2.2), its domain takes no
+ *     email (5.1.2, 5.1.10), or, with no enhanced code, 550, 551 or 553
+ *     (EmailBounceCode). The bounce written onto the notification names it
+ *     (EmailEventRecorder).
  *
  * Only on what is certain: readiness is what an admin trusts when deciding
  * who is on call, and a false alarm teaches them to stop reading it. Any
@@ -42,16 +53,23 @@ import { isOnCallNotificationNotDelivered } from "./OnCallUndeliveredLevel";
  *
  *   - a page sent and not reported otherwise, delivered, acknowledged or
  *     escalated from;
- *   - a failure that is not the number's: the account's or the sending
- *     number's (30034, 131031), one the carrier did not explain (30007,
- *     30008), no code at all, a channel switched off, a balance run out,
+ *   - a failure that is not the number's or the address's: the account's
+ *     or the sending number's (30034, 131031), one the carrier did not
+ *     explain (30007, 30008), an email refused as spam or for its sender
+ *     (5.7.1), no code at all, a channel switched off, a balance run out,
  *     the stuck check's verdict.
  *
+ * An email is sent until a bounce is written on it, and only the server's
+ * own mail service, once its events are read, reports one: an email sent
+ * through a project's own mail server, or by a mail service whose events
+ * are not read, stays sent, and its address is never judged not to get its
+ * pages. Nor is one an email refused as it was sent: the mail service's
+ * words are kept, not a code that says whose the refusal is.
+ *
  * The other channels are not judged here. How a call failed keeps no code
- * (CallOutcome), and one that rang out reached the phone. An email the
- * mail service took is sent until a bounce is recorded on it. A push
- * device Expo says is gone is marked not receiving already
- * (UserPushService), and readiness says so on its own.
+ * (CallOutcome), and one that rang out reached the phone. A push device
+ * Expo says is gone is marked not receiving already (UserPushService), and
+ * readiness says so on its own.
  *
  * A page still being sent, or one that never went out (Skipped), is not
  * one of the last 3. A method with fewer than 3 pages in the last 30 days,
@@ -69,7 +87,11 @@ export const ON_CALL_METHOD_DELIVERY_LOOKBACK_IN_DAYS: number = 30;
 
 // The channels whose failures say whose they are, by the provider's code.
 export const ON_CALL_METHOD_DELIVERY_CHANNELS: ReadonlyArray<ReadinessMethodType> =
-  [ReadinessMethodType.SMS, ReadinessMethodType.WhatsApp];
+  [
+    ReadinessMethodType.SMS,
+    ReadinessMethodType.WhatsApp,
+    ReadinessMethodType.Email,
+  ];
 
 /*
  * The statuses of a page sent to a method: it went out, whatever became of
@@ -156,6 +178,16 @@ export function getOnCallMethodPageRecipientCode(data: {
       : null;
   }
 
+  // A bounce the mail service reported, by what the recipient's mail server answered.
+  if (data.methodType === ReadinessMethodType.Email) {
+    return report && report.status === MailStatus.Bounced
+      ? getEmailBounceAddressCode({
+          code: report.errorCode,
+          answer: report.providerError,
+        })
+      : null;
+  }
+
   return null;
 }
 
@@ -218,17 +250,35 @@ export const ON_CALL_METHODS_UNDELIVERED_READINESS_REASON: string =
 const PAGES_OF_CHANNEL: Readonly<Record<string, string>> = {
   [ReadinessMethodType.SMS]: "SMS",
   [ReadinessMethodType.WhatsApp]: "WhatsApp messages",
-};
-
-// Whose codes a channel's are, as the server's other words name them.
-const PROVIDER_OF_CHANNEL: Readonly<Record<string, string>> = {
-  [ReadinessMethodType.SMS]: "Twilio",
-  [ReadinessMethodType.WhatsApp]: "Meta",
+  [ReadinessMethodType.Email]: "emails",
 };
 
 /*
+ * Whose codes a channel's are, as the server's other words name them: an
+ * email's are the recipient's mail server's answer, in SMTP's codes.
+ */
+const PROVIDER_OF_CHANNEL: Readonly<Record<string, string>> = {
+  [ReadinessMethodType.SMS]: "Twilio",
+  [ReadinessMethodType.WhatsApp]: "Meta",
+  [ReadinessMethodType.Email]: "SMTP",
+};
+
+// What a channel's code means, where OneUptime has words for it.
+function getCodeMeaning(methodType: string, code: string): string | null {
+  switch (methodType) {
+    case ReadinessMethodType.WhatsApp:
+      return WhatsAppSendFailure.getMeaning(code);
+    case ReadinessMethodType.Email:
+      return getEmailBounceAddressCodeMeaning(code);
+    default:
+      return getTwilioErrorCodeMeaning(code);
+  }
+}
+
+/*
  * The codes, and what the one code means where OneUptime has words for it:
- * "Twilio error 30003: The phone is off or out of reach".
+ * "Twilio error 30003: The phone is off or out of reach", "SMTP error 550
+ * 5.1.1: The mailbox does not exist".
  */
 function describeCodes(methodType: string, codes: Array<string>): string {
   const provider: string = PROVIDER_OF_CHANNEL[methodType] || "Provider";
@@ -238,10 +288,7 @@ function describeCodes(methodType: string, codes: Array<string>): string {
   }
 
   const code: string = codes[0]!;
-  const meaning: string | null =
-    methodType === ReadinessMethodType.WhatsApp
-      ? WhatsAppSendFailure.getMeaning(code)
-      : getTwilioErrorCodeMeaning(code);
+  const meaning: string | null = getCodeMeaning(methodType, code);
 
   return meaning
     ? `${provider} error ${code}: ${meaning.trim().replace(/\.+$/, "")}`
@@ -250,8 +297,10 @@ function describeCodes(methodType: string, codes: Array<string>): string {
 
 /*
  * "The last 3 SMS to +1 •••• 4821 were not delivered (Twilio error 30003:
- * The phone is off or out of reach)". The method is named by its mask, as
- * every reason names it: never its number.
+ * The phone is off or out of reach)", "The last 3 emails to a•••@acme.test
+ * were not delivered (SMTP error 550 5.1.1: The mailbox does not exist)".
+ * The method is named by its mask, as every reason names it: never its
+ * number or its address.
  */
 export function getOnCallMethodUndeliveredReason(data: {
   methodType: string;

@@ -45,7 +45,7 @@ Miljønøkkelen er `gcp_cloud_run|my-project|us-central1`.
 
 ## Velg hvordan telemetrien forlater tjenesten
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar-collector |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | Ekstra container | Ingen | `otel-collector` i tjenesten |
 | Best for | Én tjeneste, og Cloud Run-jobber | Flere tjenester i ett prosjekt, eller en SDK som ikke kan kjøre en detektor |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run legger verdien av en hemmelighet uendret i variabelen, og `OTEL_EXPORTER_OTLP_HEADERS` trenger hele paret `name=value`, så denne hemmeligheten inneholder hele headeren.
-@tab Sidecar collector
+@tab Sidecar-collector
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 Prefikset `^@^` får `gcloud` til å dele listen til det flagget ved `@` i stedet for `,`. Uten det deler `gcloud` `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` ved hvert komma og feiler med `Bad syntax for dict arg [host]`.
-@tab Sidecar collector
+@tab Sidecar-collector
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**.
 2. På fanen **Containers** åpner du containeren din og går til **Variables & Secrets**. Legg til applikasjonsvariablene nedenfor.
 3. Klikk **+ Add container**. Sett URL-en til containerimaget til `otel/opentelemetry-collector-contrib:latest`, og legg under **Container command and arguments** til argumentet `--config=env:OTEL_COLLECTOR_CONFIG`.
