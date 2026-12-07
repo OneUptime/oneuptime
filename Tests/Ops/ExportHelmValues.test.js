@@ -387,13 +387,18 @@ describe("what the export carries", () => {
     );
 
     expect(result.values.postgresql).toEqual({ enabled: false });
+    /*
+     * The certificate check as config.env has it, at config.example.env's
+     * value too: left empty with a CA, the chart checks on a new helm
+     * install only, and not under helm template (#13107).
+     */
     expect(result.values.externalPostgres).toEqual({
       password: "db-password",
       port: 5432,
       username: "postgres",
       database: "oneuptimedb",
       host: "db.example.com",
-      ssl: { ca: "LS0tCA==", enabled: true },
+      ssl: { ca: "LS0tCA==", enabled: true, verify: true },
     });
     expect(result.values.clickhouse).toEqual({ enabled: false });
     expect(result.values.externalClickhouse).toEqual({

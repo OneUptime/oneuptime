@@ -19,9 +19,10 @@ same client certificate and key (#13106).
 
 PostgreSQL's certificate is checked when externalPostgres.ssl.verify (or
 rejectUnauthorized, its other name) is true: DATABASE_SSL_REJECT_UNAUTHORIZED,
-and PgBouncer's server_tls_sslmode verify-full. Left empty, it is checked when
-no CA, client certificate or key is given, and not when one is, as before:
-helm install and OneUptime Health warn. ClickHouse's and Valkey's clients
+and PgBouncer's server_tls_sslmode verify-full. Left empty, it is checked on a
+new install, and an install that runs already keeps what it does
+(oneuptime.externalPostgres.sslVerify): helm install, the chart's findings and
+OneUptime Health warn while it is not. ClickHouse's and Valkey's clients
 always check theirs.
 */}}
 
@@ -123,8 +124,19 @@ ones of the chart's own Secret, from ca, cert and key, where it always has.
 {{/*
 "true" when OneUptime checks PostgreSQL's certificate, else "false":
 externalPostgres.ssl.verify, or rejectUnauthorized, its other name. Left
-empty, "true" when no CA, client certificate or key is given, and "false"
-when one is, as before.
+empty, "true" when no CA, client certificate or key is given. With one, a
+new install checks, and an install that runs already keeps what it does, as
+a certificate that does not pass would cut OneUptime off from its database
+(#13107):
+  - "true" while the ConfigMap <release>-external-postgres-tls says the
+    install checks: templates/external-postgres-tls.yaml keeps it while it
+    does, so a helm upgrade goes on checking;
+  - "true" on a helm install against a real cluster;
+  - "false" on an upgrade without it: an install from before, when a CA meant
+    not checked, connects as it did. Under helm template (Argo CD) nothing
+    can be read, and a new install cannot be told from one of those: "false"
+    too. helm install, the chart's findings and OneUptime Health warn.
+Core lookups only, as oneuptime.env.runtime's context has no Capabilities.
 */}}
 {{- define "oneuptime.externalPostgres.sslVerify" -}}
 {{- $ssl := .Values.externalPostgres.ssl | default dict -}}
@@ -139,7 +151,15 @@ when one is, as before.
 {{- toString $rejectUnauthorized -}}
 {{- else -}}
 {{- $material := include "oneuptime.externalPostgres.tlsMaterial" . | fromYaml -}}
-{{- ternary "false" "true" (or (hasKey $material "ca") (hasKey $material "cert") (hasKey $material "key")) -}}
+{{- if not (or (hasKey $material "ca") (hasKey $material "cert") (hasKey $material "key")) -}}
+true
+{{- else if eq (toString (dig "data" "verify" "" ((lookup "v1" "ConfigMap" .Release.Namespace (printf "%s-external-postgres-tls" .Release.Name)) | default dict))) "true" -}}
+true
+{{- else if and .Release.IsInstall (lookup "v1" "Namespace" "" "kube-system") -}}
+true
+{{- else -}}
+false
+{{- end -}}
 {{- end -}}
 {{- end -}}
 

@@ -3822,8 +3822,12 @@ externalPostgres:
       keyKey:
     # Whether OneUptime, and PgBouncer in front of it, check its certificate:
     # signed by the CA above (or, without one, a public CA) for host. Empty:
-    # checked when no CA, cert or key is given, and not when one is, as
-    # before, with a warning from helm install and OneUptime Health. Set true.
+    # checked when no CA, cert or key is given, and on a new install when one
+    # is. An install that runs already keeps what it does: one that gave one
+    # before checking became the default goes on connecting without checking,
+    # as does a render with helm template (Argo CD), which cannot tell a new
+    # install from such a one. helm install, the chart's findings and
+    # OneUptime Health warn. Set true.
     verify:
     # verify's other name, as DATABASE_SSL_REJECT_UNAUTHORIZED: set one.
     rejectUnauthorized:
