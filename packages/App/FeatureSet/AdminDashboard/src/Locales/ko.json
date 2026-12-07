@@ -6080,7 +6080,7 @@
   "Your account has no email address.": "계정에 이메일 주소가 없습니다.",
   "The number to text is not a phone number.": "문자를 받을 번호가 전화번호가 아닙니다.",
   "The Admin Notification Email is not an email address.": "관리자 알림 이메일이 이메일 주소가 아닙니다.",
-  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.": "아래에 나열된 것이 이 서버에서 작동을 멈추면 마스터 관리자에게 알리고, 그 상태가 계속되는 동안 하루에 한 번, 다시 작동하면 바로 알립니다. 멈춘 채널로는 절대 알리지 않습니다. 그에 관한 마지막 메시지 후 한 시간 안에 다시 멈추면 그 한 시간이 지난 뒤에 알립니다.",
+  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped.": "아래에 나열된 것이 이 서버에서 작동을 멈추면 마스터 관리자에게 알리고, 그 상태가 계속되는 동안 하루에 한 번, 다시 작동하면 바로 알립니다. 멈춘 채널로는 절대 알리지 않습니다.",
   "Alert Destinations": "Alert Destinations",
   "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.": "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.",
   "Add Destination": "Add Destination",

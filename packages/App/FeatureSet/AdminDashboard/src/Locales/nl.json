@@ -6080,7 +6080,7 @@
   "Your account has no email address.": "Uw account heeft geen e-mailadres.",
   "The number to text is not a phone number.": "Het nummer om naar te sms'en is geen telefoonnummer.",
   "The Admin Notification Email is not an email address.": "De Admin-meldings-e-mail is geen e-mailadres.",
-  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.": "Hoofdbeheerders worden ingelicht wanneer iets van wat hieronder staat op deze server niet meer werkt, eenmaal per dag zolang dat duurt, en meteen zodra het weer werkt: nooit via het kanaal dat is gestopt. Wat binnen een uur na het laatste bericht erover opnieuw stopt, wordt gemeld zodra dat uur voorbij is.",
+  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped.": "Hoofdbeheerders worden ingelicht wanneer iets van wat hieronder staat op deze server niet meer werkt, eenmaal per dag zolang dat duurt, en meteen zodra het weer werkt: nooit via het kanaal dat is gestopt.",
   "Alert Destinations": "Alert Destinations",
   "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.": "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.",
   "Add Destination": "Add Destination",

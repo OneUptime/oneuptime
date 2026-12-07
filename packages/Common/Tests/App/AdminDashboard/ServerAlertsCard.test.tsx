@@ -271,11 +271,8 @@ describe("the card", () => {
 
     expect(card).toHaveTextContent(SERVER_ALERTS_COPY.title);
     expect(card).toHaveTextContent("never through the channel that stopped");
-    // That it works again goes out at once; the hour holds for what follows (#13065).
+    // That it works again goes out at once (#13065); the guide says how the hour holds for what follows.
     expect(card).toHaveTextContent("as soon as it works again");
-    expect(card).toHaveTextContent(
-      "Anything that stops again within an hour of the last message about it is told once that hour is over.",
-    );
     expect(card).not.toHaveTextContent("at most once an hour");
   });
 

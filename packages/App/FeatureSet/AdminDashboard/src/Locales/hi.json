@@ -6080,7 +6080,7 @@
   "Your account has no email address.": "आपके खाते में कोई ईमेल पता नहीं है।",
   "The number to text is not a phone number.": "SMS के लिए दिया गया नंबर फ़ोन नंबर नहीं है।",
   "The Admin Notification Email is not an email address.": "एडमिन सूचना ईमेल कोई ईमेल पता नहीं है।",
-  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.": "जब नीचे सूचीबद्ध कुछ भी इस सर्वर पर काम करना बंद करता है, तो मास्टर एडमिन को बताया जाता है, जब तक यह रहे तब तक दिन में एक बार, और फिर से काम करते ही तुरंत: कभी भी उस चैनल से नहीं जो रुक गया। जो चीज़ अपने बारे में आखिरी संदेश के एक घंटे के भीतर फिर से रुक जाती है, उसके बारे में वह घंटा पूरा होने पर बताया जाता है।",
+  "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped.": "जब नीचे सूचीबद्ध कुछ भी इस सर्वर पर काम करना बंद करता है, तो मास्टर एडमिन को बताया जाता है, जब तक यह रहे तब तक दिन में एक बार, और फिर से काम करते ही तुरंत: कभी भी उस चैनल से नहीं जो रुक गया।",
   "Alert Destinations": "Alert Destinations",
   "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.": "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.",
   "Add Destination": "Add Destination",

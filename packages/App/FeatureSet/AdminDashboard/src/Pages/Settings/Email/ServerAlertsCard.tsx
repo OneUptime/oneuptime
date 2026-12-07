@@ -121,7 +121,7 @@ export const SERVER_ALERTS_COPY: {
   title: translationKey("Outage Notifications"),
   // Every subject has a sentence in the list below (#12804): this names none.
   description: translationKey(
-    "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped. Anything that stops again within an hour of the last message about it is told once that hour is over.",
+    "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped.",
   ),
   editButton: translationKey("Edit Outage Notifications"),
   phoneTitle: translationKey("Text This Number"),
