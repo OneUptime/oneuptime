@@ -83,7 +83,7 @@ ClickHouse هم بازیابی به نقطه‌ای از زمان ندارد: پ
 
 ### تمرین در Docker Compose
 
-`npm run restore` restores into a database of another name while OneUptime keeps running on its own. Run it without `--with-clickhouse`, which would replace ClickHouse's tables. Between rehearsals, `npm run backup -- --verify`, or `BACKUP_VERIFY=weekly` in `config.env`, restores the dump into a scratch PostgreSQL and says whether it restores: see [Check that a backup restores](/docs/installation/docker-compose#check-that-a-backup-restores).
+`npm run restore` restores into a database of another name while OneUptime keeps running on its own. Run it without `--with-clickhouse`, which would replace ClickHouse's tables. Between rehearsals, `npm run backup -- --verify`, or `BACKUP_VERIFY=weekly` in `config.env`, restores the dump into a scratch PostgreSQL and says whether it restores: see [Check that a backup restores](/docs/installation/docker-compose#بررسی-کنید-که-یک-نسخهٔ-پشتیبان-بازیابی-میشود).
 
 :::steps
 #### بازیابی را به یک پایگاه داده موقت هدایت کنید

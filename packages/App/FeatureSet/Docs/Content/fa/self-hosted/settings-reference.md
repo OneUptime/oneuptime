@@ -266,8 +266,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |

@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 از پیش یک پراکسی معکوس دارید، مانند Caddy، Nginx یا یک متعادل‌کننده بار؟ `PROVISION_SSL=false` را نگه دارید، `HTTP_PROTOCOL=https` و `TRUSTED_PROXY_HOPS=2` را بگذارید، و [استفاده از پراکسی معکوس خودتان](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) را ببینید.
 
-از پیش گواهی‌ای دارید، از مرجع صدور گواهی خودتان، یک گواهی wildcard یا گواهی‌ای که خریده‌اید؟ `PROVISION_SSL=false` را نگه دارید، و [استفاده از گواهی خودتان](/docs/installation/docker-compose#use-your-own-certificate) را ببینید.
+از پیش گواهی‌ای دارید، از مرجع صدور گواهی خودتان، یک گواهی wildcard یا گواهی‌ای که خریده‌اید؟ `PROVISION_SSL=false` را نگه دارید، و [استفاده از گواهی خودتان](/docs/installation/docker-compose#استفاده-از-گواهی-خودتان) را ببینید.
 @tab Kubernetes
 این مقدارها را در `values.yaml` بگذارید، سپس آن‌ها را اعمال کنید:
 
