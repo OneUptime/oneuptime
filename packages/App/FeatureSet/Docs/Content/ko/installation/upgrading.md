@@ -167,6 +167,8 @@ npm run upgrade
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | `probe-2`는 합성 검사를 직접 준 메모리 한도에 맞추며, 한도가 없으면 이전처럼 실행됩니다. | 새 기본값을 설정합니다 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, 18.4.0까지 | `true` | TLS에서 OneUptime은 `DATABASE_SSL_CA`의 CA나 공개 CA가 `DATABASE_HOST`에 대해 서명한 인증서만 받아들입니다. | 새 기본값을 설정합니다. 단, `config.env`가 PostgreSQL로의 TLS를 켜 두었다면 그렇다고 알리고 그대로 둡니다 |
 
+The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#빠른-시작-업데이트) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+
 이전 기본값을 유지하려면 `config.env`의 `ONEUPTIME_KEEP_OLD_DEFAULTS`에 그 설정 이름을 적으십시오. 둘 이상이면 `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`처럼 쉼표로 구분하고, 모두 유지하려면 `true`로 설정하십시오. 그러면 `npm run update`가 그 설정을 그대로 두고, `npm run doctor`도 더 이상 나열하지 않습니다. 한 번의 업데이트에서만 모두 유지하려면 `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`를 실행하십시오.
 
 OneUptime이 `TELEMETRY_WAIT_FOR_ASYNC_INSERT`를 `false`로 설정한 채 실행되는 동안에는, 유지한 것이든 아니든 OneUptime 상태가 경고합니다. Kubernetes에서는 values 파일이 생략한 부분에 차트의 기본값이 적용되지만, 18.1.0 이전에 차트에서 복사한 values 파일에는 `telemetryWaitForAsyncInsert: false`가 들어 있습니다. 이를 `true`로 설정하거나 제거한 다음 `helm upgrade`를 실행하십시오.
