@@ -184,9 +184,13 @@ import ModelType from "../Types/ModelType";
  * `get_ai_investigation` without duplication) joined the `closed-loop` (alias
  * `ai`) toolset (8,682 bytes), taking `?toolsets=all` (506 tools) from 411,355
  * to 420,037 bytes while the default `core` profile stayed unchanged at 60
- * tools under 64,000 bytes.
+ * tools under 64,000 bytes. 422,500 on 2026-12-07 (#13214):
+ * `query_feature_flag_impact` joined the `sre` toolset (989 bytes) so agents
+ * can inspect OpenTelemetry `feature_flag.*` variant regressions directly,
+ * taking `?toolsets=all` (507 tools) from 420,037 to 421,026 bytes while the
+ * default `core` profile stayed unchanged at 60 tools under 64,000 bytes.
  */
-const MAX_TOOLS_LIST_BYTES: number = 421_000;
+const MAX_TOOLS_LIST_BYTES: number = 422_500;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000
