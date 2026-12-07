@@ -319,6 +319,47 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - unknown: the evidence does not support a confident verdict.
 user-error and expected-denial do not apply to observability findings: do not use them.`;
 
+const LLM_BAD_ANSWER_TRIAGE_FRAMING: string = `IMPORTANT — this is AI APP QUALITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read aggregate OpenTelemetry gen_ai.* span counts for this service and found a sharp jump in bad AI answers (failed calls, refusals, cut-off token limits, empty answers, or failing evaluations) compared with its prior baseline. Your job:
+- Identify what changed (recent deploy, prompt/model/parameter update, provider error rate, or max_tokens limit) using aggregate telemetry, recent changes, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on aggregate counts, finish reasons, error types, model names, and code — never quote raw end-user prompts, completions, or PII.
+- Recommend ONE concrete engineering action (e.g., raise max_tokens, pin/roll back the model or prompt template, fix upstream retries/guardrails).
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the application's prompt, model configuration, max_tokens limit, tool schema, or response handling caused the bad answers.
+- infrastructure: the upstream LLM provider, rate limit, gateway, or network outage caused the bad answers.
+- expected-denial: safety/content-filter refusals are expected policy enforcement on disallowed inputs.
+- user-error: callers sent malformed or invalid requests.
+- unknown: the evidence does not support a confident verdict.`;
+
+const LLM_TOOL_LOOP_TRIAGE_FRAMING: string = `IMPORTANT — this is AI AGENT RELIABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found an AI agent service exhibiting repeated identical tool calls in conversations and/or a sharp spike in turns per conversation compared with its baseline. Your job:
+- Identify why the agent is looping on the named tool or running excessive turns (missing stop condition, unclear tool error response, missing max-iterations cap, or prompt/tool-schema regression) using aggregate traces, recent deploys, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on tool names, aggregate counts, redacted signature hashes, and code — never quote raw user prompts, completions, or raw tool arguments.
+- Recommend ONE concrete engineering fix (e.g., add a per-conversation tool-call dedupe/circuit breaker, cap agent iterations, or fix the looping tool's error/schema handling).
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the agent loop, tool handler, prompt, or missing iteration/circuit-breaker guard in application code caused the loop.
+- infrastructure: an external dependency or tool backend failure caused repeated retries.
+- unknown: the evidence does not support a confident verdict.`;
+
+const LLM_COST_REGRESSION_TRIAGE_FRAMING: string = `IMPORTANT — this is AI APP COST TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) found a sharp increase in average LLM tokens or USD cost per call or per conversation compared with this service's baseline (or following a recent deploy). Your job:
+- Identify what drove the token or USD jump (prompt/context bloat, missing prompt caching, higher-priced model switch, unbounded history replay, or extra agent turns) using aggregate telemetry, recent deploys, and code tools when a repository is connected.
+- Respect user privacy strictly: rely on aggregate token/cost metrics, model/operation names, deploy metadata, and code — never quote raw user prompts, completions, or PII.
+- Recommend ONE concrete engineering fix to bring cost/tokens back to baseline.
+Cite the evidence for every factual claim. If the telemetry and code cannot support a conclusion, say so plainly. Do not refer to "the incident" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: a prompt, context-window, model selection, caching, or agent-loop change in application code drove the cost/token increase.
+- infrastructure: provider pricing, gateway routing, or upstream retries outside application code drove the increase.
+- unknown: the evidence does not support a confident verdict.`;
+
 const RUM_FRUSTRATION_TRIAGE_FRAMING: string = `IMPORTANT — this is PREVENTIVE UX TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) detected a user frustration spike (rage clicks, dead clicks, error clicks, refresh rage, or custom frustration signals) on a RUM application route against its 24-hour baseline. Your job:
 - Correlate the frustration spike with browser exceptions, failed or slow backend API calls, recent deploys/releases, and affected routes using the read-only telemetry and RUM tools.
 - Identify the likely UI interaction or backend failure causing users to rage-click, dead-click, or hit error clicks.
@@ -365,6 +406,9 @@ const TRIAGE_FRAMING_BY_TYPE: Partial<Record<AIInsightType, string>> = {
   [AIInsightType.MetricMissingMetrics]: METRIC_MISSING_TRIAGE_FRAMING,
   [AIInsightType.MetricMissingRequestMetrics]:
     METRIC_MISSING_REQUEST_TRIAGE_FRAMING,
+  [AIInsightType.LlmBadAnswerSpike]: LLM_BAD_ANSWER_TRIAGE_FRAMING,
+  [AIInsightType.LlmToolLoop]: LLM_TOOL_LOOP_TRIAGE_FRAMING,
+  [AIInsightType.LlmCostRegression]: LLM_COST_REGRESSION_TRIAGE_FRAMING,
   [AIInsightType.RumFrustrationSpike]: RUM_FRUSTRATION_TRIAGE_FRAMING,
   [AIInsightType.RumWebVitalsRegression]: RUM_WEB_VITALS_TRIAGE_FRAMING,
   [AIInsightType.ProductFunnelDrop]: PRODUCT_FUNNEL_DROP_TRIAGE_FRAMING,
@@ -966,6 +1010,9 @@ export default class InsightTriageRunner {
       "exceptionStackTrace",
       "log",
       "metric",
+      "llmBadAnswer",
+      "llmToolLoop",
+      "llmCostRegression",
       "rumFrustration",
       "rumWebVitals",
       "productFunnel",
