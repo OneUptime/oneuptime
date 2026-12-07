@@ -90,6 +90,7 @@ import {
 import {
   CodeAgentChangeSet,
   CodeAgentToolContext,
+  readStringArgument,
   ToolExecution,
 } from "./Tools/CodeAgentToolTypes";
 import FileChangeTools, {
@@ -113,6 +114,12 @@ import {
   SandboxNetworkPolicy,
 } from "../Sandbox/RunnerSandboxDriver";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
+import ReproductionVerification, {
+  GLOBAL_RUNNER_REPRODUCTION_SKIP_REASON,
+  ReproductionPhaseState,
+  ReproductionStateMachine,
+} from "../Utils/ReproductionVerification";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import path from "path";
 
 /*
@@ -338,6 +345,12 @@ export default class InHouseCodeAgent implements CodeAgent {
   private plan: AgentPlan = new AgentPlan();
 
   /*
+   * Red-to-Green reproduction tracker for THIS task (issue #13198), active
+   * when task.reproduceBeforeFixing is set.
+   */
+  private reproductionTracker: ReproductionStateMachine | null = null;
+
+  /*
    * The size THIS task's conversation is kept under: what the model's
    * context window holds, once the server has said it (contextWindowTokens),
    * else the default - and less once the model server has said a
@@ -440,6 +453,14 @@ export default class InHouseCodeAgent implements CodeAgent {
     this.shrunkMaxChars = null;
     this.cutResultOrigins = new Map<string, string>();
     this.allowQuestions = Boolean(task.allowQuestions);
+    this.reproductionTracker = task.reproduceBeforeFixing
+      ? new ReproductionStateMachine({
+          enabled: runsProjectAuthoredCommands(),
+          ...(runsProjectAuthoredCommands()
+            ? {}
+            : { skipReason: GLOBAL_RUNNER_REPRODUCTION_SKIP_REASON }),
+        })
+      : null;
     this.telemetryCallsSinceCompletion = 0;
     this.toolCallsMade = 0;
     this.lastCallTokens = 0;
@@ -709,6 +730,37 @@ export default class InHouseCodeAgent implements CodeAgent {
         await this.log(stopNote.replace(/^_|_$/g, ""));
       }
 
+      let reproductionEvidence: FixReproductionEvidence | undefined;
+      let reproductionRedSnapshots: Record<string, string> | undefined;
+
+      if (this.reproductionTracker) {
+        const finalTestSnapshots: Record<string, string | null> =
+          await ReproductionVerification.readWorkspaceTestSnapshots(
+            workspaceRoot,
+            this.reproductionTracker.getTrackedTestFiles(),
+          );
+
+        reproductionEvidence = this.reproductionTracker.finalize({
+          finalTestSnapshots,
+          agentSummary: summary,
+        });
+
+        const redSnapshots: Record<string, string> =
+          this.reproductionTracker.getRedSnapshots();
+
+        if (Object.keys(redSnapshots).length > 0) {
+          reproductionRedSnapshots = redSnapshots;
+        }
+
+        await this.log(
+          `Reproduction verification: ${reproductionEvidence.status}${
+            reproductionEvidence.reason
+              ? ` (${reproductionEvidence.reason})`
+              : ""
+          }`,
+        );
+      }
+
       return {
         success: true,
         filesModified: modifiedFiles,
@@ -718,6 +770,8 @@ export default class InHouseCodeAgent implements CodeAgent {
         logs,
         exitCode: 0,
         ...(needsInput ? { needsInput: true } : {}),
+        ...(reproductionEvidence ? { reproductionEvidence } : {}),
+        ...(reproductionRedSnapshots ? { reproductionRedSnapshots } : {}),
       };
     } catch (error) {
       if (this.aborted) {
@@ -765,6 +819,7 @@ export default class InHouseCodeAgent implements CodeAgent {
     this.backendAPI = null;
     this.progressCallback = null;
     this.productionTelemetry = null;
+    this.reproductionTracker = null;
     this.outputs = new ToolOutputStore();
   }
 
@@ -1582,6 +1637,13 @@ export default class InHouseCodeAgent implements CodeAgent {
       args,
     );
 
+    this.recordReproductionFileToolMutation(
+      context,
+      toolCall.name,
+      args,
+      execution,
+    );
+
     /*
      * Narrate once, centrally, with the verbatim arguments and output
      * attached — so every tool is recorded the same way and no branch can
@@ -1590,6 +1652,72 @@ export default class InHouseCodeAgent implements CodeAgent {
     await this.reportToolCall(toolCall.name, args, execution);
 
     return execution.output;
+  }
+
+  /*
+   * Keep the Red-to-Green tracker in sync with every successful file write,
+   * edit, delete or move made by the agent.
+   */
+  private recordReproductionFileToolMutation(
+    context: CodeAgentToolContext,
+    toolName: string,
+    args: JSONObject,
+    execution: ToolExecution,
+  ): void {
+    if (!this.reproductionTracker || execution.output.startsWith("Error")) {
+      return;
+    }
+
+    const toRelativePath: (raw: string | undefined) => string | null = (
+      raw: string | undefined,
+    ): string | null => {
+      if (!raw || !raw.trim()) {
+        return null;
+      }
+
+      const resolved: string = path.resolve(context.workspaceRoot, raw.trim());
+      return path
+        .relative(context.workspaceRoot, resolved)
+        .split(path.sep)
+        .join("/");
+    };
+
+    if (toolName === EDIT_FILE_TOOL_NAME || toolName === "write_file") {
+      const relativePath: string | null = toRelativePath(
+        readStringArgument(args, ["path", "file_path"]),
+      );
+
+      if (relativePath) {
+        this.reproductionTracker.recordFileWrite(relativePath);
+      }
+
+      return;
+    }
+
+    if (toolName === DELETE_FILE_TOOL_NAME) {
+      const relativePath: string | null = toRelativePath(
+        readStringArgument(args, ["path", "file_path"]),
+      );
+
+      if (relativePath) {
+        this.reproductionTracker.recordFileDelete(relativePath);
+      }
+
+      return;
+    }
+
+    if (toolName === MOVE_FILE_TOOL_NAME) {
+      const fromPath: string | null = toRelativePath(
+        readStringArgument(args, ["from", "source", "path"]),
+      );
+      const toPath: string | null = toRelativePath(
+        readStringArgument(args, ["to", "destination", "new_path"]),
+      );
+
+      if (fromPath && toPath) {
+        this.reproductionTracker.recordFileMove(fromPath, toPath);
+      }
+    }
   }
 
   private async runTool(
@@ -1828,6 +1956,42 @@ export default class InHouseCodeAgent implements CodeAgent {
     for (const dirtyPath of await this.listDirtyPaths(workspaceRoot)) {
       if (!dirtyBefore.has(dirtyPath)) {
         this.changes.markCommandArtifact(dirtyPath);
+      }
+    }
+
+    if (
+      this.reproductionTracker &&
+      this.reproductionTracker.getState() !== ReproductionPhaseState.Skipped
+    ) {
+      const previousState: ReproductionPhaseState =
+        this.reproductionTracker.getState();
+      const testFileSnapshots: Record<string, string | null> =
+        await ReproductionVerification.readWorkspaceTestSnapshots(
+          workspaceRoot,
+          this.reproductionTracker.getTrackedTestFiles(),
+        );
+
+      this.reproductionTracker.recordCommandExecution({
+        command,
+        exitCode: result.exitCode,
+        timedOut: result.timedOut,
+        output: result.output,
+        testFileSnapshots,
+      });
+
+      const nextState: ReproductionPhaseState =
+        this.reproductionTracker.getState();
+
+      if (nextState !== previousState) {
+        if (nextState === ReproductionPhaseState.RedConfirmed) {
+          await this.log(
+            `Reproduction phase confirmed Red (exit ${result.exitCode ?? "unknown"}) with ${this.reproductionTracker.getReproductionTestFile() || "reproduction test"}.`,
+          );
+        } else if (nextState === ReproductionPhaseState.GreenConfirmed) {
+          await this.log(
+            `Reproduction phase confirmed Green (exit 0) with ${this.reproductionTracker.getReproductionTestFile() || "reproduction test"}.`,
+          );
+        }
       }
     }
 

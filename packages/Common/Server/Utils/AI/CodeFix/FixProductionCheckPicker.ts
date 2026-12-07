@@ -1,5 +1,9 @@
 import AIInsight from "../../../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
+import {
+  FixRegressionFollowUpTaskContext,
+  getFixRegressionFollowUpTaskContext,
+} from "../../../../Types/AI/CodeFixTaskContext";
 import CodeFixTaskType from "../../../../Types/AI/CodeFixTaskType";
 import FixProductionCheck, {
   FixProductionCheckHelper,
@@ -85,6 +89,8 @@ export default class FixProductionCheckPicker {
         projectId: true,
         codeTaskId: true,
         triggeredByAiInsightId: true,
+        triggeredByTelemetryExceptionId: true,
+        taskContext: true,
       },
       props: { isRoot: true },
     });
@@ -94,9 +100,18 @@ export default class FixProductionCheckPicker {
     }
 
     let insightId: ObjectID | undefined = run.triggeredByAiInsightId;
+    let followUp: FixRegressionFollowUpTaskContext | null =
+      getFixRegressionFollowUpTaskContext(run.taskContext);
+    let exceptionId: ObjectID | undefined = run.triggeredByTelemetryExceptionId;
     const runId: string = run.id?.toString() || String(run._id || "");
 
-    if (!insightId && run.codeTaskId && run.codeTaskId.toString() !== runId) {
+    if (
+      !insightId &&
+      !followUp &&
+      !exceptionId &&
+      run.codeTaskId &&
+      run.codeTaskId.toString() !== runId
+    ) {
       const firstTurn: AIRun | null = await AIRunService.findOneBy({
         query: {
           _id: run.codeTaskId.toString(),
@@ -105,33 +120,48 @@ export default class FixProductionCheckPicker {
         select: {
           _id: true,
           triggeredByAiInsightId: true,
+          triggeredByTelemetryExceptionId: true,
+          taskContext: true,
         },
         props: { isRoot: true },
       });
 
       insightId = firstTurn?.triggeredByAiInsightId;
+      followUp = getFixRegressionFollowUpTaskContext(firstTurn?.taskContext);
+      exceptionId = firstTurn?.triggeredByTelemetryExceptionId;
     }
 
-    if (!insightId) {
-      return null;
+    if (insightId) {
+      const insight: AIInsight | null = await AIInsightService.findOneBy({
+        query: {
+          _id: insightId.toString(),
+          projectId: run.projectId,
+        },
+        select: {
+          _id: true,
+          insightType: true,
+        },
+        props: { isRoot: true },
+      });
+
+      if (insight?.insightType) {
+        const insightCheck: FixProductionCheck | null =
+          FixProductionCheckHelper.forInsightType(insight.insightType);
+
+        if (insightCheck) {
+          return insightCheck;
+        }
+      }
     }
 
-    const insight: AIInsight | null = await AIInsightService.findOneBy({
-      query: {
-        _id: insightId.toString(),
-        projectId: run.projectId,
-      },
-      select: {
-        _id: true,
-        insightType: true,
-      },
-      props: { isRoot: true },
-    });
-
-    if (!insight?.insightType) {
-      return null;
+    if (followUp?.productionCheck) {
+      return followUp.productionCheck;
     }
 
-    return FixProductionCheckHelper.forInsightType(insight.insightType);
+    if (exceptionId) {
+      return FixProductionCheck.Exception;
+    }
+
+    return null;
   }
 }

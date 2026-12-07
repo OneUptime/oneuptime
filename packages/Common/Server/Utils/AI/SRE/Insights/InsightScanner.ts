@@ -8,6 +8,7 @@ import AIInsightStatus from "../../../../../Types/AI/AIInsightStatus";
 import ProjectService from "../../../../Services/ProjectService";
 import AIInsightService from "../../../../Services/AIInsightService";
 import InsightDetectors from "./Detectors/Index";
+import InsightPriorityRanker from "./InsightPriorityRanker";
 import InsightStore, { UpsertCandidatesResult } from "./InsightStore";
 import InsightFixRouting, { InsightFixRoutingResult } from "./FixRouting";
 import InsightTriage, { InsightTriageResult } from "./Triage";
@@ -41,6 +42,9 @@ import {
 } from "../../../../../Types/AI/TelemetryAi";
 import ServerProducts from "../../../ServerProducts/ServerProducts";
 import ProductKey from "../../../../../Types/Product/ProductKey";
+import AdaptiveAutonomyEvaluator, {
+  DetectorEffectiveTuning,
+} from "../../Outcomes/AdaptiveAutonomyEvaluator";
 
 /*
  * A run of the scan (Workers' AIInsight:ScanForInsights, every 15 minutes)
@@ -534,11 +538,60 @@ export default class InsightScanner {
     const detectors: Array<InsightDetector> =
       InsightScanner.getDetectorsForProject(project, now, isLookDue);
 
+    let detectorTunings: Record<AIInsightType, DetectorEffectiveTuning> | null =
+      null;
+
+    if (detectors.length > 0) {
+      try {
+        detectorTunings =
+          await AdaptiveAutonomyEvaluator.getAllDetectorTunings(projectId);
+      } catch (error) {
+        logger.debug(
+          `AI Insights: adaptive detector tuning lookup failed for project ${projectId.toString()} — falling back to baseline thresholds: ${error}`,
+        );
+      }
+    }
+
     for (const detector of detectors) {
       try {
+        const tuning: DetectorEffectiveTuning | undefined =
+          detectorTunings?.[detector.insightType];
+
+        if (tuning?.suppressed) {
+          logger.debug(
+            `AI Insights: ${detector.insightType} detector suppressed by adaptive autonomy policy for project ${projectId.toString()}.`,
+          );
+          continue;
+        }
+
+        const hasAdaptiveOverride: boolean = Boolean(
+          tuning &&
+            (tuning.sensitivityMultiplier > 1 ||
+              tuning.suppressedFingerprints.length > 0),
+        );
+        const detectorContext: InsightScanContext = hasAdaptiveOverride
+          ? {
+              ...context,
+              sensitivityMultiplier: tuning!.sensitivityMultiplier,
+              suppressedFingerprints: tuning!.suppressedFingerprints,
+            }
+          : context;
+
         const detected: Array<InsightCandidate> =
-          await detector.detect(context);
-        candidates.push(...detected);
+          await detector.detect(detectorContext);
+
+        if (tuning && tuning.suppressedFingerprints.length > 0) {
+          const suppressedSet: Set<string> = new Set(
+            tuning.suppressedFingerprints,
+          );
+          candidates.push(
+            ...detected.filter((candidate: InsightCandidate): boolean => {
+              return !suppressedSet.has(candidate.fingerprint);
+            }),
+          );
+        } else {
+          candidates.push(...detected);
+        }
       } catch (error) {
         logger.error(
           `AI Insights: ${detector.insightType} detector failed for project ${projectId.toString()} — continuing with the remaining detectors: ${error}`,
@@ -547,10 +600,23 @@ export default class InsightScanner {
     }
 
     if (candidates.length > 0) {
+      /*
+       * Rank candidates by unified business & user impact priority BEFORE
+       * InsightStore enforces MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN so
+       * customer-blocking issues survive the cap ahead of low-impact noise
+       * and carry their explainable impactPriority breakdown in evidence JSONB.
+       */
+      const rankedCandidates: Array<InsightCandidate> =
+        await InsightPriorityRanker.rankCandidatesForScan({
+          projectId: projectId,
+          candidates: candidates,
+          now: now,
+        });
+
       const upsertResult: UpsertCandidatesResult =
         await InsightStore.upsertCandidates({
           projectId: projectId,
-          candidates: candidates,
+          candidates: rankedCandidates,
           now: now,
         });
 
@@ -705,9 +771,15 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
+          occurrenceCount: true,
+          firstSeenAt: true,
+          lastSeenAt: true,
           evidence: true,
         },
         limit: LIMIT_MAX,
@@ -715,7 +787,14 @@ export default class InsightScanner {
         props: { isRoot: true },
       });
 
-      for (const insight of untriaged) {
+      const prioritizedUntriaged: Array<AIInsight> =
+        await InsightPriorityRanker.rankInsightsForRouting({
+          projectId,
+          insights: untriaged,
+          now: OneUptimeDate.getCurrentDate(),
+        });
+
+      for (const insight of prioritizedUntriaged) {
         try {
           const failedTriageAttempts: number = (
             await AIRunService.countBy({
@@ -801,9 +880,15 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
+          occurrenceCount: true,
+          firstSeenAt: true,
+          lastSeenAt: true,
           evidence: true,
         },
         limit: LIMIT_MAX,
@@ -811,7 +896,14 @@ export default class InsightScanner {
         props: { isRoot: true },
       });
 
-      for (const insight of unrouted) {
+      const prioritizedUnrouted: Array<AIInsight> =
+        await InsightPriorityRanker.rankInsightsForRouting({
+          projectId,
+          insights: unrouted,
+          now: OneUptimeDate.getCurrentDate(),
+        });
+
+      for (const insight of prioritizedUnrouted) {
         if (
           insight.insightType === AIInsightType.TraceLatencyRegression ||
           insight.insightType === AIInsightType.DeployRegression

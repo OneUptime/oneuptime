@@ -5,6 +5,8 @@ import IncidentSeverity from "../../../../Models/DatabaseModels/IncidentSeverity
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicyExecutionLog from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import Project from "../../../../Models/DatabaseModels/Project";
+import Service from "../../../../Models/DatabaseModels/Service";
+import ServiceLevelObjective from "../../../../Models/DatabaseModels/ServiceLevelObjective";
 import { InvestigationNotStartedCode } from "../../../../Types/AI/InvestigationNotStartedReason";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../../Types/Date";
@@ -95,6 +97,11 @@ export interface AiHoldFacts {
   investigationNotStartedCode: InvestigationNotStartedCode | null;
   isAutomaticFixingOn: boolean;
   hasMonitor: boolean;
+  /*
+   * Linked Service or ServiceLevelObjective that RemediationVerifier can
+   * verify recovery against when no Monitor is attached.
+   */
+  hasTelemetryOrSloSignal?: boolean | undefined;
   // Linked clusters and resources whose AI agent fixes on its own, and is ready.
   unattendedFixTargetCount: number;
   hasRecentAiResolvedRecurrence: boolean;
@@ -193,7 +200,7 @@ export function decideAiHold(facts: AiHoldFacts): AiHoldDecision {
     };
   }
 
-  if (!facts.hasMonitor) {
+  if (!facts.hasMonitor && !facts.hasTelemetryOrSloSignal) {
     return {
       canHold: false,
       reason: "No monitor is linked to check a fix against.",
@@ -211,7 +218,9 @@ export function decideAiHold(facts: AiHoldFacts): AiHoldDecision {
   if (facts.hasRecentAiResolvedRecurrence) {
     return {
       canHold: false,
-      reason: `OneUptime AI resolved this monitor's last ${kind} within ${AI_HOLD_RECURRENCE_WINDOW_IN_HOURS} hours, and it is back.`,
+      reason: facts.hasMonitor
+        ? `OneUptime AI resolved this monitor's last ${kind} within ${AI_HOLD_RECURRENCE_WINDOW_IN_HOURS} hours, and it is back.`
+        : `OneUptime AI resolved a recent ${kind} for this service or SLO within ${AI_HOLD_RECURRENCE_WINDOW_IN_HOURS} hours, and it is back.`,
     };
   }
 
@@ -279,6 +288,8 @@ export default class AiFirstResponderEligibility {
         createdByUserId: true,
         incidentSeverityId: true,
         monitors: { _id: true },
+        services: { _id: true },
+        serviceLevelObjectives: { _id: true },
       },
       props: { isRoot: true },
     });
@@ -294,6 +305,25 @@ export default class AiFirstResponderEligibility {
       .filter((id: string): boolean => {
         return id !== "";
       });
+
+    const serviceIds: Array<string> = (incident.services || [])
+      .map((service: Service): string => {
+        return service.id?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return id !== "";
+      });
+
+    const sloIds: Array<string> = (incident.serviceLevelObjectives || [])
+      .map((slo: ServiceLevelObjective): string => {
+        return slo.id?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return id !== "";
+      });
+
+    const hasTelemetryOrSloSignal: boolean =
+      serviceIds.length > 0 || sloIds.length > 0;
 
     const highestSeverity: IncidentSeverity | null =
       await IncidentSeverityService.findOneBy({
@@ -327,17 +357,26 @@ export default class AiFirstResponderEligibility {
         recordKind: "incident",
       }),
       hasMonitor: monitorIds.length > 0,
+      hasTelemetryOrSloSignal,
       unattendedFixTargetCount: await this.countUnattendedFixTargets({
         projectId: data.projectId,
         incidentId: data.incidentId,
       }),
       hasRecentAiResolvedRecurrence:
-        monitorIds.length > 0 &&
-        (await this.hasRecentAiResolvedIncidentOfMonitors({
-          projectId: data.projectId,
-          incidentId: data.incidentId,
-          monitorIds: monitorIds,
-        })),
+        monitorIds.length > 0
+          ? await this.hasRecentAiResolvedIncidentOfMonitors({
+              projectId: data.projectId,
+              incidentId: data.incidentId,
+              monitorIds: monitorIds,
+            })
+          : hasTelemetryOrSloSignal
+            ? await this.hasRecentAiResolvedIncidentOfSignals({
+                projectId: data.projectId,
+                incidentId: data.incidentId,
+                serviceIds,
+                sloIds,
+              })
+            : false,
     };
   }
 
@@ -352,6 +391,8 @@ export default class AiFirstResponderEligibility {
         createdByUserId: true,
         alertSeverityId: true,
         monitorId: true,
+        services: { _id: true },
+        serviceLevelObjectives: { _id: true },
       },
       props: { isRoot: true },
     });
@@ -359,6 +400,25 @@ export default class AiFirstResponderEligibility {
     if (!alert) {
       throw new Error(`Alert ${data.alertId.toString()} not found.`);
     }
+
+    const serviceIds: Array<string> = (alert.services || [])
+      .map((service: Service): string => {
+        return service.id?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return id !== "";
+      });
+
+    const sloIds: Array<string> = (alert.serviceLevelObjectives || [])
+      .map((slo: ServiceLevelObjective): string => {
+        return slo.id?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return id !== "";
+      });
+
+    const hasTelemetryOrSloSignal: boolean =
+      serviceIds.length > 0 || sloIds.length > 0;
 
     const highestSeverity: AlertSeverity | null =
       await AlertSeverityService.findOneBy({
@@ -388,6 +448,7 @@ export default class AiFirstResponderEligibility {
         recordKind: "alert",
       }),
       hasMonitor: Boolean(alert.monitorId),
+      hasTelemetryOrSloSignal,
       unattendedFixTargetCount: await this.countUnattendedFixTargets({
         projectId: data.projectId,
         alertId: data.alertId,
@@ -398,7 +459,14 @@ export default class AiFirstResponderEligibility {
             alertId: data.alertId,
             monitorId: alert.monitorId,
           })
-        : false,
+        : hasTelemetryOrSloSignal
+          ? await this.hasRecentAiResolvedAlertOfSignals({
+              projectId: data.projectId,
+              alertId: data.alertId,
+              serviceIds,
+              sloIds,
+            })
+          : false,
     };
   }
 
@@ -617,6 +685,124 @@ export default class AiFirstResponderEligibility {
         })
       ).toNumber() > 0
     );
+  }
+
+  public static async hasRecentAiResolvedIncidentOfSignals(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    serviceIds: Array<string>;
+    sloIds: Array<string>;
+  }): Promise<boolean> {
+    if (data.serviceIds.length === 0 && data.sloIds.length === 0) {
+      return false;
+    }
+
+    const incidentIds: Array<string> = (
+      await this.findRecentAiResolvedRuns({
+        projectId: data.projectId,
+        runColumn: "triggeredByIncidentId",
+      })
+    )
+      .map((run: OnCallDutyPolicyExecutionLog): string => {
+        return run.triggeredByIncidentId?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return id !== "" && id !== data.incidentId.toString();
+      });
+
+    if (incidentIds.length === 0) {
+      return false;
+    }
+
+    const incidents: Array<Incident> = await IncidentService.findBy({
+      query: {
+        projectId: data.projectId,
+        _id: QueryHelper.any(Array.from(new Set(incidentIds))),
+      },
+      select: {
+        _id: true,
+        services: { _id: true },
+        serviceLevelObjectives: { _id: true },
+      },
+      limit: RECURRENCE_RUNS_READ_LIMIT,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const serviceSet: Set<string> = new Set<string>(data.serviceIds);
+    const sloSet: Set<string> = new Set<string>(data.sloIds);
+
+    return incidents.some((incident: Incident): boolean => {
+      return (
+        (incident.services || []).some((service: Service): boolean => {
+          return serviceSet.has(service.id?.toString() || "");
+        }) ||
+        (incident.serviceLevelObjectives || []).some(
+          (slo: ServiceLevelObjective): boolean => {
+            return sloSet.has(slo.id?.toString() || "");
+          },
+        )
+      );
+    });
+  }
+
+  public static async hasRecentAiResolvedAlertOfSignals(data: {
+    projectId: ObjectID;
+    alertId: ObjectID;
+    serviceIds: Array<string>;
+    sloIds: Array<string>;
+  }): Promise<boolean> {
+    if (data.serviceIds.length === 0 && data.sloIds.length === 0) {
+      return false;
+    }
+
+    const alertIds: Array<string> = (
+      await this.findRecentAiResolvedRuns({
+        projectId: data.projectId,
+        runColumn: "triggeredByAlertId",
+      })
+    )
+      .map((run: OnCallDutyPolicyExecutionLog): string => {
+        return run.triggeredByAlertId?.toString() || "";
+      })
+      .filter((id: string): boolean => {
+        return id !== "" && id !== data.alertId.toString();
+      });
+
+    if (alertIds.length === 0) {
+      return false;
+    }
+
+    const alerts: Array<Alert> = await AlertService.findBy({
+      query: {
+        projectId: data.projectId,
+        _id: QueryHelper.any(Array.from(new Set(alertIds))),
+      },
+      select: {
+        _id: true,
+        services: { _id: true },
+        serviceLevelObjectives: { _id: true },
+      },
+      limit: RECURRENCE_RUNS_READ_LIMIT,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const serviceSet: Set<string> = new Set<string>(data.serviceIds);
+    const sloSet: Set<string> = new Set<string>(data.sloIds);
+
+    return alerts.some((alert: Alert): boolean => {
+      return (
+        (alert.services || []).some((service: Service): boolean => {
+          return serviceSet.has(service.id?.toString() || "");
+        }) ||
+        (alert.serviceLevelObjectives || []).some(
+          (slo: ServiceLevelObjective): boolean => {
+            return sloSet.has(slo.id?.toString() || "");
+          },
+        )
+      );
+    });
   }
 
   // Runs whose hold OneUptime AI ended by resolving their record, lately.

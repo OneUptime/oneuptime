@@ -1,4 +1,8 @@
 import { JSONObject } from "../JSON";
+import {
+  TelemetryVerificationBaseline,
+  TelemetryVerificationBaselineUtil,
+} from "./TelemetryVerificationBaseline";
 
 /*
  * A FIX OneUptime AI MADE, OR PROPOSES, THROUGH THE PROJECT'S EXTERNAL MCP
@@ -57,6 +61,12 @@ export interface ExternalMcpToolCall {
 
 export interface ExternalMcpToolCallPlan {
   calls: Array<ExternalMcpToolCall>;
+  /*
+   * Pre-remediation telemetry / SLO snapshot captured for monitor-less
+   * subjects (TelemetryRemediationVerifier) so every verification sweep
+   * compares live post-remediation signals against one immutable baseline.
+   */
+  telemetryVerificationBaseline?: TelemetryVerificationBaseline | undefined;
 }
 
 // How much of each answer is kept on the suggestion.
@@ -139,24 +149,44 @@ export class ExternalMcpToolCallPlanUtil {
       });
     }
 
-    return { calls };
+    const telemetryVerificationBaseline:
+      | TelemetryVerificationBaseline
+      | undefined = TelemetryVerificationBaselineUtil.parse(
+      (value as JSONObject)["telemetryVerificationBaseline"],
+    );
+
+    return {
+      calls,
+      ...(telemetryVerificationBaseline
+        ? { telemetryVerificationBaseline }
+        : {}),
+    };
   }
 
   // A plan as stored: undefined fields left out.
   public static toJSON(plan: ExternalMcpToolCallPlan): JSONObject {
-    return {
+    const json: JSONObject = {
       calls: plan.calls.map((call: ExternalMcpToolCall): JSONObject => {
-        const json: JSONObject = {};
+        const callJson: JSONObject = {};
 
         for (const [key, value] of Object.entries(call)) {
           if (value !== undefined) {
-            json[key] = value as JSONObject[keyof JSONObject];
+            callJson[key] = value as JSONObject[keyof JSONObject];
           }
         }
 
-        return json;
+        return callJson;
       }),
     };
+
+    if (plan.telemetryVerificationBaseline) {
+      json["telemetryVerificationBaseline"] =
+        TelemetryVerificationBaselineUtil.toJSON(
+          plan.telemetryVerificationBaseline,
+        );
+    }
+
+    return json;
   }
 
   // The calls a person's approval makes.

@@ -69186,5 +69186,21 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعده، OneUptime AI هر استثنایی را که پیدا کند بی‌درنگ بررسی می‌کند و وقتی اصلاح روشن باشد، برای هر کدام که بتواند اصلاح کند یک Pull Request باز می‌کند. قاعده اضافه کنید تا انتخاب کنید روی کدام سرویس‌ها و چگونه کار کند.",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعده، OneUptime AI هر مشکلی را که در لاگ‌های شما پیدا کند بی‌درنگ بررسی می‌کند و وقتی اصلاح روشن باشد، برای هر کدام که بتواند اصلاح کند یک Pull Request باز می‌کند. قاعده اضافه کنید تا انتخاب کنید روی کدام سرویس‌ها و چگونه کار کند.",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعده، OneUptime AI هر مشکلی را که در متریک‌های شما پیدا کند بی‌درنگ بررسی می‌کند و وقتی اصلاح روشن باشد، برای هر کدام که بتواند اصلاح کند یک Pull Request باز می‌کند. قاعده اضافه کنید تا انتخاب کنید روی کدام سرویس‌ها و چگونه کار کند.",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعده، OneUptime AI هر مشکلی را که در ترِیس‌های شما پیدا کند بی‌درنگ بررسی می‌کند و وقتی اصلاح روشن باشد، برای هر کدام که بتواند اصلاح کند یک Pull Request باز می‌کند. قاعده اضافه کنید تا انتخاب کنید روی کدام سرویس‌ها و چگونه کار کند."
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعده، OneUptime AI هر مشکلی را که در ترِیس‌های شما پیدا کند بی‌درنگ بررسی می‌کند و وقتی اصلاح روشن باشد، برای هر کدام که بتواند اصلاح کند یک Pull Request باز می‌کند. قاعده اضافه کنید تا انتخاب کنید روی کدام سرویس‌ها و چگونه کار کند.",
+  "Allow read-only queries against this project's logs, metrics, traces, exceptions, incidents, SLOs, and recent changes.": "اجازه به کوئری‌های فقط‌خواندنی روی لاگ‌ها، متریک‌ها، ترِیس‌ها، استثناها، حوادث، SLOها و تغییرات اخیر این پروژه.",
+  "Improved in production": "بهبود یافته در محیط تولید",
+  "Log issues fixed": "مشکلات لاگ برطرف‌شده",
+  "Maximum Steps": "حداکثر گام‌ها",
+  "Maximum model turns when observability tools are enabled, from 1 to 15. Defaults to 5.": "حداکثر نوبت‌های مدل هنگام فعال بودن ابزارهای مشاهده‌پذیری، از 1 تا 15. پیش‌فرض 5 است.",
+  "Metric issues fixed": "مشکلات متریک برطرف‌شده",
+  "No improvement after the fix": "بدون بهبود پس از رفع مشکل",
+  "Number of model turns executed during this step.": "تعداد نوبت‌های مدل اجراشده در طول این گام.",
+  "Number of read-only observability tool calls executed during this step.": "تعداد فراخوانی‌های ابزار مشاهده‌پذیری فقط‌خواندنی اجراشده در طول این گام.",
+  "Optional JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.": "طرح‌واره JSON اختیاری برای خروجی ساختاریافته. JSON اعتبارسنجی‌شده برای انشعاب قطعی در خروجی ساختاریافته برگردانده می‌شود.",
+  "Output JSON Schema": "طرح‌واره JSON خروجی",
+  "Slow code made faster": "کد کند سریع‌تر شد",
+  "Steps Used": "گام‌های استفاده‌شده",
+  "Structured Output": "خروجی ساختاریافته",
+  "Use Observability Tools": "استفاده از ابزارهای مشاهده‌پذیری",
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON اعتبارسنجی‌شده مطابق با طرح‌واره JSON خروجی، قابل استفاده مستقیم در گام‌های اگر / وگرنه و انتخاب / حالت."
 }

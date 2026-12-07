@@ -240,6 +240,17 @@ export interface CodeHostOpenedPullRequest {
 }
 
 /*
+ * Outcome of a best-effort request for pull (or merge) request reviewers.
+ * Non-blocking: a partial or complete refusal by the host is recorded on
+ * `error` rather than failing the pull request that already opened.
+ */
+export interface CodeHostReviewerRequestResult {
+  requestedReviewers: Array<string>;
+  requestedTeamReviewers: Array<string>;
+  error?: string | undefined;
+}
+
+/*
  * One commit, as a deploy's list of them says it (get_change_details):
  * the first line of its message, who wrote it, when, and the pull (or
  * merge) requests its message names.

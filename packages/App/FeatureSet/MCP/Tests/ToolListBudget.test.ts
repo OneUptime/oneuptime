@@ -167,9 +167,18 @@ import ModelType from "../Types/ModelType";
  * IncidentPostmortemVersion (5 tools, #12076) to the `incidents` toolset
  * (11 generated tools, 7,340 bytes), taking the full ?toolsets=all catalog
  * (460 tools) from 372,513 to 379,853 bytes while the default `core` profile
- * stayed unchanged.
+ * stayed unchanged. 413,000 on 2026-12-07 (#13201): 37 curated read-only SRE
+ * & Analytics intelligence tools backed by OneUptime's internal `AIToolbox`
+ * (`get_trace`, `baseline_anomaly`, `top_exceptions`, `log_histogram`,
+ * `get_profile_hotspots`, `compare_profiles`, `recent_changes`,
+ * `find_code_for_exception`, `query_slos`, timelines, investigations, and
+ * resource/RUM/security analytics) joined the `sre` (alias `intelligence`)
+ * toolset (31,502 bytes after compacting schema descriptions), taking
+ * `?toolsets=all` (497 tools) from 379,853 to 411,355 bytes while the default
+ * `core` profile swapped 6 redundant raw CRUD reads for the 6 flagship SRE
+ * intelligence tools and stayed at 60 tools under 64,000 bytes.
  */
-const MAX_TOOLS_LIST_BYTES: number = 381_000;
+const MAX_TOOLS_LIST_BYTES: number = 413_000;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000

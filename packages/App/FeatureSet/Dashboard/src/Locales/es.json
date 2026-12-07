@@ -69186,5 +69186,21 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Sin reglas, la IA de OneUptime analiza de inmediato cada excepción que encuentra y abre una pull request para cada una que pueda corregir mientras la corrección está activada. Añade reglas para elegir en qué servicios trabaja y cómo.",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus registros y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Añade reglas para elegir en qué servicios trabaja y cómo.",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus métricas y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Añade reglas para elegir en qué servicios trabaja y cómo.",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus trazas y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Añade reglas para elegir en qué servicios trabaja y cómo."
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "Sin reglas, la IA de OneUptime analiza de inmediato cada problema en tus trazas y abre una pull request para cada uno que pueda corregir mientras la corrección está activada. Añade reglas para elegir en qué servicios trabaja y cómo.",
+  "Allow read-only queries against this project's logs, metrics, traces, exceptions, incidents, SLOs, and recent changes.": "Permitir consultas de solo lectura en los registros, métricas, trazas, excepciones, incidentes, SLO y cambios recientes de este proyecto.",
+  "Improved in production": "Mejorado en producción",
+  "Log issues fixed": "Problemas de registros corregidos",
+  "Maximum Steps": "Máximo de pasos",
+  "Maximum model turns when observability tools are enabled, from 1 to 15. Defaults to 5.": "Número máximo de turnos del modelo cuando las herramientas de observabilidad están activadas, de 1 a 15. El valor predeterminado es 5.",
+  "Metric issues fixed": "Problemas de métricas corregidos",
+  "No improvement after the fix": "Sin mejoras tras la corrección",
+  "Number of model turns executed during this step.": "Número de turnos del modelo ejecutados durante este paso.",
+  "Number of read-only observability tool calls executed during this step.": "Número de llamadas a herramientas de observabilidad de solo lectura ejecutadas durante este paso.",
+  "Optional JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.": "Esquema JSON opcional para la salida estructurada. El JSON validado se devuelve en Salida estructurada para ramificaciones deterministas.",
+  "Output JSON Schema": "Esquema JSON de salida",
+  "Slow code made faster": "Código lento optimizado",
+  "Steps Used": "Pasos usados",
+  "Structured Output": "Salida estructurada",
+  "Use Observability Tools": "Usar herramientas de observabilidad",
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON validado que coincide con Esquema JSON de salida, utilizable directamente en pasos Si / Si no y Según / Caso."
 }

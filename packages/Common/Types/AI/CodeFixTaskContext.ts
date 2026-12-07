@@ -6,6 +6,9 @@ import { CodeHost, CodeHostCapability } from "../CodeRepository/CodeHost";
 import CodeRepositoryType from "../CodeRepository/CodeRepositoryType";
 import { ProductionReviewCaughtLeak } from "../CodeRepository/ProductionReviewSensitiveData";
 import { CodeTaskBranchName, CodeTaskRequest } from "./CodeTask";
+import FixProductionCheck, {
+  FixProductionCheckHelper,
+} from "./FixProductionCheck";
 import {
   ProductionReviewPosting,
   ProductionReviewTrigger,
@@ -782,6 +785,19 @@ export interface CodeFixTaskContext {
    * or `codeHostPullRequest` (for GitLab/Forgejo MRs/PRs).
    */
   ciFailureAutoRepair?: CiFailureAutoRepairTaskContext | undefined;
+  /*
+   * Round-2 code-fix run triggered after a merged AI fix PR regressed in
+   * production (Issue #13180). Persisted inside AIRun.taskContext so automatic
+   * follow-ups are strictly capped at 1 per original fix and never chain into
+   * Round-3.
+   */
+  regressionFollowUp?: FixRegressionFollowUpTaskContext | undefined;
+  /*
+   * Deterministic Git revert PR task queued via Runner when direct CodeHost
+   * revert is ineligible (e.g. added/renamed files or subsequent edits on the
+   * target branch) (Issue #13180).
+   */
+  gitRevert?: GitRevertTaskContext | undefined;
 }
 
 export enum CiFailureRepairTriggerSource {
@@ -1192,6 +1208,189 @@ export function getCodeHostCommandConversationNumber(
   command: CodeHostCommandTaskContext,
 ): number {
   return (command.pullRequestNumber ?? command.issueNumber)!;
+}
+
+export enum FixRegressionFollowUpTrigger {
+  Automatic = "automatic",
+  Manual = "manual",
+}
+
+/*
+ * Context for a Round-2 code-fix run queued after a merged OneUptime AI fix
+ * regressed in production (Issue #13180). Stored inside AIRun.taskContext so
+ * prior follow-up attempts per original fix can be counted, deduplicated, and
+ * capped without Postgres schema changes.
+ */
+export interface FixRegressionFollowUpTaskContext {
+  // Original regressed AIAgentTaskPullRequest row id.
+  originalPullRequestId: string;
+  // Originating AIRun id of the regressed pull request, when present.
+  originalAiRunId?: string | undefined;
+  // Pull request number, URL, and merge commit SHA of the failed Round-1 fix.
+  originalPullRequestNumber?: number | undefined;
+  originalPullRequestUrl?: string | undefined;
+  originalMergeCommitSha?: string | undefined;
+  // 2 for the Round-2 follow-up; prevents Round-2 -> Round-3 auto chains.
+  roundNumber: number;
+  trigger: FixRegressionFollowUpTrigger;
+  productionCheck?: FixProductionCheck | undefined;
+  // Bounded, redacted summaries assembled at follow-up queue time.
+  regressionSummary: string;
+  previousDiffSummary?: string | undefined;
+  postDeployTelemetrySummary?: string | undefined;
+  deployedVersion?: string | undefined;
+  deployedCommitSha?: string | undefined;
+}
+
+export interface GitRevertTaskContext {
+  originalPullRequestId: string;
+  originalPullRequestNumber?: number | undefined;
+  originalMergeCommitSha: string;
+  revertBranchName: string;
+  baseBranchName: string;
+}
+
+const MAX_REGRESSION_FOLLOWUP_TEXT: number = 12_000;
+
+function isFixRegressionFollowUpTrigger(
+  value: unknown,
+): value is FixRegressionFollowUpTrigger {
+  return (
+    value === FixRegressionFollowUpTrigger.Automatic ||
+    value === FixRegressionFollowUpTrigger.Manual
+  );
+}
+
+export function getFixRegressionFollowUpTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): FixRegressionFollowUpTaskContext | null {
+  const followUp: FixRegressionFollowUpTaskContext | undefined =
+    taskContext?.regressionFollowUp;
+
+  if (!followUp || typeof followUp !== "object" || Array.isArray(followUp)) {
+    return null;
+  }
+
+  const originalPullRequestId: string =
+    typeof followUp.originalPullRequestId === "string"
+      ? followUp.originalPullRequestId.trim()
+      : "";
+
+  if (
+    !originalPullRequestId ||
+    typeof followUp.roundNumber !== "number" ||
+    !Number.isSafeInteger(followUp.roundNumber) ||
+    followUp.roundNumber < 2 ||
+    !isFixRegressionFollowUpTrigger(followUp.trigger)
+  ) {
+    return null;
+  }
+
+  const originalAiRunId: string =
+    typeof followUp.originalAiRunId === "string"
+      ? followUp.originalAiRunId.trim()
+      : "";
+  const originalPullRequestUrl: string =
+    typeof followUp.originalPullRequestUrl === "string"
+      ? followUp.originalPullRequestUrl.trim().slice(0, 2000)
+      : "";
+  const originalMergeCommitSha: string =
+    typeof followUp.originalMergeCommitSha === "string"
+      ? followUp.originalMergeCommitSha.trim().slice(0, 100)
+      : "";
+  const regressionSummary: string =
+    typeof followUp.regressionSummary === "string"
+      ? followUp.regressionSummary.slice(0, MAX_REGRESSION_FOLLOWUP_TEXT)
+      : "";
+  const previousDiffSummary: string =
+    typeof followUp.previousDiffSummary === "string"
+      ? followUp.previousDiffSummary.slice(0, MAX_REGRESSION_FOLLOWUP_TEXT)
+      : "";
+  const postDeployTelemetrySummary: string =
+    typeof followUp.postDeployTelemetrySummary === "string"
+      ? followUp.postDeployTelemetrySummary.slice(
+          0,
+          MAX_REGRESSION_FOLLOWUP_TEXT,
+        )
+      : "";
+  const deployedVersion: string =
+    typeof followUp.deployedVersion === "string"
+      ? followUp.deployedVersion.trim().slice(0, 100)
+      : "";
+  const deployedCommitSha: string =
+    typeof followUp.deployedCommitSha === "string"
+      ? followUp.deployedCommitSha.trim().slice(0, 100)
+      : "";
+  const productionCheck: FixProductionCheck | undefined =
+    FixProductionCheckHelper.fromDatabaseValue(followUp.productionCheck);
+
+  return {
+    originalPullRequestId,
+    ...(originalAiRunId ? { originalAiRunId } : {}),
+    ...(typeof followUp.originalPullRequestNumber === "number" &&
+    Number.isSafeInteger(followUp.originalPullRequestNumber) &&
+    followUp.originalPullRequestNumber > 0
+      ? { originalPullRequestNumber: followUp.originalPullRequestNumber }
+      : {}),
+    ...(originalPullRequestUrl ? { originalPullRequestUrl } : {}),
+    ...(originalMergeCommitSha ? { originalMergeCommitSha } : {}),
+    roundNumber: followUp.roundNumber,
+    trigger: followUp.trigger,
+    ...(productionCheck ? { productionCheck } : {}),
+    regressionSummary,
+    ...(previousDiffSummary ? { previousDiffSummary } : {}),
+    ...(postDeployTelemetrySummary ? { postDeployTelemetrySummary } : {}),
+    ...(deployedVersion ? { deployedVersion } : {}),
+    ...(deployedCommitSha ? { deployedCommitSha } : {}),
+  };
+}
+
+export function getGitRevertTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): GitRevertTaskContext | null {
+  const revert: GitRevertTaskContext | undefined = taskContext?.gitRevert;
+
+  if (!revert || typeof revert !== "object" || Array.isArray(revert)) {
+    return null;
+  }
+
+  const originalPullRequestId: string =
+    typeof revert.originalPullRequestId === "string"
+      ? revert.originalPullRequestId.trim()
+      : "";
+  const originalMergeCommitSha: string =
+    typeof revert.originalMergeCommitSha === "string"
+      ? revert.originalMergeCommitSha.trim()
+      : "";
+  const revertBranchName: string =
+    typeof revert.revertBranchName === "string"
+      ? revert.revertBranchName.trim()
+      : "";
+  const baseBranchName: string =
+    typeof revert.baseBranchName === "string"
+      ? revert.baseBranchName.trim()
+      : "";
+
+  if (
+    !originalPullRequestId ||
+    !originalMergeCommitSha ||
+    !revertBranchName ||
+    !baseBranchName
+  ) {
+    return null;
+  }
+
+  return {
+    originalPullRequestId,
+    ...(typeof revert.originalPullRequestNumber === "number" &&
+    Number.isSafeInteger(revert.originalPullRequestNumber) &&
+    revert.originalPullRequestNumber > 0
+      ? { originalPullRequestNumber: revert.originalPullRequestNumber }
+      : {}),
+    originalMergeCommitSha,
+    revertBranchName,
+    baseBranchName,
+  };
 }
 
 export default CodeFixTaskContext;
