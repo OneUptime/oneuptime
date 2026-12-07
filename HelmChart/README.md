@@ -106,6 +106,19 @@ an account, uninstalls, installs again under the same name, waits again, and
 signs in with that account: the new install has to keep the old one's keys and
 database passwords to let it in.
 
+## Subcharts
+
+The `oneuptime` chart installs KEDA, CloudNativePG and the Altinity ClickHouse
+operator as subcharts, from the `dependencies:` of its `Chart.yaml`, and keeps
+their archives in `charts/`. When you change a dependency there (its version,
+repository or `condition`), run `helm dependency update HelmChart/Public/oneuptime`
+and commit the new `Chart.lock` with the archives it leaves in `charts/`. Helm's
+lock digest covers every field of every dependency, so a stale lock makes
+`helm dependency build` refuse the chart, for anyone who restores the subcharts
+from it (`helm pull --untar` of the published chart packages the same lock).
+[`Tests/Ops/HelmChartLock.test.js`](../Tests/Ops/HelmChartLock.test.js) fails
+until the lock matches.
+
 ## Marketplace editions
 
 Self-hosted OneUptime Enterprise is also sold on AWS Marketplace (Amazon EKS),
