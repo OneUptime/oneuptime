@@ -1,5 +1,6 @@
 import { JSONObject } from "../../../../Types/JSON";
 import ExternalMcpServerTransport from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerTransport";
+import { McpProxyTransportMode } from "../../../../Types/AI/ExternalMcpServer/McpRunnerProxy";
 import { ExternalMcpServerFailureKind } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import {
   MAX_EXTERNAL_MCP_RESPONSE_BYTES,
@@ -87,6 +88,31 @@ export interface McpClientInfo {
   version: string;
 }
 
+/*
+ * Alternate transport delegate (such as McpRunnerProxyClient, issue #13206)
+ * that executes MCP operations through a project Runner while exposing the
+ * exact McpClient contract to ExternalMcpServerConnection and McpRunToolkit.
+ */
+export interface McpProxyTransportClient {
+  getConnectTimeoutMs(): number;
+  getListTimeoutMs(): number;
+  getCallTimeoutMs(): number;
+  redact(text: string, maxChars?: number | undefined): string;
+  connect(): Promise<McpServerHandshake>;
+  listTools(): Promise<McpToolList>;
+  callTool(data: {
+    name: string;
+    arguments: JSONObject;
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<McpToolCallResultJson>;
+  ping(options?: {
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface McpClientOptions {
   url: string;
   /*
@@ -99,6 +125,11 @@ export interface McpClientOptions {
   clientInfo: McpClientInfo;
   userAgent: string;
   transport?: McpHttpTransport | undefined;
+  /*
+   * When present, every MCP operation delegates to this Runner proxy client
+   * instead of opening direct HTTP sockets from the OneUptime server.
+   */
+  proxyClient?: McpProxyTransportClient | undefined;
   connectTimeoutMs?: number | undefined;
   listTimeoutMs?: number | undefined;
   callTimeoutMs?: number | undefined;
@@ -107,6 +138,7 @@ export interface McpClientOptions {
 
 export interface McpServerHandshake {
   transport: ExternalMcpServerTransport;
+  proxyTransportMode?: McpProxyTransportMode | undefined;
   protocolVersion: string;
   serverName?: string | undefined;
   serverTitle?: string | undefined;
@@ -262,6 +294,7 @@ export function readMcpToolDescription(
 export default class McpClient {
   private readonly options: McpClientOptions;
   private readonly transport: McpHttpTransport;
+  private readonly proxyClient: McpProxyTransportClient | undefined;
   private readonly connectTimeoutMs: number;
   private readonly listTimeoutMs: number;
   private readonly callTimeoutMs: number;
@@ -285,6 +318,7 @@ export default class McpClient {
   public constructor(options: McpClientOptions) {
     this.options = options;
     this.transport = options.transport || new GuardedMcpHttpTransport();
+    this.proxyClient = options.proxyClient;
     this.connectTimeoutMs =
       options.connectTimeoutMs ?? getExternalMcpConnectTimeoutMs();
     this.listTimeoutMs = options.listTimeoutMs ?? getExternalMcpListTimeoutMs();
@@ -311,6 +345,10 @@ export default class McpClient {
    * anything a server or a socket said, before it goes in a message.
    */
   public redact(text: string, maxChars: number = 1000): string {
+    if (this.proxyClient) {
+      return this.proxyClient.redact(text, maxChars);
+    }
+
     let redacted: string = text || "";
 
     for (const secret of this.options.getSecretValues()) {
@@ -327,6 +365,10 @@ export default class McpClient {
 
   // Connects (once) and says what the server is.
   public async connect(): Promise<McpServerHandshake> {
+    if (this.proxyClient) {
+      return await this.proxyClient.connect();
+    }
+
     if (this.isClosed) {
       throw new McpClientError({
         kind: ExternalMcpServerFailureKind.Other,
@@ -353,6 +395,10 @@ export default class McpClient {
    * not know tools/list) has an empty list.
    */
   public async listTools(): Promise<McpToolList> {
+    if (this.proxyClient) {
+      return await this.proxyClient.listTools();
+    }
+
     const handshake: McpServerHandshake = await this.connect();
 
     if (!handshake.offersTools) {
@@ -424,6 +470,64 @@ export default class McpClient {
   }
 
   /*
+   * Reads one raw tools/list page directly from the MCP server (preserving
+   * raw annotations, descriptions, and schemas for Runner proxy forwarding).
+   */
+  public async listRawToolsPage(options?: {
+    cursor?: string | undefined;
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<{ tools: Array<JSONObject>; nextCursor?: string | undefined }> {
+    const handshake: McpServerHandshake = await this.connect();
+
+    if (!handshake.offersTools) {
+      return { tools: [] };
+    }
+
+    const result: unknown = await this.request(
+      "tools/list",
+      options?.cursor ? { cursor: options.cursor } : {},
+      options?.timeoutMs ?? this.listTimeoutMs,
+      options?.signal,
+    );
+
+    const resultObject: Record<string, unknown> = isObject(result)
+      ? result
+      : {};
+    const rawTools: Array<JSONObject> = Array.isArray(resultObject["tools"])
+      ? ((resultObject["tools"] as Array<unknown>).filter(
+          (entry: unknown): boolean => {
+            return isObject(entry);
+          },
+        ) as Array<JSONObject>)
+      : [];
+    const nextCursor: string | undefined = readText(resultObject["nextCursor"]);
+
+    return {
+      tools: rawTools,
+      ...(nextCursor ? { nextCursor } : {}),
+    };
+  }
+
+  // Sends an MCP ping request to verify liveness.
+  public async ping(options?: {
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<void> {
+    if (this.proxyClient) {
+      await this.proxyClient.ping(options);
+      return;
+    }
+
+    await this.request(
+      "ping",
+      {},
+      options?.timeoutMs ?? this.connectTimeoutMs,
+      options?.signal,
+    );
+  }
+
+  /*
    * Calls one tool and returns the server's result as it sent it. A tool
    * that failed is a result too (isError); a request the server refused
    * (an unknown tool, wrong arguments) throws McpClientError.
@@ -434,6 +538,10 @@ export default class McpClient {
     timeoutMs?: number | undefined;
     signal?: AbortSignal | undefined;
   }): Promise<McpToolCallResultJson> {
+    if (this.proxyClient) {
+      return await this.proxyClient.callTool(data);
+    }
+
     const result: unknown = await this.request(
       "tools/call",
       { name: data.name, arguments: data.arguments },
@@ -446,6 +554,11 @@ export default class McpClient {
 
   // Ends the session. Never throws.
   public async close(): Promise<void> {
+    if (this.proxyClient) {
+      await this.proxyClient.close();
+      return;
+    }
+
     if (this.isClosed) {
       return;
     }

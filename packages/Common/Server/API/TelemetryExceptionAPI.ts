@@ -19,6 +19,7 @@ import AIAgentTaskPullRequest from "../../Models/DatabaseModels/AIAgentTaskPullR
 import FixProductionCheck, {
   FixProductionCheckHelper,
 } from "../../Types/AI/FixProductionCheck";
+import FixProductionStatus from "../../Types/AI/FixProductionStatus";
 import AIAgentTaskPullRequestService from "../Services/AIAgentTaskPullRequestService";
 import QueryHelper from "../Types/Database/QueryHelper";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -1129,11 +1130,14 @@ export default class TelemetryExceptionAPI extends BaseAPI<
           select: {
             _id: true,
             aiRunId: true,
+            codeRepositoryId: true,
+            mergeCommitSha: true,
             pullRequestUrl: true,
             productionStatus: true,
             productionCheck: true,
             productionStatusAt: true,
             productionSummary: true,
+            productionBaseline: true,
             deployedAt: true,
             deployedVersion: true,
             deployedCommitSha: true,
@@ -1151,6 +1155,12 @@ export default class TelemetryExceptionAPI extends BaseAPI<
           continue;
         }
 
+        const isRegressed: boolean =
+          pullRequest.productionStatus === FixProductionStatus.Regressed;
+        const pullRequestId: string | undefined =
+          pullRequest.id?.toString() ||
+          (pullRequest._id ? String(pullRequest._id) : undefined);
+
         byRunId.set(runId, {
           status: pullRequest.productionStatus || null,
           // An exception's fixes are watched for the exception.
@@ -1164,6 +1174,29 @@ export default class TelemetryExceptionAPI extends BaseAPI<
           deployedVersion: pullRequest.deployedVersion || null,
           deployedCommitSha: pullRequest.deployedCommitSha || null,
           pullRequestUrl: pullRequest.pullRequestUrl?.toString() || null,
+          ...(isRegressed && pullRequestId ? { pullRequestId } : {}),
+          ...(isRegressed &&
+          pullRequest.mergeCommitSha &&
+          pullRequest.codeRepositoryId
+            ? { canRevert: true }
+            : {}),
+          ...(isRegressed &&
+          pullRequest.productionBaseline?.revert?.pullRequestUrl
+            ? {
+                revertPullRequestUrl:
+                  pullRequest.productionBaseline.revert.pullRequestUrl,
+              }
+            : {}),
+          ...(isRegressed && pullRequest.productionBaseline?.revert?.aiRunId
+            ? { revertAiRunId: pullRequest.productionBaseline.revert.aiRunId }
+            : {}),
+          ...(isRegressed &&
+          pullRequest.productionBaseline?.round2FollowUp?.aiRunId
+            ? {
+                round2AiRunId:
+                  pullRequest.productionBaseline.round2FollowUp.aiRunId,
+              }
+            : {}),
         } as JSONObject);
       }
     } catch (error) {
