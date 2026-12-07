@@ -760,11 +760,13 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
             <div className="flex flex-wrap items-center gap-2">
               {attributesView === "list" &&
               attributes.length > ATTRIBUTE_FILTER_THRESHOLD ? (
-                <div className="relative min-w-[10rem] flex-1">
-                  <Icon
-                    icon={IconProp.Search}
-                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400"
-                  />
+                <div className="group relative min-w-[10rem] flex-1">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+                  >
+                    <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
+                  </span>
                   <input
                     type="search"
                     value={attributeFilter}
@@ -776,7 +778,7 @@ const TraceSpanPanel: FunctionComponent<ComponentProps> = (
                       attributes.length,
                     )}
                     aria-label={translator.translateText("Filter attributes")}
-                    className="w-full rounded-md border border-gray-200 py-1.5 pl-8 pr-2 text-xs placeholder-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
+                    className="w-full rounded-md border border-gray-200 py-1.5 ps-8 pe-2.5 text-xs placeholder-gray-400 transition-colors focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-400"
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                       setAttributeFilter(event.target.value);
                     }}
