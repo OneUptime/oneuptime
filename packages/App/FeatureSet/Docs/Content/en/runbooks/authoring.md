@@ -221,6 +221,8 @@ Ask AI to analyze, summarize or decide something mid-run. The response becomes t
 
 To keep a person in the loop, turn on **Require approval** on the step after an AI step: the AI analyzes, a responder reads its answer, and the remediation step runs only once they approve it.
 
+When the project has enabled [External MCP Servers](/docs/ai/external-mcp-servers), an AI step can list and call their read-only tools — both tools the server marks read-only and tools a Project Admin marked read-only — during the run. Tools that may change something are never called in an AI step because there is no per-call approval card; put changes in a later step with **Require approval** on, or approve them in Ask AI.
+
 **What the AI never sees.** An AI step's answer is stored as step output on the execution, and executions are readable by anyone with runbook-read permission, a wider audience than the incident's. So the trigger context leaves out **private internal notes** and **Slack and Microsoft Teams channel messages**. The output of earlier steps is scanned for secrets (tokens, keys, credentials), which are redacted before it is sent to the model. Embedded images and long encoded data, such as a screenshot pasted into an incident's description, are left out too, with a short note in their place.
 
 AI steps are metered and billed like any other AI feature. The step fails, with a message that says why, when it has no prompt, when AI features are turned off for the project, when no LLM provider is available, or when the pinned provider is no longer available to the project. Turn on **Continue on failure** if the rest of the runbook should still run.

@@ -844,11 +844,13 @@ const ResourceTopologyMap: FunctionComponent<ComponentProps> = (
         data-testid="resource-topology-toolbar"
         className="flex flex-wrap items-center gap-x-3 gap-y-2"
       >
-        <div className="relative min-w-[15rem] flex-1">
-          <Icon
-            icon={IconProp.Search}
-            className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-gray-400"
-          />
+        <div className="group relative min-w-[15rem] flex-1">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+          >
+            <Icon icon={IconProp.Search} className="h-4 w-4" />
+          </span>
           <input
             type="search"
             data-testid="resource-topology-search"
@@ -858,7 +860,7 @@ const ResourceTopologyMap: FunctionComponent<ComponentProps> = (
             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
               setSearch(event.target.value);
             }}
-            className="w-full rounded-lg border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm text-gray-900 placeholder-gray-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className="w-full rounded-lg border border-gray-200 bg-white py-2 ps-9 pe-3 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
           />
         </div>
         <div

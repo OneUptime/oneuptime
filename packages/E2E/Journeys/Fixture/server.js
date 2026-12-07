@@ -21,6 +21,21 @@ const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const {
   resolveEnterpriseBuild,
 } = require("../../../Common/UI/esbuild-enterprise.js");
+
+/*
+ * THE BUILD'S MEMORY, HELD NEAR WHAT IT USES (#13170). The two bundles are
+ * the whole Dashboard and the Admin Dashboard's Settings, and the Go
+ * runtime let esbuild's service grow to 11.7 GB building them on App Test's
+ * four CPUs, 7 GB of it live. RunUiSuites.js runs two suites at a time on a
+ * 16 GB runner, so when another suite was building beside it, the kernel
+ * killed the service and the suite failed before its first test ("The
+ * service was stopped"). With a soft limit of 6GiB its peak is 7.3 GB, for
+ * about 6 s more of building. The service starts on the first build, with
+ * this process's environment; a limit the caller sets is kept.
+ */
+if (!process.env.GOMEMLIMIT) {
+  process.env.GOMEMLIMIT = "6GiB";
+}
 const esbuild = require("../../../Common/node_modules/esbuild");
 
 const repository = path.resolve(__dirname, "../../../..");

@@ -9,7 +9,6 @@ import NotificationSettingEventType from "Common/Types/NotificationSetting/Notif
 import User from "Common/UI/Utils/User";
 import UserNotificationSetting from "Common/Models/DatabaseModels/UserNotificationSetting";
 import React, {
-  Fragment,
   FunctionComponent,
   ReactElement,
   useEffect,
@@ -20,7 +19,7 @@ import React, {
 } from "react";
 import { useInRouterContext, useLocation } from "react-router-dom";
 import Navigation from "Common/UI/Utils/Navigation";
-import { Tab } from "Common/UI/Components/Tabs/Tab";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
 import NotificationSettingsTab, {
   DEFAULT_NOTIFICATION_SETTINGS_TAB,
   NOTIFICATION_SETTINGS_TAB_NAMES,
@@ -1492,13 +1491,15 @@ const NotificationSettingsBody: FunctionComponent<
   };
 
   return (
-    <Fragment>
-      <NotificationSettingsIntro />
-      {isReady && !settings.loadError ? (
-        <ChannelsNotSetUp channels={channels} />
-      ) : (
-        <></>
-      )}
+    <div className="space-y-5">
+      <div className="space-y-3">
+        <NotificationSettingsIntro />
+        {isReady && !settings.loadError ? (
+          <ChannelsNotSetUp channels={channels} />
+        ) : (
+          <></>
+        )}
+      </div>
       {isReady && !settings.loadError ? (
         <NotificationPresetsCard
           eventTypes={ALL_EVENT_TYPES}
@@ -1510,6 +1511,7 @@ const NotificationSettingsBody: FunctionComponent<
       )}
       <Tabs
         label="Notification Settings"
+        variant={TabsVariant.Underline}
         initialTabName={NOTIFICATION_SETTINGS_TAB_NAMES[urlTab]}
         selectedTabName={
           externalTab ? NOTIFICATION_SETTINGS_TAB_NAMES[externalTab] : undefined
@@ -1599,7 +1601,7 @@ const NotificationSettingsBody: FunctionComponent<
           }
         }}
       />
-    </Fragment>
+    </div>
   );
 };
 

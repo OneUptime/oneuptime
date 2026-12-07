@@ -237,6 +237,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
   const [filterQuery, setFilterQuery] = useState<string>("");
+  const filterInputRef: RefObject<HTMLInputElement> =
+    useRef<HTMLInputElement>(null);
   // The lists that scroll: the desktop menu's, and the phone menu's when open.
   const desktopListRef: RefObject<HTMLElement> = useRef<HTMLElement>(null);
   // The desktop menu's card, fitted to end above the window's bottom edge.
@@ -712,13 +714,16 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       }
 
       return (
-        <div className="flex-shrink-0 border-b border-gray-100 px-2.5 py-2">
-          <div className="relative flex items-center">
-            <Icon
-              icon={IconProp.Search}
-              className="pointer-events-none absolute start-2.5 h-3.5 w-3.5 text-gray-400"
-            />
+        <div className="flex-shrink-0 border-b border-gray-100 p-2">
+          <div className="group relative">
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
+            >
+              <Icon icon={IconProp.Search} className="h-4 w-4" />
+            </span>
             <input
+              ref={filterInputRef}
               data-unsaved-changes-ignore
               data-testid="side-menu-filter"
               type="text"
@@ -735,17 +740,25 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               placeholder={translatedFilterPlaceholder}
               aria-label={filterAriaLabel || translatedFilterPlaceholder}
               autoComplete="off"
-              className="w-full rounded-lg border border-gray-200 bg-gray-50/70 py-1.5 pe-7 ps-8 text-xs text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              spellCheck={false}
+              className={`block w-full rounded-lg border border-gray-200/80 bg-gray-50/70 py-1.5 ps-9 text-sm leading-5 text-gray-900 placeholder-gray-500 transition-all duration-150 hover:border-gray-300 hover:bg-gray-50 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 ${
+                filterQuery ? "pe-8" : "pe-3"
+              }`}
             />
             {filterQuery ? (
               <button
                 type="button"
                 data-testid="side-menu-filter-clear"
                 aria-label={translateString("Clear filter")}
+                title={translateString("Clear filter")}
+                onMouseDown={(event: React.MouseEvent<HTMLButtonElement>) => {
+                  event.preventDefault();
+                }}
                 onClick={() => {
                   setFilterQuery("");
+                  filterInputRef.current?.focus();
                 }}
-                className="absolute end-1.5 flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className="absolute inset-y-0 end-1.5 my-auto flex h-6 w-6 items-center justify-center rounded-md text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
               </button>
@@ -958,6 +971,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             type="button"
             onClick={() => {
               setFilterQuery("");
+              filterInputRef.current?.focus();
             }}
             className="mt-2 rounded-md px-2 py-1 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >

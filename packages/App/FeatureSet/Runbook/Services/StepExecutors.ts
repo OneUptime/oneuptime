@@ -125,6 +125,12 @@ export interface StepExecutionContext {
    * queue its next look.
    */
   waitForRunnerHere?: boolean | undefined;
+  /*
+   * Checked by long-running automated steps (such as an AI step calling
+   * external MCP tools) to detect that the runbook execution was cancelled or
+   * ended externally and abort in-flight calls promptly.
+   */
+  isCancelled?: (() => Promise<boolean>) | undefined;
 }
 
 const MAX_OUTPUT_BYTES: number = 50_000;

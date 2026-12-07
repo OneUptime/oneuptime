@@ -45,6 +45,8 @@ import ReadAudience from "../../../../../Types/BaseDatabase/ReadAudience";
 interface TelemetryAiTriageScope {
   codeRepositoryAllowance: CodeRepositoryAllowance;
   extraTools: Array<ObservabilityAssistantExtraTool>;
+  additionalInstructions?: string | undefined;
+  close?: (() => Promise<void>) | undefined;
 }
 
 /*
@@ -410,71 +412,78 @@ export default class InsightTriageRunner {
       return;
     }
 
-    await AIInvestigationEngine.executeRun({
-      aiRunId,
-      projectId,
-      attemptCount,
-      request: {
-        feature: AI_INSIGHT_TRIAGE_FEATURE,
-        contextSummary,
-        // Everyone who may see the insight reads its triage (#9612).
-        readAudience,
-        ...(scope
-          ? {
-              codeRepositoryAllowance: scope.codeRepositoryAllowance,
-              ...(scope.extraTools.length > 0
-                ? { extraTools: scope.extraTools }
-                : {}),
-            }
-          : {}),
-        postAnalysis: async (postData: {
-          analysisMarkdown: string;
-          confidence: ConfidenceSignal;
-          result: ObservabilityAssistantResult;
-        }): Promise<void> => {
-          const classification: ExceptionAIClassification =
-            this.parseClassification(postData.analysisMarkdown);
+    try {
+      await AIInvestigationEngine.executeRun({
+        aiRunId,
+        projectId,
+        attemptCount,
+        request: {
+          feature: AI_INSIGHT_TRIAGE_FEATURE,
+          contextSummary,
+          // Everyone who may see the insight reads its triage (#9612).
+          readAudience,
+          ...(scope
+            ? {
+                codeRepositoryAllowance: scope.codeRepositoryAllowance,
+                ...(scope.extraTools.length > 0
+                  ? { extraTools: scope.extraTools }
+                  : {}),
+                ...(scope.additionalInstructions
+                  ? { additionalInstructions: scope.additionalInstructions }
+                  : {}),
+              }
+            : {}),
+          postAnalysis: async (postData: {
+            analysisMarkdown: string;
+            confidence: ConfidenceSignal;
+            result: ObservabilityAssistantResult;
+          }): Promise<void> => {
+            const classification: ExceptionAIClassification =
+              this.parseClassification(postData.analysisMarkdown);
 
-          /*
-           * The quiet inbox — the summary and verdict land on the insight
-           * row: no feed items, no workspace notification, no owner/on-call
-           * ping, no metrics, and no instrumentation-task trigger. Insights
-           * never page and never enter the notification pipeline
-           * (Preventive-lane rule); the summary waits on the Insights page
-           * until a human looks.
-           */
-          await AIInsightService.updateOneById({
-            id: sentinelInsightId,
-            data: {
-              triageSummaryMarkdown: postData.analysisMarkdown,
-              triageCompletedAt: OneUptimeDate.getCurrentDate(),
-              classification: classification,
-            },
-            props: { isRoot: true },
-          });
-
-          logger.debug(
-            `AI insights: triage summary posted for insight ${sentinelInsightId.toString()} (run ${aiRunId.toString()}, classification=${classification}, confident=${postData.confidence.confident} via ${postData.confidence.source}).`,
-          );
-
-          /*
-           * Verdict-driven follow-through. Best-effort by design: the
-           * triage summary is already posted, and a failure here must not
-           * fail the triage run itself.
-           */
-          try {
-            await this.actOnClassification({
-              insight: insight!,
-              classification: classification,
+            /*
+             * The quiet inbox — the summary and verdict land on the insight
+             * row: no feed items, no workspace notification, no owner/on-call
+             * ping, no metrics, and no instrumentation-task trigger. Insights
+             * never page and never enter the notification pipeline
+             * (Preventive-lane rule); the summary waits on the Insights page
+             * until a human looks.
+             */
+            await AIInsightService.updateOneById({
+              id: sentinelInsightId,
+              data: {
+                triageSummaryMarkdown: postData.analysisMarkdown,
+                triageCompletedAt: OneUptimeDate.getCurrentDate(),
+                classification: classification,
+              },
+              props: { isRoot: true },
             });
-          } catch (error) {
-            logger.error(
-              `AI insights: post-triage action failed for insight ${sentinelInsightId.toString()} (verdict ${classification}): ${error}`,
+
+            logger.debug(
+              `AI insights: triage summary posted for insight ${sentinelInsightId.toString()} (run ${aiRunId.toString()}, classification=${classification}, confident=${postData.confidence.confident} via ${postData.confidence.source}).`,
             );
-          }
+
+            /*
+             * Verdict-driven follow-through. Best-effort by design: the
+             * triage summary is already posted, and a failure here must not
+             * fail the triage run itself.
+             */
+            try {
+              await this.actOnClassification({
+                insight: insight!,
+                classification: classification,
+              });
+            } catch (error) {
+              logger.error(
+                `AI insights: post-triage action failed for insight ${sentinelInsightId.toString()} (verdict ${classification}): ${error}`,
+              );
+            }
+          },
         },
-      },
-    });
+      });
+    } finally {
+      await scope?.close?.();
+    }
   }
 
   /*
@@ -539,6 +548,14 @@ export default class InsightTriageRunner {
     return {
       codeRepositoryAllowance: work.investigationRepositories,
       extraTools,
+      ...(mcpToolkit
+        ? {
+            additionalInstructions: mcpToolkit.buildPersonaAddendum(),
+            close: async (): Promise<void> => {
+              await mcpToolkit.close();
+            },
+          }
+        : {}),
     };
   }
 
