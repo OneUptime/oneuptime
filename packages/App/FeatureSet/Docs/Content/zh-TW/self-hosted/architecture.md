@@ -142,7 +142,7 @@ worker 會將每個稽核日誌項目儲存在 ClickHouse 中。當 ClickHouse �
 
 未正常關閉就結束的執行是被終止的：最常見的原因是記憶體不足，有時是健康檢查失敗或節點遺失。當它最後使用了 90% 以上的記憶體時，OneUptime 會說它可能是記憶體不足。若要為處理程序提供更多記憶體：
 
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Docker Compose:** 在 `config.env` 中調高 `APP_NODE_MAX_HEAP_MB`（那些容器則為 `WORKER_NODE_MAX_HEAP_MB` 或 `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`），然後執行 `npm start`。在小型伺服器上，請改為開啟低記憶體設定檔：在 `config.env` 中設定 `ONEUPTIME_COMPOSE_OVERLAY=low-ram` 和 `SERVER_PRODUCTS=monitoring-and-status-pages`，然後執行 `npm start`。用 `docker compose logs app` 讀取容器停止前記錄的內容。
 - **Kubernetes:** 在你的 values 中調高 `app.nodeMaxHeapMb` 和 `app.resources.limits.memory`（這些 Pod 則為 `worker`、`telemetryWriter` 或 `ingest` 下的相同設定），然後執行 `helm upgrade`。以 `kubectl logs --previous <pod>` 閱讀 Pod 在上次重新啟動前記錄的內容。
 
 Valkey 停止時，此頁面無法列出處理程序，OneUptime 健康狀態會將它們列在無法執行的檢查中。

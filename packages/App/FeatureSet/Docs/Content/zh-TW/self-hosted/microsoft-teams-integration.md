@@ -395,7 +395,7 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 ### 當 OneUptime 健康狀態顯示 Microsoft Teams 應用程式無法運作時
 
-bot 在為任何專案發佈訊息之前，會以 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 登入 Microsoft Entra ID。當 Entra 拒絕這次登入時，所有專案的 Teams 發佈會同時失敗。OneUptime 會在第一次發佈失敗時察覺，並每天自行檢查應用程式一次，失敗期間則每小時檢查一次，因此即使沒有任何發佈，Admin Dashboard 中的 **OneUptime 健康狀態** 和 **伺服器設定** 也會在一天內指出這一點。`npm run doctor` 會輸出相同的問題，並附上 Entra 的代碼。
+bot 在為任何專案發佈訊息之前，會以 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 登入 Microsoft Entra ID。當 Entra 拒絕這次登入時，所有專案的 Teams 發佈會同時失敗。OneUptime 會在第一次發佈失敗時察覺，並每天自行檢查應用程式一次，失敗期間則每小時檢查一次，因此即使沒有任何發佈，Admin Dashboard 中的 **OneUptime 健康狀態** 和 **伺服器初始設定** 也會在一天內指出這一點。`npm run doctor` 會輸出相同的問題，並附上 Entra 的代碼。
 
 | Entra 的代碼 | 含義 | 該怎麼做 |
 | --- | --- | --- |
@@ -407,7 +407,7 @@ bot 在為任何專案發佈訊息之前，會以 `MICROSOFT_TEAMS_APP_CLIENT_ID
 
 其他任何代碼都會附上 Entra 自己的第一句說明。此問題會在下一次成功登入時清除：下一次發佈，或下一次每小時檢查。
 
-當伺服器設定顯示 OneUptime 無法檢查 Microsoft Teams 應用程式時，表示沒有收到 Entra 的任何回應：對外代理伺服器或網路拒絕了請求，或 Entra 無法使用。這與認證無關。請檢查伺服器能否連到 `login.microsoftonline.com`（在 US Government 雲端中為 `login.microsoftonline.us`），若有對外代理伺服器則需透過它：bot 會經由代理伺服器的路由要求其權杖。
+當伺服器初始設定顯示 OneUptime 無法檢查 Microsoft Teams 應用程式時，表示沒有收到 Entra 的任何回應：對外代理伺服器或網路拒絕了請求，或 Entra 無法使用。這與認證無關。請檢查伺服器能否連到 `login.microsoftonline.com`（在 US Government 雲端中為 `login.microsoftonline.us`），若有對外代理伺服器則需透過它：bot 會經由代理伺服器的路由要求其權杖。
 
 ### 連接未完成
 
