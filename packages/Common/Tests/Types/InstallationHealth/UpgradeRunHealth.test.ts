@@ -409,6 +409,69 @@ describe("OneUptime Health, answered by the old release during the upgrade", () 
     );
   });
 
+  /*
+   * #13067: with migrate.enabled: false there is no migrate Job: what
+   * stopped is a pod that applied the migrations as it started, and the
+   * app's pods apply what is left when they start again.
+   */
+  test("on Kubernetes without a migrate Job, a stopped or failed run's fix restarts the app's pods, and names no Job (#13067)", () => {
+    const withoutJob: (
+      upgrade: InstallationHealthUpgrade | null,
+    ) => InstallationHealthFinding = (
+      upgrade: InstallationHealthUpgrade | null,
+    ): InstallationHealthFinding => {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.evaluate(
+          facts({
+            upgrade: upgrade,
+            installKind: ServerInstallKind.Kubernetes,
+            migrateJob: null,
+          }),
+        );
+
+      expect(findings).toHaveLength(1);
+
+      return findings[0]!;
+    };
+
+    const stopped: InstallationHealthFinding = withoutJob(
+      fromRuns([run({ heartbeatAt: ago(3 * MINUTE_MS) })]),
+    );
+
+    expect(stopped.words).toBe(INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stopped);
+    expect(stopped.fix).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetesWithoutMigrateJob,
+    );
+    expect(stopped.fixSentence).toBe(
+      "See why the pod applying the migrations stopped: kubectl get pods -n <namespace> shows the pods that restarted, and kubectl describe pod -n <namespace> with a pod's name says why. Then restart the app's pods, which apply the migrations that are left as they start (migrate.enabled: false): kubectl rollout restart deployment -n <namespace> <release>-app.",
+    );
+
+    const failed: InstallationHealthFinding = withoutJob(
+      fromRuns([
+        run({
+          status: MigrationRunStatus.Failed,
+          migrationName: null,
+          errorMessage:
+            "ENCRYPTION_SECRET is not the key this database was encrypted with",
+          finishedAt: "2026-12-04T11:00:00.000Z",
+        }),
+      ]),
+    );
+
+    expect(failed.words).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.failedBetweenMigrations,
+    );
+    expect(failed.fix).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetesWithoutMigrateJob,
+    );
+
+    for (const finding of [stopped, failed]) {
+      expect(finding.fixSentence).not.toContain("Job");
+      expect(finding.fixSentence).not.toContain("-migrate");
+      expect(finding.fixSentence).not.toContain("restarting pods does not");
+    }
+  });
+
   test("a run that failed between two migrations says when, and the error", () => {
     const finding: InstallationHealthFinding = onlyFinding(
       fromRuns([

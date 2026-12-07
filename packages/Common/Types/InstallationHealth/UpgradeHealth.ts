@@ -104,13 +104,21 @@ export const UPGRADE_NO_ERROR_RECORDED: string = "no error was recorded";
  * words of a failed migration's own fix (MigrationFailed, #12889): the
  * release and namespace the pod was told, and the chart of the release the
  * upgrade is to, with --reset-then-reuse-values.
+ *
+ * With migrate.enabled: false the chart renders no migrate Job, and each
+ * pod applies the migrations as it starts (#13067): restarting the new
+ * release's app pods runs it again, and their log holds the error.
  */
 export const INSTALLATION_HEALTH_UPGRADE_STUCK_FIX: Readonly<{
   kubernetes: string;
+  kubernetesWithoutMigrateJob: string;
   dockerCompose: string;
 }> = {
   kubernetes: translationKey(
     "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
+  ),
+  kubernetesWithoutMigrateJob: translationKey(
+    "Fix what the error names, then restart the app's pods, which run the migration again as they start (migrate.enabled: false): kubectl rollout restart deployment -n {{namespace}} {{release}}-app. Their log: kubectl logs -n {{namespace}} -l app={{release}}-app --prefix --tail=-1.",
   ),
   dockerCompose: translationKey(
     "Fix what the error names, then run npm run update again: OneUptime runs the migration again when it starts.",
@@ -158,15 +166,21 @@ export const INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS: Readonly<{
 /*
  * The fix of an upgrade whose runner stopped saying it goes on: see why it
  * stopped, then apply what is left, the install's own way; on an install
- * that does not say what it is, both ways.
+ * that does not say what it is, both ways. On Kubernetes without a migrate
+ * Job (migrate.enabled: false, #13067), what stopped is a pod, which
+ * applies what is left when it starts again.
  */
 export const INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX: Readonly<{
   kubernetes: string;
+  kubernetesWithoutMigrateJob: string;
   dockerCompose: string;
   anyInstall: string;
 }> = {
   kubernetes: translationKey(
     "See why the migrate Job stopped: kubectl describe job -n {{namespace}} -l app={{release}}-migrate, or diagnose.sh. Then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. It applies the migrations that are left.",
+  ),
+  kubernetesWithoutMigrateJob: translationKey(
+    "See why the pod applying the migrations stopped: kubectl get pods -n {{namespace}} shows the pods that restarted, and kubectl describe pod -n {{namespace}} with a pod's name says why. Then restart the app's pods, which apply the migrations that are left as they start (migrate.enabled: false): kubectl rollout restart deployment -n {{namespace}} {{release}}-app.",
   ),
   dockerCompose: translationKey(
     "See why OneUptime stopped in docker compose logs app, then run npm run update again: OneUptime applies the migrations that are left when it starts.",
@@ -461,7 +475,11 @@ export default class UpgradeHealthUtil {
    * migration it is on, its place and how long it has run; stopped, with
    * how long it has been silent; failed, with its error. The fix is the
    * install's own (installKind); on one that does not say, both. On
-   * Kubernetes it names the chart's migrate Job (migrateJob, #12889).
+   * Kubernetes it names the chart's migrate Job (migrateJob, #12889) - and
+   * where there is none (null: migrate.enabled: false, read as
+   * getMigrationFixOn reads it), the app's pods, which run the migrations
+   * as they start (#13067). A reader that did not ask (undefined) is told
+   * the Job's, which the chart runs unless told not to.
    */
   public static describe(data: {
     upgrade: InstallationHealthUpgrade;
@@ -480,6 +498,7 @@ export default class UpgradeHealthUtil {
       data.installKind === ServerInstallKind.Kubernetes;
     const isDockerCompose: boolean =
       data.installKind === ServerInstallKind.DockerCompose;
+    const isWithoutMigrateJob: boolean = data.migrateJob === null;
     /*
      * What the Kubernetes fix names: the release and namespace the pod was
      * told, or placeholders, and the chart of the release it upgrades to,
@@ -529,7 +548,9 @@ export default class UpgradeHealthUtil {
           ? INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stopped
           : INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.stoppedBetweenMigrations,
         fix: isKubernetes
-          ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes
+          ? isWithoutMigrateJob
+            ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetesWithoutMigrateJob
+            : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes
           : isDockerCompose
             ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.dockerCompose
             : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.anyInstall,
@@ -545,7 +566,9 @@ export default class UpgradeHealthUtil {
         ? null
         : INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS.failedBetweenMigrations,
       fix: isKubernetes
-        ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
+        ? isWithoutMigrateJob
+          ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetesWithoutMigrateJob
+          : INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
         : isDockerCompose
           ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose
           : null,
