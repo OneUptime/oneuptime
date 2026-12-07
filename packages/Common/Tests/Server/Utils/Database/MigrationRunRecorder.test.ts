@@ -296,6 +296,93 @@ describe("the migrate Job's run", () => {
       errorMessage: null,
     });
   });
+
+  /*
+   * #13116: the Job's check refuses an upgrade that skips a major version
+   * before any pool is connected, so nothing was written: OneUptime Health
+   * never said the upgrade stopped. The refusal is the run's failure now,
+   * in MajorVersionCheck, through the connection the check hands over.
+   */
+  test("a refusal to skip a major version is written at once, through the connection the check hands over, as a run that failed before any step", async () => {
+    const database: FakeDatabase = fakeDatabase();
+    const recorder: MigrationRunRecorder = newRecorder();
+
+    recorder.beginJob();
+    // Nothing is written before a step hands over a connection.
+    jest.advanceTimersByTime(HEARTBEAT_MS * 2);
+    await recorder.flush();
+    expect(database.statements).toEqual([]);
+
+    await recorder.refuseUpgrade({
+      error: new Error(
+        "Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.4.0. (postgres://oneuptime:hunter2@postgres:5432/oneuptimedb)",
+      ),
+      dataSource: database.dataSource,
+    });
+
+    expect(database.writes).toHaveLength(1);
+    expect(lastWrite(database)).toEqual({
+      id: expect.any(String),
+      appVersion: "18.4.0",
+      runner: MigrationRunRunner.MigrateJob,
+      hostName: "oneuptime-migrate-7-x2k4p",
+      status: MigrationRunStatus.Failed,
+      phase: MigrationRunPhase.MajorVersionCheck,
+      migrationName: null,
+      migrationIndex: null,
+      migrationTotal: null,
+      errorMessage: expect.stringContaining(
+        "Refusing to skip multiple major versions in one upgrade",
+      ),
+    });
+    expect(lastWrite(database).errorMessage).not.toContain("hunter2");
+
+    // The Job's own catch says it again: the refusal is kept, and no heartbeat follows.
+    await recorder.fail(new Error("Migrate failed"));
+    jest.advanceTimersByTime(HEARTBEAT_MS * 2);
+    await recorder.flush();
+
+    expect(database.writes).toHaveLength(1);
+  });
+
+  test("a refusal writes nothing outside the migrate Job's run, nor once it ended", async () => {
+    const database: FakeDatabase = fakeDatabase();
+    const recorder: MigrationRunRecorder = newRecorder();
+
+    // No run begun.
+    await recorder.refuseUpgrade({
+      error: new Error("Refusing to skip multiple major versions"),
+      dataSource: database.dataSource,
+    });
+    expect(database.statements).toEqual([]);
+
+    // A process that migrates as it starts never makes the check.
+    const step: { ownsRun: boolean } = recorder.beginStep({
+      phase: MigrationRunPhase.PostgresSchema,
+      dataSource: database.dataSource,
+    });
+
+    await recorder.refuseUpgrade({
+      error: new Error("Refusing to skip multiple major versions"),
+      dataSource: database.dataSource,
+    });
+    await recorder.endStep(step);
+
+    // A Job whose run is done.
+    recorder.beginJob();
+    await recorder.finishJob();
+    await recorder.refuseUpgrade({
+      error: new Error("Refusing to skip multiple major versions"),
+      dataSource: database.dataSource,
+    });
+    await recorder.flush();
+
+    expect(
+      database.writes.filter((write: RunWrite): boolean => {
+        return write.phase === MigrationRunPhase.MajorVersionCheck;
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("a process that migrates as it starts", () => {

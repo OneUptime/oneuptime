@@ -69570,6 +69570,7 @@
   "MCP proxy": "MCP 代理",
   "Their mail server refused their invitation email.": "對方的郵件伺服器拒收了邀請郵件。",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} 剩下的方式將只有最近的呼叫都未送達的號碼，因此在新增其他方式之前，呼叫可能無法送達此人。",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "這是全域探測器，由此 OneUptime 伺服器的維運人員執行，而不是你的專案：只有他們才能讓它恢復傳送 ping。對於只回應 ping 的主機，請在「探測器與間隔」中選擇另一個探測器，例如你自己的、能傳送 ping 的自訂探測器。",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} 只會透過最近的呼叫都未送達的號碼被呼叫。",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "對方的郵件伺服器拒收了寄給 {{email}} 的邀請郵件。請核對對方的電子郵件地址。如果地址無誤，請複製此連結並自行傳送給對方。此連結僅限此地址使用一次，有效期 7 天。",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "對方的郵件伺服器拒收了寄給 {{email}} 的邀請郵件。請核對對方的電子郵件地址。對方已有帳號，現在已是成員：請傳送此連結讓其登入。",

@@ -73,8 +73,9 @@ import {
  *   - Background jobs: how long the oldest job has waited in the queues the
  *     workers drain (INSTANCE_CAPACITY_QUEUES). A queue whose oldest job
  *     waits minutes is a queue the workers no longer keep up with. Each
- *     queue has its own limit (QueueWait, #12931): paging and the probes'
- *     results cannot wait as long as bulk telemetry.
+ *     queue has its own limit (QueueWait, #12931): paging, the probes'
+ *     results and the rest of the critical workers' queues cannot wait as
+ *     long as bulk telemetry.
  *   - PostgreSQL connections: every role's backends against what
  *     OneUptime's role can open - max_connections less the slots reserved
  *     for superusers (#12770) - past which PostgreSQL refuses every new
@@ -198,8 +199,9 @@ export const VALKEY_MAXMEMORY_SHARE_WITH_PERSISTENCE_PERCENT: number = 60;
 /*
  * Background jobs: near the limit once the oldest waiting job has waited
  * ten minutes, healthy again once it waits less than two. The default:
- * paging, the probes' results and subscriber fan-outs have limits of their
- * own (QUEUE_WAIT_LIMITS, #12931).
+ * paging, the probes' results, the telemetry monitors' evaluations, new
+ * records' follow-ups and subscriber fan-outs have limits of their own
+ * (QUEUE_WAIT_LIMITS, #12931, #13072).
  */
 export const QUEUE_BACKLOG_NEAR_LIMIT_MS: number =
   QUEUE_WAIT_DEFAULT_LIMIT.nearLimitMs;
@@ -211,9 +213,11 @@ const QUEUE_WAIT_WORTH_SAYING_MS: number = 60 * 1000;
 
 /*
  * The queues the workers drain whose oldest job is read: bulk telemetry,
- * the probes' and incoming requests' results, and the three the Worker
- * queue split into (#11749) - crons and notifications, life-critical crons
- * (on-call paging) and subscriber fan-outs. Each is a QueueName value (the
+ * the probes' and incoming requests' results, the three the Worker queue
+ * split into (#11749) - crons and notifications, life-critical crons
+ * (on-call paging) and subscriber fan-outs - and the other two the
+ * critical workers take (#13072): the telemetry monitors' evaluations, and
+ * a new incident's or alert's follow-up. Each is a QueueName value (the
  * server's Queue holds them to it), so this pure module can name them.
  */
 export const INSTANCE_CAPACITY_TELEMETRY_QUEUE: string = "Telemetry";
@@ -224,6 +228,8 @@ export const INSTANCE_CAPACITY_QUEUES: ReadonlyArray<string> = [
   "Worker",
   "WorkerCritical",
   "WorkerNotifications",
+  "TelemetryMonitorEvaluation",
+  "RecordCreatedFollowUp",
 ];
 
 /*

@@ -69570,6 +69570,7 @@
   "MCP proxy": "MCP 프록시",
   "Their mail server refused their invitation email.": "받는 사람의 메일 서버가 초대 이메일을 거부했습니다.",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} 님에게 남는 방법은 마지막 호출이 전달되지 않은 번호뿐이므로, 다른 방법을 추가할 때까지 호출이 닿지 않을 수 있습니다.",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "이 프로브는 프로젝트가 아니라 이 OneUptime 서버의 운영자가 운영하는 글로벌 프로브이며, 다시 핑을 보낼 수 있게 할 수 있는 사람은 운영자뿐입니다. 핑에만 응답하는 호스트라면 프로브 및 간격에서 다른 프로브를 선택하세요. 예를 들어 핑을 보낼 수 있는 자체 사용자 지정 프로브를 선택할 수 있습니다.",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} 님은 마지막 호출이 전달되지 않은 번호로만 호출됩니다.",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "받는 사람의 메일 서버가 {{email}}에게 보낸 초대 이메일을 거부했습니다. 이메일 주소를 확인하세요. 주소가 맞다면 이 링크를 복사해 직접 보내세요. 이 주소에서만, 7일 동안 한 번 사용할 수 있습니다.",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "받는 사람의 메일 서버가 {{email}}에게 보낸 초대 이메일을 거부했습니다. 이메일 주소를 확인하세요. 이미 계정이 있고 이제 구성원입니다. 로그인할 수 있도록 이 링크를 보내세요.",
