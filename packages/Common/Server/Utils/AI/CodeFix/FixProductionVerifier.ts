@@ -63,6 +63,7 @@ import {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
 } from "../../CodeRepository/CodeHost/CodeHostHttp";
+import McpEventBroadcaster from "../../Mcp/McpEventBroadcaster";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import CodeRepositoryType from "../../../../Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
@@ -1936,6 +1937,42 @@ export default class FixProductionVerifier {
           `Fix verification: production regression lesson capture failed for fix pull request ${fix.id?.toString()}: ${error}`,
         );
       }
+    }
+
+    /*
+     * Stream live fix.verified / fix.regressed events to subscribed MCP SSE
+     * clients and outbound agent webhooks (Issue #13204). Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      fix.projectId &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      void McpEventBroadcaster.publishFixVerdict({
+        projectId: fix.projectId,
+        status: verdict.status,
+        pullRequestRecordId: fix.id,
+        pullRequestNumber: fix.pullRequestNumber,
+        pullRequestUrl: fix.pullRequestUrl,
+        aiRunId: fix.aiRunId,
+        codeRepositoryId: fix.codeRepositoryId,
+        summary: verdict.summary || fix.productionSummary || "",
+        details: {
+          ...(deploy?.deployedVersion || fix.deployedVersion
+            ? {
+                deployedVersion: deploy?.deployedVersion || fix.deployedVersion,
+              }
+            : {}),
+          ...(deploy?.deployedCommitSha || fix.deployedCommitSha
+            ? {
+                deployedCommitSha:
+                  deploy?.deployedCommitSha || fix.deployedCommitSha,
+              }
+            : {}),
+        },
+      });
     }
   }
 
