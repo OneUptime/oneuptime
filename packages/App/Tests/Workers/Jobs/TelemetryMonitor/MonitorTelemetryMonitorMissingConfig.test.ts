@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -269,7 +276,9 @@ interface MetricBackedCase {
   monitorType: MonitorType;
   expectedProblem: string;
   evaluator: MetricEvaluator;
-  buildConfiguredStep: (viewConfig?: MetricsViewConfig | undefined) => MonitorStep;
+  buildConfiguredStep: (
+    viewConfig?: MetricsViewConfig | undefined,
+  ) => MonitorStep;
 }
 
 const sampleMetricViewConfig: MetricsViewConfig = {
@@ -899,8 +908,8 @@ describe("monitorProfile fallback on missing sub-config", () => {
     expect(response.projectId).toBe(projectId);
     expect(profileCountBy).toHaveBeenCalledTimes(1);
 
-    const passedQuery: Record<string, unknown> = profileCountBy.mock.calls[0]![0]
-      .query as Record<string, unknown>;
+    const passedQuery: Record<string, unknown> = profileCountBy.mock
+      .calls[0]![0].query as Record<string, unknown>;
     expect(passedQuery["projectId"]).toBe(projectId);
     expect(passedQuery["startTime"]).toBeInstanceOf(InBetween);
     const window: InBetween<Date> = passedQuery["startTime"] as InBetween<Date>;
@@ -928,8 +937,8 @@ describe("monitorProfile fallback on missing sub-config", () => {
     });
 
     expect(response.profileCount).toBe(3);
-    const passedQuery: Record<string, unknown> = profileCountBy.mock.calls[0]![0]
-      .query as Record<string, unknown>;
+    const passedQuery: Record<string, unknown> = profileCountBy.mock
+      .calls[0]![0].query as Record<string, unknown>;
     const window: InBetween<Date> = passedQuery["startTime"] as InBetween<Date>;
     expect(window.endValue.getTime() - window.startValue.getTime()).toBe(
       600 * 1000,

@@ -106,9 +106,9 @@ describe("MonitorStep.getDefaultMonitorStep telemetry sub-config seeding", () =>
       expect(step.data?.profileMonitor).toEqual(
         MonitorStepProfileMonitorUtil.getDefault(),
       );
-      expect(
-        step.data?.profileMonitor?.lastXSecondsOfProfiles,
-      ).toBeGreaterThan(0);
+      expect(step.data?.profileMonitor?.lastXSecondsOfProfiles).toBeGreaterThan(
+        0,
+      );
       expect(step.data?.logMonitor).toBeUndefined();
       expect(step.data?.traceMonitor).toBeUndefined();
       expect(step.data?.metricMonitor).toBeUndefined();
