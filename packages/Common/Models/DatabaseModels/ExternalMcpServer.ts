@@ -448,6 +448,30 @@ export default class ExternalMcpServer extends BaseModel {
   })
   public isEnabled?: boolean = undefined;
 
+  /*
+   * How long OneUptime waits for one tools/call request on this server
+   * (issue #13148). Empty: use the server's EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+   * default (300 seconds). Raise it for a server that runs long tasks or wraps
+   * an external AI agent.
+   */
+  @ColumnAccessControl({
+    create: ADMINS,
+    read: READERS,
+    update: ADMINS,
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Tool Call Timeout (Seconds)",
+    description:
+      "How long to wait for one tool call on this server, in seconds (1 to 3600). Leave empty for the server default.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public toolCallTimeoutInSeconds?: number = undefined;
+
   // What OneUptime found when it last connected: written by OneUptime alone.
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
   @TableColumn({
