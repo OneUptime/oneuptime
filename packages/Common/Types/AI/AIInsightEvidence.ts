@@ -536,6 +536,41 @@ export interface MetricInsightEvidence {
   sentMetricCount?: number | undefined;
 }
 
+export interface AIInsightImpactPriorityFactorEvidence {
+  key: string;
+  label: string;
+  rawScore: number;
+  normalizedWeight: number;
+  contribution: number;
+  summary?: string | undefined;
+}
+
+/*
+ * Cross-cutting business and user impact priority computed deterministically
+ * by ImpactPriorityScorer / InsightPriorityRanker and persisted inside the
+ * existing AIInsight.evidence JSONB column. Present alongside whichever
+ * per-type section above matches the insight's AIInsightType.
+ */
+export interface AIInsightImpactPriorityEvidence {
+  score: number;
+  band: string;
+  explanation: string;
+  explanationSentences?: Array<string> | undefined;
+  availableFactorCount: number;
+  totalFactorCount: number;
+  factors: Array<AIInsightImpactPriorityFactorEvidence>;
+  affectedUsers?: number | undefined;
+  sloBurnRate?: number | undefined;
+  serviceTier?: string | undefined;
+  connectedServiceCount?: number | undefined;
+  dependentServiceCount?: number | undefined;
+  rumFrustratedSessionRatePercent?: number | undefined;
+  rumConversionDropPercent?: number | undefined;
+  dailyCostIncreaseUsd?: number | undefined;
+  costIncreasePercent?: number | undefined;
+  scoredAt: string;
+}
+
 // One file matched in CODEOWNERS for an insight's broken or slow code.
 export interface CodeOwnersMatchedFileEvidence {
   filePath: string;
@@ -570,6 +605,7 @@ export interface AIInsightEvidence {
   exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;
   log?: LogInsightEvidence | undefined;
   metric?: MetricInsightEvidence | undefined;
+  impactPriority?: AIInsightImpactPriorityEvidence | undefined;
   codeOwners?: CodeOwnersInsightEvidence | undefined;
 }
 
