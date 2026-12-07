@@ -85,6 +85,7 @@ import OpenPullRequestCap, {
 import CodeTaskAccess from "../../CodeTask/CodeTaskAccess";
 import CodeTaskGate from "../../CodeTask/CodeTaskGate";
 import CodeTaskRuns from "../../CodeTask/CodeTaskRuns";
+import CodeTaskThread from "../../CodeTask/CodeTaskThread";
 import ChangeRollback, {
   KubernetesRollbackProposalResult,
 } from "../../Remediation/ChangeRollback";
@@ -515,13 +516,15 @@ export function composeDeployRegressionComment(
   ];
 
   if (evidence.reasons.length > 0) {
-    const reasonLines: Array<string> = evidence.reasons
+    const reasons: Array<string> = evidence.reasons
       .slice(0, MAX_LISTED_IN_COMMENT)
       .map((reason: string): string => {
-        return `- ${mdText`${githubSafeText(reason, 220)}`.toString()}`;
+        return githubSafeText(reason, 220);
       });
 
-    blocks.push(`**What moved**\n${reasonLines.join("\n")}`);
+    blocks.push(
+      mdText`**What moved**\n${FeedMarkdown.bulletList(reasons)}`.toString(),
+    );
   }
 
   const beforeRate: string = formatPercent(
@@ -543,18 +546,23 @@ export function composeDeployRegressionComment(
   blocks.push(metricsRows.join("\n"));
 
   if (evidence.newExceptionTypes.length > 0) {
-    const excLines: Array<string> = evidence.newExceptionTypes
+    const exceptionLines: Array<MarkdownText> = evidence.newExceptionTypes
       .slice(0, MAX_LISTED_IN_COMMENT)
       .map(
-        (entry: { exceptionType: string; occurrenceCount: number }): string => {
-          return `- ${FeedMarkdown.code(githubSafeText(entry.exceptionType, 120)).toString()} (${formatCount(entry.occurrenceCount)})`;
+        (entry: {
+          exceptionType: string;
+          occurrenceCount: number;
+        }): MarkdownText => {
+          return mdText`${FeedMarkdown.code(githubSafeText(entry.exceptionType, 120))} (${formatCount(entry.occurrenceCount)})`;
         },
       );
 
-    blocks.push(`**New exception types**\n${excLines.join("\n")}`);
+    blocks.push(
+      mdText`**New exception types**\n${FeedMarkdown.bulletList(exceptionLines)}`.toString(),
+    );
   }
 
-  const remediationLines: Array<string> = [];
+  const remediationLines: Array<MarkdownText> = [];
 
   if (
     input.rollbackProposal &&
@@ -567,12 +575,12 @@ export function composeDeployRegressionComment(
         : "the Kubernetes Deployment";
 
     remediationLines.push(
-      mdText`- A Kubernetes rollback (${FeedMarkdown.code(githubSafeText(input.rollbackProposal.command || "kubectl rollout undo", 160))}) for ${FeedMarkdown.code(githubSafeText(targetLabel, 160))} is waiting for approval in ${productName}.`.toString(),
+      mdText`A Kubernetes rollback (${FeedMarkdown.code(githubSafeText(input.rollbackProposal.command || "kubectl rollout undo", 160))}) for ${FeedMarkdown.code(githubSafeText(targetLabel, 160))} is waiting for approval in ${productName}.`,
     );
 
     if (input.rollbackProposal.gitOpsWarning) {
       remediationLines.push(
-        mdText`- GitOps note: ${githubSafeText(input.rollbackProposal.gitOpsWarning, 240)}`.toString(),
+        mdText`GitOps note: ${githubSafeText(input.rollbackProposal.gitOpsWarning, 240)}`,
       );
     }
   } else if (
@@ -581,7 +589,7 @@ export function composeDeployRegressionComment(
       input.revertProposal.status === "AlreadyQueued")
   ) {
     remediationLines.push(
-      mdText`- ${productName} queued a Git revert ${term} task to revert the regressed deploy.`.toString(),
+      mdText`${productName} queued a Git revert ${term} task to revert the regressed deploy.`,
     );
   } else if (
     input.revertProposal &&
@@ -596,13 +604,15 @@ export function composeDeployRegressionComment(
 
     remediationLines.push(
       shortRevertShas
-        ? mdText`- A one-click Git revert ${term} is ready in ${productName} (commits: ${FeedMarkdown.code(githubSafeText(shortRevertShas, 80))}).`.toString()
-        : mdText`- A one-click Git revert ${term} is ready in ${productName}.`.toString(),
+        ? mdText`A one-click Git revert ${term} is ready in ${productName} (commits: ${FeedMarkdown.code(githubSafeText(shortRevertShas, 80))}).`
+        : mdText`A one-click Git revert ${term} is ready in ${productName}.`,
     );
   }
 
   if (remediationLines.length > 0) {
-    blocks.push(`**Remediation**\n${remediationLines.join("\n")}`);
+    blocks.push(
+      mdText`**Remediation**\n${FeedMarkdown.bulletList(remediationLines)}`.toString(),
+    );
   }
 
   blocks.push(
@@ -998,19 +1008,35 @@ export default class DeployRegressionResponder {
     const existingResponse: DeployRegressionResponseEvidence | undefined =
       evidence.response;
 
-    // Idempotent dedupe: return the already-open revert task if one exists.
-    if (insight.fixAiRunId) {
-      return { aiRunId: insight.fixAiRunId, alreadyExisted: true };
-    }
+    /*
+     * Idempotent dedupe: the revert task already asked for this insight, or
+     * one on its way - read as its task's own page reads it, for the
+     * person. One a reply carried a private incident or alert into, which
+     * they do not see, is there - so no second one is asked - and nothing
+     * of it is answered, not even its id.
+     */
+    const existingTaskId: string | null = insight.fixAiRunId
+      ? insight.fixAiRunId.toString()
+      : await TelemetryAiFix.findActiveTaskIdForInsight({
+          projectId: data.projectId,
+          insightId: insight.id,
+        });
 
-    const activeTaskId: string | null =
-      await TelemetryAiFix.findActiveTaskIdForInsight({
-        projectId: data.projectId,
-        insightId: insight.id,
-      });
+    if (existingTaskId && ObjectID.isValidUUID(existingTaskId)) {
+      const hiddenTaskIds: Set<string> =
+        await CodeTaskThread.findTasksHiddenFrom({
+          projectId: data.projectId,
+          taskIds: [existingTaskId],
+          reader: data.props,
+        });
 
-    if (activeTaskId && ObjectID.isValidUUID(activeTaskId)) {
-      return { aiRunId: new ObjectID(activeTaskId), alreadyExisted: true };
+      if (hiddenTaskIds.size > 0) {
+        throw new BadDataException(
+          "A Git revert pull request was already asked for this deploy regression.",
+        );
+      }
+
+      return { aiRunId: new ObjectID(existingTaskId), alreadyExisted: true };
     }
 
     const storedRepoId: string | undefined =
