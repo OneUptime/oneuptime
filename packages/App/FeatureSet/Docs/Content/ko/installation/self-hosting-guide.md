@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Caddy, Nginx, 로드 밸런서 같은 리버스 프록시를 이미 쓰고 있나요? `PROVISION_SSL=false`를 그대로 두고, `HTTP_PROTOCOL=https`와 `TRUSTED_PROXY_HOPS=2`를 설정한 뒤 [직접 운영하는 리버스 프록시 사용](/docs/installation/docker-compose#직접-운영하는-리버스-프록시-사용)을 참고하세요.
 
-자체 인증 기관에서 발급했거나, 와일드카드이거나, 구입한 인증서가 이미 있나요? `PROVISION_SSL=false`를 그대로 두고 [직접 준비한 인증서 사용](/docs/installation/docker-compose#use-your-own-certificate)을 참고하세요.
+자체 인증 기관에서 발급했거나, 와일드카드이거나, 구입한 인증서가 이미 있나요? `PROVISION_SSL=false`를 그대로 두고 [직접 준비한 인증서 사용](/docs/installation/docker-compose#직접-준비한-인증서-사용)을 참고하세요.
 @tab Kubernetes
 `values.yaml`에 다음 값을 설정한 뒤 적용합니다:
 
