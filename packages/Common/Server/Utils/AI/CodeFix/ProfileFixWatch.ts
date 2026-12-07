@@ -16,6 +16,7 @@ import ProfileAggregationService, {
   FunctionFocusResult,
 } from "../../../Services/ProfileAggregationService";
 import ProfileEvidence, { ProfileKind } from "../../Profile/ProfileEvidence";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import {
   FixProductionVerdict,
   HOUR_IN_MS,
@@ -196,7 +197,7 @@ export default class ProfileFixWatch {
       }
     }
 
-    const verdict: FixProductionVerdict = decideProfileVerdict({
+    const targetVerdict: FixProductionVerdict = decideProfileVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: {
@@ -209,6 +210,15 @@ export default class ProfileFixWatch {
       functionLabel: describeProfileFunction(baseline),
       categoryNoun: describeProfileCategory(baseline.category),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,

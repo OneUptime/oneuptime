@@ -23,6 +23,9 @@ import GitHubCommits, {
 } from "../../CodeRepository/GitHub/GitHubCommits";
 import logger from "../../Logger";
 import FixProductionFeed from "./FixProductionFeed";
+import FixProductionSideEffectGuard, {
+  GuardedFixProductionVerdict,
+} from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry, {
   ARRIVAL_KINDS_BY_SIGNAL,
   FixTelemetryWindow,
@@ -223,7 +226,7 @@ export default class TelemetryFixWatch {
       [arrivals, sinceCounts] = measured;
     }
 
-    const verdict: FixProductionVerdict = decideTelemetryVerdict({
+    const targetVerdict: FixProductionVerdict = decideTelemetryVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       signals: baseline.signals,
@@ -235,6 +238,15 @@ export default class TelemetryFixWatch {
       sinceCounts,
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
     });
+
+    const verdict: GuardedFixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -517,7 +529,7 @@ export default class TelemetryFixWatch {
    */
   private static async postVerdict(data: {
     fix: AIAgentTaskPullRequest;
-    verdict: FixProductionVerdict;
+    verdict: GuardedFixProductionVerdict;
   }): Promise<void> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(data.fix);
     const subjectId: ObjectID | undefined =
@@ -537,7 +549,9 @@ export default class TelemetryFixWatch {
       color: isVerified ? Green500 : Red500,
       markdown: isVerified
         ? mdText`✅ **The telemetry OneUptime AI added is arriving:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`
-        : mdText`⚠️ **OneUptime AI's telemetry fix stopped the service's telemetry:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`,
+        : data.verdict.sideEffectRegressed
+          ? mdText`⚠️ **OneUptime AI's telemetry fix caused collateral regressions in production:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`
+          : mdText`⚠️ **OneUptime AI's telemetry fix stopped the service's telemetry:** ${data.verdict.summary} ${FixProductionFeed.pullRequestLink(data.fix)}`,
     });
   }
 }

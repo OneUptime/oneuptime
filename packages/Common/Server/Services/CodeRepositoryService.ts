@@ -12,8 +12,13 @@ import WriteOnlyCredentialChanges from "../Utils/AuditLog/WriteOnlyCredentialCha
 import {
   RepoResolution,
   ResolvableRepository,
+  StackTraceEnricherFunction,
   resolveRepositoryForExceptionFix,
 } from "../Utils/CodeRepository/StackTraceRepoResolver";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../Utils/Telemetry/ExceptionStackFrameEnricher";
+import { ResolvedStackFrame } from "../../Types/Telemetry/SourceMap";
 import GitHubUtil, {
   GitHubRepository,
 } from "../Utils/CodeRepository/GitHub/GitHub";
@@ -721,6 +726,10 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID;
     stackTrace: string | null;
     serviceName: string | null;
+    serviceId?: ObjectID | string | null | undefined;
+    serviceVersion?: string | null | undefined;
+    fallbackServiceVersion?: string | null | undefined;
+    resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
     /*
      * The repositories the work may be done in (CodeRepositoryAllowance):
      * the others are never candidates. Left out, every resolvable one is.
@@ -751,11 +760,36 @@ export class Service extends ProjectReferencesService<Model> {
       return null;
     }
 
+    const canEnrich: boolean = Boolean(
+      !data.resolvedFrames &&
+        data.stackTrace &&
+        data.serviceId &&
+        (data.serviceVersion || data.fallbackServiceVersion),
+    );
+
+    const enrichStackTrace: StackTraceEnricherFunction | undefined = canEnrich
+      ? async (stackTrace: string): Promise<Array<ResolvedStackFrame>> => {
+          const enriched: EnrichedExceptionStackTrace =
+            await ExceptionStackFrameEnricher.enrich({
+              projectId: data.projectId,
+              serviceId: data.serviceId,
+              serviceVersion: data.serviceVersion,
+              fallbackServiceVersion: data.fallbackServiceVersion,
+              stackTrace,
+              includeSnippets: false,
+            });
+
+          return enriched.frames;
+        }
+      : undefined;
+
     return resolveRepositoryForExceptionFix({
       stackTrace: data.stackTrace,
       serviceName: data.serviceName,
       repositories: resolvable,
       getTreePaths: Service.getRepositoryTreePaths,
+      ...(data.resolvedFrames ? { resolvedFrames: data.resolvedFrames } : {}),
+      ...(enrichStackTrace ? { enrichStackTrace } : {}),
     });
   }
 

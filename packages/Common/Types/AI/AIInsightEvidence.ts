@@ -161,6 +161,92 @@ export interface DeployRegressionWindowEvidence {
   exceptionCount: number;
 }
 
+// One offending pull (or merge) request resolved from a regressed deploy's commits.
+export interface DeployRegressionOffendingPullRequest {
+  number: number;
+  title?: string | undefined;
+  url?: string | undefined;
+  authorLogin?: string | undefined;
+  mergedAt?: string | undefined;
+  // Commit SHAs from the deploy range that pointed at this pull request.
+  commitShas: Array<string>;
+}
+
+// One production-regression alert comment posted on an offending pull request.
+export interface DeployRegressionPostedComment {
+  pullRequestNumber: number;
+  commentId: number;
+  commentUrl: string;
+  // "Review" (structured aggregate alert) or "Link" (link-only privacy mode).
+  posting: "Review" | "Link";
+  // ISO-8601.
+  postedAt: string;
+}
+
+// Deterministic Kubernetes rollback proposal (`kubectl rollout undo`) filed for a regressed deploy.
+export interface DeployRegressionRollbackProposalEvidence {
+  status:
+    | "Proposed"
+    | "AlreadyProposed"
+    | "NotKubernetesRollout"
+    | "ClusterNotReady"
+    | "Refused";
+  suggestionId?: string | undefined;
+  aiRunId?: string | undefined;
+  kubernetesClusterId?: string | undefined;
+  kubernetesClusterName?: string | undefined;
+  namespace?: string | undefined;
+  deploymentName?: string | undefined;
+  command?: string | undefined;
+  gitOpsWarning?: string | undefined;
+  reason?: string | undefined;
+}
+
+// Git revert PR remediation option for a non-Kubernetes regressed deploy.
+export interface DeployRegressionRevertProposalEvidence {
+  status:
+    | "Available"
+    | "Queued"
+    | "AlreadyQueued"
+    | "NotApplicable"
+    | "Skipped";
+  codeRepositoryId?: string | undefined;
+  repositoryFullName?: string | undefined;
+  // Full commit SHAs to revert (newest first from compare, or the deploy commit).
+  revertCommitShas: Array<string>;
+  // Base commit SHA from the service's previous deploy, when known.
+  previousCommitSha?: string | undefined;
+  // Pull request numbers associated with the commits to revert.
+  pullRequestNumbers: Array<number>;
+  // Ready-to-run CodeRequest prompt for one-click or opt-in automatic revert PR creation.
+  requestMessage?: string | undefined;
+  // Set when an automatic or one-click CodeRequest AIRun was queued.
+  aiRunId?: string | undefined;
+  reason?: string | undefined;
+}
+
+/*
+ * What DeployRegressionResponder resolved and acted on for a DeployRegression
+ * insight: offending PRs, PR alert comments posted (or skipped), and either a
+ * Kubernetes rollback proposal or a Git revert PR proposal/run.
+ */
+export interface DeployRegressionResponseEvidence {
+  // ISO-8601.
+  respondedAt: string;
+  // Full commit SHA read from the ChangeEvent (evidence.commitSha is short).
+  commitSha?: string | undefined;
+  previousCommitSha?: string | undefined;
+  // Compare status from CodeHostCommits ("ahead", "behind", "identical", "diverged").
+  compareStatus?: string | undefined;
+  codeRepositoryId?: string | undefined;
+  repositoryFullName?: string | undefined;
+  offendingPullRequests: Array<DeployRegressionOffendingPullRequest>;
+  commentedPullRequests: Array<DeployRegressionPostedComment>;
+  commentSkipReason?: string | undefined;
+  kubernetesRollback?: DeployRegressionRollbackProposalEvidence | undefined;
+  gitRevert?: DeployRegressionRevertProposalEvidence | undefined;
+}
+
 /*
  * Evidence for DeployRegression insights: the recorded change, and the
  * service's telemetry in the window before and after it.
@@ -184,6 +270,11 @@ export interface DeployRegressionInsightEvidence {
   before: DeployRegressionWindowEvidence;
   after: DeployRegressionWindowEvidence;
   newExceptionTypes: Array<{ exceptionType: string; occurrenceCount: number }>;
+  /*
+   * Populated by DeployRegressionResponder after routing the finding to
+   * rollback proposals, Git revert PRs, and offending PR alert comments.
+   */
+  response?: DeployRegressionResponseEvidence | undefined;
 }
 
 // One function next to the slow one in its profile: a caller or a callee.
@@ -445,6 +536,63 @@ export interface MetricInsightEvidence {
   sentMetricCount?: number | undefined;
 }
 
+export interface AIInsightImpactPriorityFactorEvidence {
+  key: string;
+  label: string;
+  rawScore: number;
+  normalizedWeight: number;
+  contribution: number;
+  summary?: string | undefined;
+}
+
+/*
+ * Cross-cutting business and user impact priority computed deterministically
+ * by ImpactPriorityScorer / InsightPriorityRanker and persisted inside the
+ * existing AIInsight.evidence JSONB column. Present alongside whichever
+ * per-type section above matches the insight's AIInsightType.
+ */
+export interface AIInsightImpactPriorityEvidence {
+  score: number;
+  band: string;
+  explanation: string;
+  explanationSentences?: Array<string> | undefined;
+  availableFactorCount: number;
+  totalFactorCount: number;
+  factors: Array<AIInsightImpactPriorityFactorEvidence>;
+  affectedUsers?: number | undefined;
+  sloBurnRate?: number | undefined;
+  serviceTier?: string | undefined;
+  connectedServiceCount?: number | undefined;
+  dependentServiceCount?: number | undefined;
+  rumFrustratedSessionRatePercent?: number | undefined;
+  rumConversionDropPercent?: number | undefined;
+  dailyCostIncreaseUsd?: number | undefined;
+  costIncreasePercent?: number | undefined;
+  scoredAt: string;
+}
+
+// One file matched in CODEOWNERS for an insight's broken or slow code.
+export interface CodeOwnersMatchedFileEvidence {
+  filePath: string;
+  owners: Array<string>;
+}
+
+/*
+ * Code-owner routing resolved from a connected repository's CODEOWNERS file
+ * during insight triage (#13184): tells engineers, AI triage, and downstream
+ * notifications which teams and handles own the code behind the finding.
+ */
+export interface CodeOwnersInsightEvidence {
+  codeRepositoryId?: string | undefined;
+  repositoryFullName: string;
+  codeOwnersPath: string;
+  owners: Array<string>;
+  userHandles: Array<string>;
+  teamHandles: Array<string>;
+  emails: Array<string>;
+  matchedFiles: Array<CodeOwnersMatchedFileEvidence>;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -457,6 +605,8 @@ export interface AIInsightEvidence {
   exceptionStackTrace?: ExceptionStackTraceInsightEvidence | undefined;
   log?: LogInsightEvidence | undefined;
   metric?: MetricInsightEvidence | undefined;
+  impactPriority?: AIInsightImpactPriorityEvidence | undefined;
+  codeOwners?: CodeOwnersInsightEvidence | undefined;
 }
 
 export default AIInsightEvidence;

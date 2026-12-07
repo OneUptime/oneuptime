@@ -2,6 +2,7 @@ import AIInsightService from "../../../Services/AIInsightService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import InsightPriorityRanker from "../SRE/Insights/InsightPriorityRanker";
 import InsightTriage, { InsightTriageResult } from "../SRE/Insights/Triage";
 import ExceptionInsightFix from "./ExceptionInsightFix";
 import ProfileInsightFix from "./ProfileInsightFix";
@@ -157,10 +158,13 @@ export default class TelemetryAiRouting {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
           status: true,
           title: true,
           serviceName: true,
           telemetryServiceId: true,
+          telemetryExceptionId: true,
+          occurrenceCount: true,
           evidence: true,
           firstSeenAt: true,
           lastSeenAt: true,
@@ -225,7 +229,21 @@ export default class TelemetryAiRouting {
         services,
       });
 
-    for (const problem of open) {
+    /*
+     * Prioritize open problems by unified business & user impact so scarce
+     * daily fix-run budget slots (TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY)
+     * and LLM triage budgets go to customer-blocking findings first instead
+     * of arbitrary lastSeenAt tie order.
+     */
+    const prioritized: Array<AIInsight> =
+      await InsightPriorityRanker.rankInsightsForRouting({
+        projectId,
+        insights: open,
+        now: data.now,
+        preloadedServices: services,
+      });
+
+    for (const problem of prioritized) {
       try {
         const work: TelemetryAiWork | undefined = workByService.get(
           TelemetryAiRules.getServiceId(problem),

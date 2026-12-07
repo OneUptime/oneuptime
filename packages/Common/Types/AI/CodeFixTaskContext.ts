@@ -6,6 +6,9 @@ import { CodeHost, CodeHostCapability } from "../CodeRepository/CodeHost";
 import CodeRepositoryType from "../CodeRepository/CodeRepositoryType";
 import { ProductionReviewCaughtLeak } from "../CodeRepository/ProductionReviewSensitiveData";
 import { CodeTaskBranchName, CodeTaskRequest } from "./CodeTask";
+import FixProductionCheck, {
+  FixProductionCheckHelper,
+} from "./FixProductionCheck";
 import {
   ProductionReviewPosting,
   ProductionReviewTrigger,
@@ -776,6 +779,159 @@ export interface CodeFixTaskContext {
    * repository is resolved from the run's facts, as for every other run.
    */
   pickedCodeRepositoryId?: string | undefined;
+  /*
+   * System-authored CI failure auto-repair revision on an open OneUptime AI
+   * pull request (Issue #13179). Carried alongside `github` (for GitHub PRs)
+   * or `codeHostPullRequest` (for GitLab/Forgejo MRs/PRs).
+   */
+  ciFailureAutoRepair?: CiFailureAutoRepairTaskContext | undefined;
+  /*
+   * Round-2 code-fix run triggered after a merged AI fix PR regressed in
+   * production (Issue #13180). Persisted inside AIRun.taskContext so automatic
+   * follow-ups are strictly capped at 1 per original fix and never chain into
+   * Round-3.
+   */
+  regressionFollowUp?: FixRegressionFollowUpTaskContext | undefined;
+  /*
+   * Deterministic Git revert PR task queued via Runner when direct CodeHost
+   * revert is ineligible (e.g. added/renamed files or subsequent edits on the
+   * target branch) (Issue #13180).
+   */
+  gitRevert?: GitRevertTaskContext | undefined;
+}
+
+export enum CiFailureRepairTriggerSource {
+  GitHubCheckRun = "github_check_run",
+  GitHubWorkflowRun = "github_workflow_run",
+  Polling = "polling",
+}
+
+/*
+ * Context for a system-authored CI failure auto-repair revision on an open
+ * OneUptime-authored pull request (Issue #13179). Stored inside
+ * AIRun.taskContext so prior repair attempts per PR can be counted and active
+ * repair runs deduped without schema changes.
+ */
+export interface CiFailureAutoRepairTaskContext {
+  // The AIAgentTaskPullRequest row id this repair targets.
+  pullRequestRecordId: string;
+  // The originating AIRun that opened the pull request, when present.
+  originatingAiRunId?: string | undefined;
+  // The OneUptime CodeRepository row id.
+  codeRepositoryId: string;
+  // Pull request number (GitHub/Forgejo) or merge request iid (GitLab).
+  pullRequestNumber: number;
+  // Pinned branch to check out and push to (never force-pushed).
+  headRefName: string;
+  // Head commit SHA observed when CI failed, when known.
+  headSha?: string | undefined;
+  // 1-indexed repair attempt number (capped at MAX_CI_REPAIR_ATTEMPTS = 2).
+  attemptNumber: number;
+  // Maximum CI repair attempts allowed for this pull request.
+  maxAttempts: number;
+  // How the failing CI check was detected.
+  triggerSource: CiFailureRepairTriggerSource;
+  // Names of the failing checks, jobs, or pipeline stages.
+  failingCheckNames: Array<string>;
+  // Bounded, redacted failing check annotations and/or job log tail.
+  failureSummary: string;
+}
+
+const MAX_CI_REPAIR_CHECK_NAMES: number = 20;
+const MAX_CI_REPAIR_CHECK_NAME_LENGTH: number = 200;
+const MAX_CI_REPAIR_SUMMARY_LENGTH: number = 16_000;
+
+function isCiFailureRepairTriggerSource(
+  value: unknown,
+): value is CiFailureRepairTriggerSource {
+  return (
+    value === CiFailureRepairTriggerSource.GitHubCheckRun ||
+    value === CiFailureRepairTriggerSource.GitHubWorkflowRun ||
+    value === CiFailureRepairTriggerSource.Polling
+  );
+}
+
+/*
+ * Treat partial, empty and malformed JSON as no CI repair context so claim
+ * guards, task details endpoints and attempt counters never act on half-built
+ * records.
+ */
+export function getCiFailureAutoRepairTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): CiFailureAutoRepairTaskContext | null {
+  const repair: CiFailureAutoRepairTaskContext | undefined =
+    taskContext?.ciFailureAutoRepair;
+
+  if (!repair || typeof repair !== "object" || Array.isArray(repair)) {
+    return null;
+  }
+
+  const pullRequestRecordId: string =
+    typeof repair.pullRequestRecordId === "string"
+      ? repair.pullRequestRecordId.trim()
+      : "";
+  const codeRepositoryId: string =
+    typeof repair.codeRepositoryId === "string"
+      ? repair.codeRepositoryId.trim()
+      : "";
+  const headRefName: string =
+    typeof repair.headRefName === "string" ? repair.headRefName.trim() : "";
+
+  if (
+    !pullRequestRecordId ||
+    !codeRepositoryId ||
+    !headRefName ||
+    typeof repair.pullRequestNumber !== "number" ||
+    !Number.isSafeInteger(repair.pullRequestNumber) ||
+    repair.pullRequestNumber < 1 ||
+    typeof repair.attemptNumber !== "number" ||
+    !Number.isSafeInteger(repair.attemptNumber) ||
+    repair.attemptNumber < 1 ||
+    typeof repair.maxAttempts !== "number" ||
+    !Number.isSafeInteger(repair.maxAttempts) ||
+    repair.maxAttempts < 1 ||
+    !isCiFailureRepairTriggerSource(repair.triggerSource)
+  ) {
+    return null;
+  }
+
+  const failingCheckNames: Array<string> = (
+    Array.isArray(repair.failingCheckNames) ? repair.failingCheckNames : []
+  )
+    .filter((entry: unknown): entry is string => {
+      return typeof entry === "string" && entry.trim().length > 0;
+    })
+    .slice(0, MAX_CI_REPAIR_CHECK_NAMES)
+    .map((entry: string): string => {
+      return entry.trim().slice(0, MAX_CI_REPAIR_CHECK_NAME_LENGTH);
+    });
+
+  const failureSummary: string =
+    typeof repair.failureSummary === "string"
+      ? repair.failureSummary.slice(0, MAX_CI_REPAIR_SUMMARY_LENGTH)
+      : "";
+
+  const originatingAiRunId: string =
+    typeof repair.originatingAiRunId === "string"
+      ? repair.originatingAiRunId.trim()
+      : "";
+
+  const headSha: string =
+    typeof repair.headSha === "string" ? repair.headSha.trim() : "";
+
+  return {
+    pullRequestRecordId,
+    ...(originatingAiRunId ? { originatingAiRunId } : {}),
+    codeRepositoryId,
+    pullRequestNumber: repair.pullRequestNumber,
+    headRefName,
+    ...(headSha ? { headSha } : {}),
+    attemptNumber: repair.attemptNumber,
+    maxAttempts: repair.maxAttempts,
+    triggerSource: repair.triggerSource,
+    failingCheckNames,
+    failureSummary,
+  };
 }
 
 /*
@@ -1052,6 +1208,189 @@ export function getCodeHostCommandConversationNumber(
   command: CodeHostCommandTaskContext,
 ): number {
   return (command.pullRequestNumber ?? command.issueNumber)!;
+}
+
+export enum FixRegressionFollowUpTrigger {
+  Automatic = "automatic",
+  Manual = "manual",
+}
+
+/*
+ * Context for a Round-2 code-fix run queued after a merged OneUptime AI fix
+ * regressed in production (Issue #13180). Stored inside AIRun.taskContext so
+ * prior follow-up attempts per original fix can be counted, deduplicated, and
+ * capped without Postgres schema changes.
+ */
+export interface FixRegressionFollowUpTaskContext {
+  // Original regressed AIAgentTaskPullRequest row id.
+  originalPullRequestId: string;
+  // Originating AIRun id of the regressed pull request, when present.
+  originalAiRunId?: string | undefined;
+  // Pull request number, URL, and merge commit SHA of the failed Round-1 fix.
+  originalPullRequestNumber?: number | undefined;
+  originalPullRequestUrl?: string | undefined;
+  originalMergeCommitSha?: string | undefined;
+  // 2 for the Round-2 follow-up; prevents Round-2 -> Round-3 auto chains.
+  roundNumber: number;
+  trigger: FixRegressionFollowUpTrigger;
+  productionCheck?: FixProductionCheck | undefined;
+  // Bounded, redacted summaries assembled at follow-up queue time.
+  regressionSummary: string;
+  previousDiffSummary?: string | undefined;
+  postDeployTelemetrySummary?: string | undefined;
+  deployedVersion?: string | undefined;
+  deployedCommitSha?: string | undefined;
+}
+
+export interface GitRevertTaskContext {
+  originalPullRequestId: string;
+  originalPullRequestNumber?: number | undefined;
+  originalMergeCommitSha: string;
+  revertBranchName: string;
+  baseBranchName: string;
+}
+
+const MAX_REGRESSION_FOLLOWUP_TEXT: number = 12_000;
+
+function isFixRegressionFollowUpTrigger(
+  value: unknown,
+): value is FixRegressionFollowUpTrigger {
+  return (
+    value === FixRegressionFollowUpTrigger.Automatic ||
+    value === FixRegressionFollowUpTrigger.Manual
+  );
+}
+
+export function getFixRegressionFollowUpTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): FixRegressionFollowUpTaskContext | null {
+  const followUp: FixRegressionFollowUpTaskContext | undefined =
+    taskContext?.regressionFollowUp;
+
+  if (!followUp || typeof followUp !== "object" || Array.isArray(followUp)) {
+    return null;
+  }
+
+  const originalPullRequestId: string =
+    typeof followUp.originalPullRequestId === "string"
+      ? followUp.originalPullRequestId.trim()
+      : "";
+
+  if (
+    !originalPullRequestId ||
+    typeof followUp.roundNumber !== "number" ||
+    !Number.isSafeInteger(followUp.roundNumber) ||
+    followUp.roundNumber < 2 ||
+    !isFixRegressionFollowUpTrigger(followUp.trigger)
+  ) {
+    return null;
+  }
+
+  const originalAiRunId: string =
+    typeof followUp.originalAiRunId === "string"
+      ? followUp.originalAiRunId.trim()
+      : "";
+  const originalPullRequestUrl: string =
+    typeof followUp.originalPullRequestUrl === "string"
+      ? followUp.originalPullRequestUrl.trim().slice(0, 2000)
+      : "";
+  const originalMergeCommitSha: string =
+    typeof followUp.originalMergeCommitSha === "string"
+      ? followUp.originalMergeCommitSha.trim().slice(0, 100)
+      : "";
+  const regressionSummary: string =
+    typeof followUp.regressionSummary === "string"
+      ? followUp.regressionSummary.slice(0, MAX_REGRESSION_FOLLOWUP_TEXT)
+      : "";
+  const previousDiffSummary: string =
+    typeof followUp.previousDiffSummary === "string"
+      ? followUp.previousDiffSummary.slice(0, MAX_REGRESSION_FOLLOWUP_TEXT)
+      : "";
+  const postDeployTelemetrySummary: string =
+    typeof followUp.postDeployTelemetrySummary === "string"
+      ? followUp.postDeployTelemetrySummary.slice(
+          0,
+          MAX_REGRESSION_FOLLOWUP_TEXT,
+        )
+      : "";
+  const deployedVersion: string =
+    typeof followUp.deployedVersion === "string"
+      ? followUp.deployedVersion.trim().slice(0, 100)
+      : "";
+  const deployedCommitSha: string =
+    typeof followUp.deployedCommitSha === "string"
+      ? followUp.deployedCommitSha.trim().slice(0, 100)
+      : "";
+  const productionCheck: FixProductionCheck | undefined =
+    FixProductionCheckHelper.fromDatabaseValue(followUp.productionCheck);
+
+  return {
+    originalPullRequestId,
+    ...(originalAiRunId ? { originalAiRunId } : {}),
+    ...(typeof followUp.originalPullRequestNumber === "number" &&
+    Number.isSafeInteger(followUp.originalPullRequestNumber) &&
+    followUp.originalPullRequestNumber > 0
+      ? { originalPullRequestNumber: followUp.originalPullRequestNumber }
+      : {}),
+    ...(originalPullRequestUrl ? { originalPullRequestUrl } : {}),
+    ...(originalMergeCommitSha ? { originalMergeCommitSha } : {}),
+    roundNumber: followUp.roundNumber,
+    trigger: followUp.trigger,
+    ...(productionCheck ? { productionCheck } : {}),
+    regressionSummary,
+    ...(previousDiffSummary ? { previousDiffSummary } : {}),
+    ...(postDeployTelemetrySummary ? { postDeployTelemetrySummary } : {}),
+    ...(deployedVersion ? { deployedVersion } : {}),
+    ...(deployedCommitSha ? { deployedCommitSha } : {}),
+  };
+}
+
+export function getGitRevertTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): GitRevertTaskContext | null {
+  const revert: GitRevertTaskContext | undefined = taskContext?.gitRevert;
+
+  if (!revert || typeof revert !== "object" || Array.isArray(revert)) {
+    return null;
+  }
+
+  const originalPullRequestId: string =
+    typeof revert.originalPullRequestId === "string"
+      ? revert.originalPullRequestId.trim()
+      : "";
+  const originalMergeCommitSha: string =
+    typeof revert.originalMergeCommitSha === "string"
+      ? revert.originalMergeCommitSha.trim()
+      : "";
+  const revertBranchName: string =
+    typeof revert.revertBranchName === "string"
+      ? revert.revertBranchName.trim()
+      : "";
+  const baseBranchName: string =
+    typeof revert.baseBranchName === "string"
+      ? revert.baseBranchName.trim()
+      : "";
+
+  if (
+    !originalPullRequestId ||
+    !originalMergeCommitSha ||
+    !revertBranchName ||
+    !baseBranchName
+  ) {
+    return null;
+  }
+
+  return {
+    originalPullRequestId,
+    ...(typeof revert.originalPullRequestNumber === "number" &&
+    Number.isSafeInteger(revert.originalPullRequestNumber) &&
+    revert.originalPullRequestNumber > 0
+      ? { originalPullRequestNumber: revert.originalPullRequestNumber }
+      : {}),
+    originalMergeCommitSha,
+    revertBranchName,
+    baseBranchName,
+  };
 }
 
 export default CodeFixTaskContext;

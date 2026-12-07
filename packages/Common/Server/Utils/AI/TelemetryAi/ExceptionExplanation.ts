@@ -13,7 +13,10 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import NotFoundException from "../../../../Types/Exception/NotFoundException";
 import ObjectID from "../../../../Types/ObjectID";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
-import { ExceptionAIExplanation } from "../../../../Types/Telemetry/ExceptionAIExplanation";
+import {
+  ExceptionAIExplanation,
+  ExceptionExplanationCodeOwners,
+} from "../../../../Types/Telemetry/ExceptionAIExplanation";
 import {
   TelemetryAiProgressCallback,
   TelemetryAiStepId,
@@ -37,6 +40,13 @@ import ServiceService from "../../../Services/ServiceService";
 import SpanService from "../../../Services/SpanService";
 import TelemetryExceptionService from "../../../Services/TelemetryExceptionService";
 import logger from "../../Logger";
+import CodeOwnersTriageContext, {
+  CodeOwnersTriageRouting,
+  toExceptionExplanationCodeOwners,
+} from "../../CodeRepository/CodeOwnersTriageContext";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import AiContextReader from "../AiContext/AiContextReader";
 import { withAiContext } from "../AiContext/AiContextPrompt";
 import {
@@ -214,13 +224,17 @@ export default class ExceptionExplainer {
       const explanation: ExceptionAIExplanation | null =
         parseExceptionExplanationResponse(
           response.content,
-          exception.stackTrace || "",
+          evidence.stackTrace || exception.stackTrace || "",
         );
 
       if (!explanation) {
         throw new BadDataException(
           "OneUptime AI did not return an explanation. Please try again.",
         );
+      }
+
+      if (evidence.codeOwners) {
+        explanation.codeOwners = evidence.codeOwners;
       }
 
       const generatedAt: Date = OneUptimeDate.getCurrentDate();
@@ -402,10 +416,44 @@ export default class ExceptionExplainer {
       });
     }
 
+    const primaryRelease: string | null =
+      latest?.release?.toString() ||
+      exception.lastSeenInRelease?.toString() ||
+      null;
+    const fallbackRelease: string | null =
+      exception.firstSeenInRelease?.toString() || null;
+
+    const enrichedStack: EnrichedExceptionStackTrace | null =
+      exception.primaryEntityId &&
+      exception.stackTrace &&
+      (primaryRelease || fallbackRelease)
+        ? await ExceptionStackFrameEnricher.enrich({
+            projectId,
+            serviceId: exception.primaryEntityId,
+            serviceVersion: primaryRelease,
+            fallbackServiceVersion: fallbackRelease,
+            stackTrace: exception.stackTrace,
+            includeSnippets: false,
+          })
+        : null;
+
+    const effectiveStackTrace: string =
+      enrichedStack && enrichedStack.resolvedCount > 0
+        ? enrichedStack.enrichedStackTrace
+        : exception.stackTrace || "";
+
+    const codeOwners: ExceptionExplanationCodeOwners | undefined =
+      await ExceptionExplainer.readCodeOwners({
+        projectId,
+        stackTrace: effectiveStackTrace || undefined,
+        serviceName: resourceName,
+        props,
+      });
+
     return {
       exceptionType: exception.exceptionType || "",
       message: exception.message || "",
-      stackTrace: exception.stackTrace || "",
+      stackTrace: effectiveStackTrace,
       resourceName: resourceName || undefined,
       resourceType: exception.primaryEntityType || undefined,
       environment: exception.environment || undefined,
@@ -430,7 +478,43 @@ export default class ExceptionExplainer {
       spans: trace.spans,
       logs,
       changes,
+      ...(codeOwners ? { codeOwners } : {}),
     };
+  }
+
+  /*
+   * Best-effort CODEOWNERS lookup for the exception's stack trace frames,
+   * strictly under the caller's read scope (`props`). Never throws.
+   */
+  private static async readCodeOwners(data: {
+    projectId: ObjectID;
+    stackTrace?: string | undefined;
+    serviceName: string | null;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<ExceptionExplanationCodeOwners | undefined> {
+    if (!data.stackTrace) {
+      return undefined;
+    }
+
+    try {
+      const routing: CodeOwnersTriageRouting | null =
+        await CodeOwnersTriageContext.resolveForException({
+          projectId: data.projectId,
+          stackTrace: data.stackTrace,
+          serviceName: data.serviceName,
+          props: data.props,
+        });
+
+      return routing ? toExceptionExplanationCodeOwners(routing) : undefined;
+    } catch (error) {
+      logger.debug(
+        `ExceptionExplainer: could not resolve CODEOWNERS for exception: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+
+      return undefined;
+    }
   }
 
   /*

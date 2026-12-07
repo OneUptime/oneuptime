@@ -344,7 +344,17 @@ describe("InsightScanner.scanProjectForInsights — detectors and the store", ()
     expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId,
-        candidates: [survivorCandidate],
+        candidates: [
+          expect.objectContaining({
+            ...survivorCandidate,
+            evidence: expect.objectContaining({
+              ...survivorCandidate.evidence,
+              impactPriority: expect.objectContaining({
+                score: expect.any(Number),
+              }),
+            }),
+          }),
+        ],
         now: expect.any(Date),
       }),
     );
@@ -1680,5 +1690,117 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
       expect(excluded).toContain(AIInsightType.ExceptionMissingStackTrace);
       expect(excluded).toContain(AIInsightType.ProfileHotspot);
     }
+  });
+});
+
+describe("InsightScanner - DeployRegression scan-time routing", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("newly detected DeployRegression routes deterministically at scan time and flips to FixOpened when an auto revert PR is queued", async () => {
+    const project: Project = Object.assign(fakeProject(), {
+      enableAi: true,
+      enableAiInsights: true,
+      enableInsightFixTasks: true,
+    });
+    const deployInsight: AIInsight = Object.assign(fakeInsight(), {
+      insightType: AIInsightType.DeployRegression,
+      serviceName: "checkout",
+    });
+    const revertRunId: ObjectID = ObjectID.generate();
+
+    jest.spyOn(AIInsightService, "findBy").mockResolvedValue([]);
+    jest.spyOn(InsightDetectors, "getAllDetectors").mockReturnValue([
+      fakeDetector({
+        insightType: AIInsightType.DeployRegression,
+        candidates: [
+          makeCandidate({ insightType: AIInsightType.DeployRegression }),
+        ],
+      }),
+    ]);
+    jest
+      .spyOn(InsightStore, "upsertCandidates")
+      .mockResolvedValue(emptyUpsertResult({ created: [deployInsight] }));
+    const routeFix: jest.SpyInstance = jest
+      .spyOn(InsightFixRouting, "routeInsightFix")
+      .mockResolvedValue({ fixAiRunId: revertRunId });
+    const updateOneById: jest.SpyInstance = jest
+      .spyOn(AIInsightService, "updateOneById")
+      .mockResolvedValue(1);
+    jest.spyOn(InsightTriage, "enqueueInsightTriage").mockResolvedValue({});
+
+    await InsightScanner.scanProjectForInsights(project);
+
+    expect(routeFix).toHaveBeenCalledWith({
+      insight: deployInsight,
+      project,
+    });
+    expect(updateOneById).toHaveBeenCalledWith({
+      id: deployInsight.id,
+      data: {
+        status: AIInsightStatus.FixOpened,
+        fixAiRunId: revertRunId,
+      },
+      props: { isRoot: true },
+    });
+  });
+
+  test("DeployRegression stays ActionRequired when only a K8s rollback or one-click revert is proposed, and is skipped in code-fault resweep", async () => {
+    const project: Project = Object.assign(fakeProject(), {
+      enableAi: true,
+      enableAiInsights: true,
+      enableInsightFixTasks: false,
+    });
+    const strandedCodeFaultDeploy: AIInsight = Object.assign(fakeInsight(), {
+      insightType: AIInsightType.DeployRegression,
+      status: AIInsightStatus.ActionRequired,
+    });
+    const freshDeploy: AIInsight = Object.assign(fakeInsight(), {
+      insightType: AIInsightType.DeployRegression,
+    });
+
+    /*
+     * 1st findBy: Detected stranded -> []
+     * 2nd findBy: untriaged -> []
+     * 3rd findBy: unrouted code-faults -> [strandedCodeFaultDeploy] (must be skipped!)
+     */
+    jest
+      .spyOn(AIInsightService, "findBy")
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([strandedCodeFaultDeploy]);
+    jest.spyOn(InsightDetectors, "getAllDetectors").mockReturnValue([
+      fakeDetector({
+        insightType: AIInsightType.DeployRegression,
+        candidates: [
+          makeCandidate({ insightType: AIInsightType.DeployRegression }),
+        ],
+      }),
+    ]);
+    jest
+      .spyOn(InsightStore, "upsertCandidates")
+      .mockResolvedValue(emptyUpsertResult({ created: [freshDeploy] }));
+    const routeFix: jest.SpyInstance = jest
+      .spyOn(InsightFixRouting, "routeInsightFix")
+      .mockResolvedValue({ rollbackSuggestionId: ObjectID.generate() });
+    const updateOneById: jest.SpyInstance = jest
+      .spyOn(AIInsightService, "updateOneById")
+      .mockResolvedValue(1);
+    jest.spyOn(InsightTriage, "enqueueInsightTriage").mockResolvedValue({});
+
+    await InsightScanner.scanProjectForInsights(project);
+
+    // Only called ONCE for freshDeploy — never for strandedCodeFaultDeploy.
+    expect(routeFix).toHaveBeenCalledTimes(1);
+    expect(routeFix).toHaveBeenCalledWith({
+      insight: freshDeploy,
+      project,
+    });
+    expect(updateOneById).toHaveBeenCalledWith({
+      id: freshDeploy.id,
+      data: { status: AIInsightStatus.ActionRequired },
+      props: { isRoot: true },
+    });
   });
 });

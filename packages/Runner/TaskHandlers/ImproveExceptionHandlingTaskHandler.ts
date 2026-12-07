@@ -33,6 +33,11 @@ export default class ImproveExceptionHandlingTaskHandler extends ExceptionPullRe
       ? `\n**AI Triage Verdict:** ${exceptionDetails.exception.aiClassification} (this exception was triaged as NOT being a code defect — that is why this task improves its handling instead of "fixing" it)\n`
       : "";
 
+    const resolvedSourceContext: string =
+      ExceptionPullRequestTaskHandler.buildResolvedSourceContextSection(
+        exceptionDetails,
+      );
+
     let prompt: string = `You are a software engineer improving how a codebase HANDLES and REPORTS an error. You are explicitly NOT fixing a bug — the error below is believed to be expected behavior (invalid user input, an intentional denial, or an operational condition), and your job is to make the code deal with it better.
 
 ## Exception Information
@@ -45,7 +50,7 @@ ${exceptionDetails.exception.message}
 **Stack Trace:**
 \`\`\`
 ${exceptionDetails.exception.stackTrace}
-\`\`\`
+\`\`\`${resolvedSourceContext}
 
 ## Task
 

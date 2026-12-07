@@ -30,6 +30,7 @@ import {
 } from "../../../Utils/AiRemediation/GitOpsOwnership";
 import { describePutBackFields } from "../../../Utils/AiRemediation/KubectlRevertWatch";
 import GitOpsInspector from "../AI/Remediation/GitOpsInspector";
+import GitOpsLastingFixTrigger from "../AI/Remediation/GitOpsLastingFixTrigger";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Text from "../../../Types/Text";
@@ -52,6 +53,14 @@ import RunbookExecutionService from "../../Services/RunbookExecutionService";
 import CommandPlanExecutor, {
   CommandPlanRollbackOutcome,
 } from "./CommandPlanExecutor";
+import TelemetryRemediationVerifier, {
+  TelemetryVerificationEvaluation,
+  TelemetryVerificationVerdictStatus,
+} from "./TelemetryRemediationVerifier";
+import {
+  TelemetryVerificationBaseline,
+  TelemetryVerificationSignalKind,
+} from "../../../Types/AutoRemediation/TelemetryVerificationBaseline";
 import {
   ExternalMcpToolCallPlan,
   ExternalMcpToolCallPlanUtil,
@@ -153,6 +162,10 @@ type VerificationOutcome = {
   displayColor: Color;
   // Set only on Verified outcomes where the rule opted into auto-resolve.
   shouldAutoResolve: boolean;
+  // Set only when verified via service telemetry or SLOs (undefined for monitors / manual resolve).
+  verifiedVia?: TelemetryVerificationSignalKind | undefined;
+  // Set only when KubectlRevertWatch observed controller drift (putBackAt).
+  putBack?: PutBackFinding | undefined;
 };
 
 export default class RemediationVerifier {
@@ -177,11 +190,15 @@ export default class RemediationVerifier {
           projectId: true,
           incidentId: true,
           alertId: true,
+          autoRemediationRuleId: true,
           runbookExecutionId: true,
           suggestionType: true,
           commandPlan: true,
           mcpToolCallPlan: true,
           aiRunId: true,
+          createdAt: true,
+          approvedAt: true,
+          verificationWindowMinutes: true,
           verificationDeadlineAt: true,
           autoResolveOnRecovery: true,
           ruleNameSnapshot: true,
@@ -220,7 +237,7 @@ export default class RemediationVerifier {
         }
 
         if (outcome.shouldAutoResolve) {
-          await this.systemResolveSubject(suggestion);
+          await this.systemResolveSubject(suggestion, outcome.verifiedVia);
         }
 
         if (outcome.status !== AutoRemediationVerificationStatus.Skipped) {
@@ -228,6 +245,27 @@ export default class RemediationVerifier {
             suggestion,
             outcome,
           });
+        }
+
+        /*
+         * When verification observed controller drift (KubectlRevertWatch
+         * recorded putBackAt), automatically resolve the owning GitOps
+         * repository and enqueue (or propose) the lasting GitOps PR. Fired
+         * only after winning the verification CAS, so at most one replica
+         * triggers it, and isolated so it never blocks rollback or follow-up.
+         */
+        if (outcome.putBack) {
+          try {
+            await GitOpsLastingFixTrigger.triggerForPutBack({
+              suggestion,
+              command: outcome.putBack.command,
+              watch: outcome.putBack.watch,
+            });
+          } catch (error) {
+            logger.error(
+              `RemediationVerifier: failed to trigger lasting GitOps fix for suggestion ${suggestion.id?.toString()}: ${error}`,
+            );
+          }
         }
 
         /*
@@ -264,6 +302,27 @@ export default class RemediationVerifier {
         `RemediationVerifier: failed to resume interrupted rollbacks: ${error}`,
       );
     }
+  }
+
+  /*
+   * Captures a pre-remediation telemetry / SLO baseline for a monitor-less
+   * suggestion when scheduling verification. Returns null if monitors are
+   * attached or no linked services/SLOs exist.
+   */
+  @CaptureSpan()
+  public static async captureTelemetryBaseline(
+    suggestion: AutoRemediationSuggestion,
+  ): Promise<TelemetryVerificationBaseline | null> {
+    const monitorsOperational: boolean | null =
+      await this.areSubjectMonitorsOperational(suggestion);
+
+    if (monitorsOperational !== null) {
+      return null;
+    }
+
+    return await TelemetryRemediationVerifier.captureBaselineForSuggestion({
+      suggestion,
+    });
   }
 
   /*
@@ -640,6 +699,8 @@ export default class RemediationVerifier {
         select: {
           _id: true,
           status: true,
+          startedAt: true,
+          completedAt: true,
         },
         props: { isRoot: true },
       });
@@ -708,13 +769,22 @@ export default class RemediationVerifier {
       await this.areSubjectMonitorsOperational(suggestion);
 
     if (monitorsOperational === null) {
-      return {
-        status: AutoRemediationVerificationStatus.Skipped,
-        note: "There are no monitors to verify recovery against.",
-        pingWorkspace: false,
-        displayColor: Green500,
-        shouldAutoResolve: false,
-      };
+      const telemetryEvaluation: TelemetryVerificationEvaluation | null =
+        await TelemetryRemediationVerifier.evaluateForSuggestion({
+          suggestion,
+          runbookExecution: execution,
+        });
+
+      return await this.settleTelemetryOrSloOutcome({
+        suggestion,
+        deadlinePassed,
+        remediationLabel: `Runbook "${runbookName}"`,
+        completedPhrase: "completed",
+        trailingFailedNote: "",
+        trailingVerifiedNote: "",
+        holdsUntilDeadline: false,
+        evaluation: telemetryEvaluation,
+      });
     }
 
     if (monitorsOperational) {
@@ -811,13 +881,22 @@ export default class RemediationVerifier {
     const monitorsOperational: boolean | null =
       await this.areSubjectMonitorsOperational(suggestion);
 
+    const telemetryEvaluation: TelemetryVerificationEvaluation | null =
+      monitorsOperational === null
+        ? await TelemetryRemediationVerifier.evaluateForSuggestion({
+            suggestion,
+            commandPlan: plan,
+          })
+        : null;
+
     /*
      * A change Argo CD or Flux puts back can be put back at any moment of
      * the window — Argo CD within seconds, Flux at its next reconciliation,
-     * minutes away — so monitors that recovered right after it prove
-     * nothing yet: such a fix is judged at the end of its window. A change
-     * they do not put back (a restart) needs no wait: the read before the
-     * conclusion still catches one they did put back after all.
+     * minutes away — so monitors (or telemetry/SLOs) that recovered right
+     * after it prove nothing yet: such a fix is judged at the end of its
+     * window. A change they do not put back (a restart) needs no wait: the
+     * read before the conclusion still catches one they did put back after
+     * all.
      */
     const holdsUntilDeadline: boolean = this.getWatchedCommands(plan).some(
       (command: AiRemediationCommand): boolean => {
@@ -827,15 +906,25 @@ export default class RemediationVerifier {
       },
     );
 
+    const telemetryConcluding: boolean =
+      monitorsOperational === null &&
+      (!telemetryEvaluation ||
+        (telemetryEvaluation.status ===
+          TelemetryVerificationVerdictStatus.Recovered &&
+          !holdsUntilDeadline) ||
+        (telemetryEvaluation.status ===
+          TelemetryVerificationVerdictStatus.InsufficientSignal &&
+          !telemetryEvaluation.canWait));
+
     const concluding: boolean =
       deadlinePassed ||
-      monitorsOperational === null ||
-      (monitorsOperational && !holdsUntilDeadline);
+      telemetryConcluding ||
+      (monitorsOperational === true && !holdsUntilDeadline);
 
     /*
      * Was the fix put back? Read every few sweeps while the window is
      * open, and always before a conclusion: a fix that no longer stands
-     * is never verified, whatever the monitors say.
+     * is never verified, whatever the monitors or telemetry say.
      */
     const putBack: PutBackFinding | null = await this.findPutBackFix({
       suggestion,
@@ -850,17 +939,21 @@ export default class RemediationVerifier {
         pingWorkspace: true,
         displayColor: Red500,
         shouldAutoResolve: false,
+        putBack,
       };
     }
 
     if (monitorsOperational === null) {
-      return {
-        status: AutoRemediationVerificationStatus.Skipped,
-        note: "There are no monitors to verify recovery against.",
-        pingWorkspace: false,
-        displayColor: Green500,
-        shouldAutoResolve: false,
-      };
+      return await this.settleTelemetryOrSloOutcome({
+        suggestion,
+        deadlinePassed,
+        remediationLabel: "The AI command remediation",
+        completedPhrase: "completed",
+        trailingFailedNote: "",
+        trailingVerifiedNote: this.describeFixThatWillBePutBack(plan),
+        holdsUntilDeadline,
+        evaluation: telemetryEvaluation,
+      });
     }
 
     if (monitorsOperational) {
@@ -974,13 +1067,22 @@ export default class RemediationVerifier {
       await this.areSubjectMonitorsOperational(suggestion);
 
     if (monitorsOperational === null) {
-      return {
-        status: AutoRemediationVerificationStatus.Skipped,
-        note: "There are no monitors to verify recovery against.",
-        pingWorkspace: false,
-        displayColor: Green500,
-        shouldAutoResolve: false,
-      };
+      const telemetryEvaluation: TelemetryVerificationEvaluation | null =
+        await TelemetryRemediationVerifier.evaluateForSuggestion({
+          suggestion,
+          mcpToolCallPlan: plan,
+        });
+
+      return await this.settleTelemetryOrSloOutcome({
+        suggestion,
+        deadlinePassed,
+        remediationLabel: "The fix through MCP servers",
+        completedPhrase: "was made",
+        trailingFailedNote: " Nothing was undone.",
+        trailingVerifiedNote: "",
+        holdsUntilDeadline: false,
+        evaluation: telemetryEvaluation,
+      });
     }
 
     if (monitorsOperational) {
@@ -1004,6 +1106,100 @@ export default class RemediationVerifier {
     }
 
     return null;
+  }
+
+  /*
+   * Translates a TelemetryRemediationVerifier evaluation into a
+   * VerificationOutcome (or null to keep waiting inside the window) across
+   * Runbook, CommandPlan, and McpToolCalls remediations. Persists a newly
+   * captured baseline best-effort whenever verification stays Pending so
+   * later ticks compare against one immutable baseline.
+   */
+  private static async settleTelemetryOrSloOutcome(data: {
+    suggestion: AutoRemediationSuggestion;
+    deadlinePassed: boolean;
+    remediationLabel: string;
+    completedPhrase: string;
+    trailingFailedNote: string;
+    trailingVerifiedNote: string;
+    holdsUntilDeadline: boolean;
+    evaluation: TelemetryVerificationEvaluation | null;
+  }): Promise<VerificationOutcome | null> {
+    const { suggestion, deadlinePassed, evaluation } = data;
+
+    if (!evaluation) {
+      return {
+        status: AutoRemediationVerificationStatus.Skipped,
+        note: "There are no monitors, linked services, or SLOs to verify recovery against.",
+        pingWorkspace: false,
+        displayColor: Green500,
+        shouldAutoResolve: false,
+      };
+    }
+
+    if (evaluation.status === TelemetryVerificationVerdictStatus.Recovered) {
+      if (data.holdsUntilDeadline && !deadlinePassed) {
+        if (evaluation.capturedBaseline) {
+          await TelemetryRemediationVerifier.persistBaselineOnSuggestion({
+            suggestion,
+            baseline: evaluation.capturedBaseline,
+          });
+        }
+        return null;
+      }
+
+      return {
+        status: AutoRemediationVerificationStatus.Verified,
+        note: `${data.remediationLabel} ${data.completedPhrase} and recovery was verified within the verification window. ${evaluation.summary}${data.trailingVerifiedNote}`,
+        pingWorkspace: true,
+        displayColor: Green500,
+        shouldAutoResolve: suggestion.autoResolveOnRecovery === true,
+        verifiedVia: evaluation.signalKind,
+      };
+    }
+
+    if (
+      evaluation.status === TelemetryVerificationVerdictStatus.StillDegraded
+    ) {
+      if (deadlinePassed) {
+        return {
+          status: AutoRemediationVerificationStatus.Failed,
+          note: `${data.remediationLabel} ${data.completedPhrase} but the service did not recover within the verification window — ${evaluation.summary} Escalation continues as normal.${data.trailingFailedNote}`,
+          pingWorkspace: true,
+          displayColor: Red500,
+          shouldAutoResolve: false,
+        };
+      }
+
+      if (evaluation.capturedBaseline) {
+        await TelemetryRemediationVerifier.persistBaselineOnSuggestion({
+          suggestion,
+          baseline: evaluation.capturedBaseline,
+        });
+      }
+
+      return null;
+    }
+
+    // InsufficientSignal
+    if (evaluation.canWait && !deadlinePassed) {
+      if (evaluation.capturedBaseline) {
+        await TelemetryRemediationVerifier.persistBaselineOnSuggestion({
+          suggestion,
+          baseline: evaluation.capturedBaseline,
+        });
+      }
+
+      return null;
+    }
+
+    return {
+      status: AutoRemediationVerificationStatus.Skipped,
+      note: evaluation.summary,
+      pingWorkspace: false,
+      displayColor: Green500,
+      shouldAutoResolve: false,
+    };
   }
 
   // The kubectl changes that ran and whose object is watched.
@@ -1273,6 +1469,7 @@ export default class RemediationVerifier {
    */
   private static async systemResolveSubject(
     suggestion: AutoRemediationSuggestion,
+    verifiedVia?: TelemetryVerificationSignalKind | undefined,
   ): Promise<void> {
     const remediationDescription: string =
       suggestion.suggestionType === AutoRemediationSuggestionType.CommandPlan
@@ -1283,7 +1480,11 @@ export default class RemediationVerifier {
           : `runbook "${suggestion.runbookNameSnapshot || "Runbook"}"`;
 
     const rootCause: string =
-      mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the monitor(s) recovered within the verification window.`.toString();
+      verifiedVia === TelemetryVerificationSignalKind.ServiceTelemetry
+        ? mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the service telemetry recovered within the verification window.`.toString()
+        : verifiedVia === TelemetryVerificationSignalKind.ServiceLevelObjective
+          ? mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the SLO recovered within the verification window.`.toString()
+          : mdText`Auto-resolved by auto-remediation: ${remediationDescription} (rule "${suggestion.ruleNameSnapshot || "AI rule"}") completed and the monitor(s) recovered within the verification window.`.toString();
 
     try {
       if (suggestion.incidentId && suggestion.projectId) {

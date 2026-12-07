@@ -69,7 +69,9 @@ import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixLive";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
+import FixRegressionFollowUp from "./FixRegressionFollowUp";
 import {
   CHECK_EVERY_MINUTES,
   FIX_PRODUCTION_THRESHOLDS,
@@ -565,7 +567,7 @@ export default class FixProductionVerifier {
         }),
       ]);
 
-    const verdict: FixProductionVerdict = decideWatchVerdict({
+    const targetVerdict: FixProductionVerdict = decideWatchVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       occurrencesSinceDeploy,
@@ -573,6 +575,16 @@ export default class FixProductionVerifier {
       // The same words every check, so an unchanged watch writes nothing.
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId: exception.primaryEntityId,
+        shipped,
+        now: run.now,
+        excludeExceptionFingerprints: fingerprints,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -754,7 +766,7 @@ export default class FixProductionVerifier {
       }
     }
 
-    const verdict: FixProductionVerdict = decideOperationFailureVerdict({
+    const targetVerdict: FixProductionVerdict = decideOperationFailureVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: {
@@ -765,6 +777,15 @@ export default class FixProductionVerifier {
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
       operationName: baseline.spanName,
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -947,7 +968,7 @@ export default class FixProductionVerifier {
       props: { isRoot: true },
     });
 
-    const verdict: FixProductionVerdict = decideMissingStackTraceVerdict({
+    const targetVerdict: FixProductionVerdict = decideMissingStackTraceVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: {
@@ -958,6 +979,15 @@ export default class FixProductionVerifier {
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
       serviceLabel: service?.name ? quoteName(service.name) : "the service",
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -1224,11 +1254,19 @@ export default class FixProductionVerifier {
     fix: FollowedFix,
     baseline: FixProductionBaseline,
   ): Promise<void> {
+    const mergedBaseline: FixProductionBaseline =
+      fix.productionBaseline?.reproduction && !baseline.reproduction
+        ? {
+            reproduction: fix.productionBaseline.reproduction,
+            ...baseline,
+          }
+        : baseline;
+
     await FixProductionVerifier.writeFix(fix, {
-      productionBaseline: baseline,
+      productionBaseline: mergedBaseline,
     });
 
-    fix.productionBaseline = baseline;
+    fix.productionBaseline = mergedBaseline;
   }
 
   /*
@@ -1831,6 +1869,45 @@ export default class FixProductionVerifier {
           }
         : {}),
     });
+
+    fix.productionStatus = verdict.status;
+    fix.productionSummary = verdict.summary;
+
+    if (deploy) {
+      fix.deployedAt = deploy.deployedAt;
+      if (deploy.deployedVersion) {
+        fix.deployedVersion = deploy.deployedVersion;
+      }
+      if (deploy.deployedCommitSha) {
+        fix.deployedCommitSha = deploy.deployedCommitSha;
+      }
+    }
+
+    /*
+     * Close the outer verification-to-action loop on terminal Verified or
+     * Regressed transitions for OneUptime AI fix pull requests (Issue #13180):
+     * post a concise verdict comment back on the merged PR and, when opted in,
+     * queue a bounded Round-2 code fix on Regressed. Best-effort: never throws.
+     */
+    if (
+      !isLinkedFix(fix) &&
+      statusChanged &&
+      (verdict.status === FixProductionStatus.Verified ||
+        verdict.status === FixProductionStatus.Regressed)
+    ) {
+      try {
+        await FixRegressionFollowUp.onVerdictSettled({
+          fix,
+          verdict,
+          deploy,
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: follow-up handling failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+    }
   }
 
   /*
@@ -1872,6 +1949,11 @@ export default class FixProductionVerifier {
     };
 
     delete select["aiRunId"];
+    delete select["title"];
+    delete select["headRefName"];
+    delete select["baseRefName"];
+    delete select["carriedIncidentIds"];
+    delete select["carriedAlertIds"];
 
     return select as never;
   }
@@ -1881,7 +1963,13 @@ export default class FixProductionVerifier {
       _id: true,
       projectId: true,
       aiRunId: true,
+      codeRepositoryId: true,
       createdAt: true,
+      title: true,
+      headRefName: true,
+      baseRefName: true,
+      carriedIncidentIds: true,
+      carriedAlertIds: true,
       mergeCommitSha: true,
       mergedAt: true,
       productionStatus: true,
@@ -1908,6 +1996,9 @@ export default class FixProductionVerifier {
         gitLabProjectId: true,
         gitHubAppInstallationId: true,
         codeRepositoryConnectionId: true,
+        isProductionReviewEnabled: true,
+        productionReviewPullRequestContent: true,
+        maxOpenFixPullRequests: true,
       },
     } as never;
   }

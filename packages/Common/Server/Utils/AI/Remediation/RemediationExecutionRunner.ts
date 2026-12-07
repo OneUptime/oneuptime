@@ -1,5 +1,6 @@
 import ToolOutputPager from "../Chat/ToolOutputPager";
 import CommandAllowlist from "../../AutoRemediation/CommandAllowlist";
+import GitOpsLastingFixTrigger from "./GitOpsLastingFixTrigger";
 import AIAgentRunLimitsHelper, {
   AIAgentRunLimits,
 } from "../../../../Types/AI/AIAgentRunLimits";
@@ -1850,6 +1851,11 @@ export default class RemediationExecutionRunner {
         )} Review the actions and reasoning on the suggestion; verification is watching the monitors and will roll back if the service does not recover.`,
         pingWorkspace: true,
       });
+
+      await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+        suggestion,
+        plan,
+      });
       return;
     }
 
@@ -1925,6 +1931,11 @@ export default class RemediationExecutionRunner {
         suggestion,
         commandPlan: plan,
       }),
+    });
+
+    await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+      suggestion,
+      plan,
     });
   }
 
@@ -2207,6 +2218,11 @@ export default class RemediationExecutionRunner {
         suggestion,
         commandPlan: plan,
       }),
+    });
+
+    await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+      suggestion,
+      plan,
     });
   }
 

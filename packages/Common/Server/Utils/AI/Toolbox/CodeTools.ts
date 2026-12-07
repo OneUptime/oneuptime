@@ -27,10 +27,10 @@ import CodeHostAccess, {
 } from "../../CodeRepository/CodeHost/CodeHostAccess";
 import { CodeHostFileContent } from "../../CodeRepository/CodeHost/CodeHostTypes";
 import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
-import StackTraceParser, {
-  ParsedStackTrace,
-  StackFrame,
-} from "../../Telemetry/StackTraceParser";
+import { ResolvedStackFrame } from "../../../../Types/Telemetry/SourceMap";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import {
   CodeLineRun,
@@ -838,6 +838,9 @@ export const FindCodeForExceptionTool: ObservabilityTool = {
           occuranceCount: true,
           firstSeenAt: true,
           lastSeenAt: true,
+          primaryEntityId: true,
+          firstSeenInRelease: true,
+          lastSeenInRelease: true,
         },
         props: ctx.props,
       });
@@ -870,11 +873,27 @@ export const FindCodeForExceptionTool: ObservabilityTool = {
       };
     }
 
+    const enriched: EnrichedExceptionStackTrace =
+      await ExceptionStackFrameEnricher.enrich({
+        projectId: ctx.projectId,
+        serviceId: exception.primaryEntityId || null,
+        serviceVersion: exception.lastSeenInRelease || null,
+        fallbackServiceVersion: exception.firstSeenInRelease || null,
+        stackTrace: stackTrace,
+        includeSnippets: true,
+      });
+
     const resolution: RepoResolution | null =
       await CodeRepositoryService.resolveRepositoryForException({
         projectId: ctx.projectId,
         stackTrace: stackTrace,
         serviceName: null,
+        serviceId: exception.primaryEntityId || null,
+        serviceVersion: exception.lastSeenInRelease || null,
+        fallbackServiceVersion: exception.firstSeenInRelease || null,
+        ...(enriched.resolvedCount > 0
+          ? { resolvedFrames: enriched.frames }
+          : {}),
         // A run held to some repositories resolves among those only.
         allowance: ctx.codeRepositoryAllowance,
       });
@@ -898,21 +917,21 @@ export const FindCodeForExceptionTool: ObservabilityTool = {
       }
     }
 
-    const parsed: ParsedStackTrace = StackTraceParser.parse(stackTrace);
+    const parsedFrames: Array<ResolvedStackFrame> = enriched.frames;
 
     /*
      * in-app frames first: library frames are almost never the fix site, and
      * the model will otherwise happily read node_modules. Order is preserved
      * within each group so the throw site stays at the top.
      */
-    const appFrames: Array<StackFrame> = parsed.frames.filter(
-      (frame: StackFrame) => {
+    const appFrames: Array<ResolvedStackFrame> = parsedFrames.filter(
+      (frame: ResolvedStackFrame) => {
         return frame.inApp;
       },
     );
 
-    const selectedFrames: Array<StackFrame> = (
-      appFrames.length > 0 ? appFrames : parsed.frames
+    const selectedFrames: Array<ResolvedStackFrame> = (
+      appFrames.length > 0 ? appFrames : parsedFrames
     ).slice(0, 15);
 
     /*
@@ -928,19 +947,31 @@ export const FindCodeForExceptionTool: ObservabilityTool = {
       : [];
 
     const frameRows: Array<JSONObject> = selectedFrames.map(
-      (frame: StackFrame) => {
+      (frame: ResolvedStackFrame) => {
+        const effectiveFile: string =
+          frame.resolved && frame.originalFileName
+            ? frame.originalFileName
+            : frame.fileName;
+        const effectiveLine: number =
+          frame.resolved && frame.originalLineNumber
+            ? frame.originalLineNumber
+            : frame.lineNumber;
+        const effectiveFunction: string =
+          (frame.resolved ? frame.originalFunctionName : undefined) ||
+          frame.functionName;
         const repoPath: string | null = matchFrameToRepositoryPath(
-          frame.fileName,
+          effectiveFile,
           treePaths,
         );
 
         return {
-          file: repoPath || frame.fileName,
-          line: frame.lineNumber,
-          function: frame.functionName,
+          file: repoPath || effectiveFile,
+          line: effectiveLine,
+          function: effectiveFunction,
           isApplicationCode: frame.inApp,
           // Only a matched path is safe to hand to read_code_file.
           openableWithReadCodeFile: Boolean(repoPath),
+          ...(frame.resolved ? { sourceMapResolved: true } : {}),
         };
       },
     );
@@ -976,15 +1007,39 @@ export const FindCodeForExceptionTool: ObservabilityTool = {
       );
     }
 
-    if (appFrames.length === 0 && parsed.frames.length > 0) {
+    if (enriched.resolvedCount > 0) {
+      header.push(
+        `sourceMaps: resolved ${enriched.resolvedCount} of ${parsedFrames.length} stack frame(s) via uploaded source maps${
+          enriched.resolvedServiceVersion
+            ? ` (release ${enriched.resolvedServiceVersion})`
+            : ""
+        }.`,
+      );
+    }
+
+    if (appFrames.length === 0 && parsedFrames.length > 0) {
       header.push(
         `note: every frame looks like library/framework code, so these are NOT application code.`,
       );
     }
 
+    const snippetBlock: string =
+      enriched.resolvedCount > 0
+        ? ExceptionStackFrameEnricher.formatSourceSnippets(selectedFrames, {
+            maxSnippets: 3,
+          })
+        : "";
+    const serializedSnippets: SerializedResult | null = snippetBlock
+      ? ToolResultSerializer.serializeText(snippetBlock, 1)
+      : null;
+
     const framesText: string =
       frameRows.length > 0
-        ? `\n\nstack frames (most recent first):\n${serialized.text}`
+        ? `\n\nstack frames (most recent first):\n${serialized.text}${
+            serializedSnippets
+              ? `\n\nresolved source snippets:\n${serializedSnippets.text}`
+              : ""
+          }`
         : `\n\nThe stack trace could not be parsed into frames. Raw stack trace:\n${ToolResultSerializer.serializeText(stackTrace, 1).text}`;
 
     return {
@@ -999,9 +1054,13 @@ export const FindCodeForExceptionTool: ObservabilityTool = {
       citationTarget: {
         type: AIChatCitationTargetType.Exceptions,
       },
-      // Both payloads egress, so the manifest must count both.
-      redactionCount: described.redactionCount + serialized.redactionCount,
-      isTruncated: serialized.isTruncated,
+      // All payloads egress, so the manifest must count every redaction.
+      redactionCount:
+        described.redactionCount +
+        serialized.redactionCount +
+        (serializedSnippets?.redactionCount || 0),
+      isTruncated:
+        serialized.isTruncated || Boolean(serializedSnippets?.isTruncated),
     };
   },
 };
