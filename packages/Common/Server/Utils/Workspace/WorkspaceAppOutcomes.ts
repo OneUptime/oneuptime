@@ -5,7 +5,8 @@ import { SlackExchangeOutcome } from "../../../Types/Workspace/WorkspaceAppHealt
  * USES THEM TELLS IT (#12944).
  *
  *   - SlackAuthorization: whether each request Slack sends is accepted, or
- *     refused because its signature does not match SLACK_APP_SIGNING_SECRET;
+ *     refused because its signature does not match SLACK_APP_SIGNING_SECRET,
+ *     with the Slack workspaces a refused one names (#13058);
  *   - SlackAPI: how each token exchange with the app's client ID and secret
  *     went, a project connecting Slack or a person signing in with it;
  *   - the Teams bot's token client (BotFrameworkTokenRequests): how each
@@ -21,7 +22,16 @@ import { SlackExchangeOutcome } from "../../../Types/Workspace/WorkspaceAppHealt
  */
 
 export type WorkspaceAppOutcome =
-  | { kind: "slack-request"; isAccepted: boolean }
+  | {
+      kind: "slack-request";
+      isAccepted: boolean;
+      /*
+       * The Slack workspace and Enterprise organization ids a refused
+       * request names (#13058): only one naming a workspace this server is
+       * connected to says anything of the signing secret.
+       */
+      workspaceIds?: Array<string> | undefined;
+    }
   | { kind: "slack-exchange"; outcome: SlackExchangeOutcome }
   | { kind: "microsoft-teams-sign-in"; isSignedIn: true }
   | { kind: "microsoft-teams-sign-in"; isSignedIn: false; error: unknown };
@@ -57,12 +67,23 @@ export default class WorkspaceAppOutcomes {
     }
   }
 
-  // A request from Slack, accepted or refused for its signature.
-  public static slackRequest(isAccepted: boolean): Promise<void> {
-    return WorkspaceAppOutcomes.tell({
-      kind: "slack-request",
-      isAccepted: isAccepted,
-    });
+  /*
+   * A request from Slack, accepted or refused for its signature - a refused
+   * one with the Slack workspaces its body names (#13058).
+   */
+  public static slackRequest(
+    isAccepted: boolean,
+    workspaceIds?: Array<string> | undefined,
+  ): Promise<void> {
+    return WorkspaceAppOutcomes.tell(
+      workspaceIds
+        ? {
+            kind: "slack-request",
+            isAccepted: isAccepted,
+            workspaceIds: workspaceIds,
+          }
+        : { kind: "slack-request", isAccepted: isAccepted },
+    );
   }
 
   // A token exchange with the Slack app's client ID and secret.

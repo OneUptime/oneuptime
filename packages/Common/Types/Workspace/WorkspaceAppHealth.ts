@@ -24,7 +24,10 @@ import { translationKey } from "../Translator";
  *   - Slack's requests (SlackAuthorization): accepted, or refused because
  *     their signature does not match. Refused for 10 minutes or more - three
  *     times at least, and none accepted since the first - says the signing
- *     secret is wrong;
+ *     secret is wrong. Only a refused request that names a Slack workspace
+ *     or Enterprise organization a project on this server is connected to
+ *     counts (#13058): Slack's routes are public, and anyone can send a
+ *     request whose signature does not match;
  *   - Slack's token exchanges, a project connecting Slack and a person
  *     signing in with it: refused with invalid_client_id or
  *     bad_client_secret, the app's own credentials;
@@ -100,6 +103,12 @@ export interface SlackAppHealthEntry {
   refusedSince: string | null;
   lastRefusedAt: string | null;
   refusedCount: number;
+  /*
+   * Noted since only refusals of requests that name a workspace this server
+   * is connected to count (#13058). A run noted before, which forged
+   * requests could have made, is not read.
+   */
+  refusalsOfConnectedWorkspaces: boolean;
   clientFingerprint: string | null;
   // The last token exchange Slack took, written at most once an hour.
   lastExchangedAt: string | null;
@@ -219,6 +228,14 @@ export const SLACK_REFUSALS_GAP_MS: number = 60 * 60 * 1000;
 
 // A refusal that changes nothing is noted at most this often, to count them.
 export const SLACK_REFUSAL_NOTE_INTERVAL_MS: number = 5 * 60 * 1000;
+
+/*
+ * A Slack workspace's or Enterprise organization's id, as Slack writes it
+ * (T0123ABCD, E0123ABCD), and the most a refused request is looked up by:
+ * a workspace and its organization, each once.
+ */
+const SLACK_WORKSPACE_ID: RegExp = /^[A-Z][A-Z0-9]{1,31}$/;
+const MAX_SLACK_WORKSPACE_IDS: number = 4;
 
 // The same news is written again at most once an hour.
 export const WORKSPACE_APP_REWRITE_INTERVAL_MS: number = 60 * 60 * 1000;
@@ -497,6 +514,7 @@ const EMPTY_SLACK_ENTRY: SlackAppHealthEntry = {
   refusedSince: null,
   lastRefusedAt: null,
   refusedCount: 0,
+  refusalsOfConnectedWorkspaces: false,
   clientFingerprint: null,
   lastExchangedAt: null,
   exchangeFailingSince: null,
@@ -523,12 +541,21 @@ export default class WorkspaceAppHealthUtil {
       return { ...EMPTY_SLACK_ENTRY };
     }
 
+    /*
+     * A run of refusals noted before only requests naming a workspace this
+     * server is connected to counted (#13058) is not read: forged requests
+     * could have made it. The next refusal that counts starts one again.
+     */
+    const isRunCounted: boolean =
+      value["refusalsOfConnectedWorkspaces"] === true;
+
     return {
       signingSecretFingerprint: readText(value["signingSecretFingerprint"]),
       lastAcceptedAt: readDate(value["lastAcceptedAt"]),
-      refusedSince: readDate(value["refusedSince"]),
-      lastRefusedAt: readDate(value["lastRefusedAt"]),
-      refusedCount: readCount(value["refusedCount"]),
+      refusedSince: isRunCounted ? readDate(value["refusedSince"]) : null,
+      lastRefusedAt: isRunCounted ? readDate(value["lastRefusedAt"]) : null,
+      refusedCount: isRunCounted ? readCount(value["refusedCount"]) : 0,
+      refusalsOfConnectedWorkspaces: isRunCounted,
       clientFingerprint: readText(value["clientFingerprint"]),
       lastExchangedAt: readDate(value["lastExchangedAt"]),
       exchangeFailingSince: readDate(value["exchangeFailingSince"]),
@@ -581,6 +608,7 @@ export default class WorkspaceAppHealthUtil {
       current.refusedSince = null;
       current.lastRefusedAt = null;
       current.refusedCount = 0;
+      current.refusalsOfConnectedWorkspaces = false;
     }
 
     if (entry.clientFingerprint !== fingerprints.client) {
@@ -604,6 +632,52 @@ export default class WorkspaceAppHealthUtil {
     }
 
     return { ...EMPTY_TEAMS_ENTRY, fingerprint: fingerprint };
+  }
+
+  /*
+   * The Slack workspace and Enterprise organization ids a refused request
+   * names (SlackAuthorization), as Slack writes them - T0123ABCD,
+   * E0123ABCD - each once, and a few at most: anything else names nothing.
+   */
+  public static readSlackWorkspaceIds(value: unknown): Array<string> {
+    if (!Array.isArray(value)) {
+      return [];
+    }
+
+    const ids: Array<string> = [];
+
+    for (const item of value) {
+      const id: string = typeof item === "string" ? item.trim() : "";
+
+      if (SLACK_WORKSPACE_ID.test(id) && !ids.includes(id)) {
+        ids.push(id);
+      }
+
+      if (ids.length >= MAX_SLACK_WORKSPACE_IDS) {
+        break;
+      }
+    }
+
+    return ids;
+  }
+
+  /*
+   * Whether a request refused for its signature counts toward "the signing
+   * secret is wrong" (#13058): only one that names a Slack workspace or
+   * Enterprise organization a project on this server is connected to,
+   * which a stranger would have to know. Its timestamp and signature are
+   * headers anyone can write, and Slack's routes are public, so any other
+   * refusal could be anyone's: noise that says nothing of the secret.
+   */
+  public static isRefusalCounted(data: {
+    workspaceIds: unknown;
+    connectedWorkspaceIds: ReadonlySet<string>;
+  }): boolean {
+    return WorkspaceAppHealthUtil.readSlackWorkspaceIds(data.workspaceIds).some(
+      (id: string): boolean => {
+        return data.connectedWorkspaceIds.has(id);
+      },
+    );
   }
 
   /*
@@ -659,6 +733,7 @@ export default class WorkspaceAppHealthUtil {
         refusedSince: null,
         lastRefusedAt: null,
         refusedCount: 0,
+        refusalsOfConnectedWorkspaces: false,
       };
     }
 
@@ -668,6 +743,7 @@ export default class WorkspaceAppHealthUtil {
         refusedSince: at,
         lastRefusedAt: at,
         refusedCount: 1,
+        refusalsOfConnectedWorkspaces: true,
       };
     }
 
@@ -675,6 +751,7 @@ export default class WorkspaceAppHealthUtil {
       ...entry,
       lastRefusedAt: at,
       refusedCount: Math.min(entry.refusedCount + 1, MAX_COUNT),
+      refusalsOfConnectedWorkspaces: true,
     };
   }
 

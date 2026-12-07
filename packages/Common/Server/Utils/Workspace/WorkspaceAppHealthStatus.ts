@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import GlobalConfigService from "../../Services/GlobalConfigService";
+import WorkspaceProjectAuthTokenService from "../../Services/WorkspaceProjectAuthTokenService";
+import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
+import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import {
   EncryptionSecret,
   MicrosoftTeamsAppClientId,
@@ -36,9 +40,11 @@ import WorkspaceAppHealthUtil, {
  * .microsoftTeamsAppHealth, from:
  *
  *   - what the code that uses them tells WorkspaceAppOutcomes: Slack's
- *     requests accepted or refused for their signature, its token exchanges,
- *     the Teams bot's token requests - recordOutcome, registered as the
- *     process starts (startRecordingOutcomes, Notification/ProcessHooks);
+ *     requests accepted or refused for their signature - a refused one only
+ *     when it names a Slack workspace a project here is connected to
+ *     (#13058) - its token exchanges, the Teams bot's token requests -
+ *     recordOutcome, registered as the process starts
+ *     (startRecordingOutcomes, Notification/ProcessHooks);
  *   - the server's own check of its Teams app (checkMicrosoftTeamsApp), a
  *     token request the Workers make once a day, and once an hour while it
  *     fails (MicrosoftTeams:CheckApp).
@@ -58,6 +64,12 @@ export const WORKSPACE_APP_HEALTH_CACHE_TTL_MS: number = 60 * 1000;
 // What a fingerprint is a hash of, so no other hash of the same settings reads alike.
 const FINGERPRINT_SCHEME: string = "workspace-app-health:1";
 
+/*
+ * How long this process keeps the ids of the Slack workspaces projects here
+ * are connected to (#13058): a flood of refused requests reads them once.
+ */
+export const SLACK_CONNECTED_WORKSPACES_CACHE_TTL_MS: number = 60 * 1000;
+
 interface CachedEntries {
   slack: unknown;
   microsoftTeams: unknown;
@@ -67,9 +79,21 @@ interface CachedEntries {
 export default class WorkspaceAppHealthStatus {
   private static cached: CachedEntries | null = null;
 
+  private static connectedSlackWorkspaces: {
+    ids: ReadonlySet<string>;
+    readAt: number;
+  } | null = null;
+
+  // The read of them under way, which every refusal meanwhile waits for.
+  private static connectedSlackWorkspacesRead: Promise<
+    ReadonlySet<string>
+  > | null = null;
+
   // For tests: forget what this process read.
   public static clearCache(): void {
     WorkspaceAppHealthStatus.cached = null;
+    WorkspaceAppHealthStatus.connectedSlackWorkspaces = null;
+    WorkspaceAppHealthStatus.connectedSlackWorkspacesRead = null;
   }
 
   // The settings of each app the server runs with, by name, and whether each is set.
@@ -314,6 +338,98 @@ export default class WorkspaceAppHealthStatus {
   }
 
   /*
+   * Whether a request refused for its signature names a Slack workspace or
+   * Enterprise organization a project on this server is connected to
+   * (#13058), by the ids the connections are stored under - read at most
+   * once a minute however many requests are refused, so a flood of forged
+   * ones costs one read. False when it names none, or they cannot be read:
+   * a refusal not counted leaves the Slack app as it stands.
+   */
+  @CaptureSpan()
+  public static async isOfConnectedSlackWorkspace(
+    workspaceIds: unknown,
+  ): Promise<boolean> {
+    if (
+      WorkspaceAppHealthUtil.readSlackWorkspaceIds(workspaceIds).length === 0
+    ) {
+      return false;
+    }
+
+    try {
+      return WorkspaceAppHealthUtil.isRefusalCounted({
+        workspaceIds: workspaceIds,
+        connectedWorkspaceIds:
+          await WorkspaceAppHealthStatus.readConnectedSlackWorkspaces(),
+      });
+    } catch (err) {
+      logger.warn(
+        "Could not read the Slack workspaces this server is connected to.",
+      );
+      logger.warn(err);
+      return false;
+    }
+  }
+
+  private static async readConnectedSlackWorkspaces(): Promise<
+    ReadonlySet<string>
+  > {
+    const cached: { ids: ReadonlySet<string>; readAt: number } | null =
+      WorkspaceAppHealthStatus.connectedSlackWorkspaces;
+
+    if (
+      cached &&
+      Date.now() - cached.readAt < SLACK_CONNECTED_WORKSPACES_CACHE_TTL_MS
+    ) {
+      return cached.ids;
+    }
+
+    if (!WorkspaceAppHealthStatus.connectedSlackWorkspacesRead) {
+      WorkspaceAppHealthStatus.connectedSlackWorkspacesRead =
+        WorkspaceAppHealthStatus.readConnectedSlackWorkspacesFromDatabase().finally(
+          (): void => {
+            WorkspaceAppHealthStatus.connectedSlackWorkspacesRead = null;
+          },
+        );
+    }
+
+    return await WorkspaceAppHealthStatus.connectedSlackWorkspacesRead;
+  }
+
+  private static async readConnectedSlackWorkspacesFromDatabase(): Promise<
+    ReadonlySet<string>
+  > {
+    const connections: Array<WorkspaceProjectAuthToken> =
+      await WorkspaceProjectAuthTokenService.findBy({
+        query: {
+          workspaceType: WorkspaceType.Slack,
+        },
+        select: {
+          workspaceProjectId: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const ids: Set<string> = new Set<string>();
+
+    for (const connection of connections) {
+      if (connection.workspaceProjectId) {
+        ids.add(connection.workspaceProjectId);
+      }
+    }
+
+    WorkspaceAppHealthStatus.connectedSlackWorkspaces = {
+      ids: ids,
+      readAt: Date.now(),
+    };
+
+    return ids;
+  }
+
+  /*
    * Writes down what the code that uses an app told, when it is news. Only
    * an app whose every setting is set learns anything: a half-set app says
    * so from its settings alone.
@@ -326,6 +442,21 @@ export default class WorkspaceAppHealthStatus {
     switch (outcome.kind) {
       case "slack-request": {
         if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.Slack)) {
+          return;
+        }
+
+        /*
+         * A refusal counts only when the request names a Slack workspace
+         * or Enterprise organization a project here is connected to
+         * (#13058): a forged request must not say the signing secret is
+         * wrong.
+         */
+        if (
+          !outcome.isAccepted &&
+          !(await WorkspaceAppHealthStatus.isOfConnectedSlackWorkspace(
+            outcome.workspaceIds,
+          ))
+        ) {
           return;
         }
 
