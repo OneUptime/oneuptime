@@ -117,7 +117,7 @@ export const getChipTooltip: (draft: CodeContextDraft) => string = (
     return draft.input.url;
   }
 
-  return draft.label;
+  return draft.tooltip || draft.label;
 };
 
 /*
@@ -204,26 +204,59 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
     setIsSending(false);
   };
 
-  const addDraft: (draft: CodeContextDraft) => void = (
-    draft: CodeContextDraft,
+  const addDrafts: (incoming: Array<CodeContextDraft>) => void = (
+    incoming: Array<CodeContextDraft>,
   ): void => {
-    const key: string = CodeTaskContextInputUtil.getKey(draft.input);
-
     setDrafts((current: Array<CodeContextDraft>) => {
-      if (
-        current.some((existing: CodeContextDraft): boolean => {
-          return CodeTaskContextInputUtil.getKey(existing.input) === key;
-        })
-      ) {
-        return current;
+      const next: Array<CodeContextDraft> = [...current];
+      const existingKeys: Set<string> = new Set(
+        current.map((existing: CodeContextDraft): string => {
+          return CodeTaskContextInputUtil.getKey(existing.input);
+        }),
+      );
+
+      for (const draft of incoming) {
+        if (next.length >= CODE_TASK_LIMITS.maxContextItems) {
+          break;
+        }
+
+        const key: string = CodeTaskContextInputUtil.getKey(draft.input);
+
+        if (existingKeys.has(key)) {
+          continue;
+        }
+
+        existingKeys.add(key);
+        next.push(draft);
       }
 
-      return [...current, draft];
+      return next;
     });
 
     setAddingKind(null);
     textareaRef.current?.focus();
   };
+
+  const addDraft: (draft: CodeContextDraft) => void = (
+    draft: CodeContextDraft,
+  ): void => {
+    addDrafts([draft]);
+  };
+
+  const existingRecordIdsForAddingKind: ReadonlySet<string> = new Set(
+    drafts
+      .filter((draft: CodeContextDraft): boolean => {
+        return draft.input.type === addingKind && Boolean(draft.input.id);
+      })
+      .map((draft: CodeContextDraft): string => {
+        return draft.input.id as string;
+      }),
+  );
+
+  const remainingContextSlots: number = Math.max(
+    0,
+    CODE_TASK_LIMITS.maxContextItems - drafts.length,
+  );
 
   const isContextFull: boolean =
     drafts.length >= CODE_TASK_LIMITS.maxContextItems;
@@ -327,7 +360,10 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
                   />
                   <span
                     className={`truncate ${
-                      kind === CodeTaskContextType.File ? "font-mono" : ""
+                      kind === CodeTaskContextType.File ||
+                      kind === CodeTaskContextType.Exception
+                        ? "font-mono"
+                        : ""
                     }`}
                     title={getChipTooltip(draft)}
                   >
@@ -514,6 +550,9 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
         <CodeContextModal
           kind={addingKind}
           onAdd={addDraft}
+          onAddMany={addDrafts}
+          existingRecordIds={existingRecordIdsForAddingKind}
+          maxAddCount={remainingContextSlots}
           onClose={() => {
             setAddingKind(null);
           }}

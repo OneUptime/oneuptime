@@ -1,5 +1,6 @@
 import McpRemediationRunner, {
   McpFixTarget,
+  getApprovedCallsLockTimeoutMs,
 } from "../../../../Server/Utils/AI/Remediation/McpRemediationRunner";
 import RemediationExecutionRunner from "../../../../Server/Utils/AI/Remediation/RemediationExecutionRunner";
 import ExternalMcpToolReadOnlyMarkService from "../../../../Server/Services/ExternalMcpToolReadOnlyMarkService";
@@ -1174,6 +1175,27 @@ describe("the remediation queue", () => {
       suggestionId: SUGGESTION_ID,
       attemptCount: 2,
     });
+  });
+
+  test("approved-calls lock timeout scales with EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS and keeps a 15-minute floor", () => {
+    // Default (5m per call x 5 calls + 1m = 26m) exceeds the old 15m cap.
+    expect(getApprovedCallsLockTimeoutMs({})).toBe(
+      5 * 60 * 1000 * MAX_MCP_TOOL_CALLS_PER_FIX + 60 * 1000,
+    );
+
+    // A short configured timeout keeps the 15-minute floor.
+    expect(
+      getApprovedCallsLockTimeoutMs({
+        EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: "30000",
+      }),
+    ).toBe(15 * 60 * 1000);
+
+    // A long configured timeout (30m) scales cleanly to cover up to 5 sequential calls.
+    expect(
+      getApprovedCallsLockTimeoutMs({
+        EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: "1800000",
+      }),
+    ).toBe(1_800_000 * MAX_MCP_TOOL_CALLS_PER_FIX + 60 * 1000);
   });
 });
 

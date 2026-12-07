@@ -121,6 +121,10 @@ export enum SetupHealthCheck {
   StatusPageShowsNoMonitor = "status_page_shows_no_monitor",
   StatusPageDomainNotVerified = "status_page_domain_not_verified",
   StatusPageDomainCertificateFailed = "status_page_domain_certificate_failed",
+  DashboardDomainNotVerified = "dashboard_domain_not_verified",
+  DashboardDomainCertificateFailed = "dashboard_domain_certificate_failed",
+  FormDomainNotVerified = "form_domain_not_verified",
+  FormDomainCertificateFailed = "form_domain_certificate_failed",
   OneOwner = "one_owner",
   WorkspaceNotUsed = "workspace_not_used",
   TelemetryNotWatched = "telemetry_not_watched",
@@ -179,6 +183,10 @@ export const SETUP_HEALTH_CHECK_ORDER: ReadonlyArray<SetupHealthCheck> = [
   SetupHealthCheck.StatusPageShowsNoMonitor,
   SetupHealthCheck.StatusPageDomainNotVerified,
   SetupHealthCheck.StatusPageDomainCertificateFailed,
+  SetupHealthCheck.DashboardDomainNotVerified,
+  SetupHealthCheck.DashboardDomainCertificateFailed,
+  SetupHealthCheck.FormDomainNotVerified,
+  SetupHealthCheck.FormDomainCertificateFailed,
   SetupHealthCheck.MonitorOffForLong,
   SetupHealthCheck.ProbeOutdated,
   SetupHealthCheck.RunnerOutdated,
@@ -204,6 +212,10 @@ export enum SetupHealthRecordKind {
   User = "User",
   StatusPage = "StatusPage",
   StatusPageDomain = "StatusPageDomain",
+  Dashboard = "Dashboard",
+  DashboardDomain = "DashboardDomain",
+  Form = "Form",
+  FormDomain = "FormDomain",
   TelemetryIngestionKey = "TelemetryIngestionKey",
   Project = "Project",
   // A team named as an owner that the Created email reaches nobody through (#9371).
@@ -247,6 +259,8 @@ export enum SetupHealthFix {
   ServerSettings = "ServerSettings",
   StatusPageResources = "StatusPageResources",
   StatusPageDomains = "StatusPageDomains",
+  DashboardDomains = "DashboardDomains",
+  FormDomains = "FormDomains",
   ProjectOwners = "ProjectOwners",
   WorkspaceNotificationRules = "WorkspaceNotificationRules",
   // The ingestion key's own page: when it was last used, and Delete.
@@ -431,6 +445,14 @@ export const SETUP_HEALTH_WORDS: Readonly<{
   statusPageDomainCertificateFailed: Readonly<
     Record<SetupHealthCertificateReason, string>
   >;
+  dashboardDomainNotVerified: string;
+  dashboardDomainCertificateFailed: Readonly<
+    Record<SetupHealthCertificateReason, string>
+  >;
+  formDomainNotVerified: string;
+  formDomainCertificateFailed: Readonly<
+    Record<SetupHealthCertificateReason, string>
+  >;
   oneOwner: string;
   workspaceNotUsed: string;
   telemetryNotWatched: string;
@@ -586,6 +608,28 @@ export const SETUP_HEALTH_WORDS: Readonly<{
       "{{domain}} doesn't open status page {{statusPage}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
     ),
   },
+  dashboardDomainNotVerified: translationKey(
+    "{{domain}} doesn't open dashboard {{dashboard}} yet: its CNAME record isn't verified.",
+  ),
+  dashboardDomainCertificateFailed: {
+    [SetupHealthCertificateReason.NotIssued]: translationKey(
+      "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS yet: its free SSL certificate couldn't be issued.",
+    ),
+    [SetupHealthCertificateReason.Expired]: translationKey(
+      "{{domain}} doesn't open dashboard {{dashboard}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+  },
+  formDomainNotVerified: translationKey(
+    "{{domain}} doesn't open form {{form}} yet: its CNAME record isn't verified.",
+  ),
+  formDomainCertificateFailed: {
+    [SetupHealthCertificateReason.NotIssued]: translationKey(
+      "{{domain}} doesn't open form {{form}} over HTTPS yet: its free SSL certificate couldn't be issued.",
+    ),
+    [SetupHealthCertificateReason.Expired]: translationKey(
+      "{{domain}} doesn't open form {{form}} over HTTPS: its SSL certificate expired and couldn't be renewed.",
+    ),
+  },
   oneOwner: translationKey(
     "This project has only one owner. Make a second person an owner, so somebody can always manage it.",
   ),
@@ -716,6 +760,8 @@ export interface SetupHealthFacts {
   monitors: Array<SetupHealthMonitorFact>;
   statusPages: Array<SetupHealthStatusPageFact>;
   statusPageDomains: Array<SetupHealthDomainFact>;
+  dashboardDomains?: Array<SetupHealthDashboardDomainFact> | undefined;
+  formDomains?: Array<SetupHealthFormDomainFact> | undefined;
   owners: SetupHealthOwnersFact | null;
   // The chat workspaces the project has connected.
   workspaces: Array<SetupHealthWorkspaceFact>;
@@ -881,6 +927,32 @@ export interface SetupHealthDomainCertificateFact {
   expiresAt: string | null;
   // Its last order failed, and no order since has succeeded.
   hasOrderFailed: boolean;
+}
+
+export interface SetupHealthDashboardDomainFact {
+  id: string;
+  fullDomain: string;
+  dashboardId: string;
+  dashboardName: string;
+  isCnameVerified: boolean;
+  // When it was added, as an ISO date.
+  createdAt: string | null;
+  // Served with a certificate its owner uploaded: there is none to issue.
+  isCustomCertificate?: boolean | undefined;
+  certificate?: SetupHealthDomainCertificateFact | null | undefined;
+}
+
+export interface SetupHealthFormDomainFact {
+  id: string;
+  fullDomain: string;
+  formId: string;
+  formName: string;
+  isCnameVerified: boolean;
+  // When it was added, as an ISO date.
+  createdAt: string | null;
+  // Served with a certificate its owner uploaded: there is none to issue.
+  isCustomCertificate?: boolean | undefined;
+  certificate?: SetupHealthDomainCertificateFact | null | undefined;
 }
 
 export interface SetupHealthIngestionKeyFact {
@@ -1969,7 +2041,10 @@ export function getStatusPageDomainFindings(
  * being issued, with no failed order, is not a failure.
  */
 export function getDomainCertificateReason(
-  domain: SetupHealthDomainFact,
+  domain: Pick<
+    SetupHealthDomainFact,
+    "isCnameVerified" | "isCustomCertificate" | "createdAt" | "certificate"
+  >,
   now: number,
 ): SetupHealthCertificateReason | null {
   const certificate: SetupHealthDomainCertificateFact | null | undefined =
@@ -2044,6 +2119,232 @@ export function getStatusPageDomainCertificateFindings(
         values: {
           domain: domain.fullDomain,
           statusPage: domain.statusPageName,
+        },
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A dashboard's custom domain whose CNAME record has not been verified past
+ * the initial grace window: the dashboard does not open on it yet.
+ */
+export function getDashboardDomainFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthDashboardDomainFact> =
+    facts.dashboardDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+
+  return domains
+    .filter((domain: SetupHealthDashboardDomainFact): boolean => {
+      if (domain.isCnameVerified) {
+        return false;
+      }
+
+      const createdAt: number = domain.createdAt
+        ? new Date(domain.createdAt).getTime()
+        : Number.NaN;
+
+      return (
+        Number.isNaN(createdAt) ||
+        now - createdAt > DOMAIN_VERIFICATION_GRACE_IN_MS
+      );
+    })
+    .map((domain: SetupHealthDashboardDomainFact): SetupHealthFinding => {
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainNotVerified,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: domain.dashboardId,
+            name: domain.dashboardName,
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: domain.dashboardId,
+        words: SETUP_HEALTH_WORDS.dashboardDomainNotVerified,
+        values: {
+          domain: domain.fullDomain,
+          dashboard: domain.dashboardName,
+        },
+      });
+    });
+}
+
+/*
+ * A dashboard's custom domain whose CNAME record is verified, but whose free
+ * SSL certificate has expired or failed issuance.
+ */
+export function getDashboardDomainCertificateFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthDashboardDomainFact> =
+    facts.dashboardDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of domains) {
+    const reason: SetupHealthCertificateReason | null =
+      getDomainCertificateReason(domain, now);
+
+    if (!reason) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.DashboardDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.DashboardDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.Dashboard,
+            id: domain.dashboardId,
+            name: domain.dashboardName,
+          },
+        ],
+        fix: SetupHealthFix.DashboardDomains,
+        fixRecordId: domain.dashboardId,
+        words: SETUP_HEALTH_WORDS.dashboardDomainCertificateFailed[reason],
+        values: {
+          domain: domain.fullDomain,
+          dashboard: domain.dashboardName,
+        },
+      }),
+    );
+  }
+
+  return findings;
+}
+
+/*
+ * A form's custom domain whose CNAME record has not been verified past the
+ * initial grace window: the form does not open on it yet.
+ */
+export function getFormDomainFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthFormDomainFact> = facts.formDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+
+  return domains
+    .filter((domain: SetupHealthFormDomainFact): boolean => {
+      if (domain.isCnameVerified) {
+        return false;
+      }
+
+      const createdAt: number = domain.createdAt
+        ? new Date(domain.createdAt).getTime()
+        : Number.NaN;
+
+      return (
+        Number.isNaN(createdAt) ||
+        now - createdAt > DOMAIN_VERIFICATION_GRACE_IN_MS
+      );
+    })
+    .map((domain: SetupHealthFormDomainFact): SetupHealthFinding => {
+      return makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainNotVerified,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: domain.formId,
+            name: domain.formName,
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: domain.formId,
+        words: SETUP_HEALTH_WORDS.formDomainNotVerified,
+        values: {
+          domain: domain.fullDomain,
+          form: domain.formName,
+        },
+      });
+    });
+}
+
+/*
+ * A form's custom domain whose CNAME record is verified, but whose free SSL
+ * certificate has expired or failed issuance.
+ */
+export function getFormDomainCertificateFindings(
+  facts: SetupHealthFacts,
+): Array<SetupHealthFinding> {
+  const domains: Array<SetupHealthFormDomainFact> = facts.formDomains || [];
+
+  if (domains.length === 0) {
+    return [];
+  }
+
+  const now: number = new Date(facts.now).getTime();
+  const findings: Array<SetupHealthFinding> = [];
+
+  for (const domain of domains) {
+    const reason: SetupHealthCertificateReason | null =
+      getDomainCertificateReason(domain, now);
+
+    if (!reason) {
+      continue;
+    }
+
+    findings.push(
+      makeSetupHealthFinding({
+        check: SetupHealthCheck.FormDomainCertificateFailed,
+        level: SetupHealthLevel.WorthFixing,
+        record: {
+          kind: SetupHealthRecordKind.FormDomain,
+          id: domain.id,
+          name: domain.fullDomain,
+        },
+        reason: reason,
+        related: [
+          {
+            kind: SetupHealthRecordKind.Form,
+            id: domain.formId,
+            name: domain.formName,
+          },
+        ],
+        fix: SetupHealthFix.FormDomains,
+        fixRecordId: domain.formId,
+        words: SETUP_HEALTH_WORDS.formDomainCertificateFailed[reason],
+        values: {
+          domain: domain.fullDomain,
+          form: domain.formName,
         },
       }),
     );
@@ -2656,6 +2957,10 @@ export const SETUP_HEALTH_RULES: ReadonlyArray<
   getStatusPageFindings,
   getStatusPageDomainFindings,
   getStatusPageDomainCertificateFindings,
+  getDashboardDomainFindings,
+  getDashboardDomainCertificateFindings,
+  getFormDomainFindings,
+  getFormDomainCertificateFindings,
   getOwnerFindings,
   getWorkspaceFindings,
   getTelemetryFindings,
@@ -2893,6 +3198,8 @@ export interface SetupHealthReadable {
   policyIds: ReadonlySet<string>;
   scheduleIds: ReadonlySet<string>;
   statusPageIds: ReadonlySet<string>;
+  dashboardIds?: ReadonlySet<string> | undefined;
+  formIds?: ReadonlySet<string> | undefined;
   ingestionKeyIds: ReadonlySet<string>;
   // The caller may read the project's on-call policies (and so Readiness).
   canReadResponders: boolean;
@@ -2927,12 +3234,18 @@ function isRecordReadable(
       return readable.scheduleIds.has(record.id);
     case SetupHealthRecordKind.StatusPage:
       return readable.statusPageIds.has(record.id);
+    case SetupHealthRecordKind.Dashboard:
+      return Boolean(readable.dashboardIds?.has(record.id));
+    case SetupHealthRecordKind.Form:
+      return Boolean(readable.formIds?.has(record.id));
     case SetupHealthRecordKind.TelemetryIngestionKey:
       return readable.ingestionKeyIds.has(record.id);
     case SetupHealthRecordKind.User:
       return readable.canReadResponders;
     case SetupHealthRecordKind.StatusPageDomain:
-      // Read through its status page (isFindingReadable).
+    case SetupHealthRecordKind.DashboardDomain:
+    case SetupHealthRecordKind.FormDomain:
+      // Read through its parent resource (isFindingReadable).
       return false;
     case SetupHealthRecordKind.Project:
       return true;
@@ -2970,6 +3283,24 @@ export function isSetupHealthFindingReadable(
       return (
         record.kind === SetupHealthRecordKind.StatusPage &&
         readable.statusPageIds.has(record.id)
+      );
+    });
+  }
+
+  if (finding.record.kind === SetupHealthRecordKind.DashboardDomain) {
+    return finding.related.some((record: SetupHealthRecord): boolean => {
+      return (
+        record.kind === SetupHealthRecordKind.Dashboard &&
+        Boolean(readable.dashboardIds?.has(record.id))
+      );
+    });
+  }
+
+  if (finding.record.kind === SetupHealthRecordKind.FormDomain) {
+    return finding.related.some((record: SetupHealthRecord): boolean => {
+      return (
+        record.kind === SetupHealthRecordKind.Form &&
+        Boolean(readable.formIds?.has(record.id))
       );
     });
   }
@@ -3028,16 +3359,42 @@ export function doesSetupHealthFindingConcernRecord(
     return true;
   }
 
-  return (
+  if (
     record.kind === SetupHealthRecordKind.StatusPage &&
-    finding.record.kind === SetupHealthRecordKind.StatusPageDomain &&
-    finding.related.some((related: SetupHealthRecord): boolean => {
+    finding.record.kind === SetupHealthRecordKind.StatusPageDomain
+  ) {
+    return finding.related.some((related: SetupHealthRecord): boolean => {
       return (
         related.kind === SetupHealthRecordKind.StatusPage &&
         related.id === record.id
       );
-    })
-  );
+    });
+  }
+
+  if (
+    record.kind === SetupHealthRecordKind.Dashboard &&
+    finding.record.kind === SetupHealthRecordKind.DashboardDomain
+  ) {
+    return finding.related.some((related: SetupHealthRecord): boolean => {
+      return (
+        related.kind === SetupHealthRecordKind.Dashboard &&
+        related.id === record.id
+      );
+    });
+  }
+
+  if (
+    record.kind === SetupHealthRecordKind.Form &&
+    finding.record.kind === SetupHealthRecordKind.FormDomain
+  ) {
+    return finding.related.some((related: SetupHealthRecord): boolean => {
+      return (
+        related.kind === SetupHealthRecordKind.Form && related.id === record.id
+      );
+    });
+  }
+
+  return false;
 }
 
 export function getSetupHealthFindingsForRecord(

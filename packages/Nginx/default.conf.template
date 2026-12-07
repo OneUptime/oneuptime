@@ -2645,14 +2645,16 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # Synchronous AI generation and chat endpoints. These hold the HTTP
-    # connection open across an entire LLM completion and write nothing until
-    # it finishes, so nginx sees one uninterrupted idle read. A self-hosted
-    # Ollama routinely needs more than 60s, and the app bounds itself below
-    # this 300s ceiling (INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS in
-    # Common/Server/Services/AIService.ts). Keeping the 300s budget scoped to
-    # AI routes lets regular /api traffic fail fast at nginx's 60s default.
-    location ~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {
+    # Synchronous AI generation, chat, and connection-test endpoints. These
+    # hold the HTTP connection open across an LLM completion or an external MCP
+    # handshake + paginated tool discovery and write nothing until it finishes,
+    # so nginx sees one uninterrupted idle read. A self-hosted Ollama or slow
+    # external MCP server routinely needs more than 60s, and the app bounds
+    # itself below this 300s ceiling (INTERACTIVE_AI_GENERATION_TIMEOUT_IN_MS
+    # in Common/Server/Services/AIService.ts; MAX_EXTERNAL_MCP_CONNECT/LIST_TIMEOUT_MS
+    # in ExternalMcpServerLimits.ts). Keeping the 300s budget scoped to AI
+    # routes lets regular /api traffic fail fast at nginx's 60s default.
+    location ~ "^/api/(ai-chat/|ai-insight/|external-mcp-server/test$|llm-provider/test$|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;

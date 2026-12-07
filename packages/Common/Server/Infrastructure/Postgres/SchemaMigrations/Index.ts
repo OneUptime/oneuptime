@@ -1332,6 +1332,7 @@ import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayC
 import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 import { AddScheduleOnCallHours1809189520000 } from "./1809189520000-AddScheduleOnCallHours";
+import { AddExternalMcpServerToolCallTimeout1809189530000 } from "./1809189530000-AddExternalMcpServerToolCallTimeout";
 
 export default [
   InitialMigration,
@@ -2668,4 +2669,5 @@ export default [
   ReplacePurgeBrinIndexesWithBTrees1809189500000,
   IndexDataAssetLateTables1809189510000,
   AddScheduleOnCallHours1809189520000,
+  AddExternalMcpServerToolCallTimeout1809189530000,
 ];

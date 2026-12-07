@@ -171,3 +171,140 @@ describe("GreenlockUtil.getTlsCertificateExpirySummary", () => {
     });
   });
 });
+
+describe("GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic", () => {
+  beforeEach(() => {
+    useInMemoryRedis();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("queries only the primary HOST certificate, never scans all certificates, and ignores tenant custom domains (#13012)", async () => {
+    const findAllSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      AcmeCertificateService,
+      "findAllBy",
+    );
+    const findBySpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(AcmeCertificateService, "findBy")
+      .mockResolvedValue([
+        // Older row for the primary host must lose to the newer expiry.
+        {
+          domain: "OneUptime.Acme.Com",
+          expiresAt: daysFromNow(2),
+        },
+        {
+          domain: "oneuptime.acme.com",
+          expiresAt: daysFromNow(6),
+        },
+        // Any stray tenant custom domain row returned must be ignored.
+        {
+          domain: "status.company.com",
+          expiresAt: daysFromNow(-5),
+        },
+      ] as never);
+
+    for (let i: number = 0; i < 3; i++) {
+      await CertificateOrderFailures.record({
+        domain: "oneuptime.acme.com",
+        error: "HTTP-01 challenge timed out",
+        now: NOW,
+      });
+    }
+    await CertificateOrderFailures.record({
+      domain: "status.company.com",
+      error: "DNS does not point to OneUptime",
+      now: NOW,
+    });
+
+    const item: TlsCertificateDiagnosticItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({ now: NOW });
+
+    expect(findAllSpy).not.toHaveBeenCalled();
+    expect(findBySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: {
+          domain: true,
+          expiresAt: true,
+          issuedAt: true,
+        },
+      }),
+    );
+
+    expect(item).toMatchObject({
+      domain: "oneuptime.acme.com",
+      isPrimaryHost: true,
+      status: "expiring_soon",
+      daysUntilExpiry: 6,
+      recentOrderFailures: 3,
+      lastOrderError: "HTTP-01 challenge timed out",
+    });
+  });
+
+  test("returns null when the primary host has no ACME certificate (e.g. external TLS) even if custom domains expired", async () => {
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValue([
+      {
+        domain: "status.company.com",
+        expiresAt: daysFromNow(-10),
+      },
+    ] as never);
+
+    const item: TlsCertificateDiagnosticItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({ now: NOW });
+
+    expect(item).toBeNull();
+  });
+
+  test("reports expired and healthy primary host certificates accurately and returns null on empty host", async () => {
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValueOnce([
+      {
+        domain: "app.example.org",
+        expiresAt: daysFromNow(-3),
+      },
+    ] as never);
+
+    const expired: TlsCertificateDiagnosticItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({
+        now: NOW,
+        primaryHost: "app.example.org:443",
+      });
+
+    expect(expired).toMatchObject({
+      domain: "app.example.org",
+      isPrimaryHost: true,
+      status: "expired",
+      daysUntilExpiry: -3,
+      recentOrderFailures: 0,
+    });
+
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValueOnce([
+      {
+        domain: "app.example.org",
+        expiresAt: daysFromNow(60),
+      },
+    ] as never);
+
+    const healthy: TlsCertificateDiagnosticItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({
+        now: NOW,
+        primaryHost: "app.example.org",
+      });
+
+    expect(healthy).toMatchObject({
+      domain: "app.example.org",
+      isPrimaryHost: true,
+      status: "healthy",
+      daysUntilExpiry: 60,
+      recentOrderFailures: 0,
+    });
+
+    const emptyHost: TlsCertificateDiagnosticItem | null =
+      await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic({
+        now: NOW,
+        primaryHost: "   ",
+      });
+
+    expect(emptyHost).toBeNull();
+  });
+});
