@@ -25,6 +25,7 @@ import {
 } from "../../../../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../../../../AnalyticsDatabase/Statement";
 import logger from "../../../../Logger";
+import { primaryEntityTypeIs } from "../../../../Telemetry/PrimaryEntityTypeCondition";
 import {
   InsightCandidate,
   InsightDetector,
@@ -337,11 +338,12 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
       type: TableColumnType.ObjectID,
       value: data.projectId,
     }}
-      AND primaryEntityType = ${{
-        type: TableColumnType.Text,
-        value: ServiceType.RealUserMonitor,
-      }}
-      AND primaryEntityId IN (${{
+      AND `;
+
+    // Written so idx_service_type skips granules of other entity types (#12641).
+    statement.append(primaryEntityTypeIs(ServiceType.RealUserMonitor));
+    statement.append(
+      SQL` AND primaryEntityId IN (${{
         type: TableColumnType.ObjectID,
         value: new Includes(data.rumApplicationIds),
       }})
@@ -366,7 +368,8 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
     LIMIT ${{
       type: TableColumnType.Number,
       value: RUM_WEB_VITALS_QUERY_ROW_LIMIT,
-    }}`;
+    }}`,
+    );
 
     statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
     return statement;
