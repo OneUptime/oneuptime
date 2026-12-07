@@ -12,7 +12,8 @@
  *   2. Frontend nested t("a.b...") key sync
  *   3. Docs Markdown sync & translation quality (Nav, Views, Content/en, all 16
  *      languages, shape parity, callouts, links, placeholders, untranslated
- *      copy ratchet, partial drift, prose guards)
+ *      copy ratchet, partial drift, prose guards, the part of a page a
+ *      generator writes in English in every language)
  *   4. API Reference template key sync & raw/escaped HTML draw safety
  *   5. Dashboard SetupGuide DocumentationTranslations completeness & quality
  *
@@ -28,6 +29,7 @@ const { describe, test } = require("node:test");
 
 const {
   DOCS_TRANSLATED_LOCALES,
+  GENERATED_REST_MARKER,
   LOCALES,
   analyzeDocsMarkdown,
   extractPlaceholders,
@@ -797,6 +799,189 @@ describe("validateDocsTranslations", () => {
     assert.deepEqual(analyzed.sentences, []);
     assert.equal(analyzed.unclosedFence, false);
   });
+
+  /*
+   * The settings reference: an opening written by hand and translated, then
+   * the line below which npm run generate-settings writes each group's
+   * table, its heading the group's English title in every language.
+   */
+  const GENERATOR_LINE =
+    "<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->";
+
+  function generatedRest() {
+    return [
+      GENERATOR_LINE,
+      "",
+      "## Status pages, dashboards and forms on custom domains",
+      "",
+      "| Setting | What it is for | Value | Default | Helm value | A change needs |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| `STATUS_PAGE_CNAME_RECORD` | The host a custom domain's CNAME points at. | text |  | `statusPage.cnameRecord` | npm start / helm upgrade |",
+      "",
+      "## Update checks, and what OneUptime sends about itself",
+      "",
+      "## OneUptime Cloud only: billing, plans, analytics and marketplaces",
+      "",
+      "## Set by OneUptime for each container",
+    ].join("\n");
+  }
+
+  function writeSettingsReference(docsRoot, lang, opening) {
+    writeText(
+      path.join(docsRoot, `Content/${lang}/self-hosted/settings-reference.md`),
+      [...opening, "", generatedRest(), ""].join("\n"),
+    );
+  }
+
+  // The clean fixture, its navigation listing the settings reference too.
+  function createFixtureWithSettingsReference(tmp) {
+    const fixture = createCleanDocsFixture(tmp);
+    writeText(
+      path.join(fixture.docsRoot, "Utils/Nav.ts"),
+      'export const nav = [{ title: "Monitors", links: [{ title: "Website Monitor", url: "/docs/monitor/website" }, { title: "Settings Reference", url: "/docs/self-hosted/settings-reference" }] }];\n',
+    );
+    writeJson(path.join(fixture.docsRoot, "Locales/en.json"), {
+      ui: { search: "Search" },
+      navSections: {},
+      navGroups: { Monitors: "Monitors" },
+      navLinks: {
+        "Website Monitor": "Website Monitor",
+        "Settings Reference": "Settings Reference",
+      },
+    });
+    writeSettingsReference(fixture.docsRoot, "en", ENGLISH_OPENING);
+    for (const lang of DOCS_TRANSLATED_LOCALES) {
+      writeSettingsReference(fixture.docsRoot, lang, translatedOpening(lang));
+    }
+    return fixture;
+  }
+
+  const ENGLISH_OPENING = [
+    "# Settings Reference",
+    "",
+    "Every setting OneUptime reads: what it is for, the values it takes, and its default.",
+    "",
+    "On Docker Compose a setting goes in the configuration file of your server.",
+    "",
+    "On Kubernetes it goes in the Helm chart's value named in the table below.",
+    "",
+    "A self-hosted server needs none of the settings of the cloud's own groups.",
+  ];
+
+  function translatedOpening(lang) {
+    return [
+      `# Einstellungsreferenz ${lang}`,
+      "",
+      `[${lang}] Jede Einstellung, die OneUptime liest: wofür sie da ist und ihr Standardwert.`,
+      "",
+      `[${lang}] Unter Docker Compose steht eine Einstellung in der Konfigurationsdatei.`,
+      "",
+      `[${lang}] Unter Kubernetes steht sie im Wert des Helm-Charts aus der Tabelle.`,
+      "",
+      `[${lang}] Ein selbst gehosteter Server braucht keine Einstellung der Cloud-Gruppen.`,
+    ];
+  }
+
+  test("analyzeDocsMarkdown reads a page's sentences only above the line a generator writes the rest from", () => {
+    const analyzed = analyzeDocsMarkdown(
+      [...ENGLISH_OPENING, "", generatedRest(), ""].join("\n"),
+    );
+
+    assert.equal(analyzed.generatedRestMarker, GENERATOR_LINE);
+    assert.equal(analyzed.generatedRestLine, ENGLISH_OPENING.length + 2);
+    assert.deepEqual(
+      analyzed.sentences,
+      ENGLISH_OPENING.filter((line) => {
+        return line.length > 0 && !line.startsWith("# ");
+      }),
+    );
+    // The generated part's headings still count for the page's shape.
+    assert.equal(analyzed.headings, "1,2,2,2,2");
+    // A page with no such line is read whole, as before.
+    assert.equal(
+      analyzeDocsMarkdown(ENGLISH_OPENING.join("\n")).generatedRestMarker,
+      "",
+    );
+    // A comment that names no generator is no such line.
+    assert.equal(
+      analyzeDocsMarkdown(
+        "# Title\n\n<!-- Everything below is written by hand. -->\n\nThis sentence is prose like any other.",
+      ).sentences.length,
+      1,
+    );
+  });
+
+  test("passes a settings reference whose generated tables are English in every language, and still catches an English opening", () => {
+    withTempDir((tmp) => {
+      const { docsRoot } = createFixtureWithSettingsReference(tmp);
+
+      const clean = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      assert.deepEqual(clean.errors, []);
+
+      // An opening left in English is still English left untranslated.
+      writeSettingsReference(docsRoot, "it", ENGLISH_OPENING);
+      const res = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      assert.ok(
+        res.errors
+          .join("\n")
+          .includes(
+            "Docs it/self-hosted/settings-reference.md: untranslated English copy",
+          ),
+      );
+    });
+  });
+
+  test("catches a generator's line a translation moved, dropped or added, so English cannot hide below one", () => {
+    withTempDir((tmp) => {
+      const { docsRoot, enMd } = createFixtureWithSettingsReference(tmp);
+
+      // de puts the line above its opening, which it leaves in English.
+      writeText(
+        path.join(docsRoot, "Content/de/self-hosted/settings-reference.md"),
+        [
+          "# Einstellungsreferenz",
+          "",
+          GENERATOR_LINE,
+          ...ENGLISH_OPENING.slice(1),
+        ].join("\n"),
+      );
+      // fr drops it.
+      writeText(
+        path.join(docsRoot, "Content/fr/self-hosted/settings-reference.md"),
+        translatedOpening("fr").join("\n"),
+      );
+      // es adds one to a page whose English has none, over its English copy.
+      writeText(
+        path.join(docsRoot, "Content/es/monitor/website.md"),
+        [
+          enMd.split("\n")[0],
+          GENERATOR_LINE,
+          ...enMd.split("\n").slice(1),
+        ].join("\n"),
+      );
+
+      const res = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      const joined = res.errors.join("\n");
+      assert.match(
+        joined,
+        /Docs de\/self-hosted\/settings-reference\.md: .*generator's line drifted from English/,
+      );
+      assert.match(
+        joined,
+        /Docs fr\/self-hosted\/settings-reference\.md: .*generator's line drifted from English/,
+      );
+      assert.match(
+        joined,
+        /Docs es\/monitor\/website\.md: .*generator's line drifted from English/,
+      );
+    });
+  });
 });
 
 describe("validateApiReferenceTranslations", () => {
@@ -944,5 +1129,45 @@ describe("CLI options and live repository smoke check", () => {
     const parsed = JSON.parse(res.stdout);
     assert.equal(parsed.ok, true);
     assert.ok(parsed.stats.apiReferenceDraws > 300);
+  });
+
+  test("the settings reference is read down to the line npm run generate-settings writes its tables from, in every language", () => {
+    const content = path.join(
+      REPO_ROOT,
+      "packages/App/FeatureSet/Docs/Content",
+    );
+    const page = "self-hosted/settings-reference.md";
+    const englishRaw = fs.readFileSync(path.join(content, "en", page), "utf8");
+    const english = analyzeDocsMarkdown(englishRaw);
+
+    // The line SettingFiles.ts writes (REFERENCE_MARKER), which the validator knows.
+    assert.match(english.generatedRestMarker, GENERATED_REST_MARKER);
+    assert.ok(
+      english.generatedRestMarker.includes("npm run generate-settings"),
+    );
+
+    // The generated groups' English titles, which are no sentence of any copy.
+    const generatedHeadings = englishRaw
+      .slice(englishRaw.indexOf(english.generatedRestMarker))
+      .split("\n")
+      .filter((line) => {
+        return line.startsWith("## ");
+      });
+    assert.ok(generatedHeadings.length > 10);
+
+    for (const lang of ["en", ...DOCS_TRANSLATED_LOCALES]) {
+      const copy = analyzeDocsMarkdown(
+        fs.readFileSync(path.join(content, lang, page), "utf8"),
+      );
+      assert.equal(copy.generatedRestMarker, english.generatedRestMarker, lang);
+      assert.equal(copy.generatedRestLine, english.generatedRestLine, lang);
+      assert.deepEqual(
+        copy.sentences.filter((sentence) => {
+          return generatedHeadings.includes(sentence);
+        }),
+        [],
+        lang,
+      );
+    }
   });
 });
