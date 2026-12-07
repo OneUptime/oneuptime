@@ -77,6 +77,8 @@ export enum InstanceHealthLogEventType {
   PendingMigrationsRun = "PendingMigrationsRun",
   ClickHouseMutationKilled = "ClickHouseMutationKilled",
   PostgresProcessEnded = "PostgresProcessEnded",
+  // ENCRYPTION_SECRET made the database's key, the old one lost for good (#13026).
+  EncryptionSecretAdopted = "EncryptionSecretAdopted",
 }
 
 export enum InstanceHealthLogStatus {

@@ -26,7 +26,11 @@ import { ServerSetupCheckId } from "../ServerSetup/ServerSetupChecklist";
  *   - a queue's jobs failing, while the queue keeps failed jobs: retry them;
  *   - migrations pending, or failed, on a server that applies them when it
  *     starts: run them again. Where a migrate Job applies them, running the
- *     Job is the fix, and the finding says so.
+ *     Job is the fix, and the finding says so;
+ *   - ENCRYPTION_SECRET not the database's key: adopt it, for when the key
+ *     the data was written with is lost for good (#13026) - never while
+ *     ENCRYPTION_SECRET_PREVIOUS is set, as a rotation then marks the
+ *     database as the new key's itself.
  *
  * What could not be read offers nothing: never a button that cannot work.
  * The Enterprise Edition's kill and end actions are offered on the rows of
@@ -43,6 +47,11 @@ export interface InstallationHealthActionContext {
   failedJobsKept: Record<string, number>;
   // Whether this server applies the migrations when it starts (RUN_DATABASE_MIGRATIONS_ON_BOOT).
   appliesMigrations: boolean;
+  /*
+   * Whether ENCRYPTION_SECRET_PREVIOUS is set: a rotation is under way
+   * (#12875). Left out, as by a reader from before it: not offered.
+   */
+  isEncryptionSecretRotating?: boolean | null | undefined;
 }
 
 // What the server has to read to offer the actions of these findings.
@@ -133,6 +142,14 @@ export default class InstallationHealthFindingActions {
       return context.appliesMigrations
         ? getInstallationHealthAction(
             InstallationHealthActionKind.RerunPendingMigrations,
+          )
+        : null;
+    }
+
+    if (finding.id === InstallationHealthFindingId.EncryptionSecretMismatch) {
+      return context.isEncryptionSecretRotating === false
+        ? getInstallationHealthAction(
+            InstallationHealthActionKind.AdoptEncryptionSecret,
           )
         : null;
     }

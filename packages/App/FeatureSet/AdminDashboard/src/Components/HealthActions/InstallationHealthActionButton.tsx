@@ -3,6 +3,7 @@ import {
   showFailedJobsActionToast,
 } from "../FailedJobs/FailedJobActions";
 import { describeServerTestSend } from "../ServerSetup/ServerTestSendButton";
+import EncryptionSecretAdoptionResult from "./EncryptionSecretAdoptionResult";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -64,6 +65,8 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  *
  * What it did is said in a toast; what failed stays in its dialog. Then
  * `onActed`, so the page checks again and a finding the fix cleared goes.
+ * Adopting ENCRYPTION_SECRET says it in a dialog instead, with the stored
+ * values that still do not decrypt (#13026): `onActed` once it is closed.
  */
 
 export const INSTALLATION_HEALTH_ACTION_COPY: {
@@ -105,6 +108,7 @@ const ICONS: Record<InstallationHealthActionKind, IconProp> = {
   [InstallationHealthActionKind.SendTestEmail]: IconProp.Email,
   [InstallationHealthActionKind.RetryFailedJobs]: IconProp.Refresh,
   [InstallationHealthActionKind.RerunPendingMigrations]: IconProp.Play,
+  [InstallationHealthActionKind.AdoptEncryptionSecret]: IconProp.Key,
   [InstallationHealthActionKind.KillClickhouseMutation]: IconProp.StopCircle,
   [InstallationHealthActionKind.TerminatePostgresBackend]: IconProp.StopCircle,
 };
@@ -184,6 +188,20 @@ export const showInstallationHealthActionDone: (data: {
   } else {
     Toast.info(text);
   }
+};
+
+/*
+ * An action that cannot be taken back, drawn as one: an Enterprise kill or
+ * end, and adopting ENCRYPTION_SECRET (#13026) - each asks for a typed
+ * confirmation.
+ */
+const isIrreversible: (action: InstallationHealthAction) => boolean = (
+  action: InstallationHealthAction,
+): boolean => {
+  return (
+    isEnterpriseInstallationHealthAction(action.kind) ||
+    getInstallationHealthActionTypedConfirmation(action) !== null
+  );
 };
 
 // The values a confirmation is said with: the action's, and whom a test email goes to.
@@ -356,16 +374,18 @@ export const ClickhousePruningActionModal: FunctionComponent<{
 
 /*
  * Asks before an action runs: what it does, to what. A kill or an end -
- * the Enterprise Edition's - waits until what it ends is typed.
+ * the Enterprise Edition's - waits until what it ends is typed, and
+ * adopting ENCRYPTION_SECRET until "adopt" is (#13026). `onDone` is given
+ * what the server answered.
  */
 export const InstallationHealthActionConfirm: FunctionComponent<{
   action: InstallationHealthAction;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (answer: InstallationHealthActionAnswer) => void;
 }> = (props: {
   action: InstallationHealthAction;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (answer: InstallationHealthActionAnswer) => void;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const action: InstallationHealthAction = props.action;
@@ -404,11 +424,15 @@ export const InstallationHealthActionConfirm: FunctionComponent<{
           return;
         }
 
-        showInstallationHealthActionDone({
-          answer: answer,
-          translator: translator,
-        });
-        props.onDone();
+        // Adopting ENCRYPTION_SECRET: its own dialog says what it did (#13026).
+        if (!answer.adoption) {
+          showInstallationHealthActionDone({
+            answer: answer,
+            translator: translator,
+          });
+        }
+
+        props.onDone(answer);
       })
       .catch((err: unknown): void => {
         setError(API.getFriendlyMessage(err));
@@ -427,7 +451,7 @@ export const InstallationHealthActionConfirm: FunctionComponent<{
       })}
       submitButtonText={action.label}
       submitButtonType={
-        isEnterpriseInstallationHealthAction(action.kind)
+        isIrreversible(action)
           ? ButtonStyleType.DANGER
           : ButtonStyleType.PRIMARY
       }
@@ -475,7 +499,8 @@ export const InstallationHealthActionConfirm: FunctionComponent<{
 
 /*
  * The button of an action, and the dialog it opens. `onActed` once it ran:
- * the page checks again.
+ * the page checks again - for Adopt ENCRYPTION_SECRET, once what it found
+ * is closed.
  */
 const InstallationHealthActionButton: FunctionComponent<{
   action: InstallationHealthAction;
@@ -487,14 +512,26 @@ const InstallationHealthActionButton: FunctionComponent<{
   dataTestId?: string | undefined;
 }): ReactElement => {
   const [isOpen, setIsOpen] = useState<boolean>(false);
+  // What adopting ENCRYPTION_SECRET answered, shown until it is closed (#13026).
+  const [adopted, setAdopted] = useState<InstallationHealthActionAnswer | null>(
+    null,
+  );
   const action: InstallationHealthAction = props.action;
 
   const close: () => void = (): void => {
     setIsOpen(false);
   };
 
-  const done: () => void = (): void => {
+  const done: (answer?: InstallationHealthActionAnswer) => void = (
+    answer?: InstallationHealthActionAnswer,
+  ): void => {
     setIsOpen(false);
+
+    if (answer?.adoption) {
+      setAdopted(answer);
+      return;
+    }
+
     props.onActed?.();
   };
 
@@ -504,7 +541,7 @@ const InstallationHealthActionButton: FunctionComponent<{
         title={action.label}
         icon={ICONS[action.kind]}
         buttonStyle={
-          isEnterpriseInstallationHealthAction(action.kind)
+          isIrreversible(action)
             ? ButtonStyleType.DANGER_OUTLINE
             : ButtonStyleType.NORMAL
         }
@@ -528,6 +565,19 @@ const InstallationHealthActionButton: FunctionComponent<{
           action={action}
           onClose={close}
           onDone={done}
+        />
+      ) : (
+        <></>
+      )}
+      {adopted?.adoption ? (
+        <EncryptionSecretAdoptionResult
+          title={action.label}
+          answer={adopted}
+          adoption={adopted.adoption}
+          onClose={(): void => {
+            setAdopted(null);
+            props.onActed?.();
+          }}
         />
       ) : (
         <></>
