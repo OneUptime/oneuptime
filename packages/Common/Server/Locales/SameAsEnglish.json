@@ -48,5 +48,6 @@
     "Status",
     "Status:",
     "[Incident] {{title}}"
-  ]
+  ],
+  "ja": ["Valkey"]
 }
