@@ -1558,7 +1558,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * as, for a master admin - so it reads, and is no decision here.
          */
         "packages/App/FeatureSet/Notification/API/ServerTestSend.ts": 4,
-        "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 1,
+        "packages/App/FeatureSet/Notification/API/CallAndSmsGateway.ts": 2,
       },
     ),
     ...decided(
