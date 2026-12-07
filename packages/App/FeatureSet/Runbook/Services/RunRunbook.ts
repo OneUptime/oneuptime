@@ -442,6 +442,9 @@ export default class RunRunbook {
 
       stepExec.completedAt = new Date().toISOString();
       stepExec.output = result.output;
+      if (result.structuredOutput !== undefined) {
+        stepExec.structuredOutput = result.structuredOutput;
+      }
       if (result.success) {
         RunRunbook.recordStepMetric(
           String(stepExec.step.type),

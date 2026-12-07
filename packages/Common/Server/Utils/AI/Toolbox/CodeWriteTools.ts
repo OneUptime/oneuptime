@@ -20,7 +20,11 @@ import {
   CodeHostFileExpected,
   CodeHostFileWrite,
   CodeHostOpenedPullRequest,
+  CodeHostReviewerRequestResult,
 } from "../../CodeRepository/CodeHost/CodeHostTypes";
+import CodeOwnersResolver, {
+  ResolvedCodeOwners,
+} from "../../CodeRepository/CodeOwnersResolver";
 import CodeHostFilesMovedError from "../../CodeRepository/CodeHost/CodeHostFilesMovedError";
 import {
   truncateLongText,
@@ -95,6 +99,13 @@ import {
   AI_TOOL_CITATION_PLURALS,
 } from "../../../../Types/AI/AIReadTableWords";
 import { citationSentence, countedValue } from "./ReadTableWords";
+import {
+  PolicyActionCategory,
+  PolicyExecutionPlane,
+  PolicyGatewayEvaluationResult,
+  PolicyRiskTier,
+} from "../../../../Types/Policy/PolicyGateway";
+import PolicyGatewayService from "../../Policy/PolicyGatewayService";
 /*
  * Tools that let the chat agent WRITE code: commit to a branch, and open a
  * pull request.
@@ -120,11 +131,10 @@ import { citationSentence, countedValue } from "./ReadTableWords";
 
 let cachedUpdatePermissions: Array<Permission> | null = null;
 /*
- * Writing code is gated on CodeRepository UPDATE, not read: whoever may point
- * OneUptime at a repository is the same person trusted to let it write there.
- * There is no finer-grained "may write code" permission, and G1's policy
- * gateway (risk tiers, capability-scoped tokens) does not exist yet — so this
- * deliberately errs narrow.
+ * Writing code is gated on CodeRepository UPDATE AND the unified G1 policy
+ * gateway (PolicyGatewayService: risk tiers, protected branches, sensitive
+ * paths, change-freeze and active-incident gates, approval escalation, and
+ * tamper-evident audit logging).
  *
  * Resolved lazily rather than at module load, for the same circular-dependency
  * reason as the read tools.
@@ -355,7 +365,7 @@ async function assertBranchIsWritable(data: {
   repository: CodeRepository;
   writer: CodeHostWriter;
   branchName: string;
-}): Promise<CodeHostBranch> {
+}): Promise<{ branch: CodeHostBranch; defaultBranchName: string }> {
   const name: string = `${data.repository.organizationName}/${data.repository.repositoryName}`;
 
   const defaultBranchName: string = await data.writer.getDefaultBranchName();
@@ -385,7 +395,49 @@ async function assertBranchIsWritable(data: {
     );
   }
 
-  return branch;
+  return { branch, defaultBranchName };
+}
+
+async function evaluateCodeWritePolicy(data: {
+  ctx: ToolContext;
+  repository: CodeRepository;
+  action: "commit_code_to_branch" | "open_code_pull_request";
+  branchName: string;
+  defaultBranchName?: string | undefined;
+  isBranchProtected: boolean;
+  changes: Array<CodeHostFileWrite>;
+  includeActorApproval: boolean;
+}): Promise<PolicyGatewayEvaluationResult> {
+  const actorUserId: string | undefined = data.ctx.props.userId?.toString();
+
+  return await PolicyGatewayService.evaluate({
+    projectId: data.ctx.projectId.toString(),
+    plane: PolicyExecutionPlane.CodeWrite,
+    action: data.action,
+    riskTier: PolicyRiskTier.StandardWrite,
+    category: PolicyActionCategory.FeatureChange,
+    isAutomated: !data.includeActorApproval,
+    ...(actorUserId ? { actorUserId } : {}),
+    approvedByUserIds:
+      data.includeActorApproval && actorUserId ? [actorUserId] : [],
+    target: {
+      repository: `${data.repository.organizationName}/${data.repository.repositoryName}`,
+      ...(data.repository.id
+        ? { repositoryId: data.repository.id.toString() }
+        : {}),
+      branchName: data.branchName,
+      ...(data.defaultBranchName
+        ? { defaultBranchName: data.defaultBranchName }
+        : {}),
+      isBranchProtected: data.isBranchProtected,
+      filePaths: data.changes.map((change: CodeHostFileWrite): string => {
+        return change.filePath;
+      }),
+    },
+    ...(data.ctx.conversationId
+      ? { correlationId: data.ctx.conversationId.toString() }
+      : {}),
+  });
 }
 
 // A branch name that is obviously machine-authored, and legal in git.
@@ -536,14 +588,40 @@ async function prepareCodeChange(data: {
       unseen: unseen ? unseen.findings : [],
     }) as unknown as JSONObject;
 
+    const policyCheck: PolicyGatewayEvaluationResult =
+      await evaluateCodeWritePolicy({
+        ctx: data.ctx,
+        repository,
+        action:
+          data.change === CodeChangeKind.Commit
+            ? "commit_code_to_branch"
+            : "open_code_pull_request",
+        branchName:
+          data.change === CodeChangeKind.PullRequest
+            ? `${AI_BRANCH_PREFIX}/proposed`
+            : branchName,
+        ...(data.change === CodeChangeKind.PullRequest
+          ? { defaultBranchName: branchName }
+          : {}),
+        isBranchProtected: false,
+        changes,
+        includeActorApproval: false,
+      });
+
+    const policyBlocked: boolean = !policyCheck.decision.allowed;
+    const notRunWithoutApproval: PreparedMutation["notRunWithoutApproval"] =
+      unseen?.notRunWithoutApproval ||
+      (policyBlocked
+        ? {
+            toldModel: policyCheck.decision.summary,
+            summary: policyCheck.decision.summary,
+          }
+        : undefined);
+
     return {
       arguments: prepared,
-      ...(unseen
-        ? {
-            description: unseen.lines,
-            notRunWithoutApproval: unseen.notRunWithoutApproval,
-          }
-        : {}),
+      ...(unseen ? { description: unseen.lines } : {}),
+      ...(notRunWithoutApproval ? { notRunWithoutApproval } : {}),
     };
   } catch (error) {
     logger.debug(
@@ -925,7 +1003,26 @@ export const CommitCodeToBranchTool: ObservabilityTool = {
 
     const writer: CodeHostWriter = await openWriter({ ctx, repository });
 
-    await assertBranchIsWritable({ repository, writer, branchName });
+    const writableBranch: {
+      branch: CodeHostBranch;
+      defaultBranchName: string;
+    } = await assertBranchIsWritable({ repository, writer, branchName });
+
+    const commitPolicy: PolicyGatewayEvaluationResult =
+      await evaluateCodeWritePolicy({
+        ctx,
+        repository,
+        action: "commit_code_to_branch",
+        branchName,
+        defaultBranchName: writableBranch.defaultBranchName,
+        isBranchProtected: Boolean(writableBranch.branch.isProtected),
+        changes,
+        includeActorApproval: true,
+      });
+
+    if (!commitPolicy.decision.allowed) {
+      throw new NotAuthorizedException(commitPolicy.decision.summary);
+    }
 
     // Only on the files the card was shown on (issue #6313), as the approval read them (issue #6331).
     const held: HeldChange | null = await holdToWhatTheCardShowed({
@@ -1124,6 +1221,24 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
       );
     }
 
+    const headBranchName: string = buildAiBranchName(title);
+
+    const prPolicy: PolicyGatewayEvaluationResult =
+      await evaluateCodeWritePolicy({
+        ctx,
+        repository,
+        action: "open_code_pull_request",
+        branchName: headBranchName,
+        defaultBranchName: baseBranchName,
+        isBranchProtected: false,
+        changes,
+        includeActorApproval: true,
+      });
+
+    if (!prPolicy.decision.allowed) {
+      throw new NotAuthorizedException(prPolicy.decision.summary);
+    }
+
     // Only on the files the card was shown on (issue #6313), as the approval read them (issue #6331).
     const held: HeldChange | null = await holdToWhatTheCardShowed({
       change: CodeChangeKind.PullRequest,
@@ -1145,8 +1260,6 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
       changes,
       held,
     });
-
-    const headBranchName: string = buildAiBranchName(title);
 
     const created: boolean = await writer.createBranch({
       branchName: headBranchName,
@@ -1258,6 +1371,64 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
       props: { isRoot: true },
     });
 
+    /*
+     * Best-effort CODEOWNERS reviewer request after the PR is opened and
+     * recorded. Never throws so the PR URL and record are never lost.
+     */
+    const requestedReviewersDisplay: Array<string> = [];
+
+    if (writer.requestPullRequestReviewers && files.length > 0) {
+      try {
+        const resolvedOwners: ResolvedCodeOwners =
+          await CodeOwnersResolver.resolveForPaths({
+            projectId: ctx.projectId,
+            repository,
+            branchName: baseBranchName,
+            filePaths: files.map((file: CodeHostFileWrite): string => {
+              return file.filePath;
+            }),
+            excludeHandles: writer.accountLogin ? [writer.accountLogin] : [],
+            readFile: async (filePath: string): Promise<string | null> => {
+              const content: CodeHostFileContent | null =
+                await readRepositoryFile({
+                  ctx,
+                  repository,
+                  branchName: baseBranchName,
+                  filePath,
+                });
+
+              return content ? content.content : null;
+            },
+          });
+
+        if (
+          resolvedOwners.reviewers.length > 0 ||
+          resolvedOwners.teamReviewers.length > 0
+        ) {
+          const reviewerResult: CodeHostReviewerRequestResult =
+            await writer.requestPullRequestReviewers({
+              pullRequestNumber: pullRequest.number,
+              reviewers: resolvedOwners.reviewers,
+              teamReviewers: resolvedOwners.teamReviewers,
+            });
+
+          for (const reviewer of reviewerResult.requestedReviewers) {
+            requestedReviewersDisplay.push(`@${reviewer}`);
+          }
+
+          for (const team of reviewerResult.requestedTeamReviewers) {
+            requestedReviewersDisplay.push(`@${organizationName}/${team}`);
+          }
+        }
+      } catch (error) {
+        logger.debug(
+          `CodeWriteTools: best-effort CODEOWNERS reviewer request failed for ${label}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+
     const pullRequestUrl: string = record.pullRequestUrl.toString();
 
     return {
@@ -1266,6 +1437,9 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
         `url: ${pullRequestUrl}`,
         `branch: ${headBranchName} → ${baseBranchName}`,
         `files:\n${describeChanges(changes)}`,
+        ...(requestedReviewersDisplay.length > 0
+          ? [`requestedReviewers: ${requestedReviewersDisplay.join(", ")}`]
+          : []),
         `It is NOT merged. Give the user the link and say it needs their review.`,
       ].join("\n"),
       rowCount: changes.length,

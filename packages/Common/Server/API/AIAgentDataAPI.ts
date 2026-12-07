@@ -2544,6 +2544,9 @@ export default class AIAgentDataAPI {
                 baseRefName: request.baseRefName,
                 runnerVerificationStatus: request.runnerVerificationStatus,
                 runnerVerificationSummary: request.runnerVerificationSummary,
+                ...(request.reproductionEvidence
+                  ? { reproductionEvidence: request.reproductionEvidence }
+                  : {}),
               },
             });
 
@@ -2561,6 +2564,12 @@ export default class AIAgentDataAPI {
             hostPullRequestId: opened.id,
             title: opened.title,
             isNew: opened.isNew,
+            ...(opened.requestedReviewers
+              ? { requestedReviewers: opened.requestedReviewers }
+              : {}),
+            ...(opened.requestedTeamReviewers
+              ? { requestedTeamReviewers: opened.requestedTeamReviewers }
+              : {}),
           });
         } catch (err) {
           next(err);

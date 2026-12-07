@@ -38,6 +38,9 @@ import {
   isPublicStatusPageTool,
   handlePublicStatusPageTool,
 } from "../Tools/PublicStatusPageTools";
+import SreIntelligenceTools, {
+  isSreIntelligenceTool,
+} from "../Tools/SreIntelligenceTools";
 import {
   generateWorkflowTools,
   isReadOnlyWorkflowTool,
@@ -650,6 +653,7 @@ async function handleCallTool(
     isPublicStatusPageTool(name) ||
     isDocsTool(name) ||
     isWorkflowTool(name) ||
+    isSreIntelligenceTool(name) ||
     tools.some((t: McpToolInfo): boolean => {
       return t.name === name;
     });
@@ -762,14 +766,16 @@ async function executeCallTool(
             !isHelperTool(t.name) &&
             !isPublicStatusPageTool(t.name) &&
             !isDocsTool(t.name) &&
-            !isWorkflowTool(t.name)
+            !isWorkflowTool(t.name) &&
+            !isSreIntelligenceTool(t.name)
           );
         }),
         tools.filter((t: McpToolInfo) => {
           return (
-            isWorkflowTool(t.name) &&
-            isReadOnlyWorkflowTool(t.name) &&
-            t.name !== CALL_READ_TOOL_NAME
+            (isWorkflowTool(t.name) &&
+              isReadOnlyWorkflowTool(t.name) &&
+              t.name !== CALL_READ_TOOL_NAME) ||
+            isSreIntelligenceTool(t.name)
           );
         }),
       );
@@ -874,6 +880,39 @@ async function executeCallTool(
       }
 
       const envelope: JSONObject = await handleWorkflowTool(
+        name,
+        args,
+        credential,
+      );
+      return toToolResult(envelope);
+    }
+
+    // Curated read-only SRE & Analytics intelligence tools backed by AIToolbox
+    if (isSreIntelligenceTool(name)) {
+      if (
+        !tools.some((offered: McpToolInfo): boolean => {
+          return offered.name === name;
+        })
+      ) {
+        return resolveUnavailableTool({
+          name,
+          tools,
+          fullCatalog,
+          credential,
+        });
+      }
+
+      logger.debug(`Executing SRE intelligence tool: ${name}`);
+      if (!McpCredentialUtil.isPresent(credential)) {
+        return buildErrorResult(
+          name,
+          new Error(
+            "API key is required. Please provide the x-api-key header in your MCP server configuration.",
+          ),
+        );
+      }
+
+      const envelope: JSONObject = await SreIntelligenceTools.executeTool(
         name,
         args,
         credential,

@@ -40,7 +40,7 @@ import {
 } from "Common/Types/Runbook/HttpStepCertificates";
 import { getHttpStepCaCertificateRunRefusal } from "Common/Server/Utils/Runbook/HttpStepCaCertificate";
 import { getSshHostKeyProblem } from "Common/Types/Runbook/SshHostKey";
-import { JSONObject } from "Common/Types/JSON";
+import { JSONObject, JSONValue } from "Common/Types/JSON";
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
 import {
   resolveAgentClaimTimeoutInMs,
@@ -69,6 +69,7 @@ import { clampGlobalRunnerExecutionTimeoutInMs } from "Common/Types/Runner/Globa
 export interface StepRunResult {
   success: boolean;
   output: string;
+  structuredOutput?: JSONValue | undefined;
   errorMessage?: string;
   /*
    * The step's job is with a Runner still, or waiting for one (#12161): the

@@ -36,6 +36,7 @@ import BearerChallengeBuilder, { BearerChallenge } from "./BearerChallenge";
 import { isDocsTool } from "../Tools/DocsTools";
 import { isHelperTool } from "../Tools/HelperTools";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
+import { isSreIntelligenceTool } from "../Tools/SreIntelligenceTools";
 import { isReadOnlyWorkflowTool, isWorkflowTool } from "../Tools/WorkflowTools";
 import McpCredentialUtil, {
   McpCredential,
@@ -243,6 +244,10 @@ export default class RequestGate {
       return isReadOnlyWorkflowTool(toolName)
         ? McpToolAccess.Read
         : McpToolAccess.Write;
+    }
+
+    if (isSreIntelligenceTool(toolName)) {
+      return McpToolAccess.Read;
     }
 
     const tool: McpToolInfo | undefined = tools.find(
