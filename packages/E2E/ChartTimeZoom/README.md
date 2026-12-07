@@ -321,7 +321,7 @@ the chart's upgrade command, closes it with the keyboard and checks the focus co
 back. Without `?appVersion` the same version reads as plain text. At a phone's width
 the dialog fits the screen. The Host Overview's collector reports `0.154.0`, older than
 the release the host guide pins (`HOST_COLLECTOR_VERSION` in `AgentKind.ts`, which the
-spec reads: `0.165.0`), so its Agent Version carries the sign without any
+spec reads: `0.166.0`), so its Agent Version carries the sign without any
 `?appVersion`: the spec opens the host upgrade, checks the four Linux tabs (the fixture
 host reports `os.type` linux), the link to the host's setup guide for the config, and
 the Docker and Debian commands.

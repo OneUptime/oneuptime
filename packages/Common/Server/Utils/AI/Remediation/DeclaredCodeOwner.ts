@@ -4,10 +4,16 @@ import CodeRepositoryService, {
 import { ResolvableRepository } from "../../CodeRepository/StackTraceRepoResolver";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import {
+  AiRemediationCommandGitOps,
+  AiRemediationRevertWatch,
+  GitOpsController,
+} from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import Dictionary from "../../../../Types/Dictionary";
 import ObjectID from "../../../../Types/ObjectID";
 import {
   DeclaredCode,
+  DeclaredCodeKind,
   DeclaredCodeOwnerReason,
   isDeclaredCodePath,
   isPathNamedAfter,
@@ -67,6 +73,12 @@ const REPOSITORY_TAG_KEYS: ReadonlyArray<string> = [
   "git-url",
   "git_url",
   "vcs-url",
+  "argocd.argoproj.io/source-repo",
+  "gitops.oneuptime.com/repository",
+  "gitops-repo",
+  "gitops_repo",
+  "gitops.repo",
+  "org.opencontainers.image.source",
 ];
 
 // Hosts whose URL in any tag names a repository.
@@ -95,7 +107,46 @@ const INFRASTRUCTURE_NAME_WORDS: ReadonlyArray<string> = [
   "deploy",
   "deployment",
   "deployments",
+  "gitops",
+  "k8s",
+  "kubernetes",
+  "kube",
+  "helm",
+  "chart",
+  "charts",
+  "manifests",
+  "manifest",
+  "argo",
+  "argocd",
+  "flux",
+  "fluxcd",
+  "kustomize",
+  "cluster",
+  "clusters",
 ];
+
+// Built-in Kubernetes namespaces too generic to identify a GitOps repo by path alone.
+const GENERIC_KUBERNETES_NAMESPACES: ReadonlySet<string> = new Set<string>([
+  "default",
+  "kube-system",
+  "kube-public",
+  "kube-node-lease",
+  "argocd",
+  "flux-system",
+]);
+
+export type GitOpsOwnerResolution =
+  | {
+      matched: true;
+      candidate: DeclaredCodeOwnerCandidate;
+    }
+  | {
+      matched: false;
+      reason:
+        | "no-repositories"
+        | "no-matching-repository"
+        | "ambiguous-repository";
+    };
 
 export interface DeclaredCodeOwnerCandidate {
   repository: ResolvableRepository;
@@ -211,16 +262,25 @@ export default class DeclaredCodeOwner {
    */
   public static async rank(data: {
     declaredCode: DeclaredCode;
-    resource: { name: string; tags: Dictionary<string> };
+    resource: {
+      name: string;
+      tags: Dictionary<string>;
+      additionalNames?: Array<string> | undefined;
+    };
     repositories: Array<ResolvableRepository>;
     getTreePaths: (repository: ResolvableRepository) => Promise<Array<string>>;
   }): Promise<Array<DeclaredCodeOwnerCandidate>> {
     const names: Array<string> = [
       data.declaredCode.stackName || "",
       data.resource.name,
-    ].filter((name: string, index: number, all: Array<string>): boolean => {
-      return name.trim().length > 0 && all.indexOf(name) === index;
-    });
+      ...(data.resource.additionalNames || []),
+    ]
+      .map((name: string): string => {
+        return name.trim();
+      })
+      .filter((name: string, index: number, all: Array<string>): boolean => {
+        return name.length > 0 && all.indexOf(name) === index;
+      });
 
     // The likeliest first, so the probing limit leaves out the least likely.
     const ordered: Array<ResolvableRepository> = [...data.repositories].sort(
@@ -339,7 +399,11 @@ export default class DeclaredCodeOwner {
   public static async findCandidates(data: {
     projectId: ObjectID;
     declaredCode: DeclaredCode;
-    resource: { name: string; tags: Dictionary<string> };
+    resource: {
+      name: string;
+      tags: Dictionary<string>;
+      additionalNames?: Array<string> | undefined;
+    };
   }): Promise<Array<DeclaredCodeOwnerCandidate>> {
     const repositories: Array<ResolvableRepository> =
       await CodeRepositoryService.getResolvableRepositories(data.projectId);
@@ -354,5 +418,171 @@ export default class DeclaredCodeOwner {
         return CodeRepositoryServiceClass.getRepositoryTreePaths(repository);
       },
     });
+  }
+
+  // Maps a kubectl command's GitOps facts to a DeclaredCode descriptor.
+  public static toGitOpsDeclaredCode(
+    gitOps?: AiRemediationCommandGitOps | undefined,
+  ): DeclaredCode {
+    if (!gitOps) {
+      return {
+        kind: DeclaredCodeKind.GitOps,
+        name: "GitOps",
+        stackName: null,
+      };
+    }
+
+    const name: string =
+      gitOps.controller === GitOpsController.ArgoCD
+        ? "Argo CD"
+        : gitOps.controller === GitOpsController.Flux
+          ? gitOps.ownerKind === "HelmRelease"
+            ? "Flux HelmRelease"
+            : "Flux"
+          : "Helm";
+
+    return {
+      kind: DeclaredCodeKind.GitOps,
+      name,
+      stackName: gitOps.ownerName || null,
+    };
+  }
+
+  /*
+   * Ranks repositories for a Kubernetes workload declared via GitOps (Argo CD,
+   * Flux, or Helm): tags/annotations (including repositoryHint from workload
+   * markers), then manifest/Helm/Kustomize files named after the GitOps owner,
+   * workload, or application namespace, then any GitOps code repository.
+   */
+  public static async rankGitOps(data: {
+    gitOps?: AiRemediationCommandGitOps | undefined;
+    watch?: AiRemediationRevertWatch | undefined;
+    tags?: Dictionary<string> | undefined;
+    repositories: Array<ResolvableRepository>;
+    getTreePaths: (repository: ResolvableRepository) => Promise<Array<string>>;
+  }): Promise<Array<DeclaredCodeOwnerCandidate>> {
+    const declaredCode: DeclaredCode = DeclaredCodeOwner.toGitOpsDeclaredCode(
+      data.gitOps,
+    );
+    const tags: Dictionary<string> = { ...(data.tags || {}) };
+
+    if (data.gitOps?.repositoryHint && !tags["repository"]) {
+      tags["repository"] = data.gitOps.repositoryHint;
+    }
+
+    const workloadName: string =
+      data.gitOps?.objectName || data.watch?.name || "";
+    const rawNamespace: string =
+      data.gitOps?.objectNamespace || data.watch?.namespace || "";
+    const additionalNames: Array<string> = [];
+
+    if (
+      rawNamespace &&
+      !GENERIC_KUBERNETES_NAMESPACES.has(rawNamespace.trim().toLowerCase())
+    ) {
+      additionalNames.push(rawNamespace);
+    }
+
+    if (data.watch?.name && data.watch.name !== workloadName) {
+      additionalNames.push(data.watch.name);
+    }
+
+    return await DeclaredCodeOwner.rank({
+      declaredCode,
+      resource: {
+        name: workloadName,
+        tags,
+        additionalNames,
+      },
+      repositories: data.repositories,
+      getTreePaths: data.getTreePaths,
+    });
+  }
+
+  /*
+   * Resolves and ranks the project's connected repositories for a Kubernetes
+   * GitOps workload, optionally restricted to an allowed repository set.
+   */
+  @CaptureSpan()
+  public static async findGitOpsCandidates(data: {
+    projectId: ObjectID;
+    gitOps?: AiRemediationCommandGitOps | undefined;
+    watch?: AiRemediationRevertWatch | undefined;
+    tags?: Dictionary<string> | undefined;
+    allowedRepositoryIds?: ReadonlySet<string> | null | undefined;
+  }): Promise<Array<DeclaredCodeOwnerCandidate>> {
+    const allRepositories: Array<ResolvableRepository> =
+      await CodeRepositoryService.getResolvableRepositories(data.projectId);
+    const repositories: Array<ResolvableRepository> = data.allowedRepositoryIds
+      ? allRepositories.filter((repository: ResolvableRepository): boolean => {
+          return data.allowedRepositoryIds!.has(repository.id.toLowerCase());
+        })
+      : allRepositories;
+
+    if (repositories.length === 0) {
+      return [];
+    }
+
+    return await DeclaredCodeOwner.rankGitOps({
+      gitOps: data.gitOps,
+      watch: data.watch,
+      tags: data.tags,
+      repositories,
+      getTreePaths: (
+        repository: ResolvableRepository,
+      ): Promise<Array<string>> => {
+        return CodeRepositoryServiceClass.getRepositoryTreePaths(repository);
+      },
+    });
+  }
+
+  /*
+   * Fail-closed automatic repository selection for GitOps lasting PR triggers:
+   *   - never selects NoEvidence or OnlyRepository (a single non-GitOps repo
+   *     must never receive an automated Kubernetes manifest PR);
+   *   - when the controller is unknown (putBackAt without Argo/Flux/Helm
+   *     markers), requires NamedByTag or HasNamedFile so an unrelated GitOps
+   *     repo is not guessed;
+   *   - fails closed as ambiguous when two evidenced repositories tie on both
+   *     reason and score.
+   */
+  public static selectAutomaticGitOpsOwner(data: {
+    candidates: Array<DeclaredCodeOwnerCandidate>;
+    hasKnownGitOpsController: boolean;
+  }): GitOpsOwnerResolution {
+    if (data.candidates.length === 0) {
+      return { matched: false, reason: "no-repositories" };
+    }
+
+    const acceptedReasons: ReadonlySet<DeclaredCodeOwnerReason> =
+      data.hasKnownGitOpsController
+        ? new Set<DeclaredCodeOwnerReason>([
+            DeclaredCodeOwnerReason.NamedByTag,
+            DeclaredCodeOwnerReason.HasNamedFile,
+            DeclaredCodeOwnerReason.HasCodeOfKind,
+          ])
+        : new Set<DeclaredCodeOwnerReason>([
+            DeclaredCodeOwnerReason.NamedByTag,
+            DeclaredCodeOwnerReason.HasNamedFile,
+          ]);
+
+    const evidenced: Array<DeclaredCodeOwnerCandidate> = data.candidates.filter(
+      (candidate: DeclaredCodeOwnerCandidate): boolean => {
+        return acceptedReasons.has(candidate.reason);
+      },
+    );
+
+    if (evidenced.length === 0) {
+      return { matched: false, reason: "no-matching-repository" };
+    }
+
+    const top: DeclaredCodeOwnerCandidate = evidenced[0]!;
+    const second: DeclaredCodeOwnerCandidate | undefined = evidenced[1];
+
+    if (second && second.reason === top.reason && second.score === top.score) {
+      return { matched: false, reason: "ambiguous-repository" };
+    }
+
+    return { matched: true, candidate: top };
   }
 }

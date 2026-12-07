@@ -1055,6 +1055,79 @@ export default class GitLabApi {
     return Number.isFinite(level) ? level : -1;
   }
 
+  /*
+   * Fallback role lookup by username when a webhook payload does not carry
+   * a numeric user id: queries inherited memberships and matches the exact
+   * username case-insensitively, ignoring inactive or blocked memberships.
+   */
+  public async getMemberAccessLevelByUsername(data: {
+    project: string;
+    username: string;
+  }): Promise<number> {
+    const wanted: string = data.username.trim().toLowerCase();
+
+    if (!wanted) {
+      return -1;
+    }
+
+    let answer: CodeHostApiAnswer;
+
+    try {
+      answer = await this.client.getJson(
+        `${GitLabApi.projectPath(data.project)}/members/all`,
+        {
+          query: wanted,
+          per_page: GITLAB_PAGE_SIZE,
+          page: 1,
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof CodeHostHttpError &&
+        error.kind === CodeHostHttpErrorKind.NotFound
+      ) {
+        return -1;
+      }
+
+      throw error;
+    }
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+
+    let highestLevel: number = -1;
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const member: JSONObject = entry as JSONObject;
+      const username: string = CodeHostText.readString(
+        member["username"],
+      ).toLowerCase();
+
+      if (username !== wanted) {
+        continue;
+      }
+
+      const state: string = CodeHostText.readString(member["state"]);
+
+      if (state && state !== "active") {
+        continue;
+      }
+
+      const level: number = Number(member["access_level"]);
+
+      if (Number.isFinite(level) && level > highestLevel) {
+        highestLevel = level;
+      }
+    }
+
+    return highestLevel;
+  }
+
   // Whether a role may push to the project: Developer or more.
   public static canPush(accessLevel: number): boolean {
     return accessLevel >= DEVELOPER_ACCESS_LEVEL;
@@ -1073,6 +1146,21 @@ export default class GitLabApi {
     );
 
     return GitLabApi.readNote(answer.json, data.mergeRequestUrl);
+  }
+
+  // A note (comment) on an issue, written as the token's account.
+  public async createIssueNote(data: {
+    project: string;
+    iid: number;
+    body: string;
+    issueUrl: string;
+  }): Promise<CodeHostComment> {
+    const answer: CodeHostApiAnswer = await this.client.postJson(
+      `${GitLabApi.projectPath(data.project)}/issues/${Math.floor(data.iid)}/notes`,
+      { body: data.body },
+    );
+
+    return GitLabApi.readNote(answer.json, data.issueUrl);
   }
 
   /*

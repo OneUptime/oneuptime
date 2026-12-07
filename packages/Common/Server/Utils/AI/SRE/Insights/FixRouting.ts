@@ -18,6 +18,10 @@ import logger from "../../../Logger";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import TelemetryAiRules from "../../TelemetryAi/TelemetryAiRules";
 import { TelemetryAiLane } from "../../../../../Types/AI/TelemetryAi";
+import { DeployRegressionResponseEvidence } from "../../../../../Types/AI/AIInsightEvidence";
+import DeployRegressionResponder, {
+  DeployRegressionResponseResult,
+} from "./DeployRegressionResponder";
 
 /*
  * Deterministic fix routing for newly created insights — gated on the
@@ -38,6 +42,10 @@ import { TelemetryAiLane } from "../../../../../Types/AI/TelemetryAi";
 export interface InsightFixRoutingResult {
   // Set when a fix task was queued for the insight.
   fixAiRunId?: ObjectID | undefined;
+  // Set when a deterministic Kubernetes rollback proposal was filed for a deploy regression.
+  rollbackSuggestionId?: ObjectID | undefined;
+  // Structured response recorded for a DeployRegression insight.
+  deployRegressionResponse?: DeployRegressionResponseEvidence | undefined;
 }
 
 export default class InsightFixRouting {
@@ -74,6 +82,43 @@ export default class InsightFixRouting {
           `AI insights: not routing a fix for insight ${insight.id.toString()} — AI is disabled for the project.`,
         );
         return {};
+      }
+
+      /*
+       * DeployRegression routes to DeployRegressionResponder right after the
+       * master AI kill switch:
+       *   - offending PR alert comments are gated by repository opt-in
+       *     (CodeRepository.isProductionReviewEnabled) and public-repo
+       *     privacy rules;
+       *   - Kubernetes rollbacks are gated by cluster remediation readiness
+       *     and always require human approval (Suggest mode);
+       *   - non-Kubernetes Git revert PRs always prepare a one-click proposal
+       *     and only auto-queue a CodeRequest run when
+       *     Project.enableInsightFixTasks === true.
+       */
+      if (insight.insightType === AIInsightType.DeployRegression) {
+        const deployResult: DeployRegressionResponseResult =
+          await DeployRegressionResponder.respond({
+            insight,
+            project,
+          });
+
+        const routingResult: InsightFixRoutingResult = {};
+
+        if (deployResult.fixAiRunId) {
+          routingResult.fixAiRunId = deployResult.fixAiRunId;
+        }
+
+        if (deployResult.rollbackSuggestionId) {
+          routingResult.rollbackSuggestionId =
+            deployResult.rollbackSuggestionId;
+        }
+
+        if (deployResult.response) {
+          routingResult.deployRegressionResponse = deployResult.response;
+        }
+
+        return routingResult;
       }
 
       /*

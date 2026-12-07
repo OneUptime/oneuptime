@@ -233,6 +233,38 @@ export interface CodeHostPullRequestTaskContext {
 }
 
 /*
+ * An interactive comment command from a non-GitHub code host (GitLab,
+ * Forgejo, or Gitea) that queued an AI run. Captures repository, host,
+ * conversation number, command type, and comment ids at trigger time so
+ * deduplication, status, and cancel work uniformly across hosts.
+ */
+export interface CodeHostCommandTaskContext {
+  // The OneUptime CodeRepository row this conversation belongs to.
+  codeRepositoryId: string;
+  // The repository's host: GitLab, or Forgejo (which covers Gitea too).
+  provider: CodeRepositoryType;
+  organizationName: string;
+  repositoryName: string;
+  commandType: GitHubCommandType;
+  // UNTRUSTED. What the human wrote after the mention. May be empty.
+  instruction: string;
+  // Exactly one of issueNumber or pullRequestNumber is set.
+  issueNumber?: number | undefined;
+  pullRequestNumber?: number | undefined;
+  // Head branch captured at trigger time for non-fork merge/pull requests.
+  pullRequestHeadRefName?: string | undefined;
+  isPullRequestFromFork?: boolean | undefined;
+  // The note or comment id that triggered this run.
+  triggerCommentId?: number | undefined;
+  // The host login that issued the command. Attribution, never authority.
+  triggeredByLogin?: string | undefined;
+  // The acknowledgement note or comment id posted in the thread.
+  acknowledgementCommentId?: number | undefined;
+  // The webhook delivery id that triggered this run.
+  webhookDeliveryId?: string | undefined;
+}
+
+/*
  * The pull request a production review task is about, whichever host it is
  * on: GitHub's from `github`, every other host's from `codeHostPullRequest`.
  */
@@ -716,6 +748,11 @@ export interface CodeFixTaskContext {
    */
   codeHostPullRequest?: CodeHostPullRequestTaskContext | undefined;
   /*
+   * Interactive @oneuptime command triggered from a GitLab, Forgejo, or
+   * Gitea issue or merge/pull request comment.
+   */
+  codeHostCommand?: CodeHostCommandTaskContext | undefined;
+  /*
    * ImproveInstrumentation / FixFromIncident opened on their own: the code
    * repositories the auto remediation rules that opened the run allow it to
    * be made in (Types/CodeRepository/CodeRepositoryAllowance). Absent - on
@@ -1100,6 +1137,61 @@ export function getGitHubTaskContext(
  */
 export function getGitHubConversationNumber(github: GitHubTaskContext): number {
   return (github.pullRequestNumber ?? github.issueNumber)!;
+}
+
+/*
+ * Treat partial, empty and malformed JSON as no code-host command context.
+ */
+export function getCodeHostCommandTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): CodeHostCommandTaskContext | null {
+  const command: CodeHostCommandTaskContext | undefined =
+    taskContext?.codeHostCommand;
+
+  if (!command || typeof command !== "object") {
+    return null;
+  }
+
+  const requiredStrings: Array<unknown> = [
+    command.codeRepositoryId,
+    command.organizationName,
+    command.repositoryName,
+    command.commandType,
+  ];
+
+  for (const value of requiredStrings) {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      return null;
+    }
+  }
+
+  if (
+    !CodeHost.isKnownType(command.provider) ||
+    command.provider === CodeRepositoryType.GitHub
+  ) {
+    return null;
+  }
+
+  const hasIssue: boolean =
+    typeof command.issueNumber === "number" &&
+    Number.isSafeInteger(command.issueNumber) &&
+    command.issueNumber >= 1;
+  const hasPullRequest: boolean =
+    typeof command.pullRequestNumber === "number" &&
+    Number.isSafeInteger(command.pullRequestNumber) &&
+    command.pullRequestNumber >= 1;
+
+  if (hasIssue === hasPullRequest) {
+    return null;
+  }
+
+  return command;
+}
+
+export function getCodeHostCommandConversationNumber(
+  command: CodeHostCommandTaskContext,
+): number {
+  return (command.pullRequestNumber ?? command.issueNumber)!;
 }
 
 export default CodeFixTaskContext;
