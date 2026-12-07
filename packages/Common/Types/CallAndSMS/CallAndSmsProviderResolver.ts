@@ -11,7 +11,11 @@ import {
 import CallAndSmsProviderTypes, {
   CallAndSmsProviderType,
 } from "./CallAndSmsProviderType";
-import { extractProviderBucket } from "./ProviderSecretMerge";
+import {
+  extractProviderBucket,
+  parseProviderSecretsJSON,
+} from "./ProviderSecretMerge";
+import TwilioConfigUses, { TwilioConfigUse } from "./TwilioConfigUse";
 
 /*
  * RESOLVES THE SERVER'S ACTIVE SMS PROVIDER AND CALL PROVIDER INDEPENDENTLY.
@@ -176,6 +180,9 @@ export default class CallAndSmsProviderResolver {
         gateway = {
           url: channelUrl,
           secret: channelSecret,
+          ...(providerConfig["enableStatusCallback"] === true
+            ? { enableStatusCallback: true }
+            : {}),
         };
       } else {
         const legacyUrl: string =
@@ -190,6 +197,9 @@ export default class CallAndSmsProviderResolver {
               typeof config?.callAndSmsGatewaySecret === "string"
                 ? config.callAndSmsGatewaySecret
                 : "",
+            ...(providerConfig["enableStatusCallback"] === true
+              ? { enableStatusCallback: true }
+              : {}),
           };
           providerConfig = { ...providerConfig, url: legacyUrl };
           if (gateway.secret) {
@@ -258,5 +268,136 @@ export default class CallAndSmsProviderResolver {
           ? settings.providerConfig["callVoice"]
           : undefined,
     };
+  }
+
+  /*
+   * Resolves a non-Twilio ProjectCallSMSConfig-like object (e.g. a StatusPage's
+   * callSmsConfig loaded with PROJECT_TWILIO_CONFIG_SELECT) into a
+   * ResolvedCallAndSmsProviderConfig. Returns undefined for Twilio configs or
+   * configs not enabled for the requested channel.
+   */
+  public static resolveProjectNonTwilioConfig(
+    projectConfig:
+      | {
+          id?: { toString(): string } | null | undefined;
+          _id?: string | null | undefined;
+          providerType?: unknown;
+          usedFor?: unknown;
+          providerConfig?: unknown;
+          providerSecrets?: unknown;
+        }
+      | null
+      | undefined,
+    kind?: TwilioMessageKind | undefined,
+  ): ResolvedCallAndSmsProviderConfig | undefined {
+    if (!projectConfig) {
+      return undefined;
+    }
+
+    const providerType: CallAndSmsProviderType =
+      CallAndSmsProviderTypes.toProviderType(projectConfig.providerType);
+
+    if (providerType === CallAndSmsProviderType.Twilio) {
+      return undefined;
+    }
+
+    const use: TwilioConfigUse = TwilioConfigUses.getUse(projectConfig.usedFor);
+
+    if (kind) {
+      if (!CallAndSmsProviderTypes.supportsKind(providerType, kind)) {
+        return undefined;
+      }
+
+      if (kind === TwilioMessageKind.SMS && !TwilioConfigUses.sendsSms(use)) {
+        return undefined;
+      }
+
+      if (
+        kind === TwilioMessageKind.Call &&
+        !TwilioConfigUses.makesCalls(use)
+      ) {
+        return undefined;
+      }
+    }
+
+    const config: JSONObject =
+      projectConfig.providerConfig &&
+      typeof projectConfig.providerConfig === "object" &&
+      !Array.isArray(projectConfig.providerConfig)
+        ? { ...(projectConfig.providerConfig as JSONObject) }
+        : {};
+    const secrets: JSONObject = parseProviderSecretsJSON(
+      projectConfig.providerSecrets,
+    );
+
+    const validationError: string | null = validateProviderConfiguration({
+      providerType,
+      config,
+      secrets,
+      scope: "project",
+      kind,
+      requireCredentials: true,
+    });
+
+    if (validationError) {
+      return undefined;
+    }
+
+    const configId: string | undefined =
+      projectConfig.id?.toString() || projectConfig._id || undefined;
+
+    const resolved: ResolvedCallAndSmsProviderConfig = {
+      providerType,
+      configId,
+      use,
+      providerConfig: config,
+      providerSecrets: secrets,
+      callVoice:
+        typeof config["callVoice"] === "string"
+          ? config["callVoice"]
+          : undefined,
+    };
+
+    if (providerType === CallAndSmsProviderType.Gateway) {
+      const url: string =
+        typeof config["url"] === "string" ? config["url"].trim() : "";
+
+      if (!url) {
+        return undefined;
+      }
+
+      resolved.gateway = {
+        url,
+        secret: typeof secrets["secret"] === "string" ? secrets["secret"] : "",
+        ...(config["enableStatusCallback"] === true
+          ? { enableStatusCallback: true }
+          : {}),
+      };
+    }
+
+    return resolved;
+  }
+
+  public static toCustomProviderOption(
+    projectConfig:
+      | {
+          id?: { toString(): string } | null | undefined;
+          _id?: string | null | undefined;
+          providerType?: unknown;
+          usedFor?: unknown;
+          providerConfig?: unknown;
+          providerSecrets?: unknown;
+        }
+      | null
+      | undefined,
+    kind?: TwilioMessageKind | undefined,
+  ): { customProviderConfig?: ResolvedCallAndSmsProviderConfig | undefined } {
+    const resolved: ResolvedCallAndSmsProviderConfig | undefined =
+      CallAndSmsProviderResolver.resolveProjectNonTwilioConfig(
+        projectConfig,
+        kind,
+      );
+
+    return resolved ? { customProviderConfig: resolved } : {};
   }
 }

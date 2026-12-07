@@ -33,7 +33,6 @@ import {
   CallAndSmsProviderType,
   DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
 } from "../../Types/CallAndSMS/CallAndSmsProviderType";
-import { JSONObject } from "../../Types/JSON";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({

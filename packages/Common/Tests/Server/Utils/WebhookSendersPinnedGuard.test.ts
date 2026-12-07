@@ -89,6 +89,8 @@ const SENDERS: Record<string, string> = {
     "the SMS and call gateway's and a custom channel's requests",
   "packages/App/FeatureSet/Notification/Services/CallAndSmsGatewayService.ts":
     "the SMS and call gateway",
+  "packages/App/FeatureSet/Notification/Utils/ProviderHttpClient.ts":
+    "the SMS and voice providers' private-network HTTP client",
   "packages/Common/Server/Types/Workflow/Components/API/Utils.ts":
     "the workflow API steps",
   "packages/Common/Server/Types/Workflow/Components/API/Get.ts": "API Get",
