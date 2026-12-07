@@ -350,6 +350,43 @@ describe("what npm run update says, and asks", () => {
     );
   });
 
+  /*
+   * npm run upgrade runs these checks first (Upgrade.js) and passes its
+   * command: the question and the stop name it, not npm run update, which
+   * would skip the upgrade's own steps (#13098).
+   */
+  test.each([
+    ["", { ok: true, action: "confirmed" }],
+    ["n", { ok: false, action: "stopped" }],
+  ])(
+    "for npm run upgrade, %j: the question and the stop name the upgrade",
+    (reply, outcome) => {
+      const out = logger();
+      const asked = [];
+      const review = reviewBreakingChanges({
+        log: out.log,
+        command: "npm run upgrade",
+        from: "18.0.0",
+        to: "18.4.0",
+        ledger: LEDGER,
+        isInteractive: true,
+        prompt: (question) => {
+          asked.push(question);
+          return reply;
+        },
+      });
+
+      expect(asked).toEqual(["Go on with the upgrade? [Y/n]: "]);
+      expect(review).toEqual(outcome);
+      expect(out.lines.slice(-1)[0]).toBe(
+        outcome.ok
+          ? `    Each release's notes say more: ${RELEASES_URL}`
+          : "  ✗ Upgrade stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run upgrade again.",
+      );
+      expect(out.lines.join("\n")).not.toContain("npm run update");
+    },
+  );
+
   test("none in between: nothing is said, and nothing is asked", () => {
     const out = logger();
 

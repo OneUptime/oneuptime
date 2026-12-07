@@ -329,10 +329,17 @@ const describeBreakingChanges = (ledger, from, to) => {
  * update with nothing changed. A run with nobody at the terminal (CI, a
  * cron job, a pipe) prints them and goes on, as it does past the backup
  * question. Returns { ok, action }.
+ *
+ * `command` is the one the person ran, npm run update by default: npm run
+ * upgrade runs these checks first (Upgrade.js), and the question and the
+ * stop name it, so its own steps are not skipped by running npm run update
+ * again (#13098).
  */
 const reviewBreakingChanges = (options) => {
   const given = options || {};
   const log = given.log || console.log;
+  const command = given.command || "npm run update";
+  const action = /\bupgrade$/.test(command) ? "upgrade" : "update";
   const from = releaseVersionOf(given.from);
   const to = releaseVersionOf(given.to);
 
@@ -364,7 +371,8 @@ const reviewBreakingChanges = (options) => {
   }
 
   const answer = String(
-    (given.prompt ? given.prompt("Go on with the update? [Y/n]: ") : "") || "",
+    (given.prompt ? given.prompt(`Go on with the ${action}? [Y/n]: `) : "") ||
+      "",
   )
     .trim()
     .toLowerCase();
@@ -375,7 +383,7 @@ const reviewBreakingChanges = (options) => {
 
   log(
     stop(
-      "Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run npm run update again.",
+      `${action.charAt(0).toUpperCase()}${action.slice(1)} stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run ${command} again.`,
     ),
   );
   return { ok: false, action: "stopped" };
