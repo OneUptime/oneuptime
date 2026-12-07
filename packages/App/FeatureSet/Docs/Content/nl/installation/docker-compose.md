@@ -191,7 +191,7 @@ Alle instellingen van OneUptime staan in `config.env`. Begin met het voorbeeld:
 cp config.example.env config.env
 ```
 
-`config.env` gaat elk wachtwoord en elke sleutel van uw installatie bevatten. `npm start` maakt het bestand alleen voor u leesbaar en schrijfbaar (modus `600`) voordat het ze erin schrijft, en waarschuwt voor een `config.env` die andere gebruikers van de server kunnen lezen. Zie [Geheimen in uw geheimenopslag bewaren](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
+`config.env` gaat elk wachtwoord en elke sleutel van uw installatie bevatten. `npm start` maakt het bestand alleen voor u leesbaar en schrijfbaar (modus `600`) voordat het ze erin schrijft, en waarschuwt voor een `config.env` die andere gebruikers van de server kunnen lezen. Zie [Geheimen in uw geheimenopslag bewaren](/docs/self-hosted/hardening#geheimen-in-uw-geheimenkluis-bewaren).
 
 `config.example.env` somt de instellingen op die de meeste installaties wijzigen. Elke andere instelling die de server van OneUptime leest, werkt ook in `config.env`, zoals `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` voor de limiet op aanmeldpogingen: `npm start` geeft die door aan OneUptime, en een instelling die u niet instelt, houdt haar standaardwaarde.
 
@@ -1070,7 +1070,7 @@ Docker Compose draait van elke service één exemplaar op één server, wat past
 
 | Onderdeel | Wat te doen |
 | --- | --- |
-| **Geheimen** | Geen enkele waarde in `config.env` is nog een tijdelijke waarde `please-change-this-to-random-value`. Zie [Genereer willekeurige geheimen](#genereer-willekeurige-geheimen), en [Wijzig het databasewachtwoord](#wijzig-het-databasewachtwoord) voor een installatie die startte met de tijdelijke waarde in `DATABASE_PASSWORD`. Alleen u kunt `config.env` lezen: `npm run doctor` meldt het als andere gebruikers van de server dat kunnen, en `npm run doctor -- --fix` verandert dat. Zie [Geheimen in uw geheimenopslag bewaren](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store). |
+| **Geheimen** | Geen enkele waarde in `config.env` is nog een tijdelijke waarde `please-change-this-to-random-value`. Zie [Genereer willekeurige geheimen](#genereer-willekeurige-geheimen), en [Wijzig het databasewachtwoord](#wijzig-het-databasewachtwoord) voor een installatie die startte met de tijdelijke waarde in `DATABASE_PASSWORD`. Alleen u kunt `config.env` lezen: `npm run doctor` meldt het als andere gebruikers van de server dat kunnen, en `npm run doctor -- --fix` verandert dat. Zie [Geheimen in uw geheimenopslag bewaren](/docs/self-hosted/hardening#geheimen-in-uw-geheimenkluis-bewaren). |
 | **HTTPS** | Mensen bereiken OneUptime via HTTPS en `HTTP_PROTOCOL=https` is ingesteld. Zie [HTTPS instellen](#https-instellen). |
 | **Registraties** | Zodra uw team accounts heeft, schakelt u **Registratie toestaan** uit onder **Instellingen > Authenticatie** in het Admin Dashboard. |
 | **Inloglinks** | De inlogpagina biedt aan mensen een link te mailen waarmee ze inloggen, en daarvoor is een mailserver nodig. Wilt u dat niet, schakel dan **Inloggen met een gemailde link toestaan** uit onder **Instellingen > Authenticatie** in het Admin Dashboard. Zie [Inloggen met een gemailde link](/docs/introduction/your-account#inloggen-met-een-gemailde-link). |
