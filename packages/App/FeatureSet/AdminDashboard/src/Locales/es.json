@@ -7332,6 +7332,7 @@
   "Status Callback": "Devolución de llamada de estado",
   "System Type": "Tipo de sistema",
   "TTS Voice": "Voz TTS",
+  "Inbound SIP DIDs": "DID SIP entrantes",
   "TeXML Application ID": "ID de aplicación TeXML",
   "Teltonika": "Teltonika",
   "Transceiver": "Transceptor",

@@ -7332,6 +7332,7 @@
   "Status Callback": "بازخوانی وضعیت",
   "System Type": "نوع سیستم",
   "TTS Voice": "صدای تبدیل متن به گفتار",
+  "Inbound SIP DIDs": "شماره‌های DID ورودی SIP",
   "TeXML Application ID": "شناسه برنامه TeXML",
   "Teltonika": "Teltonika",
   "Transceiver": "فرستنده و گیرنده",

@@ -7332,6 +7332,7 @@
   "Status Callback": "استدعاء الحالة العكسي",
   "System Type": "نوع النظام",
   "TTS Voice": "صوت تحويل النص إلى كلام",
+  "Inbound SIP DIDs": "أرقام DID الواردة عبر SIP",
   "TeXML Application ID": "معرف تطبيق TeXML",
   "Teltonika": "Teltonika",
   "Transceiver": "مرسل ومستقبل",

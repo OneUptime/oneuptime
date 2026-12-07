@@ -7332,6 +7332,7 @@
   "Status Callback": "Statustilbagekald",
   "System Type": "Systemtype",
   "TTS Voice": "TTS-stemme",
+  "Inbound SIP DIDs": "Indgående SIP-DID'er",
   "TeXML Application ID": "TeXML-applikations-ID",
   "Teltonika": "Teltonika",
   "Transceiver": "Transceiver (send og modtag)",

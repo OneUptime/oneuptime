@@ -7332,6 +7332,7 @@
   "Status Callback": "ステータスコールバック",
   "System Type": "システムタイプ",
   "TTS Voice": "TTS音声",
+  "Inbound SIP DIDs": "着信用 SIP DID",
   "TeXML Application ID": "TeXMLアプリケーションID",
   "Teltonika": "Teltonika",
   "Transceiver": "トランシーバー",
