@@ -10,7 +10,7 @@ OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, se
 - [Santé de ClickHouse](#santé-de-clickhouse): Insertions refusées, mutations, parties, son disque et son schéma.
 - [Télémétrie et horloges](#télémétrie-et-horloges): Télémétrie refusée, et horloges en désaccord.
 - [Sondes](#sondes): Regroupement par lots, pings, navigateur synthétique et réplicas.
-- [Adresse et certificats](#adresse-et-certificats): Adresses des visiteurs, mises à jour en direct, le proxy devant OneUptime, TLS et certificats des domaines personnalisés.
+- [Adresse et certificats](#adresse-et-certificats): Adresses des visiteurs, mises à jour en direct, le proxy devant OneUptime, TLS et votre propre autorité de certification.
 - [Réglages, licence et messagerie](#réglages-licence-et-messagerie): Variables d'environnement, migrations de démarrage, authentification à deux facteurs des administrateurs principaux, licence Enterprise, canaux de messagerie et canaux personnalisés, et Slack et Microsoft Teams.
 - [Vu depuis l'hôte et le cluster](#vu-depuis-lhôte-et-le-cluster): Ce que le doctor planifié a trouvé sur le serveur ou dans le cluster, et quand ses rapports cessent.
 - [Vérifications qui n'ont pas pu s'exécuter](#vérifications-qui-nont-pas-pu-sexécuter): Quand OneUptime n'a pas pu lire ce qu'il vérifie.
@@ -1069,32 +1069,6 @@ La dernière commande liste les certificats du bundle : l'expiration de chacun, 
 :::
 
 [Faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification) donne chaque étape.
-
-### Certificats des domaines personnalisés
-
-OneUptime commande un certificat à Let's Encrypt pour chaque domaine personnalisé qu'ajoutent les projets, et le renouvelle de lui-même. Quand les commandes d'un domaine échouent sans cesse, le constat le nomme, selon le côté où se trouve la cause :
-
-- Une cause que seul le projet du domaine peut corriger, comme son enregistrement DNS ou CAA : rien ne change sur ce serveur. Le **Statut** du domaine, sur la page **Domaines personnalisés** de son projet, indique pourquoi, et OneUptime continue d'essayer.
-- Une cause du côté de ce serveur, comme un port 80 que Let's Encrypt ne peut pas joindre, ou Let's Encrypt injoignable depuis ici : chaque commande journalise la raison donnée par Let's Encrypt à côté du domaine. Corrigez-la, et OneUptime les renouvelle de lui-même.
-
-Un certificat qu'un projet a téléversé n'est renouvelé que par le projet : il téléverse le certificat renouvelé sur sa page **Domaines personnalisés**.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lisez aussi `npm run logs --services=worker` quand les conteneurs `worker` tournent. Ouvrez le port 80 de ce serveur à Internet, et laissez-le joindre Let's Encrypt.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lisez aussi `kubectl logs deploy/my-oneuptime-worker` avec `worker.enabled`. Laissez Let's Encrypt joindre le port 80 à travers votre équilibreur de charge ou votre ingress, et les pods joindre Let's Encrypt.
-:::
 
 ## Réglages, licence et messagerie
 

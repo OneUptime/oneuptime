@@ -10,7 +10,7 @@ OneUptime prüft sich alle 5 Minuten selbst: seine Datenbanken, seine Hintergrun
 - [Zustand von ClickHouse](#zustand-von-clickhouse): Abgewiesene Einfügungen, Mutationen, Parts, sein Datenträger und sein Schema.
 - [Telemetrie und Uhren](#telemetrie-und-uhren): Abgewiesene Telemetrie und Uhren, die nicht übereinstimmen.
 - [Sonden](#sonden): Batching, Pings, der synthetische Browser und Replikate.
-- [Adresse und Zertifikate](#adresse-und-zertifikate): Besucheradressen, Live-Aktualisierungen, der Proxy vor OneUptime, TLS, Ihre eigene Zertifizierungsstelle und die Zertifikate benutzerdefinierter Domains.
+- [Adresse und Zertifikate](#adresse-und-zertifikate): Besucheradressen, Live-Aktualisierungen, der Proxy vor OneUptime, TLS und Ihre eigene Zertifizierungsstelle.
 - [Einstellungen, Lizenz und Nachrichten](#einstellungen-lizenz-und-nachrichten): Umgebungsvariablen, Migrationen beim Start, die Zwei-Faktor-Authentifizierung der Master-Admins, die Enterprise-Lizenz, Nachrichtenversand und benutzerdefinierte Kanäle sowie Slack und Microsoft Teams.
 - [Vom Host und vom Cluster aus gesehen](#vom-host-und-vom-cluster-aus-gesehen): Was der geplante Doctor auf dem Server oder im Cluster gefunden hat, und wenn seine Berichte ausbleiben.
 - [Prüfungen, die nicht laufen konnten](#prüfungen-die-nicht-laufen-konnten): Wenn OneUptime nicht lesen konnte, was es prüft.
@@ -1069,32 +1069,6 @@ Der letzte Befehl listet die Zertifikate im Bundle auf: bei jedem das Ablaufdatu
 :::
 
 [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#ihrer-eigenen-zertifizierungsstelle-vertrauen) enthält jeden Schritt.
-
-### Zertifikate benutzerdefinierter Domains
-
-OneUptime bestellt für jede benutzerdefinierte Domain, die Projekte hinzufügen, ein Zertifikat bei Let's Encrypt und erneuert es selbst. Wenn die Bestellungen für eine Domain immer wieder fehlschlagen, nennt der Befund sie, danach geordnet, auf wessen Seite die Ursache liegt:
-
-- Eine Ursache, die nur das Projekt der Domain beheben kann, etwa ihr DNS- oder CAA-Eintrag: Auf diesem Server ändert sich nichts. Der **Status** der Domain auf der Seite **Benutzerdefinierte Domains** ihres Projekts sagt, warum, und OneUptime versucht es weiter.
-- Eine Ursache auf der Seite dieses Servers, etwa Port 80, den Let's Encrypt nicht erreichen kann, oder Let's Encrypt, das von hier aus nicht erreichbar ist: Jede Bestellung protokolliert den Grund von Let's Encrypt neben der Domain. Beheben Sie sie, und OneUptime erneuert die Zertifikate selbst.
-
-Ein Zertifikat, das ein Projekt hochgeladen hat, erneuert nur das Projekt selbst: Es lädt das erneuerte auf seiner Seite **Benutzerdefinierte Domains** hoch.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lesen Sie auch `npm run logs --services=worker`, wenn die `worker`-Container laufen. Öffnen Sie Port 80 dieses Servers zum Internet, und lassen Sie den Server Let's Encrypt erreichen.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lesen Sie mit `worker.enabled` auch `kubectl logs deploy/my-oneuptime-worker`. Lassen Sie Let's Encrypt Port 80 über Ihren Load Balancer oder Ingress erreichen, und die Pods Let's Encrypt.
-:::
 
 ## Einstellungen, Lizenz und Nachrichten
 

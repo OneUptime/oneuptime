@@ -10,7 +10,7 @@ OneUptime tjekker sig selv hvert 5. minut: sine databaser, sine baggrundsjob, si
 - [ClickHouse-tilstand](#clickhouse-tilstand): Afviste indsættelser, mutationer, dele, dens disk og dens skema.
 - [Telemetri og ure](#telemetri-og-ure): Afvist telemetri og ure, der er uenige.
 - [Sonder](#sonder): Batching, ping, den syntetiske browser og replikaer.
-- [Adresse og certifikater](#adresse-og-certifikater): Besøgsadresser, liveopdateringer, proxyen foran OneUptime, TLS, din egen certifikatudsteder og certifikater til brugerdefinerede domæner.
+- [Adresse og certifikater](#adresse-og-certifikater): Besøgsadresser, liveopdateringer, proxyen foran OneUptime, TLS og din egen certifikatudsteder.
 - [Indstillinger, licens og beskeder](#indstillinger-licens-og-beskeder): Miljøvariabler, opstartsmigreringer, masteradministratorers tofaktorgodkendelse, Enterprise-licensen, beskedkanaler og brugerdefinerede kanaler samt Slack og Microsoft Teams.
 - [Set fra værten og klyngen](#set-fra-værten-og-klyngen): Hvad den planlagte doctor fandt på serveren eller i klyngen, og når dens rapporter stopper.
 - [Tjek, der ikke kunne køre](#tjek-der-ikke-kunne-køre): Når OneUptime ikke kunne læse det, den tjekker.
@@ -1069,32 +1069,6 @@ Den sidste kommando viser certifikaterne i bundtet: hvert certifikats udløb og 
 :::
 
 [Stol på din egen certifikatudsteder](/docs/self-hosted/private-network-access#stol-på-din-egen-certifikatudsteder) har hvert trin.
-
-### Certifikater til brugerdefinerede domæner
-
-OneUptime bestiller et certifikat fra Let's Encrypt til hvert brugerdefineret domæne, projekterne tilføjer, og fornyer det selv. Når et domænes bestillinger bliver ved med at fejle, nævner fundet det, opdelt efter, hvis side årsagen ligger på:
-
-- En årsag, som kun domænets projekt kan rette, f.eks. dets DNS- eller CAA-post: intet skal ændres på denne server. Domænets **Status** på projektets side **Brugerdefinerede domæner** siger hvorfor, og OneUptime bliver ved med at prøve.
-- En årsag på denne servers side, f.eks. port 80, som Let's Encrypt ikke kan nå, eller Let's Encrypt, der ikke kan nås herfra: hver bestilling logger Let's Encrypts årsag ved siden af domænet. Ret den, så fornyer OneUptime dem selv.
-
-Et certifikat, som et projekt har uploadet, fornyes kun af projektet selv: det uploader det fornyede på sin side **Brugerdefinerede domæner**.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Læs også `npm run logs --services=worker`, når `worker`-containerne kører. Åbn port 80 på denne server mod internettet, og lad den nå Let's Encrypt.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Læs også `kubectl logs deploy/my-oneuptime-worker` med `worker.enabled`. Lad Let's Encrypt nå port 80 gennem din load balancer eller ingress, og lad pods'ene nå Let's Encrypt.
-:::
 
 ## Indstillinger, licens og beskeder
 

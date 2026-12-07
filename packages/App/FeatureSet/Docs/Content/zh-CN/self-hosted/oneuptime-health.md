@@ -10,7 +10,7 @@ OneUptime 每 5 分钟检查一次自身：它的数据库、后台任务、探�
 - [ClickHouse 健康状况](#clickhouse-健康状况): 被拒绝的插入、变更、分区片段、它的磁盘和它的架构。
 - [遥测与时钟](#遥测与时钟): 被拒绝的遥测数据，以及不一致的时钟。
 - [探测器](#探测器): 批处理、Ping、合成浏览器和副本。
-- [地址与证书](#地址与证书): 访问者地址、实时更新、OneUptime 前面的代理、TLS、你自己的证书颁发机构以及自定义域名的证书。
+- [地址与证书](#地址与证书): 访问者地址、实时更新、OneUptime 前面的代理、TLS 以及你自己的证书颁发机构。
 - [设置、许可证与消息](#设置许可证与消息): 环境变量、启动迁移、主管理员的双因素身份验证、企业版许可证、消息通道和自定义渠道，以及 Slack 和 Microsoft Teams。
 - [从主机和集群看到](#从主机和集群看到): 计划运行的 doctor 在服务器上或集群中发现的问题，以及它的报告何时停止。
 - [无法运行的检查](#无法运行的检查): OneUptime 无法读取它所检查的内容时。
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 [信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)介绍了每个步骤。
-
-### 自定义域名证书
-
-OneUptime 会为项目添加的每个自定义域名向 Let's Encrypt 申请证书，并自行续订。当某个域名的申请一再失败时，该发现会指出它，并按原因出在哪一方分类：
-
-- 只有该域名所属项目才能修复的原因，例如它的 DNS 或 CAA 记录：这台服务器上无需做任何更改。该域名在其项目的 **自定义域名** 页面上的 **状态** 会说明原因，OneUptime 会继续尝试。
-- 原因在这台服务器一方，例如 Let's Encrypt 无法访问端口 80，或者从这里无法访问 Let's Encrypt：每次申请都会在日志中记录 Let's Encrypt 给出的原因以及该域名。修复它，OneUptime 就会自行续订这些证书。
-
-项目上传的证书只能由该项目自己续订：它需要在其 **自定义域名** 页面上上传续订后的证书。
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-当 `worker` 容器在运行时，也请查看 `npm run logs --services=worker`。向互联网开放这台服务器的端口 80，并让它能访问 Let's Encrypt。
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-启用 `worker.enabled` 时，也请查看 `kubectl logs deploy/my-oneuptime-worker`。让 Let's Encrypt 能通过你的负载均衡器或 ingress 访问端口 80，并让 Pod 能访问 Let's Encrypt。
-:::
 
 ## 设置、许可证与消息
 

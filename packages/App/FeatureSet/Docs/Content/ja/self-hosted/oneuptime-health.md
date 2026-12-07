@@ -10,7 +10,7 @@ OneUptime は 5 分ごとに自身を確認します: データベース、バ�
 - [ClickHouse のヘルス](#clickhouse-のヘルス): 拒否された挿入、ミューテーション、パーツ、ディスク、スキーマ。
 - [テレメトリと時刻](#テレメトリと時刻): 拒否されたテレメトリと、合わない時計。
 - [プローブ](#プローブ): バッチ、ping、合成モニターのブラウザー、レプリカ。
-- [アドレスと証明書](#アドレスと証明書): 訪問者のアドレス、ライブ更新、OneUptime の前段にあるプロキシ、TLS、カスタムドメインの証明書。
+- [アドレスと証明書](#アドレスと証明書): 訪問者のアドレス、ライブ更新、OneUptime の前段にあるプロキシ、TLS、独自の認証局。
 - [設定、ライセンス、メッセージング](#設定ライセンスメッセージング): 環境変数、起動時のマイグレーション、マスター管理者の二要素認証、Enterprise ライセンス、メッセージングとカスタムチャネル、Slack と Microsoft Teams。
 - [ホストとクラスターから見たもの](#ホストとクラスターから見たもの): スケジュールされた doctor がサーバーやクラスターで見つけたものと、そのレポートが途絶えたとき。
 - [実行できなかったチェック](#実行できなかったチェック): OneUptime が確認対象を読み取れなかったとき。
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 各手順は [独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する) にあります。
-
-### カスタムドメインの証明書
-
-OneUptime は、プロジェクトが追加する各カスタムドメインの証明書を Let's Encrypt に注文し、自分で更新します。ドメインの注文が失敗し続けると、検出結果は、原因がどちらの側にあるかによってそのドメインを示します:
-
-- DNS や CAA レコードなど、ドメインのプロジェクトだけが直せる原因: このサーバーでは何も変わりません。プロジェクトの **カスタムドメイン** ページにあるドメインの **ステータス** が理由を示し、OneUptime は試行を続けます。
-- Let's Encrypt が到達できないポート 80 や、ここから到達できない Let's Encrypt など、このサーバー側の原因: 各注文は、ドメインとともに Let's Encrypt の理由をログに記録します。それを直せば、OneUptime が自分で更新します。
-
-プロジェクトがアップロードした証明書は、そのプロジェクトだけが更新します: プロジェクトは更新したものを **カスタムドメイン** ページでアップロードします。
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker` コンテナーが動いている場合は、`npm run logs --services=worker` も読みます。このサーバーのポート 80 をインターネットに開き、サーバーが Let's Encrypt に到達できるようにします。
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker.enabled` の場合は、`kubectl logs deploy/my-oneuptime-worker` も読みます。ロードバランサーや ingress を通して Let's Encrypt がポート 80 に到達でき、ポッドが Let's Encrypt に到達できるようにします。
-:::
 
 ## 設定、ライセンス、メッセージング
 

@@ -10,7 +10,7 @@ OneUptime checks itself every 5 minutes: its databases, its background jobs, its
 - [ClickHouse health](#clickhouse-health): Refused inserts, mutations, parts, its disk and its schema.
 - [Telemetry and clocks](#telemetry-and-clocks): Refused telemetry, and clocks that disagree.
 - [Probes](#probes): Batching, pings, the synthetic browser and replicas.
-- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [Address and certificates](#address-and-certificates): Visitor addresses, live updates, the proxy in front of OneUptime, TLS and your own certificate authority.
 - [Settings, license and messaging](#settings-license-and-messaging): Environment variables, startup migrations, master admins' two-factor authentication, the Enterprise license, messaging and custom channels, and Slack and Microsoft Teams.
 - [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
 - [Checks that could not run](#checks-that-could-not-run): When OneUptime could not read what it checks.
@@ -1069,32 +1069,6 @@ The last command lists the certificates in the bundle: each one's expiry, then i
 :::
 
 [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.
-
-### Custom domain certificates
-
-OneUptime orders a certificate from Let's Encrypt for each custom domain projects add, and renews it by itself. When a domain's orders keep failing, the finding names it, by whose side the cause is on:
-
-- A cause only the domain's project can fix, such as its DNS or CAA record: nothing changes on this server. The domain's **Status**, on its project's **Custom Domains** page, says why, and OneUptime keeps trying.
-- A cause on this server's side, such as port 80 that Let's Encrypt cannot reach, or Let's Encrypt out of reach from here: each order logs Let's Encrypt's reason beside the domain. Fix it, and OneUptime renews them by itself.
-
-A certificate a project uploaded is renewed by the project alone: it uploads the renewed one on its **Custom Domains** page.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Read `npm run logs --services=worker` too when the `worker` containers run. Open port 80 of this server to the internet, and let it reach Let's Encrypt.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Read `kubectl logs deploy/my-oneuptime-worker` too with `worker.enabled`. Let Let's Encrypt reach port 80 through your load balancer or ingress, and the pods reach Let's Encrypt.
-:::
 
 ## Settings, license and messaging
 

@@ -10,7 +10,7 @@ OneUptime은 5분마다 데이터베이스, 백그라운드 작업, 프로브, �
 - [ClickHouse 상태](#clickhouse-상태): 거부된 삽입, 뮤테이션, 파트, 디스크, 스키마.
 - [텔레메트리와 시계](#텔레메트리와-시계): 거부된 텔레메트리와 서로 맞지 않는 시계.
 - [프로브](#프로브): 배치, 핑, 합성 브라우저, 레플리카.
-- [주소와 인증서](#주소와-인증서): 방문자 주소, 실시간 업데이트, OneUptime 앞의 프록시, TLS, 자체 인증 기관, 사용자 정의 도메인의 인증서.
+- [주소와 인증서](#주소와-인증서): 방문자 주소, 실시간 업데이트, OneUptime 앞의 프록시, TLS, 자체 인증 기관.
 - [설정, 라이선스, 메시징](#설정-라이선스-메시징): 환경 변수, 시작 마이그레이션, 마스터 관리자의 2단계 인증, Enterprise 라이선스, 메시징과 사용자 지정 채널, Slack과 Microsoft Teams.
 - [호스트와 클러스터에서 본 결과](#호스트와-클러스터에서-본-결과): 예약된 doctor가 서버나 클러스터에서 찾은 것, 그리고 보고가 멈출 때.
 - [실행할 수 없었던 검사](#실행할-수-없었던-검사): OneUptime이 검사 대상을 읽을 수 없었을 때.
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 각 단계는 [자체 인증 기관 신뢰하기](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기)에 나와 있습니다.
-
-### 사용자 정의 도메인 인증서
-
-OneUptime은 프로젝트가 추가하는 각 사용자 정의 도메인에 대해 Let's Encrypt에 인증서를 주문하고 스스로 갱신합니다. 도메인의 주문이 계속 실패하면 발견 사항이 원인이 어느 쪽에 있는지에 따라 그 도메인을 알려 줍니다:
-
-- DNS나 CAA 레코드처럼 도메인의 프로젝트만 고칠 수 있는 원인: 이 서버에서는 바꿀 것이 없습니다. 프로젝트의 **사용자 정의 도메인** 페이지에 있는 도메인의 **상태**에 이유가 나오며, OneUptime은 계속 시도합니다.
-- Let's Encrypt가 연결할 수 없는 포트 80이나, 여기서 연결할 수 없는 Let's Encrypt처럼 이 서버 쪽에 있는 원인: 각 주문이 도메인 옆에 Let's Encrypt가 밝힌 이유를 로그로 남깁니다. 원인을 고치면 OneUptime이 스스로 인증서를 갱신합니다.
-
-프로젝트가 업로드한 인증서는 그 프로젝트만 갱신할 수 있습니다. 프로젝트가 **사용자 정의 도메인** 페이지에서 갱신된 인증서를 업로드합니다.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker` 컨테이너가 실행 중이라면 `npm run logs --services=worker`도 읽으세요. 이 서버의 포트 80을 인터넷에 열고, 서버가 Let's Encrypt에 연결할 수 있게 하세요.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker.enabled`이면 `kubectl logs deploy/my-oneuptime-worker`도 읽으세요. Let's Encrypt가 로드 밸런서나 인그레스를 통해 포트 80에 연결할 수 있게 하고, 파드가 Let's Encrypt에 연결할 수 있게 하세요.
-:::
 
 ## 설정, 라이선스, 메시징
 

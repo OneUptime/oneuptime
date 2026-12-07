@@ -158,7 +158,6 @@ import ServedCertificate from "Common/Server/Utils/InstanceHealth/ServedCertific
 import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
 import UploadedCertificateExpiry, {
   UploadedCertificateOfDomain,
-  UploadedCertificatesOfProject,
 } from "Common/Server/Utils/CustomDomain/UploadedCertificateExpiry";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
@@ -279,8 +278,6 @@ import InstallationHealthUtil, {
   InstallationHealthRuntimeConfig,
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
-  InstallationHealthUploadedCertificates,
-  UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
@@ -2150,7 +2147,6 @@ export interface InstallationHealthReaders
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
   servedCertificate?: () => Promise<ServedCertificateFact | null>;
-  uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
   /*
@@ -3477,33 +3473,6 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   servedCertificate: async (): Promise<ServedCertificateFact | null> => {
     return await ServedCertificate.check();
   },
-  // Uploaded certificates expiring within two weeks, by project (#12972).
-  uploadedCertificatesExpiring:
-    async (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-      const projects: Array<UploadedCertificatesOfProject> =
-        await UploadedCertificateExpiry.findExpiringByProject(
-          new Date(
-            OneUptimeDate.getCurrentDate().getTime() +
-              UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS * MS_PER_DAY,
-          ),
-        );
-
-      return projects.map(
-        (
-          project: UploadedCertificatesOfProject,
-        ): InstallationHealthUploadedCertificates => {
-          return {
-            projectId: project.projectId,
-            projectName: project.projectName,
-            domains: project.certificates.map(
-              (certificate: UploadedCertificateOfDomain): string => {
-                return certificate.domain;
-              },
-            ),
-          };
-        },
-      );
-    },
   enterpriseLicense:
     async (): Promise<InstallationHealthEnterpriseLicense | null> => {
       if (!EnterpriseEdition.isLoaded()) {
@@ -3992,7 +3961,6 @@ export async function getInstallationHealthFacts(
     runtimeConfig,
     tlsCertificateIssues,
     servedCertificate,
-    uploadedCertificatesExpiring,
     enterpriseLicense,
     extendedSendingChannels,
     ownChecks,
@@ -4145,21 +4113,14 @@ export async function getInstallationHealthFacts(
       needs: [postgres],
     }),
     /*
-     * The certificate people get at HOST (#12969), which asks no datastore,
-     * and the uploaded ones near their end (#12972): parts of the TLS check.
+     * The certificate people get at HOST (#12969), which asks no datastore:
+     * part of the TLS check.
      */
     reads.ask<ServedCertificateFact | null>({
       check: InstallationHealthCheck.TlsCertificates,
       what: "the certificate people get at HOST",
       read: readers.servedCertificate,
       fallback: null,
-    }),
-    reads.ask<Array<InstallationHealthUploadedCertificates> | null>({
-      check: InstallationHealthCheck.TlsCertificates,
-      what: "uploaded certificates",
-      read: readers.uploadedCertificatesExpiring,
-      fallback: null,
-      needs: [postgres],
     }),
     reads.ask<InstallationHealthEnterpriseLicense | null>({
       check: InstallationHealthCheck.EnterpriseLicense,
@@ -4487,7 +4448,6 @@ export async function getInstallationHealthFacts(
     runtimeConfig: runtimeConfig,
     tlsCertificateIssues: tlsCertificateIssues,
     servedCertificate: servedCertificate,
-    uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     twilioCallbacks: await twilioCallbacksRead,
