@@ -1,0 +1,339 @@
+# With migrate.hook, the migrate Job is a Helm hook, and Helm runs hooks one
+# at a time, in weight order, waiting for each Job (#13023). A one-pass
+# CloudNativePG install applies its Cluster from a post-install hook too, and
+# that hook (weight 0) waited behind the migrate Job (-5), whose init
+# container waited for the Cluster: helm install hung until its timeout. The
+# run that finishes such an install is an upgrade, whose pre-upgrade migrate
+# Job waited for a Cluster that the same upgrade applies only after it. Now the
+# Cluster's hook runs just before the migrate Job, and an upgrade that brings
+# the database runs the migrate Job after the release (post-upgrade), with the
+# pods not waiting for it, as on an install. The kubernetesProvider stands in
+# for a real cluster (lookup finds kube-system, and the Services listed).
+suite: the migrate hook runs after the hook that applies its database
+templates:
+  - templates/migrate-job.yaml
+  - templates/postgresql-cnpg-cluster.yaml
+  - templates/postgresql-cnpg-scheduledbackup.yaml
+  - templates/clickhouse-altinity-chi.yaml
+  - templates/app.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: applies a one-pass install's Cluster just before the migrate Job, which waits for it
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      migrate.hook: true
+    asserts:
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-6"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-11"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Role
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-11"
+
+  - it: keeps the Cluster's hook before the migrate Job when migrate.annotations moves the Job
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      migrate.hook: true
+      migrate.annotations:
+        helm.sh/hook-weight: "10"
+    asserts:
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "10"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "9"
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: ServiceAccount
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "4"
+
+  - it: runs the migrate Job after the upgrade that finishes a one-pass install whose Cluster is not there yet
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      migrate.hook: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        containsDocument:
+          kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          name: ou-postgresql-cnpg
+          any: true
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+      - template: templates/migrate-job.yaml
+        containsDocument:
+          kind: Secret
+          apiVersion: v1
+          name: ou-migrate-keys
+          any: true
+        not: true
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MIGRATION_WAIT_TIMEOUT_MS
+            value: "0"
+
+  - it: applies the Cluster before a post-upgrade migrate Job when the upgrade cannot map it yet
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      migrate.hook: true
+    asserts:
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade
+      - template: templates/postgresql-cnpg-cluster.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-6"
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+
+  - it: keeps the migrate Job a pre-upgrade hook, with the pods waiting for it, once the Cluster runs
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "v1/Service":
+          gvr:
+            version: "v1"
+            resource: "services"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Service
+          apiVersion: v1
+          metadata:
+            name: ou-postgresql-cnpg-rw
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      migrate.hook: true
+    asserts:
+      - template: templates/migrate-job.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_MIGRATION_WAIT_TIMEOUT_MS
+            value: "900000"
+
+  - it: keeps the migrate Job a pre-upgrade hook in a move's cutover, whose own hook creates the Cluster first
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.migrateFrom: standalone
+      postgresOperator.cnpg.migrateStep: cutover
+      migrate.hook: true
+    template: templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+
+  - it: runs the migrate Job after an upgrade that switches to the Altinity operator's ClickHouse
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    set:
+      clickhouse.enabled: false
+      clickhouseOperator.altinity.enabled: true
+      migrate.hook: true
+    template: templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-upgrade
+
+  - it: keeps a post-install migrate Job under helm template, where nothing can be looked at
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      migrate.hook: true
+    template: templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install

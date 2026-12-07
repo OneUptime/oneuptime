@@ -213,7 +213,7 @@ and cluster, so a GitOps tool sees no change.
 ) -}}
 {{- end -}}
 {{- /* WARNING: migrate.runtimeWaitTimeoutSeconds is not below the startup probe window. */ -}}
-{{- if and .Values.migrate.enabled (not .Values.deployment.disableDeployments) .Values.startupProbe.enabled (not (kindIs "invalid" .Values.migrate.runtimeWaitTimeoutSeconds)) (not (and .Values.migrate.hook .Release.IsInstall)) -}}
+{{- if and .Values.migrate.enabled (not .Values.deployment.disableDeployments) .Values.startupProbe.enabled (not (kindIs "invalid" .Values.migrate.runtimeWaitTimeoutSeconds)) (not (include "oneuptime.migrate.runsAfterRelease" .)) -}}
 {{- $migrationWait := int .Values.migrate.runtimeWaitTimeoutSeconds -}}
 {{- $startupWindow := mul (sub (int .Values.startupProbe.failureThreshold) 1) (int .Values.startupProbe.periodSeconds) -}}
 {{- if and (gt $migrationWait 0) (ge $migrationWait $startupWindow) -}}
