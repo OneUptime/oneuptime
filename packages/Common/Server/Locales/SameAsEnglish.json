@@ -1,5 +1,5 @@
 {
-  "de": ["Details", "Offline", "Status", "Status:"],
+  "de": ["Details", "Offline", "Status", "Status:", "Valkey"],
   "fr": [
     "Description",
     "Incident",
