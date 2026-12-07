@@ -12,6 +12,7 @@ import {
   getProvidersByCategory,
   isProviderTitleProductName,
 } from "./CallAndSmsProviderFormFields";
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import useTranslator from "../../Utils/UseTranslator";
 import { Translator } from "../../Utils/TranslateTemplate";
 
@@ -91,8 +92,11 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
         className={`rounded-lg border p-3 text-left transition ${
           isSelected
             ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600"
-            : "border-gray-200 bg-white hover:border-gray-300"
-        } ${props.disableProviderSelection ? "cursor-not-allowed opacity-70" : ""}`}
+            : "border-gray-200 bg-white"
+        } ${getHandDrawnButtonStateClassName({
+          isLocked: props.disableProviderSelection,
+          hoverClassName: isSelected ? "" : "hover:border-gray-300",
+        })}`}
       >
         <div className="text-sm font-semibold text-gray-900">{title}</div>
         <div className="mt-0.5 text-xs text-gray-500">
