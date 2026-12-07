@@ -8,9 +8,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
-import {
-  WhatsAppTemplateIds,
-} from "Common/Types/WhatsApp/WhatsAppTemplates";
+import { WhatsAppTemplateIds } from "Common/Types/WhatsApp/WhatsAppTemplates";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -320,8 +318,9 @@ describe("Meta WhatsApp setup endpoints & Graph API helpers", () => {
       const first: string = WhatsAppService.mintWebhookVerifyToken();
       const second: string = WhatsAppService.mintWebhookVerifyToken();
 
+      const tokenRegex: RegExp = /^[A-Za-z0-9_-]+$/;
       expect(first.length).toBeGreaterThanOrEqual(40);
-      expect(/^[A-Za-z0-9_-]+$/.test(first)).toBe(true);
+      expect(tokenRegex.test(first)).toBe(true);
       expect(first).not.toBe(second);
     });
 
@@ -630,9 +629,11 @@ describe("Meta WhatsApp setup endpoints & Graph API helpers", () => {
 
       const testEntry:
         | WhatsAppTemplatesStatusResult["templates"][number]
-        | undefined = result.templates.find((item) => {
-        return item.templateId === WhatsAppTemplateIds.TestNotification;
-      });
+        | undefined = result.templates.find(
+        (item: WhatsAppTemplatesStatusResult["templates"][number]): boolean => {
+          return item.templateId === WhatsAppTemplateIds.TestNotification;
+        },
+      );
       expect(testEntry).toMatchObject({
         status: WhatsAppTemplateApprovalStatus.Approved,
         language: "en_US",
@@ -641,9 +642,11 @@ describe("Meta WhatsApp setup endpoints & Graph API helpers", () => {
 
       const rejectedEntry:
         | WhatsAppTemplatesStatusResult["templates"][number]
-        | undefined = result.templates.find((item) => {
-        return item.templateId === WhatsAppTemplateIds.AlertCreated;
-      });
+        | undefined = result.templates.find(
+        (item: WhatsAppTemplatesStatusResult["templates"][number]): boolean => {
+          return item.templateId === WhatsAppTemplateIds.AlertCreated;
+        },
+      );
       expect(rejectedEntry).toMatchObject({
         status: WhatsAppTemplateApprovalStatus.Rejected,
         rejectedReason: "TAG_CONTENT_MISMATCH",

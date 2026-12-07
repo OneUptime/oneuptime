@@ -58,40 +58,24 @@ export function renderTemplateApprovalPill(
 
   if (normalized === "APPROVED") {
     return (
-      <Pill
-        text="Approved"
-        tone={PillTone.Success}
-        dataTestId={dataTestId}
-      />
+      <Pill text="Approved" tone={PillTone.Success} dataTestId={dataTestId} />
     );
   }
 
   if (normalized === "PENDING" || normalized === "IN_APPEAL") {
     return (
-      <Pill
-        text="Pending"
-        tone={PillTone.Warning}
-        dataTestId={dataTestId}
-      />
+      <Pill text="Pending" tone={PillTone.Warning} dataTestId={dataTestId} />
     );
   }
 
   if (normalized === "MISSING") {
     return (
-      <Pill
-        text="Missing"
-        tone={PillTone.Warning}
-        dataTestId={dataTestId}
-      />
+      <Pill text="Missing" tone={PillTone.Warning} dataTestId={dataTestId} />
     );
   }
 
   return (
-    <Pill
-      text="Rejected"
-      tone={PillTone.Danger}
-      dataTestId={dataTestId}
-    />
+    <Pill text="Rejected" tone={PillTone.Danger} dataTestId={dataTestId} />
   );
 }
 
@@ -108,9 +92,9 @@ export interface WhatsAppTemplatesModalProps {
   templatesStatus: WhatsAppTemplatesStatusSummary | null;
 }
 
-const WhatsAppTemplatesModal: FunctionComponent<
-  WhatsAppTemplatesModalProps
-> = (props: WhatsAppTemplatesModalProps): ReactElement => {
+const WhatsAppTemplatesModal: FunctionComponent<WhatsAppTemplatesModalProps> = (
+  props: WhatsAppTemplatesModalProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [activeFilter, setActiveFilter] = useState<TemplateFilter>(

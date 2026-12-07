@@ -413,7 +413,9 @@ describe("Admin Dashboard > Settings > WhatsApp", () => {
           url: { toString: () => string };
           data: JSONObject;
         };
-      expect(callArg.url.toString()).toContain("/notification/whatsapp/connect");
+      expect(callArg.url.toString()).toContain(
+        "/notification/whatsapp/connect",
+      );
       expect(callArg.data).toEqual({
         accessToken: VALID_TOKEN,
         phoneNumberId: VALID_PHONE_ID,
@@ -471,9 +473,8 @@ describe("Admin Dashboard > Settings > WhatsApp", () => {
       const dialog: HTMLElement = await screen.findByRole("dialog");
       const tokenInput: HTMLElement =
         within(dialog).getByPlaceholderText("EAAG...");
-      const phoneIdInput: HTMLElement = within(dialog).getByLabelText(
-        /Phone Number ID/i,
-      );
+      const phoneIdInput: HTMLElement =
+        within(dialog).getByLabelText(/Phone Number ID/i);
 
       fireEvent.change(tokenInput, { target: { value: VALID_TOKEN } });
       fireEvent.change(phoneIdInput, { target: { value: VALID_PHONE_ID } });

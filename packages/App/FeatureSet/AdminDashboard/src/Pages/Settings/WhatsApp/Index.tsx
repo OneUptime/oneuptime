@@ -587,8 +587,7 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
         : [];
 
       const summary: WhatsAppTemplatesStatusSummary = {
-        totalRequired:
-          Number(data["totalRequired"]) || templateCatalog.length,
+        totalRequired: Number(data["totalRequired"]) || templateCatalog.length,
         approvedCount: Number(data["approvedCount"]) || 0,
         pendingCount: Number(data["pendingCount"]) || 0,
         rejectedCount: Number(data["rejectedCount"]) || 0,
@@ -940,7 +939,9 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
                     </span>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-gray-900">
-                        {translator.translateText("Connect and approve templates")}
+                        {translator.translateText(
+                          "Connect and approve templates",
+                        )}
                       </p>
                       <p className="mt-0.5 text-xs text-gray-600">
                         {translator.translateText(
@@ -1092,10 +1093,7 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
           >
             <div className="space-y-4">
               {templatesStatusError ? (
-                <Alert
-                  type={AlertType.DANGER}
-                  title={templatesStatusError}
-                />
+                <Alert type={AlertType.DANGER} title={templatesStatusError} />
               ) : null}
 
               {templatesStatus ? (
@@ -1504,10 +1502,7 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
                   </div>
                   <div className="mt-1.5">
                     {hasWebhookVerifyToken ? (
-                      <HiddenText
-                        text={webhookVerifyToken}
-                        isCopyable={true}
-                      />
+                      <HiddenText text={webhookVerifyToken} isCopyable={true} />
                     ) : (
                       <span className="text-sm text-gray-500">
                         {t("common.notConfigured")}
@@ -1789,9 +1784,8 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
                 setVerifiedIdentity(null);
                 await fetchConfig();
                 Toast.success(
-                  translator.translateText(
-                    "Meta WhatsApp settings saved.",
-                  ) || "",
+                  translator.translateText("Meta WhatsApp settings saved.") ||
+                    "",
                 );
               } catch (err) {
                 setEditConfigError(API.getFriendlyMessage(err));

@@ -139,7 +139,11 @@ const TEMPLATE_STATUS_PRIORITY: Readonly<Record<string, number>> = {
 function extractMetaGraphError(
   response: HTTPErrorResponse,
   secrets: Array<string | undefined>,
-): { message: string; code?: number | undefined; subcode?: number | undefined } {
+): {
+  message: string;
+  code?: number | undefined;
+  subcode?: number | undefined;
+} {
   const responseData: JSONObject | undefined =
     (response.data as JSONObject | undefined) || undefined;
   const responseJson: JSONObject | undefined =
@@ -942,7 +946,11 @@ export default class WhatsAppService {
 
     let afterCursor: string | undefined = undefined;
 
-    for (let pageIndex: number = 0; pageIndex < MAX_TEMPLATE_STATUS_PAGES; pageIndex++) {
+    for (
+      let pageIndex: number = 0;
+      pageIndex < MAX_TEMPLATE_STATUS_PAGES;
+      pageIndex++
+    ) {
       let response: HTTPResponse<JSONObject> | HTTPErrorResponse;
 
       try {
@@ -1027,9 +1035,8 @@ export default class WhatsAppService {
       afterCursor = nextCursor;
     }
 
-    const requiredIds: Array<WhatsAppTemplateId> = Object.values(
-      WhatsAppTemplateIds,
-    );
+    const requiredIds: Array<WhatsAppTemplateId> =
+      Object.values(WhatsAppTemplateIds);
     const templates: Array<WhatsAppTemplateStatusItem> = [];
     let approvedCount: number = 0;
     let pendingCount: number = 0;
