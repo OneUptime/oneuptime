@@ -57,7 +57,11 @@ import RemediationCommandToolkit from "../AI/Remediation/RemediationCommandTools
 import GitOpsInspector, {
   GitOpsCommandInspection,
 } from "../AI/Remediation/GitOpsInspector";
-import { AiRemediationRevertWatch } from "../../../Types/AutoRemediation/AiRemediationGitOps";
+import GitOpsLastingFixTrigger from "../AI/Remediation/GitOpsLastingFixTrigger";
+import {
+  AiRemediationGitOpsLastingFix,
+  AiRemediationRevertWatch,
+} from "../../../Types/AutoRemediation/AiRemediationGitOps";
 import { describeGitOpsOwner } from "../../../Utils/AiRemediation/GitOpsOwnership";
 import ResourceCommandJobRunner, {
   ResourceCommandRunState,
@@ -398,6 +402,17 @@ export default class CommandPlanExecutor {
         }
 
         await this.persistPlan(suggestion, plan, "executor");
+
+        if (
+          state.status === AiRemediationCommandExecutionStatus.Succeeded &&
+          GitOpsInspector.isTemporaryGitOpsMutation(command.gitOps)
+        ) {
+          await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+            suggestion,
+            plan,
+            command,
+          });
+        }
 
         if (state.status !== AiRemediationCommandExecutionStatus.Succeeded) {
           failed = true;
@@ -1983,6 +1998,55 @@ export default class CommandPlanExecutor {
     } catch (error) {
       logger.error(
         `CommandPlanExecutor: could not record verification's revert checks on suggestion ${data.suggestionId.toString()}: ${error}`,
+      );
+    } finally {
+      await this.unlockPlan(mutex);
+    }
+  }
+
+  /*
+   * Records a lasting GitOps PR link or proposal on one command of the stored
+   * plan under the plan lock so concurrent executor / rollback / revert-watch
+   * writes are never clobbered. Best effort.
+   */
+  public static async recordGitOpsLastingFix(data: {
+    suggestionId: ObjectID;
+    sequence: number;
+    lastingFix: AiRemediationGitOpsLastingFix;
+  }): Promise<void> {
+    const mutex: SemaphoreMutex | null = await this.lockPlan(data.suggestionId);
+
+    try {
+      const stored: AiRemediationCommandPlan | null = await this.readStoredPlan(
+        data.suggestionId,
+      );
+
+      if (!stored) {
+        return;
+      }
+
+      const target: AiRemediationCommand | undefined = stored.commands.find(
+        (command: AiRemediationCommand): boolean => {
+          return command.sequence === data.sequence;
+        },
+      );
+
+      if (!target) {
+        return;
+      }
+
+      target.gitOpsLastingFix = data.lastingFix;
+
+      await AutoRemediationSuggestionService.updateOneById({
+        id: data.suggestionId,
+        data: {
+          commandPlan: AiRemediationCommandPlanUtil.toJSON(stored),
+        } as never,
+        props: { isRoot: true },
+      });
+    } catch (error) {
+      logger.error(
+        `CommandPlanExecutor: could not record GitOps lasting fix on suggestion ${data.suggestionId.toString()}: ${error}`,
       );
     } finally {
       await this.unlockPlan(mutex);
