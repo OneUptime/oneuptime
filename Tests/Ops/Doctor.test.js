@@ -2248,7 +2248,9 @@ describe("OneUptime at the ingress", () => {
   /*
    * Every answer BootStatus.getNotReadyAnswer gives names its sentence in
    * `error` or `message`, the two the doctor reads: one renamed would be
-   * said as "does not answer" again.
+   * said as "does not answer" again. An answer another of BootStatus's
+   * methods builds, as the migrate Job's wait's is (#13078), is read in
+   * that method's own returns.
    */
   test("every answer BootStatus gives /status/ready says why in a field the doctor reads", () => {
     const file = path.join(
@@ -2261,33 +2263,58 @@ describe("OneUptime at the ingress", () => {
       ts.ScriptTarget.Latest,
       true,
     );
-    let method = null;
+    const methods = new Map();
 
-    const findMethod = (node) => {
-      if (
-        ts.isMethodDeclaration(node) &&
-        node.name.getText(source) === "getNotReadyAnswer"
-      ) {
-        method = node;
+    const findMethods = (node) => {
+      if (ts.isMethodDeclaration(node)) {
+        methods.set(node.name.getText(source), node);
       }
 
-      ts.forEachChild(node, findMethod);
+      ts.forEachChild(node, findMethods);
     };
 
-    findMethod(source);
-    expect(method).not.toBeNull();
+    findMethods(source);
+    expect(methods.has("getNotReadyAnswer")).toBe(true);
+
+    // BootStatus.name(...) or this.name(...): the method of that name.
+    const builderOf = (expression) => {
+      if (
+        ts.isCallExpression(expression) &&
+        ts.isPropertyAccessExpression(expression.expression) &&
+        ["BootStatus", "this"].includes(
+          expression.expression.expression.getText(source),
+        )
+      ) {
+        return methods.get(expression.expression.name.getText(source)) || null;
+      }
+
+      return null;
+    };
 
     const answers = [];
+    const read = new Set();
 
-    const findReturns = (node) => {
-      if (ts.isReturnStatement(node) && node.expression) {
-        answers.push(node.expression);
-      }
+    const readAnswersOf = (method) => {
+      read.add(method);
 
-      ts.forEachChild(node, findReturns);
+      const findReturns = (node) => {
+        if (ts.isReturnStatement(node) && node.expression) {
+          const builder = builderOf(node.expression);
+
+          if (builder && !read.has(builder)) {
+            readAnswersOf(builder);
+          } else if (!builder) {
+            answers.push(node.expression);
+          }
+        }
+
+        ts.forEachChild(node, findReturns);
+      };
+
+      findReturns(method.body);
     };
 
-    findReturns(method.body);
+    readAnswersOf(methods.get("getNotReadyAnswer"));
     expect(answers.length).toBeGreaterThanOrEqual(4);
 
     for (const answer of answers) {
