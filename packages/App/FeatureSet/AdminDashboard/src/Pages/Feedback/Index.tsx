@@ -695,6 +695,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
               placeholder="Search comments, pages, or versions..."
               ariaLabel="Search"
               dataTestId="admin-feedback-search"
+              isSearchOrFilter={true}
             />
           </div>
 
