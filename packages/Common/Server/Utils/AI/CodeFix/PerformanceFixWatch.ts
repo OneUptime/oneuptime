@@ -11,6 +11,7 @@ import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import AIInsightService from "../../../Services/AIInsightService";
 import ServiceService from "../../../Services/ServiceService";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
   FixProductionVerdict,
@@ -205,7 +206,7 @@ export default class PerformanceFixWatch {
       }
     }
 
-    const verdict: FixProductionVerdict = decidePerformanceVerdict({
+    const targetVerdict: FixProductionVerdict = decidePerformanceVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: { spanCount: baseline.spanCount, p99Ms: baseline.p99Ms },
@@ -216,6 +217,15 @@ export default class PerformanceFixWatch {
         await PerformanceFixWatch.serviceNameOf(fix, baseline),
       ),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
