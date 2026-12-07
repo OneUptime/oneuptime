@@ -5936,7 +5936,6 @@
   "Attackers": "مهاجمان",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "حمله‌ها در درخواست‌هایی که برنامه‌هایتان پاسخ می‌دهند، درخواست‌هایی که به دنبال اعتبارنامه‌های ابری‌اند، و تزریق پرامپت در قابلیت‌های LLM شما.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "حمله‌ها اغلب در لاگ‌هایی دیده می‌شوند که همین حالا به OneUptime می‌فرستید. نیازی به نصب چیزی نیست.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "حمله‌ها در ترِیس‌ها، ترافیک شبکه، لاگ ممیزی، بازپخش نشست‌ها و حساب‌های ابری شما هم دیده می‌شوند. آنچه OneUptime باید زیر نظر بگیرد را روشن کنید.",
   "Attacks that reached the database": "حمله‌هایی که به پایگاه داده رسیدند",
   "Attempt": "تلاش",
   "Attempt Count": "تعداد تلاش",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "اتصال یک میزبان Podman",
   "Connect a Proxmox Cluster": "اتصال یک خوشه Proxmox",
   "Connect a Repository": "اتصال یک مخزن",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "یک محصول SIEM، EDR / XDR، امنیت ابری، امنیت شبکه یا هویت را متصل کنید تا OneUptime هر هشدار، یافته یا رویداد لاگ جدید را به‌عنوان یک رویداد امنیتی OCSF وارد کند.",
   "Connect a Slack user group": "اتصال گروه کاربری Slack",
   "Connect a Storage Array": "اتصال یک آرایه ذخیره‌سازی",
   "Connect a cloud": "اتصال یک ابر",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise لازم است: تنظیمات راهنما و پشتیبانی را نمی‌توان تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise شما شامل تنظیمات راهنما و پشتیبانی نمی‌شود: نمی‌توان آن‌ها را تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "پروانهٔ Enterprise معتبری نیست: با پایان دورهٔ آزمایشی یا مهلت، پیوندهای راهنما و پشتیبانی به پیش‌فرض‌های OneUptime برمی‌گردند.",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "هر بخش پیوندها و پیام‌های پیش‌فرض OneUptime را نشان می‌دهد. تنظیمات ذخیره‌شدهٔ شما نگه داشته می‌شوند و به‌محض فعال شدن پروانه دوباره اعمال می‌شوند."
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "هر بخش پیوندها و پیام‌های پیش‌فرض OneUptime را نشان می‌دهد. تنظیمات ذخیره‌شدهٔ شما نگه داشته می‌شوند و به‌محض فعال شدن پروانه دوباره اعمال می‌شوند.",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "حمله‌ها در ترِیس‌ها، ترافیک شبکه، لاگ ممیزی، بازپخش نشست‌ها و حساب‌های ابری شما هم دیده می‌شوند. انتخاب کنید OneUptime چه چیزهایی را زیر نظر بگیرد.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "یک محصول SIEM، EDR / XDR، امنیت ابری، امنیت شبکه یا هویت را متصل کنید تا OneUptime هر هشدار، یافته یا رویداد لاگ جدید را به‌عنوان یک رویداد امنیتی وارد کند.",
+  "Turn all on": "روشن کردن همه",
+  "No cloud account": "بدون حساب ابری",
+  "Filter by category": "فیلتر بر اساس دسته‌بندی",
+  "Sends alerts": "هشدار ارسال می‌کند"
 }

@@ -5936,7 +5936,6 @@
   "Attackers": "Attaquants",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "Attaques dans les requêtes auxquelles vos applications répondent, requêtes qui visent des identifiants cloud, et injection de prompt dans vos fonctionnalités LLM.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "Les attaques apparaissent souvent dans les journaux que vous envoyez déjà à OneUptime. Rien à installer.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "Les attaques apparaissent aussi dans vos traces, votre trafic réseau, votre journal d'audit, vos relectures de session et vos comptes cloud. Activez ce que OneUptime doit surveiller.",
   "Attacks that reached the database": "Attaques qui ont atteint la base de données",
   "Attempt": "Tentative",
   "Attempt Count": "Nombre de tentatives",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "Connecter un hôte Podman",
   "Connect a Proxmox Cluster": "Connecter un cluster Proxmox",
   "Connect a Repository": "Connecter un dépôt",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "Connectez un produit SIEM, EDR / XDR, de sécurité du cloud, de sécurité du réseau ou d'identité, et OneUptime importe chaque nouvelle alerte, nouveau résultat ou nouvel événement de journal comme un événement de sécurité OCSF.",
   "Connect a Slack user group": "Connecter un groupe d'utilisateurs Slack",
   "Connect a Storage Array": "Connecter une baie de stockage",
   "Connect a cloud": "Connecter un cloud",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Licence Enterprise requise : les paramètres d'aide et de support ne peuvent pas être modifiés, et les valeurs par défaut de OneUptime s'affichent.",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Votre licence Enterprise n'inclut pas les paramètres d'aide et de support : ils ne peuvent pas être modifiés, et les valeurs par défaut de OneUptime s'affichent.",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Aucune licence Enterprise valide : les liens d'aide et de support reviennent aux valeurs par défaut de OneUptime à la fin de l'essai ou du délai de grâce.",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Chaque emplacement affiche les liens et messages par défaut de OneUptime. Vos paramètres enregistrés sont conservés et s'appliquent de nouveau dès qu'une licence est activée."
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Chaque emplacement affiche les liens et messages par défaut de OneUptime. Vos paramètres enregistrés sont conservés et s'appliquent de nouveau dès qu'une licence est activée.",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "Les attaques apparaissent aussi dans vos traces, votre trafic réseau, votre journal d'audit, vos relectures de session et vos comptes cloud. Choisissez ce que OneUptime surveille.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "Connectez un produit SIEM, EDR / XDR, de sécurité du cloud, de sécurité du réseau ou d'identité, et OneUptime importe chaque nouvelle alerte, nouveau résultat ou nouvel événement de journal comme un événement de sécurité.",
+  "Turn all on": "Tout activer",
+  "No cloud account": "Aucun compte cloud",
+  "Filter by category": "Filtrer par catégorie",
+  "Sends alerts": "Envoie des alertes"
 }

@@ -5936,7 +5936,6 @@
   "Attackers": "المهاجمون",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "الهجمات في الطلبات التي تجيب عليها تطبيقاتك، والطلبات التي تحاول الوصول إلى بيانات الاعتماد السحابية، وحقن المطالبات في ميزات LLM لديك.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "غالبًا ما تظهر الهجمات في السجلات التي ترسلها بالفعل إلى OneUptime. لا حاجة إلى تثبيت أي شيء.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "تظهر الهجمات أيضًا في تتبعاتك وحركة مرور شبكتك وسجل التدقيق وعمليات إعادة تشغيل الجلسات وحساباتك السحابية. فعّل ما يجب أن يراقبه OneUptime.",
   "Attacks that reached the database": "هجمات وصلت إلى قاعدة البيانات",
   "Attempt": "المحاولة",
   "Attempt Count": "عدد المحاولات",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "ربط مضيف Podman",
   "Connect a Proxmox Cluster": "ربط عنقود Proxmox",
   "Connect a Repository": "ربط مستودع",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "اربط منتج SIEM أو EDR / XDR أو أمن سحابة أو أمن شبكات أو هوية، وسيستورد OneUptime كل تنبيه أو نتيجة أو حدث سجل جديد كحدث أمني بصيغة OCSF.",
   "Connect a Slack user group": "ربط مجموعة مستخدمين في Slack",
   "Connect a Storage Array": "ربط مصفوفة تخزين",
   "Connect a cloud": "ربط سحابة",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "يلزم ترخيص المؤسسات: لا يمكن تغيير إعدادات المساعدة والدعم، وتُعرض الإعدادات الافتراضية لـ OneUptime.",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "لا يتضمن ترخيص المؤسسات لديك إعدادات المساعدة والدعم: لا يمكن تغييرها، وتُعرض الإعدادات الافتراضية لـ OneUptime.",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "لا يوجد ترخيص مؤسسات صالح: تعود روابط المساعدة والدعم إلى الإعدادات الافتراضية لـ OneUptime عند انتهاء الفترة التجريبية أو فترة السماح.",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "يعرض كل موضع الروابط والرسائل الافتراضية لـ OneUptime. يُحتفظ بإعداداتك المحفوظة وتُطبَّق مجددًا فور تفعيل ترخيص."
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "يعرض كل موضع الروابط والرسائل الافتراضية لـ OneUptime. يُحتفظ بإعداداتك المحفوظة وتُطبَّق مجددًا فور تفعيل ترخيص.",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "تظهر الهجمات أيضًا في تتبعاتك وحركة مرور شبكتك وسجل التدقيق وعمليات إعادة تشغيل الجلسات وحساباتك السحابية. اختر ما يراقبه OneUptime.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "اربط منتج SIEM أو EDR / XDR أو أمن سحابة أو أمن شبكات أو هوية، وسيستورد OneUptime كل تنبيه أو نتيجة أو حدث سجل جديد كحدث أمني.",
+  "Turn all on": "تشغيل الكل",
+  "No cloud account": "لا يوجد حساب سحابي",
+  "Filter by category": "تصفية حسب الفئة",
+  "Sends alerts": "يرسل تنبيهات"
 }

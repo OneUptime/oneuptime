@@ -5936,7 +5936,6 @@
   "Attackers": "Aanvallers",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "Aanvallen in de verzoeken die uw apps beantwoorden, verzoeken die naar cloudreferenties grijpen en promptinjectie in uw LLM-functies.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "Aanvallen zijn vaak te zien in de logboeken die u al naar OneUptime stuurt. Niets te installeren.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "Aanvallen zijn ook te zien in uw traces, netwerkverkeer, auditlogboek, sessieweergaven en cloudaccounts. Schakel in wat OneUptime moet bewaken.",
   "Attacks that reached the database": "Aanvallen die de database bereikten",
   "Attempt": "Poging",
   "Attempt Count": "Attempt Count",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "Een Podman-host verbinden",
   "Connect a Proxmox Cluster": "Connect a Proxmox Cluster",
   "Connect a Repository": "Een repository verbinden",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "Koppel een product voor SIEM, EDR / XDR, cloudbeveiliging, netwerkbeveiliging of identiteit, en OneUptime importeert elke nieuwe waarschuwing, bevinding of loggebeurtenis als OCSF-beveiligingsgebeurtenis.",
   "Connect a Slack user group": "Een Slack-gebruikersgroep koppelen",
   "Connect a Storage Array": "Een opslagarray verbinden",
   "Connect a cloud": "Een cloud koppelen",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise-licentie vereist: instellingen voor hulp en ondersteuning kunnen niet worden gewijzigd en de standaardwaarden van OneUptime worden getoond.",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Uw Enterprise-licentie omvat geen instellingen voor hulp en ondersteuning: ze kunnen niet worden gewijzigd en de standaardwaarden van OneUptime worden getoond.",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Geen geldige Enterprise-licentie: links voor hulp en ondersteuning keren terug naar de standaardwaarden van OneUptime wanneer de proef- of respijtperiode afloopt.",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Elke plek toont de standaardlinks en -berichten van OneUptime. Uw opgeslagen instellingen blijven bewaard en gelden weer zodra een licentie is geactiveerd."
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Elke plek toont de standaardlinks en -berichten van OneUptime. Uw opgeslagen instellingen blijven bewaard en gelden weer zodra een licentie is geactiveerd.",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "Aanvallen zijn ook te zien in uw traces, netwerkverkeer, auditlogboek, sessieweergaven en cloudaccounts. Kies wat OneUptime bewaakt.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "Koppel een product voor SIEM, EDR / XDR, cloudbeveiliging, netwerkbeveiliging of identiteit, en OneUptime importeert elke nieuwe waarschuwing, bevinding of loggebeurtenis als beveiligingsgebeurtenis.",
+  "Turn all on": "Alles inschakelen",
+  "No cloud account": "Geen cloudaccount",
+  "Filter by category": "Filteren op categorie",
+  "Sends alerts": "Stuurt waarschuwingen"
 }

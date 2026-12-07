@@ -5936,7 +5936,6 @@
   "Attackers": "Atacantes",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "Ataques en las solicitudes que responden tus aplicaciones, solicitudes que buscan credenciales de la nube e inyección de prompts en tus funciones de LLM.",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "Los ataques suelen aparecer en los registros que ya envías a OneUptime. No hay nada que instalar.",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "Los ataques también aparecen en tus trazas, el tráfico de red, el registro de auditoría, las reproducciones de sesiones y las cuentas en la nube. Activa lo que OneUptime debe vigilar.",
   "Attacks that reached the database": "Ataques que llegaron a la base de datos",
   "Attempt": "Intento",
   "Attempt Count": "Número de intentos",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "Conectar un host de Podman",
   "Connect a Proxmox Cluster": "Conectar un clúster de Proxmox",
   "Connect a Repository": "Conectar un repositorio",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "Conecta un producto de SIEM, EDR / XDR, seguridad en la nube, seguridad de red o identidad, y OneUptime importará cada nueva alerta, hallazgo o evento de registro como un evento de seguridad OCSF.",
   "Connect a Slack user group": "Conectar un grupo de usuarios de Slack",
   "Connect a Storage Array": "Conectar una cabina de almacenamiento",
   "Connect a cloud": "Conectar una nube",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Se requiere una licencia Enterprise: los ajustes de ayuda y soporte no se pueden cambiar y se muestran los valores predeterminados de OneUptime.",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Tu licencia Enterprise no incluye los ajustes de ayuda y soporte: no se pueden cambiar y se muestran los valores predeterminados de OneUptime.",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "No hay una licencia Enterprise válida: los enlaces de ayuda y soporte vuelven a los valores predeterminados de OneUptime cuando termina la prueba o el periodo de gracia.",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Cada lugar muestra los enlaces y mensajes predeterminados de OneUptime. Tus ajustes guardados se conservan y vuelven a aplicarse en cuanto se activa una licencia."
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Cada lugar muestra los enlaces y mensajes predeterminados de OneUptime. Tus ajustes guardados se conservan y vuelven a aplicarse en cuanto se activa una licencia.",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "Los ataques también aparecen en tus trazas, el tráfico de red, el registro de auditoría, las reproducciones de sesiones y las cuentas en la nube. Elige lo que vigila OneUptime.",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "Conecta un producto de SIEM, EDR / XDR, seguridad en la nube, seguridad de red o identidad, y OneUptime importará cada nueva alerta, hallazgo o evento de registro como un evento de seguridad.",
+  "Turn all on": "Activar todo",
+  "No cloud account": "Sin cuenta en la nube",
+  "Filter by category": "Filtrar por categoría",
+  "Sends alerts": "Envía alertas"
 }

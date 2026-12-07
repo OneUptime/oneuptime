@@ -5936,7 +5936,6 @@
   "Attackers": "攻撃者",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "アプリが応答するリクエストへの攻撃、クラウドの認証情報を狙うリクエスト、LLM 機能へのプロンプトインジェクション。",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "攻撃の痕跡は、すでに OneUptime に送信しているログによく現れます。インストールは不要です。",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "攻撃はトレース、ネットワークトラフィック、監査ログ、セッションリプレイ、クラウドアカウントにも現れます。OneUptime に監視させるものをオンにしてください。",
   "Attacks that reached the database": "データベースに到達した攻撃",
   "Attempt": "試行",
   "Attempt Count": "試行回数",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "Podman ホストを接続",
   "Connect a Proxmox Cluster": "Proxmox クラスターを接続",
   "Connect a Repository": "リポジトリを接続",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "SIEM、EDR / XDR、クラウドセキュリティ、ネットワークセキュリティ、アイデンティティの製品を接続すると、OneUptime が新しいアラート、検出結果、ログイベントをそれぞれ OCSF のセキュリティイベントとして取り込みます。",
   "Connect a Slack user group": "Slack のユーザーグループを接続",
   "Connect a Storage Array": "ストレージアレイを接続",
   "Connect a cloud": "クラウドを接続",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise ライセンスが必要です。ヘルプとサポートの設定は変更できず、OneUptime の既定値が表示されます。",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "お使いの Enterprise ライセンスにはヘルプとサポートの設定が含まれていません。変更できず、OneUptime の既定値が表示されます。",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "有効な Enterprise ライセンスがありません。試用期間または猶予期間が終わると、ヘルプとサポートのリンクは OneUptime の既定値に戻ります。",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "すべての箇所に OneUptime の既定のリンクとメッセージが表示されます。保存済みの設定は保持され、ライセンスが有効になるとすぐに再び適用されます。"
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "すべての箇所に OneUptime の既定のリンクとメッセージが表示されます。保存済みの設定は保持され、ライセンスが有効になるとすぐに再び適用されます。",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "攻撃はトレース、ネットワークトラフィック、監査ログ、セッションリプレイ、クラウドアカウントにも現れます。OneUptime が監視する項目を選択してください。",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "SIEM、EDR / XDR、クラウドセキュリティ、ネットワークセキュリティ、アイデンティティの製品を接続すると、OneUptime が新しいアラート、検出結果、ログイベントをそれぞれセキュリティイベントとして取り込みます。",
+  "Turn all on": "すべてオンにする",
+  "No cloud account": "クラウドアカウントなし",
+  "Filter by category": "カテゴリで絞り込む",
+  "Sends alerts": "アラートを送信"
 }

@@ -5936,7 +5936,6 @@
   "Attackers": "攻击者",
   "Attacks in the requests your apps answer, requests that reach for cloud credentials, and prompt injection on your LLM features.": "你的应用所响应请求中的攻击、试图获取云凭据的请求，以及针对你的 LLM 功能的提示注入。",
   "Attacks often show up in the logs you already send OneUptime. Nothing to install.": "攻击往往会出现在你已发送到 OneUptime 的日志中。无需安装任何东西。",
-  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Turn on what OneUptime should watch.": "攻击也会出现在你的追踪、网络流量、审计日志、会话回放和云账户中。打开 OneUptime 应监视的内容。",
   "Attacks that reached the database": "到达数据库的攻击",
   "Attempt": "尝试",
   "Attempt Count": "Attempt Count",
@@ -10214,7 +10213,6 @@
   "Connect a Podman Host": "连接 Podman 主机",
   "Connect a Proxmox Cluster": "Connect a Proxmox Cluster",
   "Connect a Repository": "连接存储库",
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.": "连接 SIEM、EDR / XDR、云安全、网络安全或身份类产品后，OneUptime 会将每条新的警报、发现或日志事件作为 OCSF 安全事件导入。",
   "Connect a Slack user group": "连接 Slack 用户组",
   "Connect a Storage Array": "连接存储阵列",
   "Connect a cloud": "连接云",
@@ -69035,5 +69033,11 @@
   "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 许可证：无法更改帮助和支持设置，将显示 OneUptime 的默认设置。",
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 许可证不包含帮助和支持设置：无法更改这些设置，将显示 OneUptime 的默认设置。",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "没有有效的 Enterprise 许可证：试用期或宽限期结束后，帮助和支持链接将恢复为 OneUptime 的默认设置。",
-  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "所有位置都会显示 OneUptime 的默认链接和消息。你保存的设置会被保留，激活许可证后会立即重新生效。"
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "所有位置都会显示 OneUptime 的默认链接和消息。你保存的设置会被保留，激活许可证后会立即重新生效。",
+  "Attacks show up in your traces, network traffic, audit log, session replays and cloud accounts too. Choose what OneUptime watches.": "攻击也会出现在你的追踪、网络流量、审计日志、会话回放和云账户中。选择 OneUptime 监视的内容。",
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.": "连接 SIEM、EDR / XDR、云安全、网络安全或身份类产品后，OneUptime 会将每条新的警报、发现或日志事件作为安全事件导入。",
+  "Turn all on": "全部开启",
+  "No cloud account": "无云账户",
+  "Filter by category": "按类别筛选",
+  "Sends alerts": "发送警报"
 }
