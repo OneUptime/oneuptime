@@ -219,6 +219,29 @@ const ALLOWED_UNTAGGED: Array<AllowedUntagged> = [
     inFunction: "buildGitRevertProposal",
     reason: PROMPT_REASON,
   },
+  /*
+   * A regressed fix's Round-2 task and Git revert task (#13180): the request
+   * OneUptime AI's code agent is asked, and the notes it reads beside it -
+   * the Round-1 diff and the telemetry after the deploy - quoted in the Code
+   * task's thread as plain text. The verdict comment and the revert pull
+   * request the same files post place every value with mdText.
+   */
+  ...[
+    "formatRedactedDiffSummary",
+    "buildPostDeployTelemetrySummary",
+    "buildRound2FixPrompt",
+  ].map((inFunction: string): AllowedUntagged => {
+    return {
+      file: "packages/Common/Server/Utils/AI/CodeFix/FixRegressionFollowUp.ts",
+      inFunction: inFunction,
+      reason: PROMPT_REASON,
+    };
+  }),
+  {
+    file: "packages/Common/Server/Utils/AI/CodeFix/GitRevertPullRequest.ts",
+    inFunction: "buildRevertRunnerPrompt",
+    reason: PROMPT_REASON,
+  },
   {
     file: "packages/Common/Server/Utils/Monitor/MonitorCriteriaEvaluator.ts",
     text: "`\\n- ${item}`",

@@ -1528,7 +1528,18 @@ export default class ProductionReviewComposer {
       return FeedMarkdown.empty();
     }
 
-    const prPrefix: string = termOf(input) === "merge request" ? "!" : "#";
+    const isMergeRequest: boolean = termOf(input) === "merge request";
+
+    /*
+     * The "!" or "#" written as the template's own text: a value that
+     * started the piece would be escaped as a line's first character, and
+     * the code host would no longer link the number.
+     */
+    const pullRequestReference: (num: number) => MarkdownText = (
+      num: number,
+    ): MarkdownText => {
+      return isMergeRequest ? mdText`!${num}` : mdText`#${num}`;
+    };
 
     const lines: Array<MarkdownText> = commits.map(
       (commit: ProductionReviewSuspectCommitJSON): MarkdownText => {
@@ -1537,12 +1548,9 @@ export default class ProductionReviewComposer {
         );
         const prs: MarkdownText =
           commit.pullRequestNumbers.length > 0
-            ? mdText` (${commit.pullRequestNumbers
-                .slice(0, 3)
-                .map((num: number): string => {
-                  return `${prPrefix}${num}`;
-                })
-                .join(", ")})`
+            ? mdText` (${FeedMarkdown.join(
+                commit.pullRequestNumbers.slice(0, 3).map(pullRequestReference),
+              )})`
             : FeedMarkdown.empty();
         const author: string = githubSafeText(commit.author, 80);
         const subject: string = githubSafeText(commit.subject, 160);
