@@ -152,7 +152,7 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
         value: "",
         comment: [
           "Non-secret JSON configuration object for GLOBAL_SMS_PROVIDER (for example",
-          '{"host":"smsc.internal","port":2775,"fromNumber":"+14155550100"}).',
+          '`{"host":"smsc.internal","port":2775,"fromNumber":"+14155550100"}`).',
         ],
       },
     },
@@ -165,7 +165,7 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
         value: "",
         comment: [
           "Secret JSON credentials object for GLOBAL_SMS_PROVIDER (for example",
-          '{"systemId":"oneuptime","password":"..."}).',
+          '`{"systemId":"oneuptime","password":"..."}`).',
         ],
       },
     },
@@ -193,7 +193,7 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
         value: "",
         comment: [
           "Non-secret JSON configuration object for GLOBAL_CALL_PROVIDER (for example",
-          '{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}).',
+          '`{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}`).',
         ],
       },
     },
@@ -206,7 +206,7 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
         value: "",
         comment: [
           "Secret JSON credentials object for GLOBAL_CALL_PROVIDER (for example",
-          '{"sharedSecret":"..."}).',
+          '`{"sharedSecret":"..."}`).',
         ],
       },
     },
