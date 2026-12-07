@@ -19,6 +19,7 @@ import {
 } from "../ResourceAiAgent/ResourceAiAccess";
 import {
   AiRemediationCommandGitOps,
+  AiRemediationGitOpsLastingFix,
   AiRemediationGitOpsUtil,
   AiRemediationRevertWatch,
 } from "./AiRemediationGitOps";
@@ -269,6 +270,12 @@ export interface AiRemediationCommand {
    * object, which verification reads again to notice the change put back.
    */
   revertWatch?: AiRemediationRevertWatch | undefined;
+  /*
+   * Kubectl only: when GitOpsLastingFixTrigger resolves the owning GitOps
+   * repository (on temporary-mutation detection or controller putBackAt) and
+   * enqueues or proposes a lasting GitOps manifest/Helm/Kustomize PR.
+   */
+  gitOpsLastingFix?: AiRemediationGitOpsLastingFix | undefined;
   /*
    * A change proposed for approval, on a resource whose agent can dry-run
    * it (a cloud account's Cloud AI agent): the latest dry run of it.
@@ -815,18 +822,21 @@ export class AiRemediationCommandPlanUtil {
     };
   }
 
-  // A stored Kubectl step's GitOps facts and revert watch, when well-formed.
+  // A stored Kubectl step's GitOps facts, revert watch and lasting-fix link, when well-formed.
   private static parseKubectlFacts(
     obj: JSONObject,
-  ): Pick<AiRemediationCommand, "gitOps" | "revertWatch"> {
+  ): Pick<AiRemediationCommand, "gitOps" | "revertWatch" | "gitOpsLastingFix"> {
     const gitOps: AiRemediationCommandGitOps | undefined =
       AiRemediationGitOpsUtil.parseCommandGitOps(obj["gitOps"]);
     const revertWatch: AiRemediationRevertWatch | undefined =
       AiRemediationGitOpsUtil.parseRevertWatch(obj["revertWatch"]);
+    const gitOpsLastingFix: AiRemediationGitOpsLastingFix | undefined =
+      AiRemediationGitOpsUtil.parseLastingFix(obj["gitOpsLastingFix"]);
 
     return {
       ...(gitOps ? { gitOps } : {}),
       ...(revertWatch ? { revertWatch } : {}),
+      ...(gitOpsLastingFix ? { gitOpsLastingFix } : {}),
     };
   }
 

@@ -370,6 +370,7 @@ export default class InsightTriageRunner {
           detailMarkdown: true,
           evidence: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
           metricName: true,
@@ -726,13 +727,13 @@ export default class InsightTriageRunner {
     }
 
     /*
-     * TraceLatencyRegression insights are fix-routed DETERMINISTICALLY at
-     * scan time (their span-tree evidence needs no LLM verdict — see
-     * InsightScanner.routeNewInsight); routing them again here would
-     * duplicate the run/PR. The verdict gate applies to exception
-     * insights only. A telemetry lane's own kinds are fixed by the lane's
-     * rules; a kind shared with AI Insights (new and spiking exceptions)
-     * yields to the lane's fix rules only while the lane's fix switch is on.
+     * TraceLatencyRegression and DeployRegression insights are fix-routed
+     * DETERMINISTICALLY at scan time (see InsightScanner.routeNewInsight);
+     * routing them again here would duplicate the run/rollback/comment. The
+     * verdict gate applies to exception insights only. A telemetry lane's own
+     * kinds are fixed by the lane's rules; a kind shared with AI Insights
+     * (new and spiking exceptions) yields to the lane's fix rules only while
+     * the lane's fix switch is on.
      */
     const insightLane: TelemetryAiLane | null = getTelemetryAiLaneOfInsightType(
       insight.insightType,
@@ -747,6 +748,7 @@ export default class InsightTriageRunner {
     );
     const isVerdictGatedInsight: boolean =
       insight.insightType !== AIInsightType.TraceLatencyRegression &&
+      insight.insightType !== AIInsightType.DeployRegression &&
       !isFixedByTelemetryLane;
 
     if (
@@ -881,6 +883,7 @@ export default class InsightTriageRunner {
       "logSpike",
       "latency",
       "metricDrift",
+      "deployRegression",
       "profile",
       "trace",
       "exceptionStackTrace",

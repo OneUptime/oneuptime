@@ -1052,6 +1052,23 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
         "GitHub calls it, with its App's events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
     },
   },
+  "packages/Common/Server/API/CodeHostWebhookAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {
+      '"/gitlab/webhook"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitlab/webhook/:codeRepositoryId"':
+        "GitLab calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/forgejo/webhook/:codeRepositoryId"':
+        "Forgejo calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+      '"/gitea/webhook/:codeRepositoryId"':
+        "Gitea calls it with repository events: what already runs keeps running. A review or a fix an event asks for is refused where every AI run starts, while Code is off (AIRunService).",
+    },
+  },
   // A rule's table is its product's: any product's rule can be run.
   "packages/App/FeatureSet/BaseAPI/API/RuleRun.ts": {
     products: ANY_PRODUCT,
@@ -1554,8 +1571,14 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          */
         "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
-        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
-        "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,
+        /*
+         * #13268 and #13173: the Admin Dashboard's set-up of the server's own
+         * WhatsApp and Telegram - connect, check the connection or the bot,
+         * the webhook, the templates - for a master admin only, as its test
+         * send is: how every product's messages go, of no one product.
+         */
+        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 7,
+        "packages/App/FeatureSet/Notification/API/Telegram.ts": 7,
         "packages/App/FeatureSet/Notification/API/PushRelay.ts": 2,
         /*
          * #7378: SMTPConfig.ts also registers GET /aws-role-setup - what a

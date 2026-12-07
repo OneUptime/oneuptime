@@ -171,15 +171,31 @@ const ENGLISH_LOCALE: Record<string, unknown> = JSON.parse(
 let currentConfig: GlobalConfig;
 let i18nInstance: i18n;
 
-const makeConfig: (overrides?: Partial<GlobalConfig>) => GlobalConfig = (
-  overrides: Partial<GlobalConfig> = {},
+// The settings a test gives the page: one left out, or undefined, stays unset.
+type ConfigOverrides = {
+  telegramBotToken?: string | undefined;
+  telegramBotUsername?: string | undefined;
+  telegramPollForUpdates?: boolean | undefined;
+  telegramWebhookSecretToken?: string | undefined;
+};
+
+const makeConfig: (overrides?: ConfigOverrides) => GlobalConfig = (
+  overrides: ConfigOverrides = {},
 ): GlobalConfig => {
   const cfg: GlobalConfig = new GlobalConfig();
   cfg._id = ObjectID.getZeroObjectID().toString();
-  cfg.telegramBotToken = overrides.telegramBotToken;
-  cfg.telegramBotUsername = overrides.telegramBotUsername;
-  cfg.telegramPollForUpdates = overrides.telegramPollForUpdates;
-  cfg.telegramWebhookSecretToken = overrides.telegramWebhookSecretToken;
+  if (overrides.telegramBotToken !== undefined) {
+    cfg.telegramBotToken = overrides.telegramBotToken;
+  }
+  if (overrides.telegramBotUsername !== undefined) {
+    cfg.telegramBotUsername = overrides.telegramBotUsername;
+  }
+  if (overrides.telegramPollForUpdates !== undefined) {
+    cfg.telegramPollForUpdates = overrides.telegramPollForUpdates;
+  }
+  if (overrides.telegramWebhookSecretToken !== undefined) {
+    cfg.telegramWebhookSecretToken = overrides.telegramWebhookSecretToken;
+  }
   return cfg;
 };
 

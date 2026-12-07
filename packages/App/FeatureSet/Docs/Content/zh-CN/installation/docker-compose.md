@@ -217,7 +217,7 @@ ONEUPTIME_HTTP_PORT=8080
 STATUS_PAGE_HTTPS_PORT=8443
 ```
 
-在 `compose.quickstart.yml` 中，`probe-1` 通过内部 `oneuptime` 桥接网络访问 `ingress`，因此更改宿主机端口不会导致内置探针断开连接。点击 Compose Up 后打开 `http://192.168.1.50:8080`。
+在 `compose.quickstart.yml` 中，`probe-1` 通过内部 `oneuptime` 桥接网络访问 `ingress`，因此更改宿主机端口不会导致内置探测器断开连接。点击 Compose Up 后打开 `http://192.168.1.50:8080`。
 :::
 
 ### 完整仓库安装

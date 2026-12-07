@@ -30,6 +30,7 @@ import {
 } from "../../../Utils/AiRemediation/GitOpsOwnership";
 import { describePutBackFields } from "../../../Utils/AiRemediation/KubectlRevertWatch";
 import GitOpsInspector from "../AI/Remediation/GitOpsInspector";
+import GitOpsLastingFixTrigger from "../AI/Remediation/GitOpsLastingFixTrigger";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import Text from "../../../Types/Text";
@@ -153,6 +154,8 @@ type VerificationOutcome = {
   displayColor: Color;
   // Set only on Verified outcomes where the rule opted into auto-resolve.
   shouldAutoResolve: boolean;
+  // Set only when KubectlRevertWatch observed controller drift (putBackAt).
+  putBack?: PutBackFinding | undefined;
 };
 
 export default class RemediationVerifier {
@@ -177,6 +180,7 @@ export default class RemediationVerifier {
           projectId: true,
           incidentId: true,
           alertId: true,
+          autoRemediationRuleId: true,
           runbookExecutionId: true,
           suggestionType: true,
           commandPlan: true,
@@ -228,6 +232,27 @@ export default class RemediationVerifier {
             suggestion,
             outcome,
           });
+        }
+
+        /*
+         * When verification observed controller drift (KubectlRevertWatch
+         * recorded putBackAt), automatically resolve the owning GitOps
+         * repository and enqueue (or propose) the lasting GitOps PR. Fired
+         * only after winning the verification CAS, so at most one replica
+         * triggers it, and isolated so it never blocks rollback or follow-up.
+         */
+        if (outcome.putBack) {
+          try {
+            await GitOpsLastingFixTrigger.triggerForPutBack({
+              suggestion,
+              command: outcome.putBack.command,
+              watch: outcome.putBack.watch,
+            });
+          } catch (error) {
+            logger.error(
+              `RemediationVerifier: failed to trigger lasting GitOps fix for suggestion ${suggestion.id?.toString()}: ${error}`,
+            );
+          }
         }
 
         /*
@@ -850,6 +875,7 @@ export default class RemediationVerifier {
         pingWorkspace: true,
         displayColor: Red500,
         shouldAutoResolve: false,
+        putBack,
       };
     }
 

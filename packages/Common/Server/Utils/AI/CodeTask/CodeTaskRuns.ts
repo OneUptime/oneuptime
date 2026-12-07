@@ -223,6 +223,56 @@ export default class CodeTaskRuns {
   }
 
   /*
+   * A task OneUptime starts on its own for a lasting declared-code / GitOps
+   * pull request linked to an auto-remediation suggestion (for example when
+   * GitOpsInspector flags a temporary Argo CD / Flux mutation or
+   * RemediationVerifier observes controller drift via putBackAt). Nobody typed
+   * the request — no userId is set — and the run carries the suggestion link
+   * (triggeredByAutoRemediationSuggestionId + taskContext.declaredCodeChange)
+   * so the Remediation card, Code, and private-record read filters all see it.
+   */
+  @CaptureSpan()
+  public static async startForDeclaredCodeChange(data: {
+    projectId: ObjectID;
+    repository: CodeRepository;
+    message: string;
+    context: Array<CodeTaskContextItem>;
+    declaredCodeChange: DeclaredCodeChangeTaskContext;
+    llmProviderId?: ObjectID | undefined;
+    carries?: CarriedRecordIds | undefined;
+  }): Promise<AIRun> {
+    const message: string = CodeTaskRuns.readMessage(data.message);
+
+    // Subjectless AI work: no daily fix-task limit applies (FixRunBudget).
+    await FixRunBudget.assertWithinBudget(data.projectId, {});
+
+    const run: AIRun = CodeTaskRuns.newTurn({
+      projectId: data.projectId,
+      codeRepositoryId: data.repository.id!,
+      request: { message, context: data.context },
+    });
+
+    run.title = CodeTaskTitle.fromMessage(message);
+    run.triggeredByAutoRemediationSuggestionId = new ObjectID(
+      data.declaredCodeChange.suggestionId,
+    );
+    run.taskContext = {
+      ...(run.taskContext || {}),
+      declaredCodeChange: data.declaredCodeChange,
+    };
+
+    if (data.llmProviderId) {
+      run.llmProviderId = data.llmProviderId;
+    }
+
+    if (data.carries) {
+      CarriedRecords.writeTo(run, data.carries);
+    }
+
+    return await CodeTaskRuns.createFirstTurn(run, undefined);
+  }
+
+  /*
    * A task OneUptime starts for a Data Security issue a security case is
    * about (#10740): a playbook's Fix the code with AI step, on a case whose
    * issue is in no group, asks Fix with AI for that issue itself. Nobody

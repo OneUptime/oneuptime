@@ -505,6 +505,15 @@ export interface GitHubTaskComment {
   createdAt: string;
 }
 
+export interface GitHubTaskCiRepair {
+  attemptNumber: number;
+  maxAttempts: number;
+  triggerSource: string;
+  headSha: string | null;
+  failingCheckNames: Array<string>;
+  failureSummary: string;
+}
+
 export interface GitHubTaskDetails {
   taskType: string;
   commandType: string;
@@ -520,6 +529,11 @@ export interface GitHubTaskDetails {
   files: Array<GitHubTaskFile>;
   filesTruncated: boolean;
   comments: Array<GitHubTaskComment>;
+  /*
+   * Present when this revision run was triggered automatically by OneUptime to
+   * repair failing CI checks on an open AI-authored pull request (#13179).
+   */
+  ciRepair?: GitHubTaskCiRepair | null | undefined;
 }
 
 export interface GitHubReviewCommentInput {
@@ -1349,6 +1363,7 @@ export default class BackendAPI {
       files: data.files || [],
       filesTruncated: Boolean(data.filesTruncated),
       comments: data.comments || [],
+      ciRepair: data.ciRepair || null,
     };
   }
 

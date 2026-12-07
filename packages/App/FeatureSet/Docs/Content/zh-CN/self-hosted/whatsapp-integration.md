@@ -1,6 +1,6 @@
 # WhatsApp 集成
 
-将你的 [Meta WhatsApp Business Platform](https://business.facebook.com/) 账户连接到自托管 OneUptime 服务器，使值班人员能够通过 WhatsApp 接收告警、事件和验证码。发送告警只需两项凭据——永久 **Access Token** 和纯数字 **Phone Number ID**——通过出站 HTTPS 即可工作，无需开放入站端口。
+将你的 [Meta WhatsApp Business Platform](https://business.facebook.com/) 账户连接到自托管 OneUptime 服务器，使值班人员能够通过 WhatsApp 接收警报、事件和验证码。发送警报只需两项凭据——永久 **Access Token** 和纯数字 **Phone Number ID**——通过出站 HTTPS 即可工作，无需开放入站端口。
 
 :::cards
 - [连接 Meta WhatsApp](#连接-meta-whatsapp): 创建 System User 令牌并一步验证凭据。
@@ -13,14 +13,14 @@
 
 ## 工作原理
 
-```mermaid title="通过 Meta WhatsApp 发送告警与可选送达状态更新"
+```mermaid title="通过 Meta WhatsApp 发送警报与可选送达状态更新"
 flowchart TB
     oneuptime["OneUptime"] -->|"出站 HTTPS<br/>（模板消息）"| meta["Meta Graph API"]
     meta --> responder["值班人员的 WhatsApp"]
     meta -.->|"可选签名 Webhook<br/>（Delivered / Read / Failed）"| oneuptime
 ```
 
-所有出站告警和验证码均通过 OneUptime 发往 `graph.facebook.com` 的出站 HTTPS 发送。Meta 要求每一条由企业主动发起的 WhatsApp 消息都必须使用已审批的模板。送达状态 Webhook 是可选的：不配置时告警照常发送；配置后 OneUptime 会在 WhatsApp 日志和值班时间线中记录 `Delivered`、`Read` 和 `Failed`。
+所有出站警报和验证码均通过 OneUptime 发往 `graph.facebook.com` 的出站 HTTPS 发送。Meta 要求每一条由企业主动发起的 WhatsApp 消息都必须使用已审批的模板。送达状态 Webhook 是可选的：不配置时警报照常发送；配置后 OneUptime 会在 WhatsApp 日志和值班时间线中记录 `Delivered`、`Read` 和 `Failed`。
 
 ## 连接 Meta WhatsApp
 
@@ -87,7 +87,7 @@ OneUptime 会在保存前通过 Meta Graph API 实时验证两项凭据。如果
 
 ## 送达状态 Webhook（可选）
 
-告警和验证码无需 Webhook 即可使用。如果你的服务器支持公网 HTTPS 访问，并希望 Meta 将 `Delivered`、`Read` 和 `Failed` 状态回传给 OneUptime：
+警报和验证码无需 Webhook 即可使用。如果你的服务器支持公网 HTTPS 访问，并希望 Meta 将 `Delivered`、`Read` 和 `Failed` 状态回传给 OneUptime：
 
 :::steps
 ### 生成 Verify Token 并保存 App Secret
@@ -123,7 +123,7 @@ Meta 的 API Setup 页面中的临时令牌会在 24 小时后过期。请在 Me
 
 :::cards
 - [通知方式](/docs/notifications/notification-methods): 值班人员如何添加和验证 WhatsApp 号码。
-- [在 VPN 或防火墙之后运行](/docs/self-hosted/behind-a-firewall#whatsapp): 不暴露 OneUptime 到公网的同时发送 WhatsApp 告警。
+- [在 VPN 或防火墙之后运行](/docs/self-hosted/behind-a-firewall#whatsapp): 不暴露 OneUptime 到公网的同时发送 WhatsApp 警报。
 - [通知送达指标](/docs/self-hosted/notification-delivery-metrics): 衡量 WhatsApp 送达率与失败率。
 - [Telegram 集成](/docs/self-hosted/telegram-integration): 在 WhatsApp 之外同时连接 Telegram 机器人。
 :::
