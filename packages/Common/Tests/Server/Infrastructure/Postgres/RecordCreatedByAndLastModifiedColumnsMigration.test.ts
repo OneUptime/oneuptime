@@ -309,6 +309,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "InstanceChangeEvent",
     migration: "1809210010000-AddInstanceChangeEvent.ts",
   },
+  // The browser push keys an installation makes for itself (#12843).
+  {
+    table: "InstanceVapidKey",
+    migration: "1809244000000-AddInstanceVapidKey.ts",
+  },
   // Which ENCRYPTION_SECRET the database was encrypted with (#12874).
   {
     table: "InstanceEncryptionKeyCheck",

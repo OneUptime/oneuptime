@@ -84,6 +84,16 @@ describe("the server's answer", () => {
 });
 
 describe("every sentence meets the rule it exists for", () => {
+  /*
+   * What the links beside where to look say (ErrorExplanation): OneUptime
+   * Health, and the matching log lines on its Diagnostic Logs (#12827).
+   * Labels, read as a link's name: none is one of the error's sentences.
+   */
+  const linkLabels: Array<string> = [
+    UnexplainedErrorWords.openHealth,
+    UnexplainedErrorWords.openMatchingLogLines,
+  ];
+
   const sentences: Array<string> = [
     getUnexplainedServerErrorMessage("1f0c9a2b"),
     UNEXPLAINED_ERROR_MESSAGES.server,
@@ -91,11 +101,11 @@ describe("every sentence meets the rule it exists for", () => {
     UNEXPLAINED_ERROR_MESSAGES.page,
     UNEXPLAINED_ERROR_MESSAGES.tooLarge,
     ...Object.values(UnexplainedErrorWords).filter((words: string) => {
-      // The two that end in the reference, and the dialog title.
+      // The two that end in the reference, the dialog title, and the links' labels.
       return (
         !words.endsWith(":") &&
         words !== UnexplainedErrorWords.pageDidNotLoadTitle &&
-        words !== UnexplainedErrorWords.openHealth
+        !linkLabels.includes(words)
       );
     }),
   ];
@@ -105,6 +115,15 @@ describe("every sentence meets the rule it exists for", () => {
     (s: string) => {
       expect(isErrorSentence(s)).toBe(true);
       expect(isEmptyErrorPhrase(s)).toBe(false);
+    },
+  );
+
+  test.each(linkLabels)(
+    "%j is a link's label: it says where it goes, and is no sentence",
+    (label: string) => {
+      expect(label).toMatch(/^Open \S/);
+      expect(isErrorSentence(label)).toBe(false);
+      expect(isEmptyErrorPhrase(label)).toBe(false);
     },
   );
 

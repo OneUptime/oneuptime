@@ -428,6 +428,16 @@ describe("Your address", () => {
       path.join(REPOSITORY, "../Scripts/Install/Doctor.js"),
       "utf8",
     );
+    /*
+     * What an address answered, in the words every doctor says OneUptime's
+     * answer in: answerOf, in ServerFindings.js, which npm run doctor,
+     * oneuptime doctor --kubernetes and diagnose.sh's copy of it use
+     * (#12819).
+     */
+    const serverFindings: string = fs.readFileSync(
+      path.join(REPOSITORY, "../Scripts/Install/ServerFindings.js"),
+      "utf8",
+    );
     const asTheDoctorWritesIt: (words: string) => string = (
       words: string,
     ): string => {
@@ -446,12 +456,18 @@ describe("Your address", () => {
       expect(doctor).toContain(asTheDoctorWritesIt(words));
     }
 
-    // And what the address answered, as its answerOf words it.
+    // The doctor's answerOf is that one, and no copy of its own.
+    expect(doctor).toMatch(
+      /const \{[^}]*\banswerOf,[^}]*\} = require\("\.\/ServerFindings"\);/,
+    );
+    expect(doctor).not.toMatch(/\bconst answerOf\b/);
+
+    // And what the address answered, as answerOf words it.
     for (const [code, words] of Object.entries(NETWORK_PAGE_ANSWER_WORDS)) {
-      expect(doctor).toContain(`${code}: "${words}"`);
+      expect(serverFindings).toContain(`${code}: "${words}"`);
     }
 
-    expect(doctor).toContain(`return "${NETWORK_PAGE_NO_ANSWER}";`);
+    expect(serverFindings).toContain(`return "${NETWORK_PAGE_NO_ANSWER}";`);
   });
 
   test("a loopback HOST is checked by nobody, and says so", () => {
@@ -865,10 +881,11 @@ describe("what the page reads back", () => {
 
     expect(copied["kind"]).toBe("oneuptime-network-and-domains");
     expect(copied["readAt"]).toBe(READ_AT.toISOString());
+    // The fix as JSON writes it in a string: each quote and backslash escaped.
     expect(JSON.stringify(copied)).toContain(
-      PROXY_FIXES[ProxyFixKind.WebSocket].byProxy[
-        AddressCheckProxy.Nginx
-      ]!.replace(/"/g, '\\"'),
+      JSON.stringify(
+        PROXY_FIXES[ProxyFixKind.WebSocket].byProxy[AddressCheckProxy.Nginx]!,
+      ).slice(1, -1),
     );
     expect(JSON.stringify(copied)).toContain(
       `OneUptime could not connect to ${ACME} on port 443`,

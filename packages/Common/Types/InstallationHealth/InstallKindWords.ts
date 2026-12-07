@@ -28,11 +28,26 @@ import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
  * InstallationHealthUtil.getFix where it builds the finding itself. Each
  * sentence is a translation key, looked up like any other: add it to the
  * en.json of every app that shows it.
+ *
+ * The standalone quickstart (compose.quickstart.yml) is Docker Compose
+ * without the repository's npm scripts and config.env: a sentence whose
+ * steps differ there too gives it its own words as well, with the same
+ * {{placeholders}}. One that does not reads the words for both on it.
+ *
+ * Each shape names every key it has, none of them optional, so the words
+ * of a sentence read as a list of sentences (Object.values), as the
+ * locales' lists of every sentence read them.
  */
-export type InstallKindWords = Readonly<{
-  [ServerInstallKind.DockerCompose]: string;
-  [ServerInstallKind.Kubernetes]: string;
-}>;
+export type InstallKindWords =
+  | Readonly<{
+      [ServerInstallKind.DockerCompose]: string;
+      [ServerInstallKind.Kubernetes]: string;
+    }>
+  | Readonly<{
+      [ServerInstallKind.DockerCompose]: string;
+      [ServerInstallKind.Kubernetes]: string;
+      [ServerInstallKind.DockerComposeQuickstart]: string;
+    }>;
 
 // The words for this install: its own, or the ones that name both.
 export const getInstallKindWords: (data: {
@@ -44,6 +59,20 @@ export const getInstallKindWords: (data: {
   both: string;
   byInstallKind?: InstallKindWords | undefined;
 }): string => {
+  // Every shape is one of these: the quickstart's own words, where it has them.
+  const byInstallKind:
+    | Readonly<Partial<Record<ServerInstallKind, string>>>
+    | undefined = data.byInstallKind;
+  const quickstart: string | undefined =
+    byInstallKind?.[ServerInstallKind.DockerComposeQuickstart];
+
+  if (
+    data.installKind === ServerInstallKind.DockerComposeQuickstart &&
+    quickstart
+  ) {
+    return quickstart;
+  }
+
   if (
     data.byInstallKind &&
     (data.installKind === ServerInstallKind.DockerCompose ||
