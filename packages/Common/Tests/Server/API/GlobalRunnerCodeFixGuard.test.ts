@@ -254,14 +254,16 @@ describe("the code-fix route files", () => {
 
   test("the routes that hand a repository to a worker hand its commands through getRepositoryCommands", () => {
     /*
-     * Seven: the four it had before, the task details of Data Security's
-     * two recipes (#10370 and #10367), and FixRumUx (#13208).
+     * Eight: the four it had before, the task details of Data Security's
+     * two recipes (#10370 and #10367), FixRumUx (#13208) and
+     * FixCostOptimization (#13329), whose right-sizing pull request is
+     * handed its repository's commands the same way.
      */
     expect(
       codeOf("Server/API/AIAgentDataAPI.ts").split(
         "CodeFixAgentAuth.getRepositoryCommands(aiAgent, repository)",
       ).length - 1,
-    ).toBe(7);
+    ).toBe(8);
     expect(codeOf("Server/API/AIAgentGitHubAPI.ts")).toContain(
       "CodeFixAgentAuth.getRepositoryCommands(aiAgent, codeRepository)",
     );
