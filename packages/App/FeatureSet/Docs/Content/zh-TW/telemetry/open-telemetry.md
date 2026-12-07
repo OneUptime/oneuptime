@@ -373,7 +373,7 @@ Collector 會在連接埠 `4317`（gRPC）與 `4318`（HTTP）上接收 OTLP，�
 
 OneUptime 在與網頁應用程式相同的主機上，透過 TLS 於連接埠 443 提供 OTLP/gRPC。將 `OTEL_EXPORTER_OTLP_PROTOCOL` 設為 `grpc`、`OTEL_EXPORTER_OTLP_ENDPOINT` 設為 `https://oneuptime.com:443`，並傳送相同的 `x-oneuptime-token` 標頭。在 Collector 中，使用 `otlp` 匯出器，設定 `endpoint: oneuptime.com:443` 與相同的 `headers`。
 
-自行託管的安裝在自己提供 HTTPS 時，會在連接埠 443 上透過 TLS 接收 OTLP/gRPC，並在 OpenTelemetry 的預設連接埠 4317 上不使用 TLS 接收：將 `OTEL_EXPORTER_OTLP_ENDPOINT` 設為 `http://your-oneuptime-host:4317`（其中的 `http://` 會關閉 TLS），或在 Collector 的 `otlp` 匯出器中設定 `tls.insecure: true`。連接埠 443 會拒絕純 HTTP（h2c）連線。在 Docker Compose 上，`ONEUPTIME_OTLP_GRPC_PORT` 會發布連接埠 4317（請參閱 [透過 gRPC 傳送 OTLP](/docs/installation/docker-compose#send-otlp-over-grpc)），在 Kubernetes 上則是 Helm chart 的 `nginx.ports.otlpGrpc`。
+自行託管的安裝在自己提供 HTTPS 時，會在連接埠 443 上透過 TLS 接收 OTLP/gRPC，並在 OpenTelemetry 的預設連接埠 4317 上不使用 TLS 接收：將 `OTEL_EXPORTER_OTLP_ENDPOINT` 設為 `http://your-oneuptime-host:4317`（其中的 `http://` 會關閉 TLS），或在 Collector 的 `otlp` 匯出器中設定 `tls.insecure: true`。連接埠 443 會拒絕純 HTTP（h2c）連線。在 Docker Compose 上，`ONEUPTIME_OTLP_GRPC_PORT` 會發布連接埠 4317（請參閱 [透過 gRPC 傳送 OTLP](/docs/installation/docker-compose#透過-grpc-傳送-otlp)），在 Kubernetes 上則是 Helm chart 的 `nginx.ports.otlpGrpc`。
 
 金鑰的兩項設定只對 OTLP/HTTP 生效：**每分鐘請求數上限** 與 **固定的服務名稱**。透過 gRPC 傳送的資料會保留傳送時的 `service.name`，也不計入限額。
 

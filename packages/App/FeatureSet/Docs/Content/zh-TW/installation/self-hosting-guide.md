@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 已經在用反向代理，例如 Caddy、Nginx 或負載平衡器？維持 `PROVISION_SSL=false`，設定 `HTTP_PROTOCOL=https` 和 `TRUSTED_PROXY_HOPS=2`，並參閱[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理)。
 
-已經有憑證了，例如來自你自己的憑證授權單位、萬用字元憑證或購買的憑證？維持 `PROVISION_SSL=false`，並參閱[使用你自己的憑證](/docs/installation/docker-compose#use-your-own-certificate)。
+已經有憑證了，例如來自你自己的憑證授權單位、萬用字元憑證或購買的憑證？維持 `PROVISION_SSL=false`，並參閱[使用你自己的憑證](/docs/installation/docker-compose#使用你自己的憑證)。
 @tab Kubernetes
 在 `values.yaml` 中設定這些值，然後套用它們：
 

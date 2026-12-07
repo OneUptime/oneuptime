@@ -961,7 +961,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` 會計算你的代理和 OneUptime 的 ingress：每多一個會附加到 `X-Forwarded-For` 的代理（例如 CDN），就加一。然後執行 `npm start`。代理位於另一台機器上時，請用防火牆讓只有該代理能連到連接埠 80 和 443。[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理) 有每個步驟。自行結束每條連線的負載平衡器（例如 DigitalOcean 或 Hetzner 的）不會加上 `X-Forwarded-For`：請讓它傳送 PROXY 協定，並設定 `INGRESS_PROXY_PROTOCOL=true`，在 `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` 中填入它的位址，如 [在傳送 PROXY 協定的負載平衡器之後](/docs/installation/docker-compose#behind-a-load-balancer-that-sends-the-proxy-protocol) 所示。
+`TRUSTED_PROXY_HOPS=2` 會計算你的代理和 OneUptime 的 ingress：每多一個會附加到 `X-Forwarded-For` 的代理（例如 CDN），就加一。然後執行 `npm start`。代理位於另一台機器上時，請用防火牆讓只有該代理能連到連接埠 80 和 443。[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理) 有每個步驟。自行結束每條連線的負載平衡器（例如 DigitalOcean 或 Hetzner 的）不會加上 `X-Forwarded-For`：請讓它傳送 PROXY 協定，並設定 `INGRESS_PROXY_PROTOCOL=true`，在 `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` 中填入它的位址，如 [在傳送 PROXY 協定的負載平衡器之後](/docs/installation/docker-compose#在傳送-proxy-協定的負載平衡器之後) 所示。
 @tab Kubernetes
 當 chart 的閘道 Service 是 `LoadBalancer` 或 `NodePort` 時，請在通往閘道的路上保留每位訪客的位址。在你的 Helm values 中設定以下內容，然後執行 `helm upgrade`：
 
@@ -995,7 +995,7 @@ OneUptime 的閘道會傳遞 WebSocket。在你自己的 ingress 控制器後面
 - **HTTPS。** 結束 TLS 的代理必須傳送 `X-Forwarded-Proto: https`，否則 OneUptime 會寫出 `http://` 連結，也不會在 HTTPS 上保留登入 Cookie。Nginx：`proxy_set_header X-Forwarded-Proto $scheme;`。
 - **WebSocket。** 即時更新會在 `/realtime/` 上開啟 WebSocket。沒有它時，頁面會退回長輪詢，這比較慢，而且需要每個頁面的請求都到達同一台 App 伺服器。Nginx：`proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;` 和 `proxy_set_header Connection "upgrade";`。Cloudflare：**Network** 下的 **WebSockets**。
 - **50 MB 的請求。** OneUptime 接受最大 50 MB 的請求：附件、探測器的螢幕截圖、遙測資料批次。除非另行設定，Nginx 會拒絕超過 1 MB 的請求：`client_max_body_size 50M;`。ingress-nginx：註解 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
-- **透過 gRPC 的 OTLP。** 除非匯出器會把 OTLP 透過 gRPC 傳送到這個位址，否則不需要變更。這時代理必須支援 HTTP/2，並把 `/opentelemetry.proto.collector.` 轉送到連接埠 4317，如 [透過你自己的代理](/docs/installation/docker-compose#through-your-own-proxy) 所示。
+- **透過 gRPC 的 OTLP。** 除非匯出器會把 OTLP 透過 gRPC 傳送到這個位址，否則不需要變更。這時代理必須支援 HTTP/2，並把 `/opentelemetry.proto.collector.` 轉送到連接埠 4317，如 [透過你自己的代理](/docs/installation/docker-compose#透過你自己的代理) 所示。
 
 OneUptime 會從代理的回應辨別它：它的 `Server` 和 `Via` 標頭，以及它的錯誤頁面。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare，以及 AWS 和 Google Cloud 的負載平衡器各有自己的那一行；其他代理則會得到常見代理的那幾行。這項檢查會透過代理傳送約 55 MB 的資料，OneUptime 不會保留其中任何內容。伺服器自己的 `HOST`（例如 `localhost`）不會被檢查。
 
