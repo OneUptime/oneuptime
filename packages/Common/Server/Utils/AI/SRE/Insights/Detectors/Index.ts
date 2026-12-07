@@ -6,6 +6,9 @@ import TraceLatencyRegressionDetector from "./TraceLatencyRegressionDetector";
 import MetricDriftDetector from "./MetricDriftDetector";
 import DataDriftDetector from "./DataDriftDetector";
 import DeployRegressionDetector from "./DeployRegressionDetector";
+import LlmBadAnswerSpikeDetector from "./LlmBadAnswerSpikeDetector";
+import LlmToolLoopDetector from "./LlmToolLoopDetector";
+import LlmCostRegressionDetector from "./LlmCostRegressionDetector";
 import ProfileHotspotDetector from "./ProfileHotspotDetector";
 import ExceptionMissingStackTraceDetector from "./ExceptionMissingStackTraceDetector";
 import {
@@ -42,6 +45,9 @@ export default class InsightDetectors {
       new ExceptionSpikeDetector(),
       new TraceLatencyRegressionDetector(),
       new ErrorLogSpikeDetector(),
+      new LlmBadAnswerSpikeDetector(),
+      new LlmToolLoopDetector(),
+      new LlmCostRegressionDetector(),
       new MetricDriftDetector(),
       new DataDriftDetector(),
       new DeployRegressionDetector(),
