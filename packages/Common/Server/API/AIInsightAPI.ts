@@ -24,6 +24,9 @@ import AIInsightService, {
 } from "../Services/AIInsightService";
 import InsightHighlights from "../Utils/AI/SRE/Insights/InsightHighlights";
 import InsightTriage from "../Utils/AI/SRE/Insights/Triage";
+import DeployRegressionResponder, {
+  DeployRegressionRevertTriggerResult,
+} from "../Utils/AI/SRE/Insights/DeployRegressionResponder";
 import { AIRunStatusHelper } from "../../Types/AI/AIRunStatus";
 import {
   AI_INSIGHT_HIGHLIGHTS_PATH,
@@ -351,6 +354,54 @@ router.post(
 
       Response.sendJsonObjectResponse(req, res, {
         runId: runId.toString(),
+      });
+      return;
+    } catch (err) {
+      next(err);
+      return;
+    }
+  },
+);
+
+/*
+ * One-click Git revert pull request creation for a non-Kubernetes
+ * DeployRegression insight: enforces user read access on the insight and
+ * edit/ask permissions + CodeTaskGate on the target repository, and
+ * idempotently returns an already-queued revert task if one exists.
+ * Body: { insightId, codeRepositoryId? }.
+ * Response: { runId, alreadyExisted }.
+ */
+router.post(
+  "/ai-insight/deploy-regression-revert",
+  UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIInsights),
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
+      const projectId: ObjectID = CommonAPI.assertTenantScoped(props);
+
+      const insight: AIInsight = await findAccessibleInsight(req, props);
+
+      const codeRepositoryId: string | undefined = req.body[
+        "codeRepositoryId"
+      ] as string | undefined;
+
+      const result: DeployRegressionRevertTriggerResult =
+        await DeployRegressionResponder.createRevertPullRequestForInsight({
+          projectId,
+          insightId: insight.id!,
+          userId: props.userId!,
+          props,
+          codeRepositoryId,
+        });
+
+      Response.sendJsonObjectResponse(req, res, {
+        runId: result.aiRunId.toString(),
+        alreadyExisted: result.alreadyExisted,
       });
       return;
     } catch (err) {

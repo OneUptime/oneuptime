@@ -348,6 +348,14 @@ const AI_INSIGHT_ROUTES: Array<HumanOnlyRoute> = [
     notAUserMessage: USER_SESSION_REQUIRED,
     firstRead: "insightsListRead",
   },
+  // One-click Git revert PR creation for a deploy regression insight.
+  {
+    uri: "/ai-insight/deploy-regression-revert",
+    params: {},
+    body: { insightId: INSIGHT_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "insightRead",
+  },
 ];
 
 const AUTO_REMEDIATION_ROUTES: Array<HumanOnlyRoute> = [

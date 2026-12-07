@@ -41,6 +41,9 @@ import {
 } from "../../../../../Types/AI/TelemetryAi";
 import ServerProducts from "../../../ServerProducts/ServerProducts";
 import ProductKey from "../../../../../Types/Product/ProductKey";
+import AdaptiveAutonomyEvaluator, {
+  DetectorEffectiveTuning,
+} from "../../Outcomes/AdaptiveAutonomyEvaluator";
 
 /*
  * A run of the scan (Workers' AIInsight:ScanForInsights, every 15 minutes)
@@ -534,11 +537,60 @@ export default class InsightScanner {
     const detectors: Array<InsightDetector> =
       InsightScanner.getDetectorsForProject(project, now, isLookDue);
 
+    let detectorTunings: Record<AIInsightType, DetectorEffectiveTuning> | null =
+      null;
+
+    if (detectors.length > 0) {
+      try {
+        detectorTunings =
+          await AdaptiveAutonomyEvaluator.getAllDetectorTunings(projectId);
+      } catch (error) {
+        logger.debug(
+          `AI Insights: adaptive detector tuning lookup failed for project ${projectId.toString()} — falling back to baseline thresholds: ${error}`,
+        );
+      }
+    }
+
     for (const detector of detectors) {
       try {
+        const tuning: DetectorEffectiveTuning | undefined =
+          detectorTunings?.[detector.insightType];
+
+        if (tuning?.suppressed) {
+          logger.debug(
+            `AI Insights: ${detector.insightType} detector suppressed by adaptive autonomy policy for project ${projectId.toString()}.`,
+          );
+          continue;
+        }
+
+        const hasAdaptiveOverride: boolean = Boolean(
+          tuning &&
+            (tuning.sensitivityMultiplier > 1 ||
+              tuning.suppressedFingerprints.length > 0),
+        );
+        const detectorContext: InsightScanContext = hasAdaptiveOverride
+          ? {
+              ...context,
+              sensitivityMultiplier: tuning!.sensitivityMultiplier,
+              suppressedFingerprints: tuning!.suppressedFingerprints,
+            }
+          : context;
+
         const detected: Array<InsightCandidate> =
-          await detector.detect(context);
-        candidates.push(...detected);
+          await detector.detect(detectorContext);
+
+        if (tuning && tuning.suppressedFingerprints.length > 0) {
+          const suppressedSet: Set<string> = new Set(
+            tuning.suppressedFingerprints,
+          );
+          candidates.push(
+            ...detected.filter((candidate: InsightCandidate): boolean => {
+              return !suppressedSet.has(candidate.fingerprint);
+            }),
+          );
+        } else {
+          candidates.push(...detected);
+        }
       } catch (error) {
         logger.error(
           `AI Insights: ${detector.insightType} detector failed for project ${projectId.toString()} — continuing with the remaining detectors: ${error}`,
@@ -631,10 +683,14 @@ export default class InsightScanner {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
+          title: true,
           serviceName: true,
+          telemetryServiceId: true,
           traceId: true,
           telemetryExceptionId: true,
           evidence: true,
+          fixAiRunId: true,
         },
         limit: LIMIT_MAX,
         skip: 0,
@@ -808,7 +864,10 @@ export default class InsightScanner {
       });
 
       for (const insight of unrouted) {
-        if (insight.insightType === AIInsightType.TraceLatencyRegression) {
+        if (
+          insight.insightType === AIInsightType.TraceLatencyRegression ||
+          insight.insightType === AIInsightType.DeployRegression
+        ) {
           continue;
         }
 
@@ -891,16 +950,22 @@ export default class InsightScanner {
     }
 
     /*
-     * TraceLatencyRegression keeps DETERMINISTIC scan-time fix routing:
-     * its evidence is the SpanTreeAnalyzer's own findings (N+1, dominant
-     * span, sequential fan-out) — no LLM verdict adds signal there, and
-     * the exception-centric classification taxonomy would mislabel most
-     * latency regressions as "infrastructure". Exception insights go
-     * through the verdict gate instead.
+     * TraceLatencyRegression and DeployRegression keep DETERMINISTIC scan-time
+     * fix routing:
+     *   - TraceLatencyRegression carries SpanTreeAnalyzer's own findings (N+1,
+     *     dominant span, sequential fan-out) — no LLM verdict adds signal;
+     *   - DeployRegression carries measured before/after deploy telemetry and
+     *     routes immediately to DeployRegressionResponder (K8s rollback
+     *     proposal, one-click / opt-in auto Git revert PR, and opt-in
+     *     offending PR alert comments).
+     * Exception insights go through the verdict gate instead.
      */
     let fixAiRunId: ObjectID | undefined = undefined;
 
-    if (insight.insightType === AIInsightType.TraceLatencyRegression) {
+    if (
+      insight.insightType === AIInsightType.TraceLatencyRegression ||
+      insight.insightType === AIInsightType.DeployRegression
+    ) {
       try {
         const fixResult: InsightFixRoutingResult =
           await InsightFixRouting.routeInsightFix({
@@ -910,7 +975,7 @@ export default class InsightScanner {
         fixAiRunId = fixResult.fixAiRunId;
       } catch (error) {
         logger.error(
-          `AI Insights: fix routing threw for latency insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
+          `AI Insights: fix routing threw for ${insight.insightType} insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
         );
       }
     }

@@ -7,23 +7,46 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import AIRun from "../../../../Models/DatabaseModels/AIRun";
+import AutoRemediationSuggestion from "../../../../Models/DatabaseModels/AutoRemediationSuggestion";
+import AIRunService from "../../../../Server/Services/AIRunService";
+import AutoRemediationSuggestionService from "../../../../Server/Services/AutoRemediationSuggestionService";
 import ChangeEventService from "../../../../Server/Services/ChangeEventService";
+import KubernetesClusterAiAccessService from "../../../../Server/Services/KubernetesClusterAiAccessService";
 import ChangeRollback, {
+  KubernetesRollbackCommandPlanResult,
+  KubernetesRollbackProposalResult,
   KubernetesRollbackResolution,
   KubernetesRollbackTarget,
   MAX_LATER_CHANGES_READ,
   buildKubernetesRollbackCommand,
+  buildKubernetesRollbackCommandPlan,
   describeKubernetesRollback,
   findLaterChangeOfDeployment,
   isKubernetesDeploymentName,
   isKubernetesNamespaceName,
   readKubernetesRollbackTarget,
 } from "../../../../Server/Utils/AI/Remediation/ChangeRollback";
+import GitOpsInspector from "../../../../Server/Utils/AI/Remediation/GitOpsInspector";
 import { RecordedChange } from "../../../../Server/Utils/AI/SRE/RecentChangesContext";
+import {
+  AiRemediationCommandPlanUtil,
+  AiRemediationCommandPolicyVerdict,
+  AiRemediationPlanExecutionStatus,
+} from "../../../../Types/AutoRemediation/AiRemediationCommandPlan";
+import { GitOpsController } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
+import AutoRemediationExecutionMode from "../../../../Types/AutoRemediation/AutoRemediationExecutionMode";
+import AutoRemediationSuggestionStatus from "../../../../Types/AutoRemediation/AutoRemediationSuggestionStatus";
+import AutoRemediationSuggestionType from "../../../../Types/AutoRemediation/AutoRemediationSuggestionType";
 import InBetween from "../../../../Types/BaseDatabase/InBetween";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
+import {
+  KubectlCommandTier,
+  KubernetesClusterAiAccessStatus,
+} from "../../../../Types/Kubernetes/KubernetesClusterAiAccess";
 import ObjectID from "../../../../Types/ObjectID";
+import { ChangeEventAttribute } from "../../../../Utils/Telemetry/ChangeEventFields";
 
 /*
  * Rollback first: the kubectl rollback of a recorded change. The command is
@@ -488,5 +511,322 @@ describe("ChangeRollback.resolveKubernetesTarget", () => {
       refusal:
         "This change names no Kubernetes Deployment, so there is nothing for kubectl to roll back. A deploy is rolled back where it was made: in its pipeline, or with a revert of its commits.",
     });
+  });
+});
+
+describe("buildKubernetesRollbackCommandPlan", () => {
+  function readyCluster(
+    overrides: Partial<KubernetesClusterAiAccessStatus> = {},
+  ): KubernetesClusterAiAccessStatus {
+    return {
+      clusterId: CLUSTER_ID,
+      clusterName: "prod-east",
+      isRemediationReady: true,
+      runner: {
+        id: "5b1e7c20-0000-4000-8000-000000000099",
+        name: "Kubernetes AI agent",
+        kind: "ai_agent",
+        posture: {
+          writeNamespaces: ["web"],
+          podNamespace: "oneuptime",
+          allowNodeOperations: false,
+        },
+      },
+      ...overrides,
+    } as unknown as KubernetesClusterAiAccessStatus;
+  }
+
+  test("builds an approval-gated kubectl rollout undo plan with rolledBackChangeId and never auto-executes", () => {
+    const built: KubernetesRollbackCommandPlanResult =
+      buildKubernetesRollbackCommandPlan({
+        target: targetOf(rollout()),
+        cluster: readyCluster(),
+        reason: "Error rate jumped after rollout.",
+      });
+
+    expect(built.refusal).toBeUndefined();
+    expect(built.command).toBe("kubectl rollout undo deployment/api -n web");
+    expect(built.plan?.executionStatus).toBe(
+      AiRemediationPlanExecutionStatus.NotStarted,
+    );
+    expect(built.plan?.commands).toHaveLength(1);
+    expect(built.plan?.commands[0]).toEqual(
+      expect.objectContaining({
+        command: "kubectl rollout undo deployment/api -n web",
+        kubernetesClusterId: CLUSTER_ID,
+        kubectlTier: KubectlCommandTier.SafeWrite,
+        policyVerdict: AiRemediationCommandPolicyVerdict.RequiresApproval,
+        rolledBackChangeId: CHANGE_ID,
+        wasAutoExecuted: false,
+      }),
+    );
+  });
+
+  test("refuses when the cluster is not ready or the Runner write scope excludes the namespace", () => {
+    const notReady: KubernetesRollbackCommandPlanResult =
+      buildKubernetesRollbackCommandPlan({
+        target: targetOf(rollout()),
+        cluster: readyCluster({ isRemediationReady: false }),
+      });
+
+    expect(notReady.plan).toBeUndefined();
+    expect(notReady.refusal).toContain("not ready");
+
+    const outOfScope: KubernetesRollbackCommandPlanResult =
+      buildKubernetesRollbackCommandPlan({
+        target: targetOf(rollout()),
+        cluster: readyCluster({
+          runner: {
+            id: "5b1e7c20-0000-4000-8000-000000000099",
+            name: "Kubernetes AI agent",
+            kind: "ai_agent",
+            posture: {
+              writeNamespaces: ["payments"],
+              podNamespace: "oneuptime",
+              allowNodeOperations: false,
+            },
+          },
+        } as unknown as Partial<KubernetesClusterAiAccessStatus>),
+      });
+
+    expect(outOfScope.plan).toBeUndefined();
+    expect(outOfScope.refusal).toBeDefined();
+  });
+});
+
+describe("ChangeRollback.proposeKubernetesRollback", () => {
+  const INSIGHT_ID: ObjectID = new ObjectID(
+    "5b1e7c20-0000-4000-8000-000000000050",
+  );
+  const RUN_ID: ObjectID = new ObjectID("5b1e7c20-0000-4000-8000-000000000051");
+  const SUGGESTION_ID: ObjectID = new ObjectID(
+    "5b1e7c20-0000-4000-8000-000000000052",
+  );
+
+  function readyCluster(
+    overrides: Partial<KubernetesClusterAiAccessStatus> = {},
+  ): KubernetesClusterAiAccessStatus {
+    return {
+      clusterId: CLUSTER_ID,
+      clusterName: "prod-east",
+      isRemediationReady: true,
+      runner: {
+        id: "5b1e7c20-0000-4000-8000-000000000099",
+        name: "Kubernetes AI agent",
+        kind: "ai_agent",
+      },
+      ...overrides,
+    } as unknown as KubernetesClusterAiAccessStatus;
+  }
+
+  function makeChangeRow(change: RecordedChange): JSONObject {
+    const attributes: JSONObject = {};
+
+    if (change.fields.kubernetesClusterId) {
+      attributes[ChangeEventAttribute.KubernetesClusterId] =
+        change.fields.kubernetesClusterId;
+    }
+
+    if (change.fields.kubernetesNamespace) {
+      attributes[ChangeEventAttribute.KubernetesNamespace] =
+        change.fields.kubernetesNamespace;
+    }
+
+    if (change.fields.kubernetesDeployment) {
+      attributes[ChangeEventAttribute.KubernetesDeployment] =
+        change.fields.kubernetesDeployment;
+    }
+
+    return {
+      _id: change.id,
+      time: change.time,
+      eventType: change.eventType,
+      title: change.title,
+      primaryEntityId: change.serviceId,
+      attributes,
+    };
+  }
+
+  beforeEach(() => {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("happy path creates Completed AIRun, Suggested AutoRemediationSuggestion, attaches GitOps warning, and links AIRun", async () => {
+    const targetRow: JSONObject = makeChangeRow(rollout());
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockImplementation(async (args: { query: Record<string, unknown> }) => {
+        return args.query["_id"] ? ([targetRow] as never) : ([] as never);
+      });
+    jest
+      .spyOn(KubernetesClusterAiAccessService, "getStatusForCluster")
+      .mockResolvedValue(readyCluster());
+    jest
+      .spyOn(AutoRemediationSuggestionService, "findBy")
+      .mockResolvedValue([]);
+
+    const createdRun: AIRun = new AIRun();
+    createdRun.id = RUN_ID;
+    const createRunSpy: SpyInstance<typeof AIRunService.create> = jest
+      .spyOn(AIRunService, "create")
+      .mockResolvedValue(createdRun);
+    const updateRunSpy: SpyInstance<typeof AIRunService.updateOneById> = jest
+      .spyOn(AIRunService, "updateOneById")
+      .mockResolvedValue(1);
+
+    jest.spyOn(GitOpsInspector, "inspectCommand").mockResolvedValue({
+      watchTarget: {
+        target: {
+          kind: "deployment",
+          rawKind: "deployment",
+          name: "api",
+          verb: "rollout",
+          subcommand: "undo",
+        },
+        namespace: "web",
+      },
+      before: { found: true, object: {} },
+      gitOps: {
+        controller: GitOpsController.ArgoCD,
+        ownerKind: "Application",
+        ownerName: "web-api",
+        evidence: "annotation argocd.argoproj.io/tracking-id",
+        objectKind: "Deployment",
+        objectName: "api",
+        objectNamespace: "web",
+        putsBack: true,
+        reconcilesOnItsOwn: true,
+        summary:
+          "Argo CD Application web-api may reconcile this rollback back.",
+      },
+    });
+
+    const createdSuggestion: AutoRemediationSuggestion =
+      new AutoRemediationSuggestion();
+    createdSuggestion.id = SUGGESTION_ID;
+    const createSuggestionSpy: SpyInstance<
+      typeof AutoRemediationSuggestionService.create
+    > = jest
+      .spyOn(AutoRemediationSuggestionService, "create")
+      .mockResolvedValue(createdSuggestion);
+
+    const result: KubernetesRollbackProposalResult =
+      await ChangeRollback.proposeKubernetesRollback({
+        projectId: PROJECT_ID,
+        changeId: CHANGE_ID,
+        aiInsightId: INSIGHT_ID,
+        reason: "Error rate spiked after deploy.",
+      });
+
+    expect(result.status).toBe("Proposed");
+    expect(result.suggestionId).toEqual(SUGGESTION_ID);
+    expect(result.aiRunId).toEqual(RUN_ID);
+    expect(result.command).toBe("kubectl rollout undo deployment/api -n web");
+    expect(result.gitOpsWarning).toContain("Argo CD Application web-api");
+
+    expect(createRunSpy).toHaveBeenCalledTimes(1);
+    const suggestionArg: AutoRemediationSuggestion =
+      createSuggestionSpy.mock.calls[0]![0].data;
+    expect(suggestionArg.status).toBe(
+      AutoRemediationSuggestionStatus.Suggested,
+    );
+    expect(suggestionArg.suggestionType).toBe(
+      AutoRemediationSuggestionType.CommandPlan,
+    );
+    expect(suggestionArg.executionMode).toBe(
+      AutoRemediationExecutionMode.Suggest,
+    );
+    expect(suggestionArg.autoResolveOnRecovery).toBe(false);
+    expect(suggestionArg.aiRunId).toEqual(RUN_ID);
+    expect(
+      AiRemediationCommandPlanUtil.parse(suggestionArg.commandPlan)?.commands[0]
+        ?.gitOps?.controller,
+    ).toBe(GitOpsController.ArgoCD);
+    expect(updateRunSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: RUN_ID,
+        data: { triggeredByAutoRemediationSuggestionId: SUGGESTION_ID },
+      }),
+    );
+  });
+
+  test("dedupes against an existing waiting Suggested rollback proposal for the same change", async () => {
+    const targetRow: JSONObject = makeChangeRow(rollout());
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockImplementation(async (args: { query: Record<string, unknown> }) => {
+        return args.query["_id"] ? ([targetRow] as never) : ([] as never);
+      });
+    jest
+      .spyOn(KubernetesClusterAiAccessService, "getStatusForCluster")
+      .mockResolvedValue(readyCluster());
+
+    const existing: AutoRemediationSuggestion = new AutoRemediationSuggestion();
+    existing.id = SUGGESTION_ID;
+    existing.aiRunId = RUN_ID;
+    existing.commandPlan = AiRemediationCommandPlanUtil.toJSON(
+      buildKubernetesRollbackCommandPlan({
+        target: targetOf(rollout()),
+        cluster: readyCluster(),
+      }).plan!,
+    );
+    jest
+      .spyOn(AutoRemediationSuggestionService, "findBy")
+      .mockResolvedValue([existing]);
+    const createSuggestionSpy: SpyInstance<
+      typeof AutoRemediationSuggestionService.create
+    > = jest.spyOn(AutoRemediationSuggestionService, "create");
+
+    const result: KubernetesRollbackProposalResult =
+      await ChangeRollback.proposeKubernetesRollback({
+        projectId: PROJECT_ID,
+        changeId: CHANGE_ID,
+      });
+
+    expect(result.status).toBe("AlreadyProposed");
+    expect(result.suggestionId).toEqual(SUGGESTION_ID);
+    expect(createSuggestionSpy).not.toHaveBeenCalled();
+  });
+
+  test("returns NotKubernetesRollout when the deploy names no Kubernetes Deployment", async () => {
+    const nonK8sRow: JSONObject = makeChangeRow(
+      rollout({ serviceId: undefined, fields: { version: "2.3.1" } }),
+    );
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockResolvedValue([nonK8sRow] as never);
+
+    const result: KubernetesRollbackProposalResult =
+      await ChangeRollback.proposeKubernetesRollback({
+        projectId: PROJECT_ID,
+        changeId: CHANGE_ID,
+      });
+
+    expect(result.status).toBe("NotKubernetesRollout");
+    expect(result.refusal).toContain("names no Kubernetes Deployment");
+  });
+
+  test("returns ClusterNotReady when the cluster is not ready for remediation", async () => {
+    const targetRow: JSONObject = makeChangeRow(rollout());
+    jest
+      .spyOn(ChangeEventService, "findBy")
+      .mockImplementation(async (args: { query: Record<string, unknown> }) => {
+        return args.query["_id"] ? ([targetRow] as never) : ([] as never);
+      });
+    jest
+      .spyOn(KubernetesClusterAiAccessService, "getStatusForCluster")
+      .mockResolvedValue(readyCluster({ isRemediationReady: false }));
+
+    const result: KubernetesRollbackProposalResult =
+      await ChangeRollback.proposeKubernetesRollback({
+        projectId: PROJECT_ID,
+        changeId: CHANGE_ID,
+      });
+
+    expect(result.status).toBe("ClusterNotReady");
   });
 });
