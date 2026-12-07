@@ -29,7 +29,7 @@ flowchart TB
 
 ## روشن کردن آن‌ها
 
-Nothing is recorded until OneUptime has an OpenTelemetry exporter: without one, the metrics cost nothing and are kept nowhere. Point it at a OneUptime project, with a Server [ingestion key](/docs/telemetry/ingestion-keys) of that project, or at any backend that takes OTLP over HTTP. With or without one, the Delivery page under OneUptime Health in the Admin Dashboard counts every project's messages of the last day, and why they failed.
+تا وقتی OneUptime یک صادرکنندهٔ OpenTelemetry نداشته باشد هیچ چیزی ثبت نمی‌شود: بدون آن، متریک‌ها هزینه‌ای ندارند و هیچ‌جا نگه داشته نمی‌شوند. آن را به یک پروژهٔ OneUptime نشانه بروید، با یک [کلید دریافت داده](/docs/telemetry/ingestion-keys) از نوع سرور از همان پروژه، یا به هر بک‌اندی که OTLP روی HTTP می‌پذیرد. با آن یا بدون آن، صفحهٔ تحویل زیر سلامت OneUptime در داشبورد مدیریت پیام‌های روز گذشتهٔ هر پروژه را می‌شمارد، و اینکه چرا ناموفق ماندند.
 
 :::tabs
 @tab Kubernetes
@@ -124,17 +124,17 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `twilio` | `answered`، `not_answered`، `failed` | تا وقتی تماس پاسخ داده شد، وگرنه تا وقتی پایان یافت |
 | `push` | `expo`، `push_relay` | `delivered`، `undelivered`، `failed` | زمان‌سنجی نمی‌شود: رسید می‌گوید آیا Apple یا Google پوش را گرفت، نه اینکه چه زمانی |
 | `whatsapp` | `meta_whatsapp` | `delivered`، `failed` | تا وقتی Meta وضعیت را گزارش کند |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Until the mail service reports it |
+| `email` | `amazon_ses`، `mailgun`، `postmark`، `resend`، `sendgrid` | `delivered`، `undelivered` | تا وقتی سرویس ایمیل آن را گزارش کند |
 
-A call that rang out, was busy or was declined is `not_answered`. A push to an app that is gone is `undelivered`, a WhatsApp message read counts as delivered, and an email that bounced for good is `undelivered`. An email marked as spam is counted for the complaint rate only: it arrived. `notification.provider.config` is `project` only for SMS and calls on a project's own Twilio account.
+تماسی که زنگ خورد و بی‌پاسخ ماند، اشغال بود یا رد شد `not_answered` است. پوشی به برنامه‌ای که دیگر نیست `undelivered` است، پیامی در WhatsApp که خوانده شد تحویل‌شده به شمار می‌آید، و ایمیلی که برای همیشه برگشت خورد `undelivered` است. ایمیلی که به‌عنوان هرزنامه علامت خورد فقط برای نرخ شکایت شمرده می‌شود: رسیده است. `notification.provider.config` فقط برای پیامک و تماس‌هایی که از حساب Twilio خود یک پروژه فرستاده می‌شوند `project` است.
 
 وضعیت‌ها فقط جایی می‌رسند که ارائه‌دهنده بتواند آن‌ها را گزارش کند:
 
 - پیامک و تماس: از راه Twilio، وقتی Twilio بتواند به سرور شما در `HOST` آن برسد (به [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration#۳-دسترسی-شبکه-را-پیکربندی-کنید) نگاه کنید). درگاه پیامک و تماس هیچ وضعیتی گزارش نمی‌کند.
 - WhatsApp: وقتی وب‌هوک Meta برای نصب شما راه‌اندازی شده باشد.
 - پوش: از رسیدهای Expo، که OneUptime حدود 15 دقیقه پس از پوش می‌خواند، از راه رلهٔ پوش هم. نصبی که پوش را فرستاده آن را می‌شمارد.
-- Email: for an email sent through the server's own settings, when the server reads its mail service's events (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)).
-- Telegram, webhooks, chat and custom channels report no final status.
+- ایمیل: برای ایمیلی که با تنظیمات خود سرور فرستاده شده است، وقتی سرور رویدادهای سرویس ایمیل خود را می‌خواند ([خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه](/docs/emails/email-providers#خواندن-ایمیلهای-برگشتی-و-شکایتهای-هرزنامه) را ببینید).
+- Telegram، وب‌هوک‌ها، گفتگو و کانال‌های سفارشی هیچ وضعیت نهایی‌ای گزارش نمی‌دهند.
 
 ## زمان‌سنجی یک فراخوان
 

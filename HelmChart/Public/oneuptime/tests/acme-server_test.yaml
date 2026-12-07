@@ -228,4 +228,8 @@ tests:
     set:
       ssl.acme.dns01.provider: godaddy
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/ssl/acme/dns01/provider': value must be one of '', 'cloudflare', 'route53', <nil>

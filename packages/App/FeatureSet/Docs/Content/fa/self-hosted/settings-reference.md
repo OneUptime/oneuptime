@@ -1,54 +1,54 @@
-# Settings Reference
+# مرجع تنظیمات
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+هر تنظیمی که OneUptime می‌خواند: برای چیست، چه مقدارهایی می‌گیرد، پیش‌فرضش، مقداری از چارت Helm که آن را تنظیم می‌کند، و تغییر آن به چه نیاز دارد. در Docker Compose هر تنظیم در `config.env` قرار می‌گیرد. در Kubernetes در مقداری از چارت Helm که اینجا نام برده شده، یا در `extraEnv`، جایی که چارت مقدار مخصوص خودش را برای آن ندارد.
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+تنظیمات گروه‌های **OneUptime Cloud only** و **Development and tests only** برای OneUptime Cloud و برای توسعه و آزمایش OneUptime هستند. سرور خودمیزبان به هیچ‌کدام از آن‌ها نیاز ندارد، پس `config.example.env` آن‌ها را کنار می‌گذارد: آن‌ها در `config.cloud.example.env` هستند.
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [تنظیمات خود را بررسی کنید](#تنظیمات-خود-را-بررسی-کنید): نامی را که غلط نوشته شده، مقداری را که OneUptime نمی‌تواند بخواند، و رازی را که هنوز روی جای‌نگهدارش مانده پیدا کنید.
+- [تغییر به چه نیاز دارد](#تغییر-به-چه-نیاز-دارد): بیشتر تنظیمات وقتی `npm start` یا `helm upgrade` را اجرا کنید اعمال می‌شوند.
+- [ببینید سرورتان با چه چیزی اجرا می‌شود](#ببینید-سرورتان-با-چه-چیزی-اجرا-میشود): مقدار هر تنظیم، و اینکه از کجا آمده است.
 :::
 
-## Check your settings
+## تنظیمات خود را بررسی کنید
 
-On Docker Compose, run this in the folder `config.env` is in:
+در Docker Compose، این را در پوشه‌ای که `config.env` در آن است اجرا کنید:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+`config.env` را درست مانند خود OneUptime می‌خواند، و این‌ها را نام می‌برد:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a password or key still at the placeholder `config.example.env` ships.
+- نامی که OneUptime نمی‌خواند، همراه با تنظیمی که احتمالاً منظورتان بوده: `PORT` همان `ONEUPTIME_HTTP_PORT` است؛
+- مقداری که OneUptime نمی‌تواند بخواند، و مقداری که به‌جای آن به کار می‌برد: `DISABLE_INSTANCE_CHECK_IN=yes` نه `true` است و نه `false`؛
+- مقداری که OneUptime می‌خواند، اما به شکل دیگری نوشته می‌شود: `LOG_LEVEL=debug` کار می‌کند، و به شکل `DEBUG` نوشته می‌شود؛
+- تنظیماتی که با هم سازگار نیستند، مانند `HTTP_PROTOCOL=https` بدون گواهی؛
+- گذرواژه یا کلیدی که هنوز روی جای‌نگهداری مانده که `config.example.env` همراه خود دارد.
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+چیزی را تغییر نمی‌دهد، و فقط وقتی با کد ۱ خارج می‌شود که `npm start` از راه‌اندازی خودداری کند. `npm start` و `npm run doctor` همین را می‌گویند.
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+در Kubernetes، آن را جایی اجرا کنید که `kubectl` به خوشهٔ شما می‌رسد. آنچه را چارت Helm به هر کانتینر OneUptime می‌دهد، از جمله `extraEnv`، می‌خواند:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install` و `helm upgrade` هم هر مدخل `extraEnv` را که تنظیمی نیست که OneUptime بخواند نام می‌برند، و سلامت OneUptime در داشبورد مدیریت هم همین‌طور.
 
-## What a change needs
+## تغییر به چه نیاز دارد
 
-| A change needs | What to do |
+| تغییر به چه نیاز دارد | چه باید کرد |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| npm start / helm upgrade | آن را تغییر دهید، سپس در Docker Compose `npm start` یا در Kubernetes `helm upgrade` را اجرا کنید. هر کانتینر یا پادی که آن را می‌خواند با مقدار تازه دوباره راه‌اندازی می‌شود. |
+| applies live | یک مقدار آغازین است. وقتی صفحهٔ آن در داشبورد مدیریت ذخیره شد، آن را همان‌جا تغییر دهید: از آن پس صفحه آن را نگه می‌دارد. |
+| more than a restart | آنچه راه‌اندازی کرده مقدار قدیمی را نگه می‌دارد، مانند گذرواژهٔ یک پایگاه داده. راهنمای آن می‌گوید چگونه تغییرش دهید. |
 
-## See what your server runs with
+## ببینید سرورتان با چه چیزی اجرا می‌شود
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+در داشبورد مدیریت، **تنظیمات** > **پیکربندی** هر تنظیم را با مقداری که OneUptime با آن اجرا می‌شود، اینکه از کجا آمده، و اینکه معتبر است یا نه فهرست می‌کند. یک راز فقط به‌صورت تنظیم‌شده، جای‌نگهدار یا تنظیم‌نشده نشان داده می‌شود. بستهٔ پشتیبانی همین را، بدون رازها، فهرست می‌کند.
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+در Kubernetes، تنظیمی که برای بخش‌های مختلف OneUptime به شکل متفاوتی تنظیم شده، مانند سطح لاگی فقط برای کارگرها، برای هر بخش جداگانه نشان داده می‌شود.
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -266,8 +266,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-را-به-نسخهٔ-اصلی-جدیدتری-منتقل-کنید) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |

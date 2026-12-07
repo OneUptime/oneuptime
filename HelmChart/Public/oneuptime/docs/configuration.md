@@ -1454,12 +1454,15 @@ finds; it cannot see per-service ones.
 
 
 The bundled databases (`postgresql`, `valkey`, `clickhouse` and the ClickHouse
-Keeper) and the `cronJobs.cleanup` jobs deliberately do not take these. The
+Keeper), the `cronJobs.cleanup` jobs and the scheduled doctor
+(`doctor.schedule`) deliberately do not take these. The
 databases are servers rather than clients, already expose their TLS and tuning
 settings as first-class values, and have operator-managed twins whose pods come
 from a CR rather than from these templates — so the setting would apply to only
-half of an install. The cleanup jobs run kubectl against the
-in-cluster API server, which is trusted through the ServiceAccount CA.
+half of an install. The cleanup jobs and the doctor run kubectl against the
+in-cluster API server, which is trusted through the ServiceAccount CA; the
+doctor's only other connections are to the release's own app, over the
+cluster's network.
 
 ### Example: trust an internal CA
 
