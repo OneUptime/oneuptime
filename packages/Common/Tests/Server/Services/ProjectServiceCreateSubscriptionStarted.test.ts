@@ -143,6 +143,7 @@ describe("ProjectService project creation - subscription_started", () => {
     "addDefaultNetworkDeviceRoles",
     "addDefaultSecurityCasePriorities",
     "addDefaultSecurityCaseStatuses",
+    "addDefaultSecuritySources",
   ];
 
   function setup(data?: {

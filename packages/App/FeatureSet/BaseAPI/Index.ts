@@ -23,6 +23,7 @@ import TelemetryAiAPI from "Common/Server/API/TelemetryAiAPI";
 import AIInvestigationConversationAPI from "Common/Server/API/AIInvestigationConversationAPI";
 import AIInsightAPI from "Common/Server/API/AIInsightAPI";
 import AutoRemediationAPI from "Common/Server/API/AutoRemediationAPI";
+import UnifiedApprovalAPI from "Common/Server/API/UnifiedApprovalAPI";
 import AiFirstResponderAPI from "Common/Server/API/AiFirstResponderAPI";
 import ScrubRuleReadersAPI from "Common/Server/API/ScrubRuleReadersAPI";
 import ScrubRuleAddressesAPI from "Common/Server/API/ScrubRuleAddressesAPI";
@@ -66,6 +67,7 @@ import AIAgentCodeTaskAPI from "Common/Server/API/AIAgentCodeTaskAPI";
 import AIAgentTelemetryAPI from "Common/Server/API/AIAgentTelemetryAPI";
 import CodeTaskAPI from "Common/Server/API/CodeTaskAPI";
 import CodeRepositoryConnectionAPI from "Common/Server/API/CodeRepositoryConnectionAPI";
+import CodeHostWebhookAPI from "Common/Server/API/CodeHostWebhookAPI";
 import CodeFixRunAPI from "Common/Server/API/CodeFixRunAPI";
 import LlmProviderAPI from "Common/Server/API/LlmProviderAPI";
 import DataSourceAPI from "Common/Server/API/DataSourceAPI";
@@ -5891,6 +5893,7 @@ const BaseAPIFeatureSet: FeatureSet = {
      * win the match.
      */
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AutoRemediationAPI);
+    app.use(`/${APP_NAME.toLocaleLowerCase()}`, UnifiedApprovalAPI);
     app.use(`/${APP_NAME.toLocaleLowerCase()}`, AiFirstResponderAPI);
 
     /*
@@ -8126,6 +8129,12 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new CodeRepositoryConnectionAPI().getRouter(),
+    );
+
+    // Code: webhooks for GitLab, Forgejo, and Gitea repositories.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CodeHostWebhookAPI().getRouter(),
     );
 
     // Code Fix Runs (dashboard reads of CodeFix AIRuns + their event trails)

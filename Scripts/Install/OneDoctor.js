@@ -11,10 +11,16 @@
  *   --kubernetes        KubernetesDoctor.js, which the CLI's bundle holds.
  *
  * Both print findings of the same shape - ids, levels, fix lines - and the
- * same JSON (DoctorReport.js), and exit 0 when nothing is to fix, 1 when
- * something is, 2 when the checks could not run. A run refused here, for an
- * option of the other target or a folder with no OneUptime in it, ends as
- * theirs do: its finding, or with --json the report of it, and exit 2.
+ * same JSON (DoctorReport.js), and exit 0 when nothing is to fix and 1 when
+ * something is. They exit 2 on different things. npm run doctor exits 2
+ * only when it could not run or finish (an option it does not take, a
+ * support bundle it could not write, an error of its own): it lists a check
+ * of OneUptime's own that could not run, and that leaves its code alone.
+ * KubernetesDoctor.js, as diagnose.sh, exits 2 when nothing could be
+ * checked, and when nothing is to fix but one of its own checks could not
+ * run. A run refused here, for an option of the other target or a folder
+ * with no OneUptime in it, ends as theirs do: its finding, or with --json
+ * the report of it, and exit 2.
  *
  * CommonJS with no dependencies but its neighbours, as the other install
  * scripts.

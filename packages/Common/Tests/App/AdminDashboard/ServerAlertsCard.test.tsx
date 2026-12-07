@@ -649,16 +649,30 @@ describe("in every language", () => {
     }
   });
 
+  /*
+   * Words a language writes as English does, as AdminOwnPagesStringsLocales
+   * reads them: French and German say "SMS".
+   */
+  const WRITTEN_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> =
+    {
+      de: [SERVER_ALERTS_COPY.goesToChannels[ServerAlertChannel.SMS]],
+      fr: [SERVER_ALERTS_COPY.goesToChannels[ServerAlertChannel.SMS]],
+    };
+
   test.each(
     ADMIN_DASHBOARD_LANGUAGES.map((code: string) => {
       return [code];
     }),
   )("%s words every one of them", (code: string) => {
     const locale: Locale = readLocale(code);
+    const asEnglish: ReadonlyArray<string> = WRITTEN_AS_ENGLISH_IN[code] || [];
 
     for (const word of WORDS) {
       expect(locale[word]).toBeTruthy();
-      expect(locale[word]).not.toBe(word);
+
+      if (!asEnglish.includes(word)) {
+        expect(locale[word]).not.toBe(word);
+      }
     }
   });
 });

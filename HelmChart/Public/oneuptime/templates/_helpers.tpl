@@ -4293,6 +4293,22 @@ project's owners about its custom domains' certificates (#12983).
   value: {{ dig "disableClientIdMetadataDocuments" false ($.Values.mcpOAuth | default dict) | squote }}
 
 {{/*
+  Outbound timeouts (ms) when OneUptime AI connects to External MCP servers
+  (issue #13148). Read through `dig` so a values file written before these keys
+  existed still renders, and `int64` so values >= 1e6 never print in exponent
+  form. Emitted in oneuptime.env.runtime so both app (Incident AI / Ask AI) and
+  worker (autonomous investigations & remediation) read the same limits.
+*/}}
+- name: EXTERNAL_MCP_CONNECT_TIMEOUT_MS
+  value: {{ dig "connectTimeoutInMs" 20000 ($.Values.externalMcp | default dict) | int64 | squote }}
+
+- name: EXTERNAL_MCP_LIST_TIMEOUT_MS
+  value: {{ dig "listTimeoutInMs" 30000 ($.Values.externalMcp | default dict) | int64 | squote }}
+
+- name: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+  value: {{ dig "toolCallTimeoutInMs" 300000 ($.Values.externalMcp | default dict) | int64 | squote }}
+
+{{/*
   Source map ingestion and resolution limits. `default` is safe on all of
   these because 0 is not a valid value for any of them -- the app falls back
   to its own default too -- and every one is clamped app-side, so a value the

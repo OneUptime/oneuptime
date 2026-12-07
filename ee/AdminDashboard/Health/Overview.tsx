@@ -209,6 +209,16 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
   const workersUnknownQueues: number =
     toNumberOrNull(queues["workersUnknownQueues"]) || 0;
   const failedJobs: number = toNumberOrNull(queues["failedJobs"]) || 0;
+  /*
+   * Only surface delayedJobs on the Overview tile when the API also reports
+   * `scheduledJobs`, proving recurring cron schedules have already been split
+   * out of `delayedJobs` (safe across rolling upgrades).
+   */
+  const hasSplitDelayedCounts: boolean =
+    toNumberOrNull(queues["scheduledJobs"]) !== null;
+  const delayedJobs: number = hasSplitDelayedCounts
+    ? toNumberOrNull(queues["delayedJobs"]) || 0
+    : 0;
 
   const findingsAbout: (
     subject: HealthTileSubject,
@@ -386,6 +396,17 @@ const HealthOverview: FunctionComponent = (): ReactElement => {
                 // Where Valkey would not say who works the queues (#12927).
                 ...(workersUnknownQueues > 0
                   ? [translator.translateText("Workers unknown") as string]
+                  : []),
+                ...(delayedJobs > 0
+                  ? [
+                      translator.translatePlural(
+                        {
+                          one: "{{count}} delayed job",
+                          other: "{{count}} delayed jobs",
+                        },
+                        delayedJobs,
+                      ),
+                    ]
                   : []),
               ],
               translator,

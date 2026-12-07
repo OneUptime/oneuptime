@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Encuentra por sí mismo la release y su espacio de nombres; nómbralos con `--namespace` y `--release` cuando no pueda. Mientras OneUptime no responda, descarga el script desde `https://oneuptime.com/install/diagnose`, el de la última versión, que también comprueba las versiones anteriores. Termina con `1` cuando hay algo que arreglar, y con `2` cuando no pudo ejecutar una comprobación.
 
-### Check it without bash
+### Comprobarlo sin bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+En un ordenador sin bash, Windows incluido, la [CLI de OneUptime](/docs/cli/index) comprueba la release solo con `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Encuentra la release y su espacio de nombres como hace `diagnose.sh`, y acepta `--namespace`, `--release`, `--context`, `--logs` y `--json` igual que él. Comprueba lo que falla primero, con los ids que `diagnose.sh` da a sus hallazgos y los mismos códigos de salida: cada pod y por qué uno no arranca, los nodos, el Job de migración de una actualización, los volúmenes, el escalado automático, lo que el chart encontró en tus valores, lo que OneUptime dice que le pasa y la dirección que abre la gente, desde tu ordenador. `diagnose.sh` además comprueba las bases de datos desde dentro de sus pods, el uso de recursos y el ingress, y escribe el paquete de soporte.
 
 ## Hacer copias de seguridad de tus datos
 

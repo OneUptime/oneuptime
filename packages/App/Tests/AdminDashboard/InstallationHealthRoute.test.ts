@@ -20,6 +20,8 @@ import AdminHealthRouter, {
   InstallationHealthReaders,
   readGlobalProbeReleases,
   readGlobalProbesBehind,
+  readPrimaryHostTlsCertificateIssues,
+  readProbeFleetDiagnostics,
 } from "../../API/AdminHealth";
 import {
   INSTALLATION_HEALTH_PING_DEADLINE_IN_MS,
@@ -81,7 +83,10 @@ import InstallationHealthUtil, {
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import { InstallationHealthDatastoreErrorKind } from "Common/Types/InstallationHealth/DatastoreErrors";
 import ProbeService from "Common/Server/Services/ProbeService";
+import GreenlockUtil from "Common/Server/Utils/Greenlock/Greenlock";
+import { CertificateOrderFailureCause } from "Common/Types/CustomDomain/CertificateOrderFailureCause";
 import ProbeDevicePollCapacityReader from "Common/Server/Utils/Probe/ProbeDevicePollCapacityReader";
+import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
 import {
   ProbeDevicePollCapacity,
   ProbeDevicePollCapacityVerdict,
@@ -3255,6 +3260,7 @@ describe("over HTTP", () => {
       completed: 0,
       failed: 0,
       delayed: 0,
+      scheduled: 0,
       repeatable: 0,
       total: 0,
     });
@@ -3634,6 +3640,7 @@ describe("over HTTP", () => {
         completed: 0,
         failed: 0,
         delayed: 0,
+        scheduled: 0,
         repeatable: 0,
         total: 0,
       });
@@ -3674,6 +3681,7 @@ describe("over HTTP", () => {
       completed: 0,
       failed: 0,
       delayed: 0,
+      scheduled: 0,
       repeatable: 0,
       total: 0,
     });
@@ -4100,6 +4108,191 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     expect(second["envVar"]).toBe("DATABASE_PORT");
     expect(String(second["rawValue"])).not.toContain("leaked-pass");
     expect(String(second["message"])).not.toContain("leaked-pass");
+  });
+
+  test("readPrimaryHostTlsCertificateIssues only checks the primary host certificate, ignoring custom domains and healthy certs (#13012)", async () => {
+    const fakeDataSource: unknown = {};
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(fakeDataSource as never);
+
+    const summarySpy: SpyInstance<
+      typeof GreenlockUtil.getTlsCertificateExpirySummary
+    > = jest.spyOn(GreenlockUtil, "getTlsCertificateExpirySummary");
+
+    // 1. Primary host has no ACME certificate (e.g. external TLS): empty list.
+    const primarySpy: SpyInstance<
+      typeof GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic
+    > = jest
+      .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateDiagnostic")
+      .mockResolvedValueOnce(null);
+
+    expect(await readPrimaryHostTlsCertificateIssues()).toEqual([]);
+    expect(summarySpy).not.toHaveBeenCalled();
+
+    // 2. Primary host certificate is healthy with fewer than 3 failures: empty list.
+    primarySpy.mockResolvedValueOnce({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      expiresAt: new Date("2027-03-01T00:00:00.000Z"),
+      daysUntilExpiry: 60,
+      status: "healthy",
+      recentOrderFailures: 2,
+    });
+
+    expect(await readPrimaryHostTlsCertificateIssues()).toEqual([]);
+
+    // 3. Primary host certificate expired: reported with isPrimaryHost: true and scrubbed error.
+    primarySpy.mockResolvedValueOnce({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      daysUntilExpiry: -3,
+      status: "expired",
+      recentOrderFailures: 4,
+      lastOrderError:
+        "ACME challenge failed against postgres://user:topsecret@db:5432/app",
+    });
+
+    const issues: Awaited<
+      ReturnType<typeof readPrimaryHostTlsCertificateIssues>
+    > = await DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
+
+    expect(issues).toHaveLength(1);
+    expect(issues![0]).toMatchObject({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      status: "expired",
+      daysUntilExpiry: -3,
+      recentOrderFailures: 4,
+    });
+    expect(issues![0]!.lastOrderError).not.toContain("topsecret");
+    expect(summarySpy).not.toHaveBeenCalled();
+
+    // 4. Primary host healthy but >= 3 repeated renewal failures: reported.
+    primarySpy.mockResolvedValueOnce({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      expiresAt: new Date("2027-02-01T00:00:00.000Z"),
+      daysUntilExpiry: 40,
+      status: "healthy",
+      recentOrderFailures: 3,
+      lastOrderError: "CAA record forbids Let's Encrypt",
+    });
+
+    const failingIssues: Awaited<
+      ReturnType<typeof readPrimaryHostTlsCertificateIssues>
+    > = await readPrimaryHostTlsCertificateIssues();
+
+    expect(failingIssues).toHaveLength(1);
+    expect(failingIssues![0]!.recentOrderFailures).toBe(3);
+
+    // 5. Postgres disconnected: returns null without calling Greenlock.
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue(null);
+    expect(await readPrimaryHostTlsCertificateIssues()).toBeNull();
+  });
+
+  test("readPrimaryHostTlsCertificateIssues says HOST's first certificate was never issued (#12970), and gives each issue the cause of its last failed order (#12969)", async () => {
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    const primarySpy: SpyInstance<
+      typeof GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic
+    > = jest
+      .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateDiagnostic")
+      .mockResolvedValueOnce(null);
+    const notIssuedSpy: SpyInstance<
+      typeof GreenlockUtil.getPrimaryHostTlsCertificateNotIssued
+    > = jest
+      .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateNotIssued")
+      .mockResolvedValueOnce({
+        domain: "oneuptime.example.com",
+        recentOrderFailures: 2,
+        lastOrderError:
+          "CAA record forbids Let's Encrypt, from postgres://user:topsecret@db:5432/app",
+        lastOrderCause: CertificateOrderFailureCause.Caa,
+      });
+
+    const notIssued: Awaited<
+      ReturnType<typeof readPrimaryHostTlsCertificateIssues>
+    > = await readPrimaryHostTlsCertificateIssues();
+
+    expect(notIssued).toHaveLength(1);
+    expect(notIssued![0]).toMatchObject({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      status: "not_issued",
+      daysUntilExpiry: 0,
+      recentOrderFailures: 2,
+      lastOrderCause: CertificateOrderFailureCause.Caa,
+    });
+    expect(notIssued![0]!.lastOrderError).not.toContain("topsecret");
+
+    // A certificate HOST has: the not-issued check is not asked.
+    primarySpy.mockResolvedValueOnce({
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      daysUntilExpiry: -3,
+      status: "expired",
+      recentOrderFailures: 4,
+      lastOrderError: "Timeout during connect (likely firewall problem)",
+      lastOrderCause: CertificateOrderFailureCause.Connection,
+    });
+
+    const expired: Awaited<
+      ReturnType<typeof readPrimaryHostTlsCertificateIssues>
+    > = await readPrimaryHostTlsCertificateIssues();
+
+    expect(expired![0]).toMatchObject({
+      status: "expired",
+      lastOrderCause: CertificateOrderFailureCause.Connection,
+    });
+    expect(notIssuedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("readProbeFleetDiagnostics queries only connected global probes so project custom probes never leak into master admin health (#13012)", async () => {
+    const fakeDataSource: unknown = {};
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(fakeDataSource as never);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+
+    const globalProbe: Probe = new Probe();
+    globalProbe.id = new ObjectID("77777777-7777-4777-8777-777777777777");
+    globalProbe.name = "Global-US-East";
+
+    const findBySpy: SpyInstance<typeof ProbeService.findBy> = jest
+      .spyOn(ProbeService, "findBy")
+      .mockResolvedValue([globalProbe] as never);
+    const fleetSpy: SpyInstance<
+      typeof ProbeReplicaDiagnosticsStore.getFleetReplicaDiagnostics
+    > = jest
+      .spyOn(ProbeReplicaDiagnosticsStore, "getFleetReplicaDiagnostics")
+      .mockResolvedValue({
+        probes: [],
+        totalReplicaCount: 1,
+        unhealthyReplicaCount: 0,
+        issueCountsByKind: {},
+      });
+
+    await readProbeFleetDiagnostics();
+
+    expect(findBySpy).toHaveBeenCalledTimes(1);
+    const query: Record<string, unknown> = (
+      findBySpy.mock.calls[0]![0] as unknown as {
+        query: Record<string, unknown>;
+      }
+    ).query;
+
+    expect(query["isGlobalProbe"]).toBe(true);
+    expect(query["connectionStatus"]).toBe(ProbeConnectionStatus.Connected);
+    expect(Object.keys(query).sort()).toEqual(
+      ["connectionStatus", "isGlobalProbe"].sort(),
+    );
+    expect(fleetSpy).toHaveBeenCalledWith([
+      { id: globalProbe.id, name: "Global-US-East" },
+    ]);
   });
 });
 

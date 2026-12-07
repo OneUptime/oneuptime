@@ -13,7 +13,8 @@
  *   ?aiRules=    none (default) | two
  *   ?readiness=  ready (default) | connect | credits
  *   ?aiLogs=     full (default) | empty | fail
- *   ?lane=       on (default) | off - "Find and fix slow code"
+ *   ?lane=       on (default) | off - "Find slow code"
+ *   ?fix=        off (default) | on - "Fix slow code with pull requests"
  *   ?ai=         on (default) | off - Enable AI (read by Fixture.js too)
  */
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
@@ -32,7 +33,8 @@ const insightsMode = params.get("aiInsights") || "full";
 const rulesMode = params.get("aiRules") || "none";
 const readinessMode = params.get("readiness") || "ready";
 const logsMode = params.get("aiLogs") || "full";
-const isLaneOn = params.get("lane") !== "off";
+const isInsightsOn = params.get("lane") !== "off";
+const isFixOn = params.get("fix") === "on";
 const isAiOn = params.get("ai") !== "off";
 
 const MINUTE = 60 * 1000;
@@ -59,7 +61,8 @@ const RULE_IDS = {
  */
 const projectSwitches = {
   enableAi: isAiOn,
-  enableAutomaticProfileRemediation: isLaneOn,
+  enableProfileInsights: isInsightsOn,
+  enableAutomaticProfileRemediation: isFixOn,
 };
 
 export function aiProject(projectId) {
@@ -224,7 +227,8 @@ export function aiReadiness() {
   return {
     lane: "Profile",
     isAiEnabled: projectSwitches.enableAi,
-    isLaneOn: projectSwitches.enableAutomaticProfileRemediation,
+    isInsightsOn: projectSwitches.enableProfileInsights,
+    isFixOn: projectSwitches.enableAutomaticProfileRemediation,
     connectedRepositoryCount: readinessMode === "connect" ? 0 : 2,
     blocker:
       readinessMode === "credits"

@@ -3,6 +3,7 @@ import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTas
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
+import Service from "../../../../Models/DatabaseModels/Service";
 import { RecurrenceFixBaseline } from "../../../../Types/AI/FixProductionBaseline";
 import FixProductionStatus from "../../../../Types/AI/FixProductionStatus";
 import { IncidentAlertAiSubjectKind } from "../../../../Types/AI/IncidentAlertAiLogs";
@@ -19,6 +20,9 @@ import IncidentService from "../../../Services/IncidentService";
 import IncidentStateService from "../../../Services/IncidentStateService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import FixProductionFeed from "./FixProductionFeed";
+import FixProductionSideEffectGuard, {
+  GuardedFixProductionVerdict,
+} from "./FixProductionSideEffectGuard";
 import { FixProductionVerdict, quoteName } from "./FixProductionVerdict";
 import FixProductionVerifier, {
   ShippedFix,
@@ -56,6 +60,8 @@ interface RecurrenceSubject {
   monitorIds: Array<ObjectID>;
   // 'monitor "API health"', or "its monitors".
   monitorLabel: string;
+  // Primary service linked to the investigated incident or alert, when any.
+  serviceId?: ObjectID | undefined;
 }
 
 // An incident or an alert a monitor raised since the deploy.
@@ -160,7 +166,7 @@ export default class RecurrenceFixWatch {
     }
 
     const deployLabel: string = FixProductionVerifier.deployLabelOf(shipped);
-    const verdict: FixProductionVerdict = decideRecurrenceVerdict({
+    const targetVerdict: FixProductionVerdict = decideRecurrenceVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       subjectKind: baseline.subjectKind,
@@ -174,6 +180,16 @@ export default class RecurrenceFixWatch {
       deployLabel,
       monitorLabel: subject.monitorLabel,
     });
+
+    const verdict: GuardedFixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId: subject.serviceId,
+        monitorIds,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -216,6 +232,7 @@ export default class RecurrenceFixWatch {
           incidentNumber: true,
           incidentNumberWithPrefix: true,
           monitors: { _id: true, name: true },
+          services: { _id: true },
         },
         props: { isRoot: true },
       });
@@ -229,6 +246,7 @@ export default class RecurrenceFixWatch {
             incident.incidentNumber,
           ),
           monitors: incident.monitors || [],
+          services: incident.services,
         });
       }
     }
@@ -244,6 +262,7 @@ export default class RecurrenceFixWatch {
           alertNumber: true,
           alertNumberWithPrefix: true,
           monitor: { _id: true, name: true },
+          services: { _id: true },
         },
         props: { isRoot: true },
       });
@@ -257,6 +276,7 @@ export default class RecurrenceFixWatch {
             alert.alertNumber,
           ),
           monitors: alert.monitor ? [alert.monitor] : [],
+          services: alert.services,
         });
       }
     }
@@ -273,6 +293,7 @@ export default class RecurrenceFixWatch {
     id: ObjectID;
     label: string;
     monitors: Array<Monitor>;
+    services?: Array<Service> | undefined;
   }): RecurrenceSubject | FixProductionVerdict {
     const monitors: Array<Monitor> = data.monitors.filter(
       (monitor: Monitor): boolean => {
@@ -287,6 +308,12 @@ export default class RecurrenceFixWatch {
       };
     }
 
+    const serviceId: ObjectID | undefined = (data.services || []).find(
+      (service: Service): boolean => {
+        return Boolean(service.id);
+      },
+    )?.id as ObjectID | undefined;
+
     return {
       kind: data.kind,
       id: data.id,
@@ -300,6 +327,7 @@ export default class RecurrenceFixWatch {
             ? `monitor ${quoteName(monitors[0]!.name)}`
             : "its monitor"
           : "its monitors",
+      ...(serviceId ? { serviceId } : {}),
     };
   }
 
@@ -450,7 +478,7 @@ export default class RecurrenceFixWatch {
   private static async postVerdict(data: {
     fix: AIAgentTaskPullRequest;
     subject: RecurrenceSubject;
-    verdict: FixProductionVerdict;
+    verdict: GuardedFixProductionVerdict;
     firstRecurrence: Recurrence | null;
     deployLabel: string;
   }): Promise<void> {
@@ -467,7 +495,9 @@ export default class RecurrenceFixWatch {
       color: isVerified ? Green500 : Red500,
       markdown: isVerified
         ? mdText`✅ **OneUptime AI's fix worked in production:** ${data.verdict.summary} ${pullRequest}`
-        : mdText`⚠️ **OneUptime AI's fix did not stop this:** ${data.verdict.summary} ${pullRequest}`,
+        : data.verdict.sideEffectRegressed
+          ? mdText`⚠️ **OneUptime AI's fix caused collateral regressions in production:** ${data.verdict.summary} ${pullRequest}`
+          : mdText`⚠️ **OneUptime AI's fix did not stop this:** ${data.verdict.summary} ${pullRequest}`,
     });
 
     if (!isVerified && data.firstRecurrence) {

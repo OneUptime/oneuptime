@@ -141,6 +141,57 @@ describe("BackendAPI.getExceptionDetails", () => {
       new BackendAPI().getExceptionDetails("exception-1", "task-1"),
     ).rejects.toThrow("Exception not found");
   });
+
+  test("parses source-map resolvedFrames and sourceCodeContext when provided by server (#13185)", async () => {
+    const withSourceMaps: JSONObject = answer();
+    (withSourceMaps["exception"] as JSONObject)["stackTrace"] =
+      "TypeError: boom\n    at onSelect (src/greet.ts:6:17)";
+    (withSourceMaps["exception"] as JSONObject)["resolvedFrames"] = [
+      {
+        functionName: "e.onSelect",
+        fileName: "https://shop.example.com/assets/main.abc123.js",
+        lineNumber: 1,
+        columnNumber: 46,
+        inApp: true,
+        resolved: true,
+        originalFileName: "src/greet.ts",
+        originalLineNumber: 6,
+        originalColumnNumber: 17,
+        originalFunctionName: "onSelect",
+        sourceCodeSnippet: {
+          startLine: 5,
+          highlightLine: 6,
+          lines: ["", "export function onSelect(item) {"],
+        },
+      },
+      // Malformed entries are ignored safely.
+      "not-a-frame",
+      { missingFileName: true },
+    ] as unknown as JSONObject;
+    (withSourceMaps["exception"] as JSONObject)["sourceCodeContext"] =
+      "src/greet.ts:6 (onSelect)\n> 6 | export function onSelect(item) {";
+
+    postMock.mockResolvedValue(
+      new HTTPResponse<JSONObject>(200, withSourceMaps, {}),
+    );
+
+    const result: ExceptionDetails = await new BackendAPI().getExceptionDetails(
+      "exception-1",
+      "task-1",
+    );
+
+    expect(result.exception.resolvedFrames).toHaveLength(1);
+    expect(result.exception.resolvedFrames![0]).toMatchObject({
+      resolved: true,
+      originalFileName: "src/greet.ts",
+      originalLineNumber: 6,
+      originalColumnNumber: 17,
+      originalFunctionName: "onSelect",
+    });
+    expect(result.exception.sourceCodeContext).toContain(
+      "src/greet.ts:6 (onSelect)",
+    );
+  });
 });
 
 describe("BackendAPI.readExceptionStartedBy", () => {

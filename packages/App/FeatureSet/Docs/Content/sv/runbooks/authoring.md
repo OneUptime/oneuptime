@@ -221,6 +221,8 @@ Be AI att analysera, sammanfatta eller besluta något mitt i körningen. Svaret 
 
 För att hålla en människa i loopen slår du på **Kräv godkännande** på steget efter ett AI-steg: AI:n analyserar, en person läser svaret, och det åtgärdande steget körs först när personen godkänner det.
 
+När projektet har aktiverade [Externa MCP-servrar](/docs/ai/external-mcp-servers) kan ett AI-steg lista och anropa deras skrivskyddade verktyg – både verktyg som servern markerar som skrivskyddade och verktyg som en Projektadministratör har markerat som skrivskyddade – under körningen. Verktyg som kan ändra något anropas aldrig i ett AI-steg eftersom det inte finns något godkännandekort per anrop; lägg ändringar i ett senare steg med **Kräv godkännande** påslaget, eller godkänn dem i Fråga AI.
+
 **Vad AI:n aldrig ser.** Svaret från ett AI-steg sparas som stegoutput på körningen, och körningar kan läsas av alla med läsbehörighet för runbooks, en bredare publik än incidentens. Därför utelämnar utlösarkontexten **privata interna anteckningar** och **kanalmeddelanden från Slack och Microsoft Teams**. Outputen från tidigare steg genomsöks efter hemligheter (tokens, nycklar, autentiseringsuppgifter), som maskeras innan den skickas till modellen. Inbäddade bilder och långa kodade data, till exempel en skärmbild som klistrats in i en incidents beskrivning, utelämnas också, med en kort notering i stället.
 
 AI-steg mäts och faktureras som alla andra AI-funktioner. Steget misslyckas med ett meddelande som säger varför när det saknar prompt, när AI-funktioner är avstängda för projektet, när ingen LLM-leverantör är tillgänglig eller när den låsta leverantören inte längre är tillgänglig för projektet. Slå på **Fortsätt vid fel** om resten av runbooket ändå ska köras.

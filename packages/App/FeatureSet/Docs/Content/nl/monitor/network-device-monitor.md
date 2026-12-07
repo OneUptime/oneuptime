@@ -1064,7 +1064,7 @@ Een apparaat dat met zijn DNS-naam is toegevoegd, wordt gekoppeld op het adres w
 
 #### Voorbeeld: een incident openen bij linkDown
 
-- **Filtertype**: SNMP Trap Received (Trap OID)
+- **Filtertype**: SNMP-trap ontvangen (trap-OID)
 - **Filtervoorwaarde**: Gelijk aan
 - **Waarde**: `1.3.6.1.6.3.1.1.5.3`
 

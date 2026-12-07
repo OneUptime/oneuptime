@@ -17484,6 +17484,23 @@ test.describe("an incident call's transcript (?calls=)", () => {
     return page.getByTestId("call-summary");
   }
 
+  /*
+   * The AI card's call summaries, read where the card is drawn: since
+   * #12512 it is mounted when Telemetry & AI is first opened, and kept
+   * mounted after, so on Overview & Timeline there is never one to count.
+   * Counted once the card's region has settled. The calls are the page's
+   * own read, which the Video Call card shows, so a test reads that card
+   * first: then the AI card shows what they hold as soon as it is drawn.
+   */
+  async function settledCallSummaries(page: Page): Promise<Locator> {
+    await selectOverviewTab(page, "Telemetry & AI");
+    await expect(page.locator("#ai-investigation")).toHaveAttribute(
+      "aria-busy",
+      "false",
+    );
+    return page.getByTestId("call-summaries");
+  }
+
   // The Incident Feed card (the tests below name the Video Call card "card").
   function incidentFeed(page: Page): Locator {
     return page.getByTestId("card").filter({
@@ -17515,13 +17532,18 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await openReady(page, INCIDENT_PAGE, "calls=zoom");
 
     const card: Locator = callsCard(page);
-    // Nothing read yet: the AI card says nothing about the call.
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
     await expect(
       card.getByText(
         "Add it after the call: OneUptime AI reads it and suggests the root cause, for you to review.",
       ),
     ).toBeVisible();
+    /*
+     * Nothing read yet: the AI card says nothing about the call. It stays
+     * mounted from here on, so what it suggests must reach it without a
+     * reload.
+     */
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
+    await selectOverviewTab(page, "Overview & Timeline");
 
     await card.getByRole("button", { name: "Get from Zoom" }).click();
 
@@ -18185,7 +18207,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
       "href",
       "/dashboard/10000000-0000-4000-8000-000000000001/settings/ai-features",
     );
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
   });
 
   /*
@@ -18218,7 +18240,7 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(
       card.getByRole("button", { name: "Add transcript" }),
     ).toBeVisible();
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
     await expectNoErrorStates(page);
   });
 
@@ -18381,6 +18403,10 @@ test.describe("an incident call's transcript (?calls=)", () => {
   }) => {
     await openReady(page, INCIDENT_PAGE, "calls=transcript");
 
+    // The AI card has what OneUptime AI read in the call...
+    await expect(await settledCallSummaries(page)).toHaveCount(1);
+    await selectOverviewTab(page, "Overview & Timeline");
+
     const card: Locator = callsCard(page);
     await card.getByTestId("call-transcript-menu-button").click();
     await page.getByRole("menuitem", { name: "Remove transcript" }).click();
@@ -18398,7 +18424,8 @@ test.describe("an incident call's transcript (?calls=)", () => {
     await expect(
       card.getByRole("button", { name: "Get from Zoom" }),
     ).toBeVisible();
-    await expect(page.getByTestId("call-summaries")).toHaveCount(0);
+    // ...and nothing of it once the transcript is gone.
+    await expect(await settledCallSummaries(page)).toHaveCount(0);
   });
 
   test("two calls: each named for its own, the earlier one's transcript on one line", async ({

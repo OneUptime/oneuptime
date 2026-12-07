@@ -146,7 +146,7 @@ export const ImportNoteList: FunctionComponent<{
               className={`mt-0.5 h-3.5 w-3.5 flex-none ${NOTE_ICON_CLASSES[note.kind]}`}
               aria-hidden="true"
             >
-              <Icon icon={NOTE_ICONS[note.kind]} />
+              <Icon icon={NOTE_ICONS[note.kind]} className="h-3.5 w-3.5" />
             </span>
             <span className="min-w-0 break-words">
               {translator.translateTemplate(note.text, note.values || {})}

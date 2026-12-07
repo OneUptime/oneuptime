@@ -32,8 +32,9 @@ import UploadedCertificateStageUtil, {
  *
  * A cause on the server's side (CertificateOrderFailureCauseUtil.sidesOf) -
  * port 80 closed for every domain, Let's Encrypt out of reach, the
- * installation's own rate limit - is never told to a project: Admin Health
- * tells the server's admins (#12969).
+ * installation's own rate limit - is never told to a project. OneUptime
+ * Health tells the server's admins only of HOST's own certificate (#13012);
+ * an alert for the custom domains' is tracked in #13225.
  *
  * The domain's row keeps what was found (certificateNotice): the project's
  * Setup health says it, and its owners are emailed of it once - again only

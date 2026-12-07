@@ -1325,7 +1325,13 @@ export function writeStatusChangeNote(
   note: string,
   values?: Record<string, string> | undefined,
 ): string {
+  if (typeof note !== "string") {
+    return "";
+  }
+
   return note.replace(PLACEHOLDER, (whole: string, name: string): string => {
-    return values && values[name] !== undefined ? values[name] : whole;
+    return values && values[name] !== undefined && values[name] !== null
+      ? String(values[name])
+      : whole;
   });
 }

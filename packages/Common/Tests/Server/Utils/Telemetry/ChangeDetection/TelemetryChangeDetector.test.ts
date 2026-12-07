@@ -13,7 +13,6 @@ import logger from "../../../../../Server/Utils/Logger";
 import TelemetryChangeDetector, {
   CHANGE_DETECTION_COUNT_NAMESPACE,
   CHANGE_DETECTION_LATEST_NAMESPACE,
-  CHANGE_DETECTION_SEEN_NAMESPACE,
   MAX_CHANGES_PER_SCOPE_PER_HOUR,
   ObserveResourceData,
   SEEN_TTL_IN_DAYS,
@@ -94,6 +93,31 @@ function live(full: string): StoredValue | undefined {
 type CacheOptions = { expiresInSeconds?: number | undefined } | undefined;
 
 function mockRedis(): void {
+  jest
+    .spyOn(GlobalCache, "getString")
+    .mockImplementation(async (namespace: string, key: string) => {
+      cacheCalls.push(`getString:${namespace}`);
+      const stored: StoredValue | undefined = live(storeKey(namespace, key));
+      return stored ? stored.value : null;
+    });
+
+  jest
+    .spyOn(GlobalCache, "setString")
+    .mockImplementation(
+      async (
+        namespace: string,
+        key: string,
+        value: string,
+        options?: CacheOptions,
+      ) => {
+        cacheCalls.push(`setString:${namespace}`);
+        store.set(storeKey(namespace, key), {
+          value,
+          expiresAt: expiresAt(options),
+        });
+      },
+    );
+
   jest
     .spyOn(GlobalCache, "setStringIfNotExists")
     .mockImplementation(
@@ -297,8 +321,8 @@ describe("a service's new version", () => {
     expect(rows()).toEqual([]);
     // Claimed and remembered, so the next version has something to follow.
     expect(cacheCalls).toEqual([
-      `setStringIfNotExistsOrExtend:${CHANGE_DETECTION_SEEN_NAMESPACE}`,
-      `swapString:${CHANGE_DETECTION_LATEST_NAMESPACE}`,
+      `getString:${CHANGE_DETECTION_LATEST_NAMESPACE}`,
+      `setStringIfNotExists:${CHANGE_DETECTION_LATEST_NAMESPACE}`,
     ]);
   });
 
@@ -688,7 +712,7 @@ describe("a Kubernetes rollout", () => {
 describe("failures", () => {
   test("a Redis that is down records nothing and never throws into ingest", async () => {
     jest
-      .spyOn(GlobalCache, "setStringIfNotExistsOrExtend")
+      .spyOn(GlobalCache, "getString")
       .mockRejectedValue(new Error("Cache is not connected"));
 
     await expect(observe(version("1"))).rejects.toThrow(
@@ -728,8 +752,8 @@ describe("failures", () => {
     await observe(version("2"));
 
     expect(SEEN_TTL_IN_DAYS).toBe(30);
-    // Two seen versions, the latest version, and this hour's change count.
-    expect(store.size).toBe(4);
+    // Active-version state, transition fence, and this hour's change count.
+    expect(store.size).toBe(3);
     for (const [key, stored] of store.entries()) {
       expect(stored.expiresAt).toBe(
         key.startsWith(`${CHANGE_DETECTION_COUNT_NAMESPACE}-`)

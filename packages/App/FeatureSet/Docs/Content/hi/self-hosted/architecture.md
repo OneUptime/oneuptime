@@ -142,7 +142,7 @@ OneUptime की हर सर्वर प्रक्रिया (ऐप, औ
 
 जो रन साफ़ शटडाउन के बिना खत्म हुआ, उसे मार दिया गया था: ज़्यादातर मेमोरी खत्म होने के कारण, कभी-कभी विफल स्वास्थ्य जाँच या खोए हुए नोड के कारण। जब उसने आख़िरी बार अपनी मेमोरी का 90% या ज़्यादा इस्तेमाल किया था, तो OneUptime बताता है कि शायद उसकी मेमोरी खत्म हो गई। किसी प्रक्रिया को ज़्यादा मेमोरी देने के लिए:
 
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Docker Compose:** `config.env` में `APP_NODE_MAX_HEAP_MB` बढ़ाएँ (उन कंटेनर के लिए `WORKER_NODE_MAX_HEAP_MB` या `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`), फिर `npm start` चलाएँ। छोटे सर्वर पर, इसके बजाय कम-RAM प्रोफ़ाइल चालू करें: `config.env` में `ONEUPTIME_COMPOSE_OVERLAY=low-ram` और `SERVER_PRODUCTS=monitoring-and-status-pages` सेट करें, फिर `npm start` चलाएँ। कोई कंटेनर रुकने से पहले क्या लॉग कर गया, यह `docker compose logs app` से पढ़ें।
 - **Kubernetes:** अपनी वैल्यू में `app.nodeMaxHeapMb` और `app.resources.limits.memory` बढ़ाएँ (उन पॉड के लिए `worker`, `telemetryWriter` या `ingest` के अंतर्गत वही), फिर `helm upgrade` चलाएँ। कोई पॉड अपने आख़िरी रीस्टार्ट से पहले क्या लॉग कर गया, यह `kubectl logs --previous <pod>` से पढ़ें।
 
 Valkey बंद होने पर, पेज प्रक्रियाओं को सूचीबद्ध नहीं कर सकता, और OneUptime स्वास्थ्य उन्हें उन जाँचों में सूचीबद्ध करता है जो वह नहीं चला सका।

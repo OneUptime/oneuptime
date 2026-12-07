@@ -1,4 +1,7 @@
+import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import EntityDropdown from "../../../UI/Components/EntityDropdown/EntityDropdown";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import {
   DROPDOWN_MENU_Z_INDEX,
   DropdownOption,
@@ -469,6 +472,123 @@ describe("EntityDropdown", () => {
       expect(spans).toHaveLength(1);
       expect(spans[0]!.className.split(" ")).toEqual(
         expect.arrayContaining(["min-w-0", "flex-1", "truncate"]),
+      );
+    });
+  });
+
+  describe("extraSelect and whitespace label trimming", () => {
+    test("passes extraSelect columns to server search and feeds them to formatOption", async () => {
+      const incident: Incident = new Incident();
+      incident._id = "11111111-1111-4111-8111-111111111111";
+      incident.title = "   ";
+      incident.incidentNumberWithPrefix = "INC-42";
+
+      const getListSpy: SpyInstance = jest
+        .spyOn(ModelAPI, "getList")
+        .mockResolvedValue({
+          data: [incident],
+          count: 1,
+          skip: 0,
+          limit: 50,
+        } as never);
+
+      render(
+        <EntityDropdown
+          ariaLabel="Incident"
+          modelType={Incident}
+          labelField="title"
+          valueField="_id"
+          extraSelect={{ incidentNumberWithPrefix: true }}
+          formatOption={(
+            option: DropdownOption,
+            record: BaseModel,
+          ): DropdownOption => {
+            const inc: Incident = record as Incident;
+            const title: string = (inc.title || "").trim();
+            const prefix: string = inc.incidentNumberWithPrefix || "";
+
+            return {
+              ...option,
+              label:
+                prefix && title
+                  ? `${prefix}: ${title}`
+                  : prefix || title || "Untitled",
+              isUserContent: Boolean(prefix || title),
+            };
+          }}
+        />,
+      );
+
+      fireEvent.focus(screen.getByRole("combobox", { name: "Incident" }));
+
+      const option: HTMLElement = await screen.findByRole("option", {
+        name: "INC-42",
+      });
+      expect(option).toBeInTheDocument();
+      expect(option).not.toHaveTextContent(
+        "11111111-1111-4111-8111-111111111111",
+      );
+
+      expect(getListSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            _id: true,
+            title: true,
+            incidentNumberWithPrefix: true,
+          }),
+        }),
+      );
+    });
+
+    test("passes extraSelect when resolving a held value by ID", async () => {
+      const incident: Incident = new Incident();
+      incident._id = "22222222-2222-4222-8222-222222222222";
+      incident.title = "Database degraded";
+      incident.incidentNumberWithPrefix = "INC-99";
+
+      const getListSpy: SpyInstance = jest
+        .spyOn(ModelAPI, "getList")
+        .mockResolvedValue({
+          data: [incident],
+          count: 1,
+          skip: 0,
+          limit: 1,
+        } as never);
+
+      render(
+        <EntityDropdown
+          ariaLabel="Incident"
+          modelType={Incident}
+          labelField="title"
+          valueField="_id"
+          value="22222222-2222-4222-8222-222222222222"
+          extraSelect={{ incidentNumberWithPrefix: true }}
+          formatOption={(
+            option: DropdownOption,
+            record: BaseModel,
+          ): DropdownOption => {
+            const inc: Incident = record as Incident;
+
+            return {
+              ...option,
+              label: `${inc.incidentNumberWithPrefix}: ${inc.title}`,
+              isUserContent: true,
+            };
+          }}
+        />,
+      );
+
+      expect(
+        await screen.findByText("INC-99: Database degraded"),
+      ).toBeInTheDocument();
+      expect(getListSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            _id: true,
+            title: true,
+            incidentNumberWithPrefix: true,
+          }),
+        }),
       );
     });
   });

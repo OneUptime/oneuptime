@@ -32,6 +32,11 @@ import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCom
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import Dictionary from "../../Types/Dictionary";
+import {
+  NotificationMethodsTab,
+  getNotificationMethodsTabForChannel,
+  getNotificationMethodsTabQuery,
+} from "../../Types/NotificationMethod/NotificationMethodsTab";
 import Email from "../../Types/Email";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -2112,7 +2117,10 @@ export class UserNotificationMethodAdminService extends BaseService {
         )}.<br/><br/>${consequence}`;
 
     const settingsLink: string = (
-      await this.getNotificationMethodsLinkInDashboard(data.projectId)
+      await this.getNotificationMethodsLinkInDashboard(
+        data.projectId,
+        data.methodType,
+      )
     ).toString();
 
     const vars: Dictionary<string> = {
@@ -2139,6 +2147,7 @@ export class UserNotificationMethodAdminService extends BaseService {
 
   private async getNotificationMethodsLinkInDashboard(
     projectId: ObjectID,
+    methodType?: ReadinessMethodType,
   ): Promise<URL> {
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
@@ -2148,9 +2157,22 @@ export class UserNotificationMethodAdminService extends BaseService {
      * UserNotificationRuleAdminService.getNotificationRulesLinkInDashboard
      * duplicates its path segments.
      */
-    return URL.fromString(dashboardUrl.toString()).addRoute(
+    const url: URL = URL.fromString(dashboardUrl.toString()).addRoute(
       `/${projectId.toString()}/user-settings/notification-methods`,
     );
+
+    const tab: NotificationMethodsTab | null = methodType
+      ? getNotificationMethodsTabForChannel(methodType)
+      : null;
+    const tabQuery: Dictionary<string> = tab
+      ? getNotificationMethodsTabQuery(tab)
+      : {};
+
+    if (Object.keys(tabQuery).length > 0) {
+      url.addQueryParams(tabQuery);
+    }
+
+    return url;
   }
 
   /*

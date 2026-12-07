@@ -777,11 +777,13 @@ const defaultSleep = (milliseconds) => {
  * (url, { method, headers, body, timeout }) resolving { status, json } or
  * { error }, certificate (hostname, port) as Doctor.js's, sleep (ms), now
  * () a Date, runCommand (command, args, { cwd, env }) as spawnSync's,
- * backupSchedule (BackupSchedule.js's scheduleBackups' signature).
+ * backupSchedule (BackupSchedule.js's scheduleBackups' signature),
+ * fileSystem (fs, for the files in the folder).
  */
 const run = async (options) => {
   const given = options || {};
   const cwd = given.cwd || process.cwd();
+  const fileSystem = given.fileSystem || fs;
   const env = given.env || process.env;
   const log = given.log || console.log;
   const request = given.request || defaultHttp;
@@ -802,7 +804,7 @@ const run = async (options) => {
 
   const configPath = path.join(cwd, CONFIG_FILE);
 
-  if (!fs.existsSync(configPath)) {
+  if (!fileSystem.existsSync(configPath)) {
     say([
       finding(
         "config-missing",
@@ -814,7 +816,9 @@ const run = async (options) => {
     return 1;
   }
 
-  const unreadable = unreadableFindingOf(configPath, COMMAND);
+  const unreadable = unreadableFindingOf(configPath, COMMAND, {
+    fileSystem: fileSystem,
+  });
 
   if (unreadable) {
     say([
@@ -823,7 +827,7 @@ const run = async (options) => {
     return 1;
   }
 
-  const settings = readSettings(fs.readFileSync(configPath, "utf8"));
+  const settings = readSettings(fileSystem.readFileSync(configPath, "utf8"));
   const publicUrl = publicUrlOf(settings) || "http://localhost";
   /*
    * While the ingress takes the PROXY protocol (#12980), at 127.0.0.1:7848,
@@ -932,8 +936,12 @@ const run = async (options) => {
     }
   }
 
-  // The app's own lines, for what did not come: the certificate, the admin account.
-  const composeEnv = composeEnvOf(env, settings);
+  /*
+   * The app's own lines, for what did not come: the certificate, the admin
+   * account. Asked of the files npm start hands Compose in this folder, the
+   * override among them.
+   */
+  const composeEnv = composeEnvOf(env, settings, cwd, fileSystem);
   const appLogLines = () => {
     const result = runCommand(
       "docker",

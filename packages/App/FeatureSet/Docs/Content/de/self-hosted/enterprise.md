@@ -53,6 +53,7 @@ Diese Seite beschreibt, was jede Edition enthält, wie Sie die Enterprise Editio
 | [Backups](/docs/installation/backups) von PostgreSQL und ClickHouse in Ihren eigenen Speicher, nach Zeitplan, mit Wiederherstellung | Nein | Ja | Nicht zutreffend |
 | [Benutzerdefinierte Benachrichtigungskanäle](/docs/self-hosted/custom-notification-channels): Personen über Ihren eigenen Dienst alarmieren, etwa über die App Ihres Unternehmens | Nein | Ja | Nicht zutreffend |
 | [Sitzungsdauer](/docs/self-hosted/session-length): wie lange Personen angemeldet bleiben, und wie lange ohne OneUptime zu nutzen | Nein | Ja | Nicht zutreffend |
+| [Hilfe und Support](/docs/self-hosted/help-and-support): Support-E-Mail, Chat, Hilfelinks, Feedback, Hinweise zur mobilen App und Anmeldemeldungen auf Ihr eigenes Team richten | Nein | Ja | Nicht zutreffend |
 | Kapazitätsansicht, Kapazitätsalarme und automatisches Bereinigen der Festplatte für ClickHouse | Ja | Ja | Nicht zutreffend |
 | OneUptime-Zustand: was Aufmerksamkeit braucht, Kapazität mit E-Mail-Warnungen, Ausfallbenachrichtigungen und das Zustandsprotokoll | Ja | Ja | Nicht zutreffend |
 | Migrationsstatus, Support-Paket, Diagnoseprotokolle, globale Sonden, Warten auf Sperren in PostgreSQL, warum Hintergrundjobs fehlgeschlagen sind, was wann Aufmerksamkeit brauchte und was sich auf dem Server geändert hat, im Admin-Dashboard | Ja | Ja | Nicht zutreffend |
@@ -198,6 +199,7 @@ Was endet, wenn eine Lizenz ausläuft:
 - **Statusseiten zeigen wieder Powered by OneUptime.** Eine Seite, die die Zeile ausblendet, zeigt sie, bis eine Lizenz aktiviert ist. Die Einstellung bleibt erhalten.
 - **Geplante Backups enden.** Es wird kein neues Backup erstellt. Bereits erstellte Backups bleiben an ihrem Ziel, und Sie können sie weiterhin wiederherstellen und löschen.
 - **Benutzerdefinierte Kanäle werden angehalten.** An einen benutzerdefinierten Kanal wird weder ein Alarm noch eine Benachrichtigung gesendet, und in Bereitschaftsregeln wird keiner angeboten. Die Kanäle und die Regeln, die sie verwenden, bleiben erhalten, und Sie können einen Kanal weiterhin löschen.
+- **Hilfe und Support kehrt zu den Standardwerten von OneUptime zurück.** Jeder Link und jede Meldung zeigt den Standardwert von OneUptime, bis eine Lizenz aktiviert wird. Ihre gespeicherten Einstellungen bleiben erhalten.
 
 Was **nicht** endet:
 
@@ -224,6 +226,7 @@ Ihre Konfiguration bleibt in der Datenbank. Ein Wechsel zurück auf das Enterpri
 - **Statusseiten zeigen wieder Powered by OneUptime.** Die Einstellung bleibt in der Datenbank und blendet die Zeile wieder aus, wenn Sie zurückwechseln.
 - **Benutzerdefinierte Rollen, IP-Zulassungslisten und die Zugriffssteuerung für Statusseiten gelten weiter.** Ihre Einstellungen zeigen einen Upgrade-Hinweis, mit dem, was noch gesetzt ist, und einer Schaltfläche zum Entfernen.
 - **Sitzungsdauern gelten nicht mehr.** Jede Anmeldung dauert so lange wie in der Community Edition. Die Dauern bleiben in der Datenbank und gelten wieder, wenn Sie zurückwechseln.
+- **Hilfe und Support kehrt zu den Standardwerten von OneUptime zurück.** Ihre gespeicherten Einstellungen bleiben in der Datenbank und gelten wieder, wenn Sie zurückwechseln.
 - **Enterprise-Einstellungsseiten zeigen einen Upgrade-Hinweis.** Über die API können Sie die Enterprise-Konfiguration weiterhin lesen und löschen und ein SCIM-Bearer-Token zurücksetzen, aber nichts anderes anlegen oder ändern. Die Audit-Protokollierung lässt sich nicht einschalten.
 - **Die Enterprise-Dashboards unter Health, die Query Console sowie die Health-Warnungen für PostgreSQL und Valkey enden.** Kapazitätsüberwachung und Bereinigung für ClickHouse, Migrationsstatus und das Support-Bundle funktionieren weiter.
 

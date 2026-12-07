@@ -1,4 +1,8 @@
-import Icon from "../../../UI/Components/Icon/Icon";
+import Icon, {
+  IconType,
+  SizeProp,
+  ThickProp,
+} from "../../../UI/Components/Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
 import ProviderLogo from "../../../Types/ProviderLogo/ProviderLogo";
 import ALL_PROVIDER_LOGO_MARKS from "../../../Types/ProviderLogo/AllProviderLogoMarks";
@@ -431,4 +435,344 @@ describe("Icon brand marks", () => {
       expect(svg.innerHTML).not.toMatch(HEX_COLOUR);
     },
   );
+});
+
+/*
+ * Regression suite for issue #13013 ("What's included icon is missing"):
+ * Icon used to gate its SizeProp class lookup behind `if (className && ...)`,
+ * so omitting `className` dropped `h-*`/`w-*` entirely and wrote literal
+ * `"undefined"` into the SVG class list. Inside flex containers (Support
+ * Bundle's "What's included" tile, Audit Logs empty states, Shift Reminder
+ * chips, MetricAlias formula badge, etc.), an SVG without dimensions shrank
+ * to 0x0 and vanished.
+ */
+describe("Icon sizing and className handling", () => {
+  const getSvgClasses: (svg: Element | null) => Array<string> = (
+    svg: Element | null,
+  ): Array<string> => {
+    expect(svg).not.toBeNull();
+    return (svg!.getAttribute("class") || "").split(/\s+/).filter(Boolean);
+  };
+
+  it.each([
+    [SizeProp.ExtraSmall, "h-1", "w-1"],
+    [SizeProp.Smaller, "h-2", "w-2"],
+    [SizeProp.Small, "h-3", "w-3"],
+    [SizeProp.Regular, "h-4", "w-4"],
+    [SizeProp.Five, "h-5", "w-5"],
+    [SizeProp.Large, "h-6", "w-6"],
+    [SizeProp.Larger, "h-8", "w-8"],
+    [SizeProp.ExtraLarge, "h-10", "w-10"],
+  ])(
+    "applies %s dimensions (%s %s) even when className is omitted",
+    (size: SizeProp, heightClass: string, widthClass: string) => {
+      const { container } = render(
+        <Icon icon={IconProp.Archive} size={size} />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).toContain(heightClass);
+      expect(classes).toContain(widthClass);
+      expect(classes).not.toContain("undefined");
+    },
+  );
+
+  it("defaults to h-4 w-4 and never emits 'undefined' for every IconProp without className", () => {
+    const failures: Array<string> = [];
+
+    for (const icon of Object.values(IconProp)) {
+      const { container, unmount } = render(<Icon icon={icon} />);
+      const svg: SVGElement | null = container.querySelector("svg");
+
+      if (!svg) {
+        failures.push(`${icon}: missing <svg>`);
+        unmount();
+        continue;
+      }
+
+      const rawClass: string = svg.getAttribute("class") || "";
+      const classes: Array<string> = rawClass.split(/\s+/).filter(Boolean);
+
+      if (!classes.includes("h-4") || !classes.includes("w-4")) {
+        failures.push(`${icon}: missing default h-4/w-4 (got "${rawClass}")`);
+      }
+
+      if (classes.includes("undefined")) {
+        failures.push(`${icon}: contains literal "undefined" class`);
+      }
+
+      if (svg.querySelectorAll("*").length === 0) {
+        failures.push(`${icon}: empty <svg>`);
+      }
+
+      const viewBox: string | null = svg.getAttribute("viewBox");
+
+      if (!viewBox || viewBox.trim().split(/\s+/).length !== 4) {
+        failures.push(`${icon}: invalid viewBox "${viewBox}"`);
+      }
+
+      unmount();
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it("applies SizeProp when className is empty or whitespace-only", () => {
+    for (const empty of ["", "   "]) {
+      const { container, unmount } = render(
+        <Icon icon={IconProp.Archive} size={SizeProp.Five} className={empty} />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).toEqual(["h-5", "w-5"]);
+      unmount();
+    }
+  });
+
+  it.each([
+    "h-5 w-5",
+    "h-3.5 w-3.5 text-gray-400",
+    "h-1/2 w-1/2",
+    "h-[18px] w-[18px]",
+    "!h-5 !w-5",
+    "size-6 text-white",
+    "size-full",
+    "size-[20px]",
+  ])(
+    "does not inject default size classes when className already sets dimensions (%s)",
+    (className: string) => {
+      const { container } = render(
+        <Icon
+          icon={IconProp.Check}
+          size={SizeProp.Large}
+          className={className}
+        />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).not.toContain("h-6");
+      expect(classes).not.toContain("w-6");
+      expect(classes).not.toContain("h-4");
+      expect(classes).not.toContain("w-4");
+    },
+  );
+
+  it.each([
+    "min-h-0 text-yellow-500",
+    "max-h-screen shadow-sm",
+    "flex-row-reverse max-w-full",
+    "sm:h-5 sm:w-5 text-indigo-600",
+  ])(
+    "does not mistake non-base or non-dimension classes (%s) for explicit size",
+    (className: string) => {
+      const { container } = render(
+        <Icon
+          icon={IconProp.Alert}
+          size={SizeProp.Five}
+          className={className}
+        />,
+      );
+      const classes: Array<string> = getSvgClasses(
+        container.querySelector("svg"),
+      );
+
+      expect(classes).toContain("h-5");
+      expect(classes).toContain("w-5");
+    },
+  );
+
+  it("fills in only the missing dimension when className sets one axis", () => {
+    const { container: heightContainer, unmount: unmountHeight } = render(
+      <Icon icon={IconProp.Alert} size={SizeProp.Five} className="h-6" />,
+    );
+    const heightClasses: Array<string> = getSvgClasses(
+      heightContainer.querySelector("svg"),
+    );
+
+    expect(heightClasses).toContain("h-6");
+    expect(heightClasses).toContain("w-5");
+    expect(heightClasses).not.toContain("h-5");
+    unmountHeight();
+
+    const { container: widthContainer, unmount: unmountWidth } = render(
+      <Icon icon={IconProp.Alert} size={SizeProp.Five} className="w-6" />,
+    );
+    const widthClasses: Array<string> = getSvgClasses(
+      widthContainer.querySelector("svg"),
+    );
+
+    expect(widthClasses).toContain("h-5");
+    expect(widthClasses).toContain("w-6");
+    expect(widthClasses).not.toContain("w-5");
+    unmountWidth();
+  });
+
+  it("defers to explicit inline style width/height without adding conflicting Tailwind sizes", () => {
+    const { container } = render(
+      <Icon
+        icon={IconProp.Settings}
+        style={{ width: "0.75rem", height: "0.75rem", color: "#64748b" }}
+      />,
+    );
+    const svg: SVGElement | null = container.querySelector("svg");
+    const classes: Array<string> = getSvgClasses(svg);
+
+    expect(classes).not.toContain("h-4");
+    expect(classes).not.toContain("w-4");
+    expect(classes).not.toContain("undefined");
+  });
+
+  it("composes IconType and ThickProp cleanly with default sizing when className is omitted", () => {
+    const { container } = render(
+      <Icon
+        icon={IconProp.ClipboardDocumentList}
+        size={SizeProp.Large}
+        thick={ThickProp.Thick}
+        type={IconType.Info}
+      />,
+    );
+    const classes: Array<string> = getSvgClasses(
+      container.querySelector("svg"),
+    );
+
+    expect(classes).toEqual(["text-indigo-600", "h-6", "w-6", "stroke-2"]);
+  });
+
+  it("gives AddImage its 48x48 viewBox so its upload-photo paths are not clipped", () => {
+    const { container } = render(<Icon icon={IconProp.AddImage} />);
+    const svg: SVGElement | null = container.querySelector("svg");
+
+    expect(svg).not.toBeNull();
+    expect(svg!.getAttribute("viewBox")).toBe("0 0 48 48");
+    expect(svg!.querySelectorAll("path")).toHaveLength(1);
+  });
+});
+
+/*
+ * Regression suite for issue #13010 ("Improve Icons"):
+ * Sixteen glyphs in Icon.tsx were either copying an unrelated icon (Activity
+ * drew ChatBubbleLeftRight, Brain duplicated Sparkles, Circle drew
+ * EllipsisHorizontalCircle), drawing unfilled 20x20 solid paths (Home,
+ * UpDownArrow), missing their second Heroicons path (Cog/Cog6Tooth, Cog8Tooth,
+ * Fire, Tag, Camera, QrCode), swapped with each other (PresentationChartBar /
+ * PresentationChartLine), overflowing the 24x24 viewBox (InboxStack), drawing
+ * ErrorSolid as an outline, or drawing a redundant quarter-arc on Gauge.
+ */
+describe("Icon glyph audit fixes (issue #13010)", () => {
+  const renderSvg: (icon: IconProp) => SVGElement = (
+    icon: IconProp,
+  ): SVGElement => {
+    const { container } = render(<Icon icon={icon} />);
+    const svg: SVGElement | null = container.querySelector("svg");
+
+    expect(svg).not.toBeNull();
+    return svg!;
+  };
+
+  const getAllPaths: (icon: IconProp) => Array<string> = (
+    icon: IconProp,
+  ): Array<string> => {
+    return Array.from(renderSvg(icon).querySelectorAll("path")).map(
+      (pathElement: Element): string => {
+        return pathElement.getAttribute("d") || "";
+      },
+    );
+  };
+
+  it("draws a centered ECG pulse for Activity instead of chat bubbles", () => {
+    const activityPaths: Array<string> = getAllPaths(IconProp.Activity);
+    const chatBubblePaths: Array<string> = getAllPaths(
+      IconProp.ChatBubbleLeftRight,
+    );
+
+    expect(activityPaths).toEqual(["M2.25 12H6l3-8.25 6 16.5L18 12h3.75"]);
+    expect(activityPaths).not.toEqual(chatBubblePaths);
+    expect(activityPaths).not.toEqual(getAllPaths(IconProp.Chat));
+  });
+
+  it("draws a distinct brain outline for Brain instead of duplicating Sparkles", () => {
+    const brainSvg: SVGElement = renderSvg(IconProp.Brain);
+    const sparklesSvg: SVGElement = renderSvg(IconProp.Sparkles);
+
+    expect(brainSvg.innerHTML).not.toBe(sparklesSvg.innerHTML);
+    expect(brainSvg.querySelectorAll("path").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("draws 24x24 outline paths for Home and UpDownArrow instead of unfilled 20x20 solids", () => {
+    for (const icon of [IconProp.Home, IconProp.UpDownArrow]) {
+      const svg: SVGElement = renderSvg(icon);
+      const pathElement: Element | null = svg.querySelector("path");
+
+      expect(svg.getAttribute("viewBox")).toBe("0 0 24 24");
+      expect(pathElement).not.toBeNull();
+      expect(pathElement!.getAttribute("stroke-linecap")).toBe("round");
+      expect(pathElement!.getAttribute("fill-rule")).toBeNull();
+    }
+  });
+
+  it.each([
+    IconProp.Cog,
+    IconProp.Cog6Tooth,
+    IconProp.Cog8Tooth,
+    IconProp.Fire,
+    IconProp.Tag,
+    IconProp.Camera,
+    IconProp.QrCode,
+  ])("draws all required Heroicons sub-paths for %s", (icon: IconProp) => {
+    expect(getAllPaths(icon).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("draws Tag with its pinhole dot matching Label", () => {
+    expect(getAllPaths(IconProp.Tag).join(" ")).toContain(
+      "M6 6h.008v.008H6V6Z",
+    );
+  });
+
+  it("draws bar columns for PresentationChartBar and a line graph for PresentationChartLine", () => {
+    const barPath: string = getIconPath(IconProp.PresentationChartBar);
+    const linePath: string = getIconPath(IconProp.PresentationChartLine);
+
+    expect(barPath).not.toBe(linePath);
+    // Bar chart draws three vertical column strokes inside the screen
+    expect(barPath).toContain("M9 11.25v1.5M12 9v3.75m3-6v6");
+    // Line chart draws the ascending polyline inside the screen
+    expect(linePath).toContain("m.75-9 3-3 2.148 2.148");
+  });
+
+  it("draws a clean 24x24 InboxStack glyph without coordinates clipping outside the viewBox", () => {
+    const d: string = getIconPath(IconProp.InboxStack);
+
+    expect(d).toContain("M7.875 14.25l1.214 1.942");
+    expect(d).not.toContain("23.25");
+  });
+
+  it("draws a plain ring for Circle rather than the ellipsis-in-circle More glyph", () => {
+    const circlePath: string = getIconPath(IconProp.Circle);
+    const morePath: string = getIconPath(IconProp.More);
+
+    expect(circlePath).toBe("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z");
+    expect(circlePath).not.toBe(morePath);
+  });
+
+  it("renders ErrorSolid as a solid filled icon instead of a double-stroked outline", () => {
+    const svg: SVGElement = renderSvg(IconProp.ErrorSolid);
+    const pathElement: Element | null = svg.querySelector("path");
+
+    expect(pathElement).not.toBeNull();
+    expect(pathElement!.getAttribute("fill")).toBe("currentColor");
+    expect(pathElement!.getAttribute("stroke")).toBe("none");
+  });
+
+  it("renders Gauge without a redundant overlaid quarter-arc", () => {
+    const paths: Array<string> = getAllPaths(IconProp.Gauge);
+
+    expect(paths).toContain("M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z");
+    expect(paths).not.toContain("M12 21c-4.97 0-9-4.03-9-9");
+  });
 });

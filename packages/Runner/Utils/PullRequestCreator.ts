@@ -37,6 +37,7 @@ export interface PullRequestResult {
   htmlUrl: string;
   state: string;
   title: string;
+  authorLogin?: string | undefined;
 }
 
 export default class PullRequestCreator {
@@ -161,6 +162,11 @@ export default class PullRequestCreator {
     }
 
     const data: JSONObject = response.data as JSONObject;
+    const authorLoginRaw: JSONValue | undefined = (
+      data["user"] as JSONObject | undefined
+    )?.["login"];
+    const authorLogin: string =
+      typeof authorLoginRaw === "string" ? authorLoginRaw.trim() : "";
 
     const result: PullRequestResult = {
       id: data["id"] as number,
@@ -169,6 +175,7 @@ export default class PullRequestCreator {
       htmlUrl: data["html_url"] as string,
       state: data["state"] as string,
       title: data["title"] as string,
+      ...(authorLogin ? { authorLogin } : {}),
     };
 
     await this.log(`Pull request created: ${result.htmlUrl}`);
@@ -393,7 +400,7 @@ export default class PullRequestCreator {
     }
   }
 
-  // Add reviewers to a pull request
+  // Add reviewers to a pull request (best-effort, non-blocking).
   public async requestReviewers(
     token: string,
     organizationName: string,
@@ -402,32 +409,121 @@ export default class PullRequestCreator {
     reviewers: Array<string>,
     teamReviewers?: Array<string>,
   ): Promise<void> {
+    const cleanHandles: (items?: Array<string> | undefined) => Array<string> = (
+      items?: Array<string> | undefined,
+    ): Array<string> => {
+      const cleaned: Array<string> = [];
+      const seen: Set<string> = new Set<string>();
+
+      for (const raw of items || []) {
+        const handle: string = (raw || "").trim().replace(/^@+/, "");
+
+        if (!handle) {
+          continue;
+        }
+
+        const key: string = handle.toLowerCase();
+
+        if (!seen.has(key)) {
+          seen.add(key);
+          cleaned.push(handle);
+        }
+
+        if (cleaned.length >= 15) {
+          break;
+        }
+      }
+
+      return cleaned;
+    };
+
+    const cleanedReviewers: Array<string> = cleanHandles(reviewers);
+    const cleanedTeamReviewers: Array<string> = cleanHandles(teamReviewers);
+
+    if (cleanedReviewers.length === 0 && cleanedTeamReviewers.length === 0) {
+      return;
+    }
+
     await this.log(`Requesting reviewers for PR #${pullNumber}`);
 
     const url: URL = URL.fromString(
-      `${PullRequestCreator.GITHUB_API_BASE}/repos/${organizationName}/${repositoryName}/pulls/${pullNumber}/requested_reviewers`,
+      `${PullRequestCreator.GITHUB_API_BASE}/repos/${encodeURIComponent(organizationName)}/${encodeURIComponent(repositoryName)}/pulls/${pullNumber}/requested_reviewers`,
     );
 
     const headers: Headers = this.getHeaders(token);
 
-    const data: JSONObject = {
-      reviewers,
-    };
+    const data: JSONObject = {};
 
-    if (teamReviewers && teamReviewers.length > 0) {
-      data["team_reviewers"] = teamReviewers;
+    if (cleanedReviewers.length > 0) {
+      data["reviewers"] = cleanedReviewers;
     }
 
-    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-      await API.post({
-        url,
-        data,
-        headers,
-      });
+    if (cleanedTeamReviewers.length > 0) {
+      data["team_reviewers"] = cleanedTeamReviewers;
+    }
 
-    if (response instanceof HTTPErrorResponse) {
+    try {
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.post({
+          url,
+          data,
+          headers,
+        });
+
+      if (!(response instanceof HTTPErrorResponse)) {
+        return;
+      }
+
+      /*
+       * GitHub rejects the whole batch with 422 if a single reviewer is
+       * invalid or the PR author; retry individually so valid owners still get
+       * requested.
+       */
+      if (
+        response.statusCode === 422 &&
+        cleanedReviewers.length + cleanedTeamReviewers.length > 1
+      ) {
+        for (const reviewer of cleanedReviewers) {
+          const single: HTTPResponse<JSONObject> | HTTPErrorResponse =
+            await API.post({
+              url,
+              data: { reviewers: [reviewer] },
+              headers,
+            });
+
+          if (single instanceof HTTPErrorResponse) {
+            logger.warn(
+              `Failed to request reviewer "${reviewer}" for PR #${pullNumber}: ${PullRequestCreator.describeGitHubError(single)}`,
+            );
+          }
+        }
+
+        for (const team of cleanedTeamReviewers) {
+          const single: HTTPResponse<JSONObject> | HTTPErrorResponse =
+            await API.post({
+              url,
+              data: { team_reviewers: [team] },
+              headers,
+            });
+
+          if (single instanceof HTTPErrorResponse) {
+            logger.warn(
+              `Failed to request team reviewer "${team}" for PR #${pullNumber}: ${PullRequestCreator.describeGitHubError(single)}`,
+            );
+          }
+        }
+
+        return;
+      }
+
       logger.warn(
         `Failed to request reviewers for PR #${pullNumber}: ${PullRequestCreator.describeGitHubError(response)}`,
+      );
+    } catch (error) {
+      logger.warn(
+        `Failed to request reviewers for PR #${pullNumber}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
       );
     }
   }

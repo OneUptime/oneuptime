@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Es findet das Release und seinen Namespace selbst; nennen Sie sie mit `--namespace` und `--release`, wenn es das nicht kann. Solange OneUptime nicht antwortet, laden Sie das Skript von `https://oneuptime.com/install/diagnose` herunter, das des neuesten Releases, das auch frühere Releases prüft. Es endet mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn es eine Prüfung nicht ausführen konnte.
 
-### Check it without bash
+### Ohne bash prüfen
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Auf einem Rechner ohne bash, Windows eingeschlossen, prüft die [OneUptime CLI](/docs/cli/index) das Release allein mit `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Sie findet das Release und seinen Namespace wie `diagnose.sh` und nimmt `--namespace`, `--release`, `--context`, `--logs` und `--json` wie dieses an. Sie prüft, was zuerst schiefgeht, mit den IDs, die `diagnose.sh` seinen Befunden gibt, und denselben Exit-Codes: jeden Pod und warum einer nicht startet, die Nodes, den Migrations-Job eines Upgrades, die Volumes, das Autoscaling, was das Chart in Ihren Werten gefunden hat, was OneUptime an sich selbst für falsch hält, und die Adresse, die Personen öffnen, von Ihrem Rechner aus. `diagnose.sh` prüft außerdem die Datenbanken aus ihren Pods heraus, die Ressourcennutzung und den Ingress und schreibt das Support-Paket.
 
 ## Ihre Daten sichern
 
@@ -99,19 +99,19 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Mit diesem Zeitplan wird PostgreSQL jeden Tag um 03:00 gesichert. CloudNativePG löscht alte Volume-Snapshots nicht: Löschen Sie die, die Sie nicht mehr brauchen, selbst. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+Mit diesem Zeitplan wird PostgreSQL jeden Tag um 03:00 gesichert. CloudNativePG löscht alte Volume-Snapshots nicht: Löschen Sie die, die Sie nicht mehr brauchen, selbst. [Notfallwiederherstellung](/docs/installation/disaster-recovery) sagt, wie viel jeder Weg verlieren kann und wie Sie eine Wiederherstellung üben.
 
 ### OneUptime über Ihre Backups informieren
 
-OneUptime cannot see your snapshots unless they tell it. Have your backup tool run this command each time a backup finishes, with `failed` in place of `succeeded` for one that failed:
+OneUptime sieht Ihre Snapshots nicht, solange sie es ihm nicht mitteilen. Lassen Sie Ihr Backup-Tool diesen Befehl jedes Mal ausführen, wenn ein Backup fertig ist, mit `failed` anstelle von `succeeded` für eines, das fehlgeschlagen ist:
 
 ```bash
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
 ```
 
-The command runs in the OneUptime app pod, which holds the cluster key, and tells OneUptime that a backup finished just then. Run it wherever `kubectl` reaches your cluster.
+Der Befehl läuft im App-Pod von OneUptime, der den Cluster-Schlüssel hat, und teilt OneUptime mit, dass gerade eben ein Backup fertig wurde. Führen Sie ihn überall aus, wo `kubectl` Ihren Cluster erreicht.
 
-The command can also say how big the backup was, with `--size-bytes`, and when it finished, with `--finished-at`, such as `--finished-at 2026-12-04T03:00:00Z`. Without `--finished-at`, OneUptime takes the time the command runs.
+Der Befehl kann auch sagen, wie groß das Backup war, mit `--size-bytes`, und wann es fertig wurde, mit `--finished-at`, etwa `--finished-at 2026-12-04T03:00:00Z`. Ohne `--finished-at` nimmt OneUptime die Zeit, zu der der Befehl läuft.
 
 Der Punkt Backups auf der Seite **Server-Einrichtung** des Admin Dashboard zeigt dann, wann das letzte Backup fertig wurde. Er sagt es, wenn das letzte fehlgeschlagen ist, und zeigt Ihre Backups als veraltet, wenn 7 Tage lang keines fertig wurde.
 
@@ -146,14 +146,14 @@ spec:
                 onError: Continue
 ```
 
-With any other tool, end the script that runs your backups with the command, so that a failed backup says so too:
+Beenden Sie bei jedem anderen Tool das Skript, das Ihre Backups ausführt, mit dem Befehl, damit auch ein fehlgeschlagenes Backup das meldet:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
 kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
 ```
 
-If your backups cannot run the command, click **This server is backed up** on the Backups item instead, and OneUptime takes your word for it.
+Können Ihre Backups den Befehl nicht ausführen, klicken Sie stattdessen beim Punkt Backups auf **Dieser Server wird gesichert**, und OneUptime verlässt sich auf Ihr Wort.
 
 ## Ihre Schlüssel aufbewahren
 

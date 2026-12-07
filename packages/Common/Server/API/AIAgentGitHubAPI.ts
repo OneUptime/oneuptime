@@ -22,11 +22,24 @@ import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../Types/AI/CodeFixTaskType";
 import {
+  CiFailureAutoRepairTaskContext,
+  CodeHostPullRequestTaskContext,
+  getCiFailureAutoRepairTaskContext,
+  getCodeHostPullRequestTaskContext,
   getGitHubConversationNumber,
   getGitHubTaskContext,
   GitHubTaskContext,
 } from "../../Types/AI/CodeFixTaskContext";
 import GitHubCommandType from "../../Types/CodeRepository/GitHubCommand";
+import CodeRepositoryType from "../../Types/CodeRepository/CodeRepositoryType";
+import CodeHostAccess, {
+  CodeHostConnectionApi,
+} from "../Utils/CodeRepository/CodeHost/CodeHostAccess";
+import {
+  CodeHostChangedFile,
+  CodeHostChangedFiles,
+  CodeHostPullRequestDetails,
+} from "../Utils/CodeRepository/CodeHost/CodeHostTypes";
 import GitHubConversation, {
   GitHubIssueComment,
   GitHubIssueDetails,
@@ -63,8 +76,11 @@ const MAX_INLINE_REVIEW_COMMENTS: number = 25;
 interface AuthorizedGitHubRun {
   aiAgent: CodeFixAgentIdentity;
   run: AIRun;
-  github: GitHubTaskContext;
+  github: GitHubTaskContext | null;
+  codeHostPullRequest: CodeHostPullRequestTaskContext | null;
+  ciRepair: CiFailureAutoRepairTaskContext | null;
   codeRepository: CodeRepository;
+  connectionApi?: CodeHostConnectionApi | undefined;
 }
 
 export default class AIAgentGitHubAPI {
@@ -93,7 +109,156 @@ export default class AIAgentGitHubAPI {
             return;
           }
 
-          const { aiAgent, github, codeRepository, run } = authorized;
+          const {
+            aiAgent,
+            github,
+            codeHostPullRequest,
+            ciRepair,
+            codeRepository,
+            connectionApi,
+            run,
+          } = authorized;
+
+          if (!github && codeHostPullRequest && ciRepair && connectionApi) {
+            const prDetails: CodeHostPullRequestDetails =
+              await connectionApi.call(async () => {
+                if (
+                  codeHostPullRequest.provider === CodeRepositoryType.GitLab &&
+                  connectionApi.gitLab
+                ) {
+                  return await connectionApi.gitLab.getMergeRequest({
+                    project: connectionApi.gitLabProject,
+                    iid: codeHostPullRequest.pullRequestNumber,
+                  });
+                }
+
+                if (
+                  codeHostPullRequest.provider === CodeRepositoryType.Forgejo &&
+                  connectionApi.forgejo
+                ) {
+                  return await connectionApi.forgejo.getPullRequest({
+                    owner: connectionApi.owner,
+                    name: connectionApi.name,
+                    number: codeHostPullRequest.pullRequestNumber,
+                  });
+                }
+
+                throw new BadDataException(
+                  "This repository's host does not support pull request revisions.",
+                );
+              });
+
+            const changedFiles: CodeHostChangedFiles = await connectionApi.call(
+              async () => {
+                if (
+                  codeHostPullRequest.provider === CodeRepositoryType.GitLab &&
+                  connectionApi.gitLab
+                ) {
+                  return await connectionApi.gitLab.listMergeRequestFiles({
+                    project: connectionApi.gitLabProject,
+                    iid: codeHostPullRequest.pullRequestNumber,
+                    maxFiles: MAX_PULL_REQUEST_FILES,
+                  });
+                }
+
+                if (
+                  codeHostPullRequest.provider === CodeRepositoryType.Forgejo &&
+                  connectionApi.forgejo
+                ) {
+                  return await connectionApi.forgejo.listPullRequestFiles({
+                    owner: connectionApi.owner,
+                    name: connectionApi.name,
+                    number: codeHostPullRequest.pullRequestNumber,
+                    maxFiles: MAX_PULL_REQUEST_FILES,
+                  });
+                }
+
+                return { files: [], hasMore: false };
+              },
+            );
+
+            return Response.sendJsonObjectResponse(req, res, {
+              taskType: CodeFixTaskTypeHelper.fromDatabaseValue(
+                run.codeFixTaskType,
+              ),
+              commandType: GitHubCommandType.Revise,
+              instruction: AIAgentGitHubAPI.redact(
+                `Automated CI repair (attempt ${ciRepair.attemptNumber} of ${ciRepair.maxAttempts})`,
+              ),
+              triggeredByLogin: null,
+              repository: {
+                id: codeRepository.id?.toString(),
+                name: codeRepository.name,
+                organizationName: codeRepository.organizationName || "",
+                repositoryName: codeRepository.repositoryName || "",
+                mainBranchName: codeRepository.mainBranchName,
+                ...CodeFixAgentAuth.getRepositoryCommands(
+                  aiAgent,
+                  codeRepository,
+                ),
+              },
+              issue: null,
+              pullRequest: {
+                number: prDetails.number,
+                title: AIAgentGitHubAPI.redact(prDetails.title),
+                body: "",
+                htmlUrl:
+                  prDetails.htmlUrl || codeHostPullRequest.pullRequestUrl || "",
+                headRefName: ciRepair.headRefName,
+                isFromFork: Boolean(codeHostPullRequest.isPullRequestFromFork),
+                headSha: prDetails.headSha,
+                baseRefName: prDetails.baseRefName,
+                authorLogin: prDetails.authorLogin,
+                changedFilesCount:
+                  prDetails.changedFilesCount || changedFiles.files.length,
+                additions: changedFiles.files.reduce(
+                  (total: number, file: CodeHostChangedFile): number => {
+                    return total + file.additions;
+                  },
+                  0,
+                ),
+                deletions: changedFiles.files.reduce(
+                  (total: number, file: CodeHostChangedFile): number => {
+                    return total + file.deletions;
+                  },
+                  0,
+                ),
+              },
+              files: changedFiles.files.map((file: CodeHostChangedFile) => {
+                return {
+                  filename: file.filename,
+                  status: file.status,
+                  additions: file.additions,
+                  deletions: file.deletions,
+                  patch: file.patch
+                    ? AIAgentGitHubAPI.redact(file.patch)
+                    : null,
+                };
+              }),
+              filesTruncated:
+                changedFiles.hasMore ||
+                changedFiles.files.length >= MAX_PULL_REQUEST_FILES,
+              comments: [],
+              ciRepair: {
+                attemptNumber: ciRepair.attemptNumber,
+                maxAttempts: ciRepair.maxAttempts,
+                triggerSource: ciRepair.triggerSource,
+                headSha: ciRepair.headSha || null,
+                failingCheckNames: ciRepair.failingCheckNames,
+                failureSummary: AIAgentGitHubAPI.redact(
+                  ciRepair.failureSummary,
+                ),
+              },
+            } as JSONObject);
+          }
+
+          if (!github) {
+            return Response.sendErrorResponse(
+              req,
+              res,
+              new BadDataException("This task is not a GitHub task."),
+            );
+          }
 
           const isPullRequest: boolean =
             github.pullRequestNumber !== undefined &&
@@ -220,6 +385,18 @@ export default class AIAgentGitHubAPI {
                 createdAt: comment.createdAt,
               };
             }),
+            ciRepair: ciRepair
+              ? {
+                  attemptNumber: ciRepair.attemptNumber,
+                  maxAttempts: ciRepair.maxAttempts,
+                  triggerSource: ciRepair.triggerSource,
+                  headSha: ciRepair.headSha || null,
+                  failingCheckNames: ciRepair.failingCheckNames,
+                  failureSummary: AIAgentGitHubAPI.redact(
+                    ciRepair.failureSummary,
+                  ),
+                }
+              : null,
           } as JSONObject);
         } catch (err) {
           next(err);
@@ -253,6 +430,7 @@ export default class AIAgentGitHubAPI {
           const { github, run } = authorized;
 
           if (
+            !github ||
             run.codeFixTaskType !== CodeFixTaskType.GitHubPullRequestReview ||
             github.commandType !== GitHubCommandType.Review ||
             github.pullRequestNumber === undefined
@@ -447,9 +625,19 @@ export default class AIAgentGitHubAPI {
     const github: GitHubTaskContext | null = getGitHubTaskContext(
       run.taskContext,
     );
+    const codeHostPullRequest: CodeHostPullRequestTaskContext | null =
+      getCodeHostPullRequestTaskContext(run.taskContext);
+    const ciRepair: CiFailureAutoRepairTaskContext | null =
+      getCiFailureAutoRepairTaskContext(run.taskContext);
+
+    const isCodeHostCiRepair: boolean =
+      !github &&
+      run.codeFixTaskType === CodeFixTaskType.GitHubPullRequestRevision &&
+      Boolean(codeHostPullRequest) &&
+      Boolean(ciRepair);
 
     if (
-      !github ||
+      (!github && !isCodeHostCiRepair) ||
       !run.codeFixTaskType ||
       !CodeFixTaskTypeHelper.isGitHubTaskType(run.codeFixTaskType)
     ) {
@@ -461,20 +649,28 @@ export default class AIAgentGitHubAPI {
       return null;
     }
 
+    const codeRepositoryIdString: string = github
+      ? github.codeRepositoryId
+      : codeHostPullRequest!.codeRepositoryId;
+
     const codeRepository: CodeRepository | null =
       await CodeRepositoryService.findOneById({
-        id: new ObjectID(github.codeRepositoryId),
+        id: new ObjectID(codeRepositoryIdString),
         select: {
           _id: true,
           name: true,
           projectId: true,
+          repositoryHostedAt: true,
           organizationName: true,
           repositoryName: true,
+          repositoryUrl: true,
           mainBranchName: true,
           setupCommand: true,
           buildCommand: true,
           testCommand: true,
           gitHubAppInstallationId: true,
+          codeRepositoryConnectionId: true,
+          gitLabProjectId: true,
         },
         props: { isRoot: true },
       });
@@ -494,22 +690,47 @@ export default class AIAgentGitHubAPI {
       return null;
     }
 
-    const isBound: boolean =
-      await GitHubInstallationBinding.isInstallationBoundToProject({
-        projectId: codeRepository.projectId,
-        installationId: github.installationId,
-      });
+    if (github) {
+      const isBound: boolean =
+        await GitHubInstallationBinding.isInstallationBoundToProject({
+          projectId: codeRepository.projectId,
+          installationId: github.installationId,
+        });
 
-    if (!isBound) {
-      logger.error(
-        `Refusing GitHub task data for run ${run.id?.toString()}: installation ${github.installationId} is not bound to project ${codeRepository.projectId.toString()}.`,
-      );
+      if (!isBound) {
+        logger.error(
+          `Refusing GitHub task data for run ${run.id?.toString()}: installation ${github.installationId} is not bound to project ${codeRepository.projectId.toString()}.`,
+        );
 
+        Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            "This repository's GitHub App installation is not connected to its project. Please reconnect the GitHub App from Project Settings.",
+          ),
+        );
+        return null;
+      }
+
+      return {
+        aiAgent: aiAgent,
+        run: run,
+        github: github,
+        codeHostPullRequest: null,
+        ciRepair: ciRepair,
+        codeRepository: codeRepository,
+      };
+    }
+
+    const connectionApi: CodeHostConnectionApi | null =
+      await CodeHostAccess.getConnectionApi(codeRepository);
+
+    if (!connectionApi) {
       Response.sendErrorResponse(
         req,
         res,
         new BadDataException(
-          "This repository's GitHub App installation is no longer connected to its project. Please reconnect the GitHub App from Project Settings.",
+          "The repository connection for this task is no longer reachable.",
         ),
       );
       return null;
@@ -518,8 +739,11 @@ export default class AIAgentGitHubAPI {
     return {
       aiAgent: aiAgent,
       run: run,
-      github: github,
+      github: null,
+      codeHostPullRequest: codeHostPullRequest,
+      ciRepair: ciRepair,
       codeRepository: codeRepository,
+      connectionApi: connectionApi,
     };
   }
 

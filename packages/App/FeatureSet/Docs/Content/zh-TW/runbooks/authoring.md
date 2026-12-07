@@ -121,7 +121,7 @@ return { durationMs: Date.now() - start };
 當許多步驟呼叫由你自己的 CA 簽發的服務時，把它的憑證存放在一個 [Runbook 變數](/docs/runbooks/variables) 中，並在 **CA 憑證** 中只寫 `{{global.variables.INTERNAL_CA}}`。步驟每次執行都會讀取該變數，因此 CA 更換時，你只需修改一次變數。一般變數就夠了，因為憑證不是機密；機密變數也可以，並會在步驟記錄的內容中隱藏。不存在的變數，或不包含憑證的變數，會在傳送任何內容之前讓步驟失敗，錯誤會指出該變數。在 **允許自簽憑證** 開啟期間，步驟不會讀取該變數。
 
 > [!TIP]
-> To trust your own CA for every request at once instead, monitors included, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+> 若要改為一次讓每個請求（包括監測器）都信任你自己的 CA，自行託管的安裝可在 Docker Compose 上設定 `TRUSTED_CA_CERTIFICATES_FILE`，或在 Kubernetes 上設定 `ssl.trustedCaBundle`。請參閱 [信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位)。
 
 透過 API 和 Terraform，開關是步驟設定中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 憑證是其中的 `caCertificate`：文字形式的 PEM，或單獨的一個變數參照。當 `caCertificate` 兩者都不是或包含私密金鑰時，儲存會被拒絕。
 
@@ -220,6 +220,8 @@ kubectl rollout status deployment/checkout-api --namespace checkout --timeout=12
 | **包含觸發器脈絡** | 開啟後，AI 會看到啟動這次執行的內容：關聯的事件、警示或維護事件（描述、嚴重性、目前狀態、受影響的監測器、根本原因、狀態時間軸和公開備註），或手動執行 Runbook 的人。 |
 
 若要讓人始終參與其中，請在 AI 步驟之後的那個步驟上開啟 **需要核准** ：AI 進行分析，人員閱讀回答，修復步驟只有在人員核准後才會執行。
+
+當專案啟用了 [外部 MCP 伺服器](/docs/ai/external-mcp-servers) 時，AI 步驟可以在執行期間列出並呼叫其中的唯讀工具——包括伺服器標記為唯讀的工具，以及專案管理員標記為唯讀的工具。可能變更內容的工具絕不會在 AI 步驟中被呼叫，因為這裡沒有逐次呼叫的核准卡片；請將變更放在後續開啟 **需要核准** 的步驟中，或在詢問 AI 中核准。
 
 **AI 永遠看不到的內容。** AI 步驟的回答會作為步驟輸出儲存在執行中，而任何有 Runbook 讀取權限的人都能讀取執行，這比能看到事件的對象更廣。因此，觸發內容不包含 **私人內部備註** 和 **Slack 與 Microsoft Teams 的頻道訊息** 。前面步驟的輸出會被掃描是否含有機密資訊（權杖、金鑰、憑證），這些內容在傳送給模型之前會被遮蔽。內嵌圖片和很長的編碼資料（例如貼到事件描述中的螢幕擷取畫面）也會被省略，並以一段簡短說明取代。
 
