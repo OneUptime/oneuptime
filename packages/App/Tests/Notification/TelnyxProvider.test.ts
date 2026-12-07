@@ -32,6 +32,7 @@ import CallRequest from "Common/Types/Call/CallRequest";
 import CallStatus from "Common/Types/Call/CallStatus";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import SmsStatus from "Common/Types/SmsStatus";
@@ -277,6 +278,9 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
             "https://oneuptime.example/api/on-call/keypad/123",
           ),
           noInputMessage: "No input received. Goodbye.",
+          onInputCallRequest: {
+            default: { sayMessage: "Invalid input." },
+          },
         },
       ],
     };
@@ -548,7 +552,7 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
       .mockResolvedValue(true);
 
     // 1. SMS delivered callback with valid Ed25519 signature
-    const smsPayload: Record<string, unknown> = {
+    const smsPayload: JSONObject = {
       data: {
         event_type: "message.finalized",
         payload: { to: [{ status: "delivered" }] },
@@ -583,7 +587,7 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
     );
 
     // 2. Call AMD machine_end_beep -> Voicemail
-    const callPayload: Record<string, unknown> = {
+    const callPayload: JSONObject = {
       CallStatus: "in-progress",
       AnsweredBy: "machine_end_beep",
     };
@@ -593,7 +597,7 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
     // Override status to "Ringing" (before outcome) so AMD transition applies
     jest.spyOn(CallLogService, "findOneById").mockResolvedValueOnce({
       id: callLogId,
-      status: CallStatus.Ringing,
+      status: CallStatus.Calling,
       statusCallbackToken: "call-token-secret",
       userOnCallLogTimelineId: timelineId,
       createdAt: new Date(Date.now() - 1200),
