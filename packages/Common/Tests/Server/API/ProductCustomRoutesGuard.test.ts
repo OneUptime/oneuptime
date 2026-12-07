@@ -1554,8 +1554,14 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          */
         "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
-        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
-        "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,
+        /*
+         * #13268 and #13173: the Admin Dashboard's set-up of the server's own
+         * WhatsApp and Telegram - connect, check the connection or the bot,
+         * the webhook, the templates - for a master admin only, as its test
+         * send is: how every product's messages go, of no one product.
+         */
+        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 7,
+        "packages/App/FeatureSet/Notification/API/Telegram.ts": 7,
         "packages/App/FeatureSet/Notification/API/PushRelay.ts": 2,
         /*
          * #7378: SMTPConfig.ts also registers GET /aws-role-setup - what a
