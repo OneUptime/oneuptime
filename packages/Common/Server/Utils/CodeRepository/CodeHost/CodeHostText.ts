@@ -49,6 +49,22 @@ export default class CodeHostText {
   }
 
   /*
+   * A trimmed, lower-cased commit SHA (7..64 hex chars), or null when the
+   * value is empty or not a valid hex SHA.
+   */
+  public static normalizeCommitSha(
+    value: string | null | undefined,
+  ): string | null {
+    const trimmed: string = (value || "").trim();
+
+    if (!CodeHostText.isCommitSha(trimmed)) {
+      return null;
+    }
+
+    return trimmed.toLowerCase();
+  }
+
+  /*
    * A file's base64 contents as text - with the line breaks some servers
    * wrap base64 in taken out - or null for a binary file (a NUL byte), which
    * decodes into nothing a reader can use.

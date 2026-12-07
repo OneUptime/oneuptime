@@ -70,6 +70,20 @@ export interface CodeHostFileContent {
    * (issue #6313). Absent where the host does not say.
    */
   blobSha?: string | undefined;
+  /*
+   * The git ref actually read when a commit-pinned lookup was requested
+   * (either the validated commitSha or the fallback branchName).
+   */
+  ref?: string | undefined;
+  // True when the file was read at the requested commitSha rather than fallback branchName.
+  isCommitPinned?: boolean | undefined;
+}
+
+// A repository tree read with the ref that actually answered it.
+export interface CodeHostTreePathsResult {
+  paths: Array<string>;
+  ref: string;
+  isCommitPinned: boolean;
 }
 
 /*

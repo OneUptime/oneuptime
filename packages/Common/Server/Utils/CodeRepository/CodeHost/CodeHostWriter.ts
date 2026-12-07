@@ -13,6 +13,7 @@ import CodeHostAccess, {
 } from "./CodeHostAccess";
 import ForgejoApi from "./ForgejoApi";
 import GitLabApi from "./GitLabApi";
+import CodeHostText from "./CodeHostText";
 import {
   CodeHostBranch,
   CodeHostCommitMade,
@@ -76,6 +77,7 @@ export interface CodeHostWriter {
   getFileBlobShas(data: {
     branchName: string;
     filePaths: Array<string>;
+    commitSha?: string | undefined;
   }): Promise<Array<CodeHostFileBlob>>;
   /*
    * One commit on the branch that writes each file whole. Held to the
@@ -290,11 +292,15 @@ export default class CodeHostWriters {
       getFileBlobShas: async (args: {
         branchName: string;
         filePaths: Array<string>;
+        commitSha?: string | undefined;
       }): Promise<Array<CodeHostFileBlob>> => {
         const blobs: Array<GitHubFileBlob> = await GitHubUtil.getFileBlobShas({
           ...repository,
           branchName: args.branchName,
           filePaths: args.filePaths,
+          ...(args.commitSha !== undefined
+            ? { commitSha: args.commitSha }
+            : {}),
         });
 
         return blobs;
@@ -378,7 +384,11 @@ export default class CodeHostWriters {
       getFileBlobShas: async (args: {
         branchName: string;
         filePaths: Array<string>;
+        commitSha?: string | undefined;
       }): Promise<Array<CodeHostFileBlob>> => {
+        const ref: string =
+          CodeHostText.normalizeCommitSha(args.commitSha) || args.branchName;
+
         return await readFileBlobs({
           filePaths: args.filePaths,
           read: async (
@@ -387,7 +397,7 @@ export default class CodeHostWriters {
             return await api.call(() => {
               return gitLab.getFileVersion({
                 project,
-                ref: args.branchName,
+                ref,
                 filePath,
               });
             });
@@ -473,7 +483,11 @@ export default class CodeHostWriters {
       getFileBlobShas: async (args: {
         branchName: string;
         filePaths: Array<string>;
+        commitSha?: string | undefined;
       }): Promise<Array<CodeHostFileBlob>> => {
+        const ref: string =
+          CodeHostText.normalizeCommitSha(args.commitSha) || args.branchName;
+
         return await readFileBlobs({
           filePaths: args.filePaths,
           read: async (
@@ -483,7 +497,7 @@ export default class CodeHostWriters {
               return forgejo.getFileSha({
                 owner,
                 name,
-                ref: args.branchName,
+                ref,
                 filePath,
               });
             });
