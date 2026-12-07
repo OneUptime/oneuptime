@@ -206,6 +206,10 @@ const WRITERS: Record<string, Classification> = {
     kind: "namesItsRun",
     mustContain: ["pullRequest.aiRunId = data.aiRunId;"],
   },
+  "packages/Common/Server/Utils/AI/CodeFix/RepoGuidelinesSynthesizer.ts": {
+    kind: "carriesNoRecord",
+    why: "An AGENTS.md guideline proposal PR (#13192): synthesized strictly from confirmed repository lessons and non-private recurring postmortems (private incidents and alerts are stripped by sanitizeReadAudienceForGuidelines).",
+  },
   "packages/Common/Server/Utils/AI/CodeFix/ExternalPullRequestWatch.ts": {
     kind: "namesWhatItCarries",
     mustContain: [

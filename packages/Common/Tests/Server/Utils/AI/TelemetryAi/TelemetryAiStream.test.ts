@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { EventEmitter } from "events";
 import {
   ExpressRequest,
@@ -21,19 +22,19 @@ interface MockStreamResponse {
   headers: Record<string, string>;
   chunks: Array<string>;
   statusCode: number | undefined;
-  flushHeadersMock: jest.Mock;
-  endMock: jest.Mock;
+  flushHeadersMock: Mock<() => void>;
+  endMock: Mock<() => void>;
 }
 
 function createMockResponse(): MockStreamResponse {
   const headers: Record<string, string> = {};
   const chunks: Array<string> = [];
-  const flushHeadersMock: jest.Mock = jest.fn();
+  const flushHeadersMock: Mock<() => void> = jest.fn<() => void>();
   const state: { statusCode: number | undefined; ended: boolean } = {
     statusCode: undefined,
     ended: false,
   };
-  const endMock: jest.Mock = jest.fn(() => {
+  const endMock: Mock<() => void> = jest.fn<() => void>((): void => {
     state.ended = true;
   });
 

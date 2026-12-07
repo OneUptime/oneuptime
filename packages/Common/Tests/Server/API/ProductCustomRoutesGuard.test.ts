@@ -1595,7 +1595,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * is switched off.
          */
         "packages/App/FeatureSet/Notification/API/Call.ts": 4,
-        "packages/App/FeatureSet/Notification/API/SMS.ts": 3,
+        "packages/App/FeatureSet/Notification/API/SMS.ts": 4,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
         /*
          * #12950: the server's mail service posts its bounces, spam
@@ -1655,6 +1655,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       "An MCP client's tools: each tool of a product that is off is left out (Toolbox), and every write they make, as the person, is refused where every write is (ProductWriteRefusal).",
       {
         "packages/App/FeatureSet/MCP/Handlers/RouteHandler.ts": 2,
+        "packages/App/FeatureSet/MCP/Handlers/McpEventsRouteHandler.ts": 4,
       },
     ),
     ...decided(
