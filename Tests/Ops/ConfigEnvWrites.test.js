@@ -21,6 +21,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 const { fullDisk, onFullDisk } = require("./Utils/ConfigFileSystems");
 const {
   readSettings,
@@ -520,5 +521,119 @@ describe("a disk that fills up as a script writes config.env (#13029)", () => {
     ]);
     // Only the dry run ran: nothing restarted on a key config.env does not hold.
     expect(composed).toEqual(["run --rm app node RotateEncryptionSecret.js"]);
+  });
+});
+
+/*
+ * The command the upgrade guide and npm run update's messages pin APP_TAG
+ * with, `node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG <release>`,
+ * which npm run config-to-dev and the other config-to-* scripts set
+ * ENVIRONMENT with.
+ */
+describe("the command that pins APP_TAG (ReplaceValueInConfig.js)", () => {
+  const SCRIPT = path.join(INSTALL_DIRECTORY, "ReplaceValueInConfig.js");
+  let folder;
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "replace-value-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  const pin = (config, args) => {
+    if (config !== null) {
+      fs.writeFileSync(path.join(folder, "config.env"), config);
+    }
+
+    const result = spawnSync(process.execPath, [SCRIPT].concat(args), {
+      cwd: folder,
+      encoding: "utf8",
+    });
+
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`,
+      config: fs.existsSync(path.join(folder, "config.env"))
+        ? fs.readFileSync(path.join(folder, "config.env"), "utf8")
+        : null,
+    };
+  };
+
+  test("changes the line that sets the setting last, and only that setting's, keeping the rest as it is", () => {
+    const result = pin(
+      [
+        "# APP_TAG=release is the channel",
+        "APP_TAG=release",
+        "APP_TAG_SUFFIX=keep",
+        "HOST=status.example.com",
+        "APP_TAG=stable",
+        "",
+      ].join("\n"),
+      ["APP_TAG", "18.4.0"],
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.output).toBe("");
+    expect(result.config).toBe(
+      [
+        "# APP_TAG=release is the channel",
+        "APP_TAG=release",
+        "APP_TAG_SUFFIX=keep",
+        "HOST=status.example.com",
+        "APP_TAG=18.4.0",
+        "",
+      ].join("\n"),
+    );
+    expect(readSettings(result.config).get("APP_TAG")).toBe("18.4.0");
+  });
+
+  test("a value with an = in it is kept whole, and a line saved on Windows keeps its ending", () => {
+    expect(
+      pin("HOST=a\r\nGLOBAL_EMAIL_FROM_NAME=x\r\n", [
+        "GLOBAL_EMAIL_FROM_NAME",
+        "a=b",
+      ]).config,
+    ).toBe("HOST=a\r\nGLOBAL_EMAIL_FROM_NAME=a=b\r\n");
+  });
+
+  test("a setting config.env does not have is added at its end", () => {
+    expect(pin("HOST=a", ["ENVIRONMENT", "development"]).config).toBe(
+      "HOST=a\nENVIRONMENT=development\n",
+    );
+  });
+
+  test("without config.env, makes one holding only the setting, private, for npm start to fill in", () => {
+    const result = pin(null, ["ENVIRONMENT", "development"]);
+
+    expect(result.status).toBe(0);
+    expect(result.config).toBe("ENVIRONMENT=development\n");
+    expect(fs.statSync(path.join(folder, "config.env")).mode & 0o077).toBe(0);
+  });
+
+  test("without a name or a value: says how to run it, exits 2, and changes nothing", () => {
+    const result = pin("APP_TAG=release\n", ["APP_TAG"]);
+
+    expect(result.status).toBe(2);
+    expect(result.output).toBe(
+      "Give the setting's name and its value: node ./Scripts/Install/ReplaceValueInConfig.js <NAME> <value>\n",
+    );
+    expect(result.config).toBe("APP_TAG=release\n");
+  });
+
+  test("required, as the tests require it, it writes nothing", () => {
+    const here = path.join(process.cwd(), "config.env");
+    const before = fs.existsSync(here) ? fs.readFileSync(here, "utf8") : null;
+    let exported;
+
+    jest.isolateModules(() => {
+      exported = require("../../Scripts/Install/ReplaceValueInConfig");
+    });
+
+    expect(typeof exported.run).toBe("function");
+    expect(fs.existsSync(here) ? fs.readFileSync(here, "utf8") : null).toBe(
+      before,
+    );
   });
 });
