@@ -16,6 +16,9 @@ import OneUptimeDate from "../../../Types/Date";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import Exception from "../../../Types/Exception/Exception";
 import ServerException from "../../../Types/Exception/ServerException";
+import TimeoutException from "../../../Types/Exception/TimeoutException";
+import JobDeadline from "../JobDeadline";
+import QueueJobContext from "../QueueJobContext";
 import Text from "../../../Types/Text";
 import AcmeCertificate from "../../../Models/DatabaseModels/AcmeCertificate";
 import AcmeChallenge from "../../../Models/DatabaseModels/AcmeChallenge";
@@ -678,12 +681,64 @@ export default class GreenlockUtil {
    * request of the server goes (OutboundProxyAgents), from the first order
    * on.
    */
+  /*
+   * Hard bounds on ACME HTTP requests and per-domain certificate orders (#13007).
+   *
+   * acme-client's bundled axios instance defaults to timeout=0 (infinite) and
+   * retryMaxAttempts=5, and AcmeClient defaults to backoffAttempts=10 with up
+   * to 30s between attempts. When a customer domain's port 80 silently drops
+   * packets or returns 5xx/429 during HTTP-01 self-verification, those nested
+   * retries multiply into 30+ minutes for a single domain, exhausting the
+   * entire Worker job timeout. Bounding HTTP timeout, retry/backoff counts,
+   * and total per-domain order time lets a broken domain fail fast into
+   * CertificateOrderFailures backoff without starving the rest of the batch.
+   */
+  public static readonly ACME_HTTP_TIMEOUT_IN_MS: number = 20 * 1000;
+  public static readonly ACME_RETRY_MAX_ATTEMPTS: number = 2;
+  public static readonly ACME_RETRY_DEFAULT_DELAY_IN_SECONDS: number = 2;
+  public static readonly ACME_BACKOFF_ATTEMPTS: number = 4;
+  public static readonly ACME_BACKOFF_MIN_IN_MS: number = 2 * 1000;
+  public static readonly ACME_BACKOFF_MAX_IN_MS: number = 10 * 1000;
+  public static readonly ORDER_TIMEOUT_IN_MS: number = 90 * 1000;
+
   public static routeAcmeRequests(): void {
     if (GreenlockUtil.acmeRequestsRouted) {
       return;
     }
 
     acme.axios.interceptors.request.use(OutboundProxyAgents.routeAxiosRequest);
+
+    const axiosDefaults:
+      | {
+          timeout?: number;
+          acmeSettings?: {
+            retryMaxAttempts?: number;
+            retryDefaultDelay?: number;
+          };
+        }
+      | undefined = (
+      acme.axios as unknown as {
+        defaults?: {
+          timeout?: number;
+          acmeSettings?: {
+            retryMaxAttempts?: number;
+            retryDefaultDelay?: number;
+          };
+        };
+      }
+    )?.defaults;
+
+    if (axiosDefaults) {
+      axiosDefaults.timeout = GreenlockUtil.ACME_HTTP_TIMEOUT_IN_MS;
+
+      if (axiosDefaults.acmeSettings) {
+        axiosDefaults.acmeSettings.retryMaxAttempts =
+          GreenlockUtil.ACME_RETRY_MAX_ATTEMPTS;
+        axiosDefaults.acmeSettings.retryDefaultDelay =
+          GreenlockUtil.ACME_RETRY_DEFAULT_DELAY_IN_SECONDS;
+      }
+    }
+
     GreenlockUtil.acmeRequestsRouted = true;
   }
 
@@ -984,8 +1039,13 @@ export default class GreenlockUtil {
     validateCname: (domain: string) => Promise<boolean>;
     notifyDomainRemoved: (domain: string) => Promise<void>;
     maxPerRun?: number | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     try {
+      const effectiveDeadline: JobDeadline | null =
+        data.deadline ?? QueueJobContext.getCurrentDeadline();
+
+      QueueJobContext.setPhase("Loading certificates due for renewal");
       logger.debug("Renewing all certificates");
 
       /*
@@ -1131,17 +1191,41 @@ export default class GreenlockUtil {
         },
       );
 
+      QueueJobContext.log(
+        `Found ${ownedDueCertificates.length} owned certificates due for renewal (${ownedDueCertificates.length - renewableDueCertificates.length} waiting in backoff); renewing batch of ${batch.length}.`,
+      );
+
+      let renewedAttempted: number = 0;
+      let stoppedAtDeadline: boolean = false;
+
       await ArrayUtil.forEachWithConcurrency(
         batch,
         GreenlockUtil.RENEW_CONCURRENCY,
         async (certificate: AcmeCertificate): Promise<void> => {
+          if (effectiveDeadline?.hasPassed()) {
+            stoppedAtDeadline = true;
+            return;
+          }
+
+          renewedAttempted += 1;
+          QueueJobContext.setPhase(
+            `Renewing SSL for ${certificate.domain as string} (${renewedAttempted}/${batch.length})`,
+          );
+
           await GreenlockUtil.renewCertForDomain({
             domain: certificate.domain as string,
             validateCname: data.validateCname,
             notifyDomainRemoved: data.notifyDomainRemoved,
+            deadline: effectiveDeadline ?? undefined,
           });
         },
       );
+
+      if (stoppedAtDeadline) {
+        QueueJobContext.log(
+          `Time limit reached during certificate renewal after ${renewedAttempted}/${batch.length} domains; next run will continue.`,
+        );
+      }
     } catch (e) {
       logger.error("Error renewing all certificates");
       logger.error(e);
@@ -1171,7 +1255,12 @@ export default class GreenlockUtil {
       name: string;
       getOwnedDomains: (domains: Array<string>) => Promise<Array<string>>;
     }>;
+    deadline?: JobDeadline | undefined;
   }): Promise<number> {
+    const effectiveDeadline: JobDeadline | null =
+      data.deadline ?? QueueJobContext.getCurrentDeadline();
+
+    QueueJobContext.setPhase("Finding expired unowned certificates");
     const expiredBefore: Date = OneUptimeDate.addRemoveDurationInDays(
       OneUptimeDate.getCurrentDate(),
       -GreenlockUtil.REMOVE_UNOWNED_AFTER_EXPIRY_IN_DAYS,
@@ -1238,6 +1327,13 @@ export default class GreenlockUtil {
     let removedCount: number = 0;
 
     for (const certificate of abandoned) {
+      if (effectiveDeadline?.hasPassed()) {
+        QueueJobContext.log(
+          `Time limit reached after removing ${removedCount}/${abandoned.length} expired unowned certificates; next run will continue.`,
+        );
+        break;
+      }
+
       logger.debug(
         `Deleting the certificate of ${certificate.domain}: it expired on ${certificate.expiresAt?.toISOString()} and no status page, dashboard or primary host claims it.`,
         { domain: certificate.domain } as LogAttributes,
@@ -1289,6 +1385,7 @@ export default class GreenlockUtil {
     domain: string;
     validateCname: (domain: string) => Promise<boolean>;
     notifyDomainRemoved: (domain: string) => Promise<void>;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     const { domain } = data;
 
@@ -1377,6 +1474,7 @@ export default class GreenlockUtil {
         // Checked a moment ago, above.
         validateCname: null,
         lock: lock,
+        deadline: data.deadline,
       });
 
       logger.debug(
@@ -1460,8 +1558,18 @@ export default class GreenlockUtil {
      * record is gone. False orders nothing (LimitReached).
      */
     mayOrder?: (() => Promise<boolean>) | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<CertificateOrderOutcome> {
     const domain: string = CertificateOrderLock.normalizeDomain(data.domain);
+    const effectiveDeadline: JobDeadline | null =
+      data.deadline ?? QueueJobContext.getCurrentDeadline();
+
+    if (effectiveDeadline?.hasPassed()) {
+      QueueJobContext.log(
+        `Skipping SSL order for ${domain}: job time limit already reached.`,
+      );
+      return CertificateOrderOutcome.NotOrderedNow;
+    }
 
     if (data.lock && !CertificateOrderLock.isHeldFor(data.lock, domain)) {
       /*
@@ -1495,6 +1603,7 @@ export default class GreenlockUtil {
         reason: data.reason,
         validateCname: data.validateCname,
         mayOrder: data.mayOrder,
+        deadline: effectiveDeadline ?? undefined,
       });
     } finally {
       if (!data.lock) {
@@ -1508,6 +1617,7 @@ export default class GreenlockUtil {
     reason: CertificateOrderReason;
     validateCname: ((domain: string) => Promise<boolean>) | null;
     mayOrder?: (() => Promise<boolean>) | undefined;
+    deadline?: JobDeadline | undefined;
   }): Promise<CertificateOrderOutcome> {
     const { domain } = data;
 
@@ -1521,6 +1631,7 @@ export default class GreenlockUtil {
     );
 
     if (data.validateCname) {
+      QueueJobContext.setPhase(`Validating CNAME for ${domain}`);
       logger.debug(
         `Validating cname for domain: ${domain}`,
         orderLogAttributes,
@@ -1567,6 +1678,7 @@ export default class GreenlockUtil {
         domain: domain,
         acmeAccountKeyInBase64: acmeAccountKeyInBase64,
         orderLogAttributes: orderLogAttributes,
+        deadline: data.deadline,
       });
     } catch (e) {
       logger.error(
@@ -1608,10 +1720,60 @@ export default class GreenlockUtil {
     );
   }
 
+  private static resolveOrderTimeoutMs(
+    deadline?: JobDeadline | undefined,
+  ): number {
+    const remainingMs: number | null = deadline?.getRemainingMs() ?? null;
+
+    if (remainingMs === null) {
+      return GreenlockUtil.ORDER_TIMEOUT_IN_MS;
+    }
+
+    return Math.max(1000, Math.min(GreenlockUtil.ORDER_TIMEOUT_IN_MS, remainingMs));
+  }
+
+  private static async runWithOrderTimeout<T>(data: {
+    domain: string;
+    timeoutMs: number;
+    run: () => Promise<T>;
+  }): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const workPromise: Promise<T> = data.run();
+
+    /*
+     * If the timeout wins the race, observe any late rejection from the
+     * underlying ACME client so it never surfaces as an unhandledRejection.
+     */
+    workPromise.catch(() => {
+      // Handled when workPromise wins, or ignored after timeout wins.
+    });
+
+    const timeoutPromise: Promise<never> = new Promise<never>(
+      (_resolve: (value: never) => void, reject: (reason: Error) => void) => {
+        timer = setTimeout(() => {
+          reject(
+            new TimeoutException(
+              `Ordering SSL certificate for ${data.domain} timed out after ${QueueJobContext.formatDuration(data.timeoutMs)}. Verify that port 80 (HTTP) reaches OneUptime for HTTP-01 validation.`,
+            ),
+          );
+        }, data.timeoutMs);
+      },
+    );
+
+    try {
+      return await Promise.race([workPromise, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
   private static async orderAndStoreCertificate(data: {
     domain: string;
     acmeAccountKeyInBase64: string;
     orderLogAttributes: LogAttributes;
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
     const { domain, orderLogAttributes } = data;
 
@@ -1627,6 +1789,9 @@ export default class GreenlockUtil {
     const client: acme.Client = new acme.Client({
       directoryUrl: acme.directory.letsencrypt.production,
       accountKey: acmeAccountKey,
+      backoffAttempts: GreenlockUtil.ACME_BACKOFF_ATTEMPTS,
+      backoffMin: GreenlockUtil.ACME_BACKOFF_MIN_IN_MS,
+      backoffMax: GreenlockUtil.ACME_BACKOFF_MAX_IN_MS,
     });
 
     const [certificateKey, certificateRequest] = await acme.crypto.createCsr({
@@ -1641,71 +1806,92 @@ export default class GreenlockUtil {
     const notificationEmail: string | undefined =
       GreenlockUtil.getEffectiveNotificationEmail();
 
-    const certificate: string = await client.auto({
-      csr: certificateRequest,
-      ...(notificationEmail ? { email: notificationEmail } : {}),
-      termsOfServiceAgreed: true,
-      challengePriority: ["http-01"], // only http-01 challenge is supported by oneuptime
-      challengeCreateFn: async (
-        authz: acme.Authorization,
-        challenge: Challenge,
-        keyAuthorization: string,
-      ) => {
-        // Satisfy challenge here
-        /* http-01 */
-        if (challenge.type === "http-01") {
-          logger.debug(
-            `Creating challenge for domain: ${authz.identifier.value}`,
-            orderLogAttributes,
-          );
+    const orderTimeoutMs: number = GreenlockUtil.resolveOrderTimeoutMs(
+      data.deadline,
+    );
 
-          const acmeChallenge: AcmeChallenge = new AcmeChallenge();
-          acmeChallenge.challenge = keyAuthorization;
-          acmeChallenge.token = challenge.token;
-          acmeChallenge.domain = authz.identifier.value;
+    QueueJobContext.setPhase(
+      `Requesting ACME certificate for ${domain} (per-domain limit: ${QueueJobContext.formatDuration(orderTimeoutMs)})`,
+    );
 
-          await AcmeChallengeService.create({
-            data: acmeChallenge,
-            props: {
-              isRoot: true,
-            },
-          });
+    const certificate: string = await GreenlockUtil.runWithOrderTimeout({
+      domain,
+      timeoutMs: orderTimeoutMs,
+      run: () => {
+        return client.auto({
+          csr: certificateRequest,
+          ...(notificationEmail ? { email: notificationEmail } : {}),
+          termsOfServiceAgreed: true,
+          challengePriority: ["http-01"], // only http-01 challenge is supported by oneuptime
+          challengeCreateFn: async (
+            authz: acme.Authorization,
+            challenge: Challenge,
+            keyAuthorization: string,
+          ) => {
+            // Satisfy challenge here
+            /* http-01 */
+            if (challenge.type === "http-01") {
+              QueueJobContext.setPhase(
+                `Completing HTTP-01 challenge for ${authz.identifier.value}`,
+              );
+              logger.debug(
+                `Creating challenge for domain: ${authz.identifier.value}`,
+                orderLogAttributes,
+              );
 
-          logger.debug(
-            `Challenge created for domain: ${authz.identifier.value}`,
-            orderLogAttributes,
-          );
-        }
+              const acmeChallenge: AcmeChallenge = new AcmeChallenge();
+              acmeChallenge.challenge = keyAuthorization;
+              acmeChallenge.token = challenge.token;
+              acmeChallenge.domain = authz.identifier.value;
+
+              await AcmeChallengeService.create({
+                data: acmeChallenge,
+                props: {
+                  isRoot: true,
+                },
+              });
+
+              logger.debug(
+                `Challenge created for domain: ${authz.identifier.value}`,
+                orderLogAttributes,
+              );
+            }
+          },
+          challengeRemoveFn: async (
+            authz: acme.Authorization,
+            challenge: Challenge,
+          ) => {
+            // Clean up challenge here
+
+            logger.debug(
+              `Removing challenge for domain: ${authz.identifier.value}`,
+              orderLogAttributes,
+            );
+
+            if (challenge.type === "http-01") {
+              await AcmeChallengeService.deleteBy({
+                query: {
+                  domain: authz.identifier.value,
+                },
+                limit: 1,
+                skip: 0,
+                props: {
+                  isRoot: true,
+                },
+              });
+            }
+
+            logger.debug(
+              `Challenge removed for domain: ${authz.identifier.value}`,
+              orderLogAttributes,
+            );
+          },
+        });
       },
-      challengeRemoveFn: async (
-        authz: acme.Authorization,
-        challenge: Challenge,
-      ) => {
-        // Clean up challenge here
+    });
 
-        logger.debug(
-          `Removing challenge for domain: ${authz.identifier.value}`,
-          orderLogAttributes,
-        );
-
-        if (challenge.type === "http-01") {
-          await AcmeChallengeService.deleteBy({
-            query: {
-              domain: authz.identifier.value,
-            },
-            limit: 1,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
-        }
-
-        logger.debug(
-          `Challenge removed for domain: ${authz.identifier.value}`,
-          orderLogAttributes,
-        );
-      },
+    QueueJobContext.setPhase(`Storing issued certificate for ${domain}`, {
+      log: false,
     });
 
     logger.debug(

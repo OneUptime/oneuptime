@@ -6,6 +6,8 @@ import {
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import QueueJobContext from "Common/Server/Utils/QueueJobContext";
 import Domain from "Common/Types/Domain";
 import AcmeCertificateService from "Common/Server/Services/AcmeCertificateService";
 import GreenlockUtil from "Common/Server/Utils/Greenlock/Greenlock";
@@ -32,7 +34,7 @@ RunCron(
     runOnStartup: true,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
   },
-  async () => {
+  async (deadline?: JobDeadline) => {
     if (!ProvisionSsl) {
       logger.debug(`${JOB_NAME}: provisioning disabled. Skipping execution.`);
       return;
@@ -93,6 +95,10 @@ RunCron(
         `${JOB_NAME}: ordering or renewing certificate for ${hostnameOnly}.`,
       );
 
+      QueueJobContext.setPhase(
+        `Ordering or renewing primary host certificate for ${hostnameOnly}`,
+      );
+
       /*
        * The installation's own host: there is no CNAME to check. Like every
        * order, it takes the name's order lock and one unit of the
@@ -103,6 +109,7 @@ RunCron(
         domain: hostnameOnly,
         reason: CertificateOrderReason.PrimaryHost,
         validateCname: null,
+        deadline,
       });
 
       if (outcome === CertificateOrderOutcome.NotOrderedNow) {
