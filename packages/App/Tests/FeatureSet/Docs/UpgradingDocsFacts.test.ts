@@ -1,6 +1,15 @@
 import { readPage } from "./DocsContentSupport";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import {
+  MarkdownHeading,
+  readMarkdownHeadings,
+} from "Common/Server/Types/MarkdownHeadings";
+import { INSTALLATION_HEALTH_GUIDES } from "Common/Types/InstallationHealth/InstallationHealth";
+import ReleaseChannelUtil, {
+  ReleaseChannel,
+  STABLE_RELEASE_LABEL,
+} from "Common/Types/UpdateCheck/ReleaseChannel";
 import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
@@ -43,6 +52,69 @@ const mergeEnvScript: {
     envContents: string,
   ) => { contents: string; carriedOver: Array<string> };
 } = require(path.join(REPO_DIR, "Scripts", "Install", "MergeEnvTemplate.js"));
+
+// The defaults a release changed on purpose, as `npm run update` reads them (#12836).
+interface ChangedDefault {
+  key: string;
+  oldShipped: Array<string>;
+  newDefault: string;
+  lastShippedIn: string;
+  migrate: "auto" | "tell";
+}
+
+const changedDefaultsScript: {
+  KEEP_SETTING: string;
+  CHANGED_DEFAULTS: Array<ChangedDefault>;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "ChangedDefaults.js"));
+
+// Where npm run rollback and npm run update link a rollback to, and how they read a backup's name (#12887).
+const rollbackCheckScript: {
+  ROLLING_BACK_URL: string;
+  versionOfBackup: (name: string) => string | null;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "RollbackCheck.js"));
+
+// The datastore images the release notes compare, and where they link to (#12892).
+interface DatastoreImage {
+  datastore: string;
+  install: string;
+}
+
+const releaseNotesScript: {
+  DATASTORE_GUIDE: string;
+  DATASTORE_IMAGES: Array<DatastoreImage>;
+  datastoreImagesIn: (files: {
+    compose: string;
+    chart: string;
+  }) => Array<string | null>;
+} = require(
+  path.join(REPO_DIR, "Scripts", "Release", "GenerateReleaseNotes.js"),
+);
+
+// What promotes a release to the stable channel (#12895).
+interface StableCandidate {
+  version: string;
+  publishedAt: Date;
+}
+
+const stableChannelScript: {
+  STABLE_BRANCH: string;
+  STABLE_IMAGE_TAG: string;
+  STABLE_SOAK_DAYS: number;
+  STABLE_LABEL_MARKER: string;
+  hasMustDoList: (guide: string, major: number) => boolean;
+  pickStableRelease: (options: {
+    releases: Array<StableCandidate>;
+    current: string | null;
+    now: Date;
+    guideAt?: (release: StableCandidate) => string | null;
+  }) => { version: string | null; reason: string };
+  labelNotes: (notes: string, date: string) => string;
+} = require(path.join(REPO_DIR, "Scripts", "Release", "StableChannel.js"));
+
+// The branch npm run update follows for an APP_TAG (#12895).
+const updateScript: {
+  channelBranchOf: (appTag: string) => string | null;
+} = require(path.join(REPO_DIR, "Scripts", "Install", "Update.js"));
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 const PLACEHOLDER_SECRET: string = "please-change-this-to-random-value";
@@ -251,10 +323,22 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
   });
 
   it("updates Docker Compose with npm run update: settings merged in, images pulled, the stack restarted with --remove-orphans, ending with OneUptime is up!", () => {
-    expect(page).toContain("git checkout release\ngit pull\nnpm run update");
+    // npm run update fetches and moves the checkout itself, after its guard (#12882).
+    expect(page).toContain("git checkout release\nnpm run update\n");
     expect(page).toContain(
-      "`npm run update` adds new settings to your `config.env` without changing yours, pulls the new images and restarts OneUptime.",
+      "`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.",
     );
+    const update: string = source("Scripts/Install/Update.js");
+
+    // The names it added, said by the merge's own words (#12878).
+    expect(update).toContain("log(ok(describeAddedSettings(merged.added)));");
+
+    expect(update).toContain('} = require("./RunningVersion");');
+    expect(update).toMatch(/runGit\(\["fetch"\]/);
+    expect(update).toMatch(/\["merge",\s*"--ff-only"/);
+    expect(
+      update.indexOf("const backupResult = handlePreUpdateBackup("),
+    ).toBeLessThan(update.indexOf("if (!moveCheckout(plan,"));
     expect(page).toContain(
       "On Docker Compose, `npm run update` ends with **OneUptime is up!**",
     );
@@ -265,7 +349,7 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(scripts["update"]).toContain("node ./Scripts/Install/Update.js");
     expect(scripts["update"]).toContain("docker compose pull");
-    expect(scripts["update"]).toMatch(/npm run start$/);
+    expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
     expect(scripts["start"]).toContain("docker compose up --remove-orphans");
     /*
      * The status check prints "OneUptime is up!"; only the doctor's quiet
@@ -290,6 +374,9 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(merged.contents.split("\n")).toEqual([
       "KEPT_SETTING=yours",
+      "",
+      "# --- Added from config.example.env ---",
+      "",
       "NEW_SETTING=template-default",
     ]);
   });
@@ -317,6 +404,57 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(job.startsWith("{{- if and .Values.migrate.enabled")).toBe(true);
     expect(job).toContain("kind: Job");
+  });
+
+  it("refuses a Helm upgrade that skips a major version, in the chart and in the migration Job, unless migrate.allowMajorSkip (#12864)", () => {
+    expect(page).toContain(
+      "`helm upgrade` refuses an upgrade that skips a major version, and so does the migration Job: take the latest chart of each major version in turn, with `--version`. To skip one anyway, with a backup you have checked, set `migrate.allowMajorSkip: true` for that upgrade.",
+    );
+
+    // Off by default, and the schema knows it.
+    expect(
+      objectAt(yamlOf(`${CHART}/values.yaml`), "migrate")["allowMajorSkip"],
+    ).toBe(false);
+    expect(
+      objectAt(
+        JSON.parse(source(`${CHART}/values.schema.json`)) as Record<
+          string,
+          unknown
+        >,
+        "properties",
+        "migrate",
+        "properties",
+        "allowMajorSkip",
+      )["type"],
+    ).toBe("boolean");
+
+    // helm upgrade: from the version the app Deployment runs, where lookup reads the cluster.
+    const guard: string = source(`${CHART}/templates/major-version-guard.yaml`);
+
+    expect(guard).toContain("{{- if not .Values.migrate.allowMajorSkip }}");
+    expect(guard).toContain('lookup "apps/v1" "Deployment"');
+    expect(guard).toContain("Refusing to skip multiple major versions");
+
+    // The migration Job: told of the override as npm run update reads it, and checking before it migrates anything.
+    expect(source(`${CHART}/templates/migrate-job.yaml`)).toContain(
+      "- name: ONEUPTIME_ALLOW_MAJOR_SKIP",
+    );
+    expect(source("Scripts/Install/Update.js")).toContain(
+      "isTruthy(environment.ONEUPTIME_ALLOW_MAJOR_SKIP)",
+    );
+    expect(
+      source("packages/Common/Server/Utils/Database/MigratedVersion.ts"),
+    ).toContain('environment["ONEUPTIME_ALLOW_MAJOR_SKIP"]');
+
+    const migrate: string = source("packages/App/Migrate.ts");
+    const check: number = migrate.indexOf(
+      "await MigratedVersion.refuseMajorVersionSkip(",
+    );
+
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(
+      migrate.indexOf("await PostgresAppInstance.connect();"),
+    );
   });
 
   it("makes the migrations a blocking pre-upgrade hook with migrate.hook: true", () => {
@@ -353,7 +491,7 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(scheduledBackup).toContain("kind: ScheduledBackup");
     expect(scheduledBackup).toContain(
-      "{{- if and $cnpg.enabled $backup.enabled }}",
+      '{{- if and (include "oneuptime.postgres.onCnpg" .) $backup.enabled }}',
     );
   });
 });
@@ -387,6 +525,851 @@ describe("Upgrading: the notes for each version", () => {
   });
 });
 
+/*
+ * Breaking changes ship in minor releases too (RELEASING.md). npm run
+ * update, helm upgrade and the Admin Dashboard list the ones between the
+ * release that runs and the one an update brings (#12885).
+ */
+describe("Upgrading: breaking changes between releases, held to what lists them (#12885)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Breaking changes between releases";
+  const update: string = source("Scripts/Install/Update.js");
+  const review: string = source("Scripts/Install/BreakingChanges.js");
+
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+  const ledgerScript: { LEDGER_PATH: string; RELEASES_URL: string } = require(
+    path.join(REPO_DIR, "Scripts", "Install", "BreakingChanges.js"),
+  );
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+
+  it("is a section of How to upgrade, which the step to read the notes links", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(page).toContain(
+      `Minor releases carry breaking changes too: [Breaking changes between releases](#${slugifyMarkdownHeading(HEADING.slice(4))}) says where OneUptime lists the ones between the release you run and the one you are moving to.`,
+    );
+  });
+
+  it("has npm run update print them from the release it updates to, and ask, before the backup, the move and the pull", () => {
+    const reviewAt: number = update.indexOf(
+      "const review = reviewBreakingChanges({",
+    );
+
+    expect(reviewAt).toBeGreaterThan(-1);
+    // The backup going forward: the Enterprise Edition's, or backup.sh's (#12908).
+    expect(update.indexOf("await backUpBeforeUpdate(")).toBeGreaterThan(
+      reviewAt,
+    );
+    // Read with git from the commit the checkout moves to, before it moves.
+    expect(update).toContain("        commit: plan.move,\n");
+    expect(review).toContain(
+      'given.runGit(["show", `${given.commit}:${LEDGER_PATH}`], {',
+    );
+    // The images are pulled once Update.js is done.
+    expect(
+      (
+        JSON.parse(source("package.json")) as {
+          scripts: Record<string, string>;
+        }
+      ).scripts["update"],
+    ).toMatch(/^node \.\/Scripts\/Install\/Update\.js && /);
+    // "n" stops it; nobody at the terminal goes on.
+    expect(review).toContain('given.prompt("Go on with the update? [Y/n]: ")');
+    expect(review).toContain(
+      'if (answer === "" || answer === "y" || answer === "yes") {',
+    );
+    expect(review).toContain(
+      'if (!given.isInteractive) {\n    return { ok: true, action: "listed" };',
+    );
+    expect(page).toContain(
+      "| `npm run update` | Before it backs anything up, pulls an image or moves this folder's files. At a terminal it asks whether to go on, and `n` stops it with nothing changed. With nobody at the terminal, it goes on. | The list the release it updates to ships |",
+    );
+  });
+
+  it("has helm upgrade print them in its notes, from the list the chart ships and the release the app ran", () => {
+    expect(ledgerScript.LEDGER_PATH).toBe(
+      `${CHART}/files/breaking-changes.json`,
+    );
+    expect(fs.existsSync(path.join(REPO_DIR, ledgerScript.LEDGER_PATH))).toBe(
+      true,
+    );
+    expect(source(`${CHART}/templates/NOTES.txt`)).toContain(
+      '{{- with (include "oneuptime.breakingChangesNotes" .) }}',
+    );
+
+    const template: string = source(`${CHART}/templates/_breaking-changes.tpl`);
+
+    expect(template).toContain(
+      '{{- $ledger := .Files.Get "files/breaking-changes.json" | fromJson -}}',
+    );
+    expect(template).toContain(
+      '{{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace $deploymentName -}}',
+    );
+    expect(page).toContain(
+      "| `helm upgrade` | In the notes Helm prints at the end of the upgrade. `helm upgrade --dry-run=server` with the same values prints them before anything changes. | The list the chart ships, from the release the app ran |",
+    );
+  });
+
+  it("has the Admin Dashboard list them from the notes the update check reads, and links each release's notes", () => {
+    expect(
+      source("packages/Common/Server/Utils/UpdateCheck/GitHubUpdateCheck.ts"),
+    ).toContain(
+      'breakingChanges: ReleaseNotesUtil.getBreakingChanges(json["body"]),',
+    );
+    expect(
+      source("packages/Common/UI/Components/EditionLabel/EditionLabel.tsx"),
+    ).toContain('data-testid="edition-breaking-changes"');
+    expect(page).toContain(
+      "| The edition label and OneUptime Health, in the Admin Dashboard | While a newer release is out | Each release's notes on GitHub, as the daily [update check](/docs/self-hosted/update-checks) reads them |",
+    );
+    expect(page).toContain(
+      `read the notes of each release in between on [GitHub](${ledgerScript.RELEASES_URL}).`,
+    );
+  });
+});
+
+describe("Upgrading: settings whose default changed, held to the list npm run update reads (#12836)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Settings whose default changed";
+
+  // The table's rows: each cell, its inline code read as plain text.
+  const rows: Array<Array<string>> = ((): Array<Array<string>> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(HEADING);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const found: Array<Array<string>> = [];
+
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("#")) {
+        break;
+      }
+
+      if (line.startsWith("| `")) {
+        found.push(
+          line
+            .slice(2, -2)
+            .split(" | ")
+            .map((cell: string): string => {
+              return cell.trim();
+            }),
+        );
+      }
+    }
+
+    return found;
+  })();
+
+  it("lists every default npm run update knows, with its old and new value, the last release of the old one and what the update does", () => {
+    for (const entry of changedDefaultsScript.CHANGED_DEFAULTS) {
+      const row: Array<string> | undefined = rows.find(
+        (cells: Array<string>): boolean => {
+          return cells[0]!.split(", ").includes(`\`${entry.key}\``);
+        },
+      );
+
+      expect({ key: entry.key, listed: row !== undefined }).toEqual({
+        key: entry.key,
+        listed: true,
+      });
+      expect(row![1]).toContain(`\`${entry.oldShipped[0]}\``);
+      expect(row![1]).toContain(`up to ${entry.lastShippedIn}`);
+      expect(row![2]).toBe(
+        entry.newDefault === "" ? "empty" : `\`${entry.newDefault}\``,
+      );
+      expect(row![4]).toMatch(
+        entry.migrate === "auto"
+          ? /^Sets the new default$/
+          : /^Says so, and leaves (it|them)$/,
+      );
+    }
+  });
+
+  it("lists no setting npm run update does not know", () => {
+    const known: Array<string> = changedDefaultsScript.CHANGED_DEFAULTS.map(
+      (entry: ChangedDefault): string => {
+        return `\`${entry.key}\``;
+      },
+    );
+
+    for (const cells of rows) {
+      for (const setting of cells[0]!.split(", ")) {
+        expect({ setting, known: known.includes(setting) }).toEqual({
+          setting,
+          known: true,
+        });
+      }
+    }
+  });
+
+  it("keeps an old default with the setting npm run update and npm run doctor read, for good or for one update", () => {
+    const keep: string = changedDefaultsScript.KEEP_SETTING;
+
+    expect(keep).toBe("ONEUPTIME_KEEP_OLD_DEFAULTS");
+    expect(page).toContain(
+      `To keep an old default, name its setting in \`${keep}\` in \`config.env\``,
+    );
+    expect(page).toContain(`run \`${keep}=true npm run update\`.`);
+    expect(source("Scripts/Install/Update.js")).toContain(
+      `environment.${keep}`,
+    );
+  });
+
+  it("is where OneUptime Health's warning on telemetry writes points", () => {
+    expect(INSTALLATION_HEALTH_GUIDES.changedDefaults).toBe(
+      `/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+  });
+});
+
+describe("Upgrading: datastore versions, held to the images each install runs (#12892)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Datastore versions";
+  const INSTALLS: Array<string> = [
+    "Docker Compose",
+    "Helm",
+    "Helm with CloudNativePG",
+  ];
+  // A row of the table: "| 17.1.0 | ClickHouse | …".
+  const RELEASE_ROW: RegExp = /^\| \d+\.\d+\.\d+ \|/;
+
+  // Today's image of each of the release notes' datastores, as they read it.
+  const today: Array<string | null> = releaseNotesScript.datastoreImagesIn({
+    compose: source("docker-compose.base.yml"),
+    chart: source(`${CHART}/values.yaml`),
+  });
+
+  const imageOf: (datastore: string, install: string) => string = (
+    datastore: string,
+    install: string,
+  ): string => {
+    const index: number = releaseNotesScript.DATASTORE_IMAGES.findIndex(
+      (image: DatastoreImage): boolean => {
+        return image.datastore === datastore && image.install === install;
+      },
+    );
+
+    expect(index).toBeGreaterThan(-1);
+    expect(today[index]).not.toBeNull();
+
+    return today[index]!;
+  };
+
+  const tagOf: (image: string) => string = (image: string): string => {
+    return image.slice(image.lastIndexOf(":") + 1);
+  };
+
+  // "PostgreSQL, ClickHouse and Redis" and "Docker Compose and Helm" alike.
+  const namesIn: (cell: string) => Array<string> = (
+    cell: string,
+  ): Array<string> => {
+    return cell.split(/, | and /);
+  };
+
+  // The table's rows, newest first: each cell as it is written.
+  const rows: Array<Array<string>> = ((): Array<Array<string>> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(HEADING);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const found: Array<Array<string>> = [];
+
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("#")) {
+        break;
+      }
+
+      if (RELEASE_ROW.test(line)) {
+        found.push(
+          line
+            .slice(2, -2)
+            .split(" | ")
+            .map((cell: string): string => {
+              return cell.trim();
+            }),
+        );
+      }
+    }
+
+    return found;
+  })();
+
+  it("is a section of How to upgrade, where every release's notes link", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(releaseNotesScript.DATASTORE_GUIDE).toBe(
+      `https://oneuptime.com/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+    expect(page).toContain(
+      "[Datastore versions](#datastore-versions) says which of those moves can go back on the same data.",
+    );
+  });
+
+  it("lists the moves newest first, with the names the release notes give the datastores and the installs", () => {
+    const versions: Array<Array<number>> = rows.map(
+      (cells: Array<string>): Array<number> => {
+        return cells[0]!.split(".").map(Number);
+      },
+    );
+
+    expect(rows.length).toBeGreaterThan(10);
+    versions.slice(1).forEach((version: Array<number>, index: number) => {
+      const newer: Array<number> = versions[index]!;
+      const order: number =
+        newer[0]! - version[0]! ||
+        newer[1]! - version[1]! ||
+        newer[2]! - version[2]!;
+
+      expect({ row: rows[index + 1]![0], newestFirst: order >= 0 }).toEqual({
+        row: rows[index + 1]![0],
+        newestFirst: true,
+      });
+    });
+
+    for (const cells of rows) {
+      expect(cells).toHaveLength(5);
+
+      for (const datastore of namesIn(cells[1]!)) {
+        expect(["PostgreSQL", "ClickHouse", "Valkey", "Redis"]).toContain(
+          datastore,
+        );
+      }
+
+      for (const install of namesIn(cells[2]!)) {
+        expect(INSTALLS).toContain(install);
+      }
+    }
+  });
+
+  it("ends each datastore's moves on each install at the image it runs today", () => {
+    for (const image of releaseNotesScript.DATASTORE_IMAGES) {
+      if (!INSTALLS.includes(image.install)) {
+        continue;
+      }
+
+      const row: Array<string> | undefined = rows.find(
+        (cells: Array<string>): boolean => {
+          return (
+            namesIn(cells[1]!).includes(image.datastore) &&
+            namesIn(cells[2]!).includes(image.install)
+          );
+        },
+      );
+      const running: string = imageOf(image.datastore, image.install);
+
+      expect({ ...image, listed: row !== undefined }).toEqual({
+        ...image,
+        listed: true,
+      });
+      expect([`\`${running}\``, `\`${tagOf(running)}\``]).toContain(row![4]);
+    }
+  });
+
+  it("moves the Altinity operator's ClickHouse with the chart's own", () => {
+    expect(imageOf("ClickHouse", "Helm with the Altinity operator")).toBe(
+      imageOf("ClickHouse", "Helm"),
+    );
+    expect(page).toContain(
+      "On Helm, the Altinity operator's ClickHouse moves with the chart's own:",
+    );
+  });
+
+  it("names today's versions for a datastore of your own, and the chart's settings for one", () => {
+    const line: string | undefined = page.split("\n").find((text: string) => {
+      return text.startsWith("An external PostgreSQL, ClickHouse or Valkey");
+    });
+    const postgres: string = tagOf(imageOf("PostgreSQL", "Docker Compose"));
+    const clickhouse: string = tagOf(imageOf("ClickHouse", "Docker Compose"));
+    const valkey: string = tagOf(imageOf("Valkey", "Docker Compose"));
+
+    expect(line).toBeDefined();
+    expect(tagOf(imageOf("PostgreSQL", "Helm"))).toBe(postgres);
+    expect(line).toContain(`PostgreSQL ${postgres} or newer`);
+    expect(tagOf(imageOf("ClickHouse", "Helm"))).toBe(clickhouse);
+    expect(line).toContain(
+      `ClickHouse \`${clickhouse}\` or a later ${clickhouse.split(".").slice(0, 2).join(".")}`,
+    );
+    expect(tagOf(imageOf("Valkey", "Helm"))).toBe(valkey);
+    expect(line).toContain(`Valkey ${valkey.replace(/-alpine$/, "")},`);
+
+    const values: Record<string, unknown> = yamlOf(`${CHART}/values.yaml`);
+
+    for (const key of [
+      "externalPostgres",
+      "externalClickhouse",
+      "externalValkey",
+    ]) {
+      expect(line).toContain(`\`${key}\``);
+      expect(values[key]).toBeDefined();
+    }
+  });
+
+  it("reads the major version of the chart's PostgreSQL data where the chart keeps it, and keeps it with the values the chart reads", () => {
+    const statefulSet: string = source(
+      `${CHART}/templates/postgresql-statefulset.yaml`,
+    );
+
+    expect(statefulSet).toContain(
+      "kind: StatefulSet\nmetadata:\n  name: {{ .Release.Name }}-postgresql\n",
+    );
+    expect(statefulSet).toContain("      - name: postgresql\n");
+    expect(statefulSet).toContain(
+      '        - name: PGDATA\n          value: "/var/lib/postgresql/data/data"\n',
+    );
+    expect(page).toContain(
+      "```bash\nkubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION\n```",
+    );
+    expect(page).toContain(
+      '```yaml\npostgresql:\n  image:\n    tag: "17"\n```',
+    );
+
+    const values: Record<string, unknown> = yamlOf(`${CHART}/values.yaml`);
+
+    expect(objectAt(values, "postgresql", "image")["tag"]).toBe(
+      tagOf(imageOf("PostgreSQL", "Helm")),
+    );
+    expect(objectAt(values, "postgresOperator", "cnpg")["imageName"]).toBe(
+      imageOf("PostgreSQL", "Helm with CloudNativePG"),
+    );
+    expect(page).toContain("and `postgresOperator.cnpg.imageName` keeps it");
+  });
+});
+
+/*
+ * Release channels (#12895): what the page says the stable channel is and how
+ * an install follows it, held to the script that picks the release, the
+ * workflow that promotes it once a day, npm run update, the server and the
+ * chart.
+ */
+describe("Upgrading: release channels, held to what promotes and follows them (#12895)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Release channels";
+  const DAY_IN_MS: number = 24 * 60 * 60 * 1000;
+  const NOW: Date = new Date("2026-12-04T06:17:00Z");
+
+  const daysAgo: (days: number) => Date = (days: number): Date => {
+    return new Date(NOW.getTime() - days * DAY_IN_MS);
+  };
+
+  const proven: (version: string) => StableCandidate = (
+    version: string,
+  ): StableCandidate => {
+    return { version: version, publishedAt: daysAgo(30) };
+  };
+
+  it("is a section of How to upgrade, at the address the Docker Compose guide links", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(readPage("en", "installation/docker-compose")).toContain(
+      `[Release channels](/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))})`,
+    );
+  });
+
+  it("names each channel by the APP_TAG npm run update and the update check read for it, and leaves a pinned version where it is", () => {
+    expect(page).toContain(
+      "| `release` | Every release, as soon as it is out. The default. | `APP_TAG=release`, or `enterprise-release` | The newest chart |",
+    );
+    expect(page).toContain(
+      "| `stable` | The newest release that has been out for a week with no fix release. Fewer updates, each one proven. | `APP_TAG=stable`, or `enterprise-stable` | The chart of the newest stable release, with `updateCheck.channel: stable` |",
+    );
+    expect(page).toContain(
+      "`release` stays the newest release, and a pinned version, such as `APP_TAG=18.3.0`, stays where it is.",
+    );
+
+    for (const [appTag, branch, channel] of [
+      ["release", "release", ReleaseChannel.Release],
+      ["enterprise-release", "release", ReleaseChannel.Release],
+      ["stable", "stable", ReleaseChannel.Stable],
+      ["enterprise-stable", "stable", ReleaseChannel.Stable],
+      ["18.3.0", null, ReleaseChannel.Release],
+    ] as Array<[string, string | null, ReleaseChannel]>) {
+      expect({
+        appTag: appTag,
+        branch: updateScript.channelBranchOf(appTag),
+        channel: ReleaseChannelUtil.fromSetting(appTag),
+      }).toEqual({ appTag: appTag, branch: branch, channel: channel });
+    }
+  });
+
+  it("moves stable once a day to the newest release out 7 days with no fix release of its major and minor version", () => {
+    expect(stableChannelScript.STABLE_SOAK_DAYS).toBe(7);
+    expect(source(".github/workflows/stable-channel.yml")).toContain(
+      '- cron: "17 6 * * *"',
+    );
+    expect(page).toContain(
+      "Once a day, the stable channel moves to the newest release that has been out for 7 days with no fix release of its major and minor version.",
+    );
+
+    // 18.1.0 needed 18.1.1, which is not out 7 days; 18.3.0 is 2 days old.
+    const releases: Array<StableCandidate> = [
+      { version: "18.3.0", publishedAt: daysAgo(2) },
+      { version: "18.2.0", publishedAt: daysAgo(8) },
+      { version: "18.1.1", publishedAt: daysAgo(5) },
+      { version: "18.1.0", publishedAt: daysAgo(10) },
+    ];
+
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: releases,
+        current: "18.0.0",
+        now: NOW,
+      }).version,
+    ).toBe("18.2.0");
+
+    // Once 18.2.0 needs a fix release too, stable stays where it is.
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [{ version: "18.2.1", publishedAt: daysAgo(1) }, ...releases],
+        current: "18.0.0",
+        now: NOW,
+      }).version,
+    ).toBeNull();
+  });
+
+  it("never skips a major version, and moves into one only once its notes on this page say what to do for it", () => {
+    const guide: string = readPage("en", PAGE);
+
+    expect(page).toContain(
+      "It never skips a major version, and it moves to a new major version only once that version's notes on this page say what you need to do for it.",
+    );
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [proven("19.0.0")],
+        current: "17.5.0",
+        now: NOW,
+      }).version,
+    ).toBeNull();
+    expect(stableChannelScript.hasMustDoList(guide, 18)).toBe(true);
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [proven("18.0.0")],
+        current: "17.5.0",
+        now: NOW,
+        guideAt: (): string => {
+          return guide;
+        },
+      }).version,
+    ).toBe("18.0.0");
+    expect(
+      stableChannelScript.pickStableRelease({
+        releases: [proven("18.0.0")],
+        current: "17.5.0",
+        now: NOW,
+        guideAt: (): null => {
+          return null;
+        },
+      }).version,
+    ).toBeNull();
+  });
+
+  it("labels the release's notes, which the update check reads, and moves the stable branch and image tags to it, never release's", () => {
+    const workflow: string = source(".github/workflows/stable-channel.yml");
+
+    expect(page).toContain(
+      "That release's notes on [GitHub](https://github.com/OneUptime/oneuptime/releases) then begin with \"Stable channel\", and the `stable` branch and the images' `stable` and `enterprise-stable` tags point at it.",
+    );
+    expect(stableChannelScript.STABLE_LABEL_MARKER).toBe(STABLE_RELEASE_LABEL);
+    expect(
+      stableChannelScript.labelNotes("## What's new", "2026-12-04"),
+    ).toContain(
+      `${STABLE_RELEASE_LABEL}\n> **Stable channel** since 2026-12-04:`,
+    );
+    expect(workflow).toContain(
+      'node Scripts/Release/StableChannel.js label --notes "$RUNNER_TEMP/notes.md"',
+    );
+
+    expect(stableChannelScript.STABLE_BRANCH).toBe("stable");
+    expect(stableChannelScript.STABLE_IMAGE_TAG).toBe("stable");
+    expect(workflow).toContain('git push origin "${commit}:refs/heads/stable"');
+    expect(workflow).toContain('--tag "oneuptime/${image}:stable"');
+    expect(workflow).toContain('--tag "oneuptime/${image}:enterprise-stable"');
+    expect(workflow).not.toContain("refs/heads/release");
+    expect(workflow).not.toContain(':release"');
+  });
+
+  it("has npm run update move a Docker Compose folder to the stable branch, and stop where stable is older than what runs", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(page).toContain(
+      "- On Docker Compose, set `APP_TAG=stable` in `config.env`, then run `npm run update`. It moves this folder to the `stable` branch and follows it from then on, as it follows `release` with `APP_TAG=release`.",
+    );
+    expect(update).toContain(
+      "Moved this checkout from the ${plan.switchFrom} branch to ${plan.branch}, which npm run update follows from now on.",
+    );
+    expect(page).toContain(
+      "When the release that runs is newer than the newest stable release, it stops before it changes anything: set `APP_TAG` to the release that runs until the stable channel passes it.",
+    );
+    expect(update).toContain(
+      "Going back to it would be a rollback, so nothing was updated or restarted, and the checkout is where it was. To stay on ${from.version} until the ${plan.branch} channel passes it, set APP_TAG to it",
+    );
+  });
+
+  it("has Kubernetes follow it with the chart of the stable release, published under the release's version, and updateCheck.channel", () => {
+    const schema: Record<string, unknown> = JSON.parse(
+      source(`${CHART}/values.schema.json`),
+    ) as Record<string, unknown>;
+
+    expect(page).toContain(
+      "- On Kubernetes, upgrade to the chart of the newest stable release, whose version is the release's, with `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml`, and set `updateCheck.channel: stable` in your values file.",
+    );
+    expect(source(".github/workflows/release.yml")).toContain(
+      "oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}",
+    );
+    expect(
+      objectAt(yamlOf(`${CHART}/values.yaml`), "updateCheck"),
+    ).toHaveProperty("channel");
+    expect(
+      objectAt(schema, "properties", "updateCheck", "properties", "channel")[
+        "enum"
+      ],
+    ).toContain("stable");
+  });
+});
+
+describe("Upgrading: rolling back, held to what does it (#12887)", () => {
+  const page: string = englishPage();
+  const HEADING: string = "### Rolling back";
+  const MAJOR_VERSIONS: string = "#### Going back across a major version";
+  const BACKUP: string = "db-2026-12-01T0215Z-v17.3.0.backup";
+
+  // The lines of the page from `heading` to the next heading.
+  const sectionLines: (heading: string) => Array<string> = (
+    heading: string,
+  ): Array<string> => {
+    const lines: Array<string> = page.split("\n");
+    const start: number = lines.indexOf(heading);
+
+    expect(start).toBeGreaterThan(-1);
+
+    const end: number = lines.findIndex((line: string, index: number) => {
+      return index > start && line.startsWith("#");
+    });
+
+    return lines.slice(start + 1, end);
+  };
+
+  it("is one section of How to upgrade, where npm run rollback and npm run update point", () => {
+    const lines: Array<string> = page.split("\n");
+
+    expect(
+      lines.filter((line: string): boolean => {
+        return line === HEADING;
+      }),
+    ).toHaveLength(1);
+    expect(
+      lines
+        .slice(0, lines.indexOf(HEADING))
+        .filter((line: string): boolean => {
+          return line.startsWith("## ");
+        })
+        .pop(),
+    ).toBe("## How to upgrade");
+    expect(rollbackCheckScript.ROLLING_BACK_URL).toBe(
+      `https://oneuptime.com/docs/installation/upgrading#${slugifyMarkdownHeading(HEADING.slice(4))}`,
+    );
+  });
+
+  it("says what to run, what stays and when to restore instead for Docker Compose, Helm and Helm with CloudNativePG", () => {
+    const rows: Array<Array<string>> = sectionLines(HEADING)
+      .filter((line: string): boolean => {
+        return line.startsWith("| ") && !line.startsWith("| ---");
+      })
+      .map((line: string): Array<string> => {
+        return line
+          .slice(2, -2)
+          .split(" | ")
+          .map((cell: string): string => {
+            return cell.trim();
+          });
+      });
+
+    expect(
+      rows.map((cells: Array<string>): string => {
+        return cells[0]!;
+      }),
+    ).toEqual([
+      "Install",
+      "Docker Compose",
+      "Kubernetes with Helm",
+      "Kubernetes with Helm and CloudNativePG",
+    ]);
+    expect(rows[0]).toEqual([
+      "Install",
+      "What to run",
+      "What stays",
+      "When to restore instead",
+    ]);
+    expect(rows[1]![1]).toBe("`npm run rollback`");
+    expect(rows[1]![3]).toContain(
+      "`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback`",
+    );
+    expect(rows[2]![1]).toBe("`helm rollback my-oneuptime`");
+    expect(rows[3]![1]).toBe("`helm rollback my-oneuptime`");
+  });
+
+  it("goes back on Docker Compose with npm run rollback: npm run update's chain, with Rollback.js first, which reads the release or the backup to go back to", () => {
+    const scripts: Record<string, string> = (
+      JSON.parse(source("package.json")) as {
+        scripts: Record<string, string>;
+      }
+    ).scripts;
+
+    expect(scripts["rollback"]!.split(" && ")[0]).toBe(
+      "node ./Scripts/Install/Rollback.js",
+    );
+    expect(scripts["rollback"]!.split(" && ").slice(1)).toEqual(
+      scripts["update"]!.split(" && ").slice(1),
+    );
+
+    const rollback: string = source("Scripts/Install/Rollback.js");
+
+    expect(page).toContain(
+      "as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`.",
+    );
+    expect(rollback).toContain("env.ONEUPTIME_ROLLBACK_TO");
+    expect(page).toContain(
+      `\`\`\`bash\nONEUPTIME_ROLLBACK_RESTORE=${BACKUP} npm run rollback\n\`\`\``,
+    );
+    expect(rollback).toContain("env.ONEUPTIME_ROLLBACK_RESTORE");
+    // A backup named as backup.sh names one, by the release it names.
+    expect(rollbackCheckScript.versionOfBackup(BACKUP)).toBe("17.3.0");
+    expect(page).toContain("with `restore.sh --rollback`,");
+    expect(source("restore.sh")).toContain('--rollback) ROLLBACK="true" ;;');
+  });
+
+  it("goes back as far as the oldest release npm run update moves to, and further by hand with the scripts every release has", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain("(Scripts/Install/WithConfig.sh came in 14.0.94)");
+    expect(update).toContain(
+      'const OLDEST_FILE_NEEDED = "Scripts/Install/WithConfig.sh";',
+    );
+    expect(page).toContain(
+      "`npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.",
+    );
+    expect(page).toContain(
+      "- **Docker Compose:** check out the 13 release you ran (`git checkout 13.0.8`), set `APP_TAG` to it (`13.0.8`, or `enterprise-13.0.8`), and run `npm run pull` and `npm start`: `npm run rollback` goes back only as far as 14.0.94.",
+    );
+  });
+
+  it("follows the newest release again with the command a blocked npm run update prints for it", () => {
+    const update: string = source("Scripts/Install/Update.js");
+
+    expect(update).toContain(
+      'const PIN_COMMAND = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";',
+    );
+    // APP_TAG back at release on the release branch (stable on stable, #12895).
+    expect(update).toContain('const RELEASE_BRANCH = "release";');
+    expect(update).toContain(
+      "step.branch === STABLE_BRANCH ? STABLE_BRANCH : RELEASE_BRANCH;",
+    );
+    expect(update).toContain(
+      "command = `git checkout ${step.branch} && ${PIN_COMMAND} ${prefix}${channel} && npm run update`;",
+    );
+    expect(page).toContain(
+      "```bash\ngit checkout release\nnode ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release\nnpm run update\n```",
+    );
+  });
+
+  it("goes back on Kubernetes with helm rollback, whose images go back while the published chart pins them, and leaves the CloudNativePG cluster", () => {
+    expect(page).toContain("```bash\nhelm rollback my-oneuptime\n```");
+    expect(page).toContain(
+      "The images go back while `image.tag` names a version, as the published chart sets it",
+    );
+    expect(source(".github/workflows/release.yml")).toContain(
+      'sed -i "s/^  tag: release$/  tag: \\"${IMAGE_TAG}\\"/" oneuptime/values.yaml',
+    );
+    expect(source(`${CHART}/templates/postgresql-cnpg-cluster.yaml`)).toContain(
+      "helm.sh/resource-policy: keep",
+    );
+
+    const runbook: string = source("HelmChart/Docs/Postgres.md");
+
+    expect(runbook).toContain("### Backups (CloudNativePG volume snapshots)");
+    expect(runbook).toContain("`bootstrap.recovery`");
+    expect(page).toContain(
+      "(https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)",
+    );
+  });
+
+  it("links each major version's notes on going back to a heading of the page", () => {
+    const anchors: Array<string> = readMarkdownHeadings(
+      readPage("en", PAGE),
+    ).map((heading: MarkdownHeading): string => {
+      return heading.anchor;
+    });
+    const linked: Array<string> = sectionLines(MAJOR_VERSIONS)
+      .filter((line: string): boolean => {
+        return line.startsWith("| From ");
+      })
+      .map((line: string): Array<string> => {
+        return [...line.matchAll(/\]\(#([^)]+)\)/g)].map(
+          (match: RegExpMatchArray): string => {
+            return match[1]!;
+          },
+        );
+      })
+      .flat();
+
+    expect(linked).toEqual([
+      "what-you-need-to-do-for-16",
+      "rolling-back-to-13",
+      "kubernetes-agent-chart-the-kubernetes-ai-agent",
+      "rolling-back-to-12",
+      "upgrading-from-oneuptime-11-12",
+      "before-upgrading-rename-the-old-tables",
+    ]);
+
+    for (const anchor of linked) {
+      expect({ anchor, heading: anchors.includes(anchor) }).toEqual({
+        anchor,
+        heading: true,
+      });
+    }
+  });
+});
+
 describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
   const page: string = englishPage();
 
@@ -414,7 +1397,9 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
       "services",
     );
 
-    expect(compose).toContain("image: valkey/valkey:9.1-alpine");
+    expect(compose).toContain(
+      "image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine",
+    );
     expect(services["redis"]).toBeUndefined();
     expect(objectAt(services, "valkey")["volumes"]).toEqual(["valkey:/data"]);
     expect(
@@ -517,13 +1502,24 @@ describe("Upgrading from 12 → 13: the cache rename, held to the code", () => {
       "Set `valkey.legacyServiceAlias: false` to drop it once every workload has rolled.",
     );
 
+    /*
+     * templates/_secrets.tpl names <release>-redis's redis-password as where
+     * <release>-valkey's valkey-password is kept when it holds none, and
+     * reads it there; templates/secrets.yaml writes what that finds.
+     */
+    const generated: string = source(`${CHART}/templates/_secrets.tpl`);
+
+    expect(generated).toContain(
+      '{{- $entry := dict "key" "valkey-password" "setting" "valkey.auth.password" "fallback" (dict "secret" (printf "%s-redis" $release) "key" "redis-password") -}}',
+    );
+    expect(generated).toContain(
+      '{{- $data = index (((lookup "v1" "Secret" .Namespace $entry.fallback.secret).data) | default dict) $entry.fallback.key -}}',
+    );
+
     const secrets: string = source(`${CHART}/templates/secrets.yaml`);
 
     expect(secrets).toContain(
-      '(lookup "v1" "Secret" $.Release.Namespace (printf "%s-redis" $.Release.Name))',
-    );
-    expect(secrets).toContain(
-      'valkey-password: {{ index $existingRedisSecretData "redis-password" | b64dec | quote }}',
+      '{{ $entry.key }}: {{ include "oneuptime.generatedSecretValue" (dict "Entry" $entry "Kept" $kept "Secret" $secret.name "Namespace" $secret.namespace) }}',
     );
     expect(secrets).toContain('"helm.sh/resource-policy": "keep"');
 
@@ -648,8 +1644,12 @@ describe("Upgrading from 11 → 12: the Runner merge's Compose and Helm steps", 
       "AI_AGENT_KEY=yours",
     );
 
+    // Appended under the header the merge puts above what it adds (#12878).
     expect(merged.contents.split("\n")).toEqual([
       "AI_AGENT_KEY=yours",
+      "",
+      "# --- Added from config.example.env ---",
+      "",
       `ONEUPTIME_RUNNER_KEY=${PLACEHOLDER_SECRET}`,
     ]);
   });

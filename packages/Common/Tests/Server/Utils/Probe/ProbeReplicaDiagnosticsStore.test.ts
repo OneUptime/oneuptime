@@ -208,6 +208,7 @@ describe("ProbeReplicaDiagnosticsStore", () => {
       NOW.getTime() - (PROBE_REPLICA_DIAGNOSTICS_TTL_SECONDS + 30) * 1000,
     );
 
+    // Received, on OneUptime's clock, longer than the TTL ago (#12967).
     await ProbeReplicaDiagnosticsStore.recordReplicaDiagnostics({
       probeId,
       diagnostics: makeDiagnostics({
@@ -215,7 +216,7 @@ describe("ProbeReplicaDiagnosticsStore", () => {
         hostname: "probe-old",
         reportedAt: expiredAt.toISOString(),
       }),
-      now: NOW,
+      now: expiredAt,
     });
     await ProbeReplicaDiagnosticsStore.recordReplicaDiagnostics({
       probeId,
@@ -238,6 +239,64 @@ describe("ProbeReplicaDiagnosticsStore", () => {
         return r.instanceId;
       }),
     ).toEqual(["fresh-pod"]);
+  });
+
+  test("keeps a snapshot by when OneUptime received it, not by the time a slow probe clock stamped on it (#12967)", async () => {
+    const probeId: ObjectID = ObjectID.generate();
+    const tenMinutesBehind: Date = new Date(NOW.getTime() - 10 * 60 * 1000);
+
+    await ProbeReplicaDiagnosticsStore.recordReplicaDiagnostics({
+      probeId,
+      diagnostics: makeDiagnostics({
+        instanceId: "slow-clock",
+        reportedAt: tenMinutesBehind.toISOString(),
+      }),
+      now: NOW,
+    });
+
+    const read: Array<ProbeReplicaDiagnostics> =
+      await ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics(
+        probeId,
+        new Date(NOW.getTime() + 60 * 1000),
+      );
+
+    expect(read).toHaveLength(1);
+    expect(read[0]!.reportedAt).toBe(tenMinutesBehind.toISOString());
+    expect(read[0]!.receivedAt).toBe(NOW.toISOString());
+    expect(read[0]!.clockSkewMs).toBe(10 * 60 * 1000);
+  });
+
+  test("reads a snapshot kept before receivedAt was, by its reportedAt", async () => {
+    const probeId: ObjectID = ObjectID.generate();
+    const key: string = ProbeReplicaDiagnosticsStore.keyFor(probeId);
+
+    mockRedisState.hashes.set(key, {
+      "kept-before": JSON.stringify(
+        makeDiagnostics({
+          instanceId: "kept-before",
+          reportedAt: new Date(NOW.getTime() - 60 * 1000).toISOString(),
+        }),
+      ),
+      "kept-long-before": JSON.stringify(
+        makeDiagnostics({
+          instanceId: "kept-long-before",
+          reportedAt: new Date(NOW.getTime() - 10 * 60 * 1000).toISOString(),
+        }),
+      ),
+    });
+
+    const read: Array<ProbeReplicaDiagnostics> =
+      await ProbeReplicaDiagnosticsStore.getProbeReplicaDiagnostics(
+        probeId,
+        NOW,
+      );
+
+    expect(
+      read.map((r: ProbeReplicaDiagnostics) => {
+        return r.instanceId;
+      }),
+    ).toEqual(["kept-before"]);
+    expect(read[0]!.clockSkewMs).toBeUndefined();
   });
 
   test("enforces MAX_REPLICAS_PER_PROBE by pruning oldest entries when exceeded", async () => {

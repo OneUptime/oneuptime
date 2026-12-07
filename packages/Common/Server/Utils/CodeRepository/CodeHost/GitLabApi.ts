@@ -1824,6 +1824,90 @@ export default class GitLabApi {
     };
   }
 
+  // One commit, and the files it changed with unified diff patches when available.
+  public async getCommitWithPatches(data: {
+    project: string;
+    sha: string;
+  }): Promise<{
+    commit: CodeHostCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }> {
+    const path: string = `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}`;
+    const answer: CodeHostApiAnswer = await this.client.getJson(path);
+    const commit: CodeHostCommitSummary | null = GitLabApi.readCommit(
+      answer.json,
+    );
+
+    if (!commit) {
+      throw GitLabApi.badAnswer("the commit");
+    }
+
+    const diff: CodeHostApiAnswer = await this.client.getJson(`${path}/diff`, {
+      per_page: GITLAB_PAGE_SIZE,
+      page: 1,
+    });
+
+    const entries: JSONArray = Array.isArray(diff.json)
+      ? (diff.json as JSONArray)
+      : [];
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of entries) {
+      const parsed: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (parsed) {
+        files.push(parsed);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return { commit, files };
+  }
+
+  // Recent commits touching a specific repository file path, newest first.
+  public async listCommitsForFile(data: {
+    project: string;
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<CodeHostCommitSummary>> {
+    const perPage: number = Math.max(
+      1,
+      Math.min(CODE_HOST_MAX_COMMITS, Math.floor(data.limit ?? 10)),
+    );
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/repository/commits`,
+      {
+        path: data.filePath,
+        per_page: perPage,
+        page: 1,
+        ...(data.ref && data.ref.trim() ? { ref_name: data.ref.trim() } : {}),
+      },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<CodeHostCommitSummary> = [];
+
+    for (const entry of entries) {
+      const commit: CodeHostCommitSummary | null = GitLabApi.readCommit(entry);
+
+      if (commit) {
+        commits.push(commit);
+      }
+
+      if (commits.length >= perPage) {
+        break;
+      }
+    }
+
+    return commits;
+  }
+
   // The merge requests a commit is in, as GitLab lists them.
   public async listMergeRequestsOfCommit(data: {
     project: string;
@@ -1866,6 +1950,202 @@ export default class GitLabApi {
     }
 
     return mergeRequests;
+  }
+
+  /*
+   * Chronological commits on a merge request (oldest first), with author email
+   * for distinguishing OneUptime AI commits from human follow-up commits.
+   */
+  public async listMergeRequestCommits(data: {
+    project: string;
+    iid: number;
+  }): Promise<
+    Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorEmail?: string | undefined;
+    }>
+  > {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/commits`,
+      { per_page: GITLAB_PAGE_SIZE, page: 1 },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<{
+      sha: string;
+      message: string;
+      authorName: string;
+      authorEmail?: string | undefined;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const sha: string = CodeHostText.readString(obj["id"]);
+
+      if (!CodeHostText.isCommitSha(sha)) {
+        continue;
+      }
+
+      const message: string =
+        CodeHostText.readString(obj["message"]) ||
+        CodeHostText.readString(obj["title"]);
+      const authorEmail: string = CodeHostText.readString(obj["author_email"]);
+
+      commits.push({
+        sha,
+        message: (message.split("\n")[0] || "").trim(),
+        authorName: CodeHostText.readString(obj["author_name"]) || "unknown",
+        ...(authorEmail ? { authorEmail } : {}),
+      });
+    }
+
+    // GitLab returns merge request commits newest first; reverse to chronological.
+    return commits.reverse();
+  }
+
+  // Compares two commits on GitLab and preserves unified diff patches.
+  public async compareCommitsWithPatches(data: {
+    project: string;
+    base: string;
+    head: string;
+  }): Promise<Array<CodeHostChangedFile>> {
+    const forward: JSONObject = await this.readCompare({
+      project: data.project,
+      from: data.base,
+      to: data.head,
+    });
+    const rawDiffs: unknown = forward["diffs"];
+
+    if (!Array.isArray(rawDiffs)) {
+      return [];
+    }
+
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of rawDiffs as JSONArray) {
+      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (file) {
+        files.push(file);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return files;
+  }
+
+  // One commit's changed files with unified diff patches.
+  public async getCommitFilesWithPatches(data: {
+    project: string;
+    sha: string;
+  }): Promise<Array<CodeHostChangedFile>> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}/diff`,
+      { per_page: GITLAB_PAGE_SIZE, page: 1 },
+    );
+
+    if (!Array.isArray(answer.json)) {
+      return [];
+    }
+
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of answer.json as JSONArray) {
+      const file: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (file) {
+        files.push(file);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return files;
+  }
+
+  // Non-system notes (review & discussion comments) on a merge request.
+  public async listMergeRequestNotes(data: {
+    project: string;
+    iid: number;
+    maxNotes?: number | undefined;
+  }): Promise<
+    Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      filePath?: string | undefined;
+      createdAt: string;
+    }>
+  > {
+    const limit: number = Math.min(Math.max(data.maxNotes ?? 50, 1), 100);
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/merge_requests/${Math.floor(data.iid)}/notes`,
+      { sort: "desc", order_by: "created_at", per_page: limit },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const notes: Array<{
+      id: number;
+      body: string;
+      authorLogin: string;
+      isBot: boolean;
+      filePath?: string | undefined;
+      createdAt: string;
+    }> = [];
+
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+
+      if (obj["system"] === true) {
+        continue;
+      }
+
+      const body: string = CodeHostText.readString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const author: JSONObject = (obj["author"] as JSONObject) || {};
+      const position: JSONObject | undefined =
+        obj["position"] && typeof obj["position"] === "object"
+          ? (obj["position"] as JSONObject)
+          : undefined;
+      const filePath: string = CodeHostText.readString(
+        position?.["new_path"] || position?.["old_path"],
+      );
+
+      notes.push({
+        id: Number(obj["id"]) || 0,
+        body,
+        authorLogin: CodeHostText.readString(author["username"]),
+        isBot: author["bot"] === true,
+        ...(filePath ? { filePath } : {}),
+        createdAt: CodeHostText.readString(obj["created_at"]),
+      });
+    }
+
+    return notes.reverse().slice(0, limit);
   }
 
   // GitLab's compare of two commits, as it answers it.

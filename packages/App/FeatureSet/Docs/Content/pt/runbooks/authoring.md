@@ -121,7 +121,7 @@ Um servidor cujo certificado ele mesmo assinou, ou que sua própria CA assinou, 
 Quando muitas etapas chamam serviços que sua própria CA assinou, guarde o certificado dela em uma [variável de runbook](/docs/runbooks/variables) e escreva apenas `{{global.variables.INTERNAL_CA}}` em **Certificado da CA**. A etapa lê a variável toda vez que é executada, então, quando a CA muda, você muda a variável uma única vez. Uma variável comum basta, pois um certificado não é um segredo; uma secreta também funciona, e fica oculta no que a etapa registra. Uma variável que não existe, ou que não contém nenhum certificado, faz a etapa falhar antes que algo seja enviado, e o erro nomeia a variável. Enquanto **Permitir certificados autoassinados** estiver ativado, a etapa não lê a variável.
 
 > [!TIP]
-> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `NODE_EXTRA_CA_CERTS` nos seus contêineres.
+> Para confiar em vez disso na sua própria CA em todas as solicitações de uma vez, monitores incluídos, uma instalação auto-hospedada define `TRUSTED_CA_CERTIFICATES_FILE` no Docker Compose, ou `ssl.trustedCaBundle` no Kubernetes. Veja [Confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora).
 
 Pela API e pelo Terraform, o interruptor é o `allowSelfSignedCertificates` da configuração da etapa, `true` ou `false`, e o certificado da CA é o seu `caCertificate`: o PEM como texto, ou uma única referência de variável. Um salvamento é recusado quando `caCertificate` não é nenhum dos dois, ou contém uma chave privada.
 

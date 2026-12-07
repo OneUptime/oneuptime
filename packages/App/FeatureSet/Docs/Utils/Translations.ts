@@ -1,5 +1,6 @@
 import { ContentPath } from "./Config";
 import { DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGE_CODES } from "./I18n";
+import { REFERENCE_MARKER } from "Common/Server/Config/SettingFiles";
 import OneUptimeDate from "Common/Types/Date";
 import fs from "fs";
 
@@ -17,6 +18,21 @@ import fs from "fs";
 
 // The comment a copy left to be translated later may carry.
 export const UNTRANSLATED_PAGE_MARKER: string = "TODO(i18n)";
+
+/*
+ * The part of a page whose sentences say which language it is written in:
+ * all of it, but on the settings reference (#12879) what is above the part
+ * npm run generate-settings writes, which is English in every language's
+ * copy. A copy with its opening translated is a translation, one with it in
+ * English is the English page, and neither is near the line.
+ */
+export const getWrittenPart: (markdown: string) => string = (
+  markdown: string,
+): string => {
+  const generated: number = markdown.indexOf(REFERENCE_MARKER);
+
+  return generated === -1 ? markdown : markdown.slice(0, generated);
+};
 
 /*
  * A copy that shares more than this share of its sentences, word for word,
@@ -172,7 +188,7 @@ const isCopyOf: (english: EnglishPage, copyMarkdown: string) => boolean = (
     return true;
   }
 
-  const sentences: Array<string> = getSentences(copyMarkdown);
+  const sentences: Array<string> = getSentences(getWrittenPart(copyMarkdown));
 
   if (sentences.length === 0) {
     // Nothing to compare but the page itself.

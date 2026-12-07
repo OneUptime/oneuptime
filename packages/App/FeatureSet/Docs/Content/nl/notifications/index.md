@@ -69,7 +69,7 @@ Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elk
 
 | Sectie | Wat ze controleert |
 | --- | --- |
-| **So we can reach you** | Je hebt een methode, elke toegevoegde methode is geverifieerd, en minstens één ervan zit op een kanaal dat het project heeft aangezet |
+| **So we can reach you** | Je hebt een methode, elke toegevoegde methode is geverifieerd, minstens één ervan zit op een kanaal dat het project heeft aangezet, en geen enkele is een nummer waarvan de laatste oproepen niet zijn afgeleverd |
 | **How you want to be paged** | Elke ernst heeft een regel, op elk van de vier tabbladen van **Hoe ik bereikbaar ben** |
 | **Staying informed** | Je hoort wanneer een dienst begint, en achter elk kanaal dat je in **Meldingsinstellingen** hebt aangezet, staat een geverifieerde methode |
 | **Nice to have** | Een nummer voor inkomende gesprekken, je Slack- en Microsoft Teams-accounts, een agendalink en je profielvelden |
@@ -82,12 +82,12 @@ Elke methode die je later verifieert, krijgt dezelfde regels: een regel voor elk
 | --- | --- |
 | **Alles is klaar** | Oproepen bereiken je, en er hoeft niets meer te gebeuren |
 | **Er moeten nog een paar dingen worden ingesteld** | Een ernst heeft geen regel, of een stap is nog niet gedaan |
-| **Nog niets kan je bereiken** | Geen van je methoden is bruikbaar: geen enkele is geverifieerd, of elke geverifieerde zit op een kanaal dat dit project heeft uitgezet |
+| **Nog niets kan je bereiken** | Geen van je methoden is bruikbaar: geen enkele is geverifieerd, of elke geverifieerde zit op een kanaal dat dit project heeft uitgezet of is een nummer waarvan de laatste oproepen niet zijn afgeleverd |
 | **Je bent ingesteld en hebt nu geen dienst** | Alles is klaar voor de dag dat een beleid je noemt |
 
 Zolang er een stap openstaat, openen de **Gebruikersinstellingen** op deze checklist, en op **Meldingsmethoden** zodra er niets wezenlijks meer openstaat. Een link naar een andere pagina van de **Gebruikersinstellingen** opent nog steeds die pagina.
 
-Als je in een bereikbaarheidsbeleid staat en je instellingen niet af zijn, toont de bel bovenaan elke pagina **Rond het instellen van je meldingen af**, en waarom: niets kan je bereiken, een ernstniveau heeft geen regel, of je project vraagt om een telefoonmethode die je niet hebt geverifieerd. Hij opent deze checklist, of **Hoe ik bereikbaar ben** voor de telefoon. **Een week verbergen** verbergt hem in deze browser, en hij verdwijnt vanzelf zodra je instellingen af zijn.
+Als je in een bereikbaarheidsbeleid staat en je instellingen niet af zijn, toont de bel bovenaan elke pagina **Rond het instellen van je meldingen af**, en waarom: je laatste oproepen zijn niet afgeleverd, niets kan je bereiken, een ernstniveau heeft geen regel, of je project vraagt om een telefoonmethode die je niet hebt geverifieerd. Hij opent deze checklist, of **Hoe ik bereikbaar ben** voor de telefoon. **Een week verbergen** verbergt hem in deze browser, en hij verdwijnt vanzelf zodra je instellingen af zijn.
 
 ## Als geen regel past
 

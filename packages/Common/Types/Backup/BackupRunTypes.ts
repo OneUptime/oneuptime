@@ -1,12 +1,19 @@
 /*
  * What a backup run is and where it stands (BackupRun): a backup of the
- * instance's databases, or a restore of one. Written by the Enterprise
- * Edition's runner as it goes, read by the Admin Dashboard's Backups page.
+ * instance's databases, a restore of one, or a restore drill. Written by
+ * the Enterprise Edition's runner as it goes, read by the Admin Dashboard's
+ * Backups page.
  */
 
 export enum BackupRunKind {
   Backup = "backup",
   Restore = "restore",
+  /*
+   * A restore drill (#12907): the newest backup restored into scratch
+   * databases beside the live ones, checked and dropped. Nothing OneUptime
+   * uses changes.
+   */
+  Drill = "drill",
 }
 
 export enum BackupRunTrigger {
@@ -17,11 +24,25 @@ export enum BackupRunTrigger {
   // Taken by a restore before it replaced anything.
   BeforeRestore = "before-restore",
   /*
+   * Taken by an upgrade before its migrations ran (#12908): the backup its
+   * rollback restores. Kept until the next upgrade's backup succeeds.
+   */
+  BeforeUpgrade = "before-upgrade",
+  /*
    * Found at the destination with no run of this installation behind it: a
    * backup made before a restore, or by the installation this one replaces.
    */
   FoundAtDestination = "found-at-destination",
 }
+
+/*
+ * Why a backup, or a restore drill, failed before it started: the license
+ * does not include backups. The scheduler writes it to the run's error, and
+ * the backup an upgrade takes first reads it there (#12908): an upgrade
+ * goes on without a backup the license does not allow.
+ */
+export const BACKUP_LICENSE_REQUIRED_MESSAGE: string =
+  "Backups need an Enterprise license that includes backups. Restoring and deleting backups still work.";
 
 export enum BackupRunStatus {
   Queued = "queued",
@@ -117,6 +138,14 @@ export const RESTORE_STEP_KEYS: ReadonlyArray<BackupStepKey> = [
   BackupStepKey.RestoreClickhouse,
   BackupStepKey.SwitchOver,
   BackupStepKey.UpgradeRestoredData,
+  BackupStepKey.CleanUp,
+];
+
+// A restore drill's steps: a restore's, into scratch databases, with nothing switched in.
+export const DRILL_STEP_KEYS: ReadonlyArray<BackupStepKey> = [
+  BackupStepKey.CheckBackup,
+  BackupStepKey.RestorePostgres,
+  BackupStepKey.RestoreClickhouse,
   BackupStepKey.CleanUp,
 ];
 

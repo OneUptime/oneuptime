@@ -187,6 +187,14 @@ Uma solicitação conta como entregue quando o seu serviço responde com um stat
 
 O resultado de cada tentativa fica no registro de plantão da pessoa, com o nome do canal e o status que o seu serviço respondeu, nunca a URL. Um acionamento não entregue não interrompe a política de plantão: se ninguém confirmar, ele é escalonado como de costume. Mantenha uma regra de e-mail ou SMS mais adiante nas suas regras se o seu serviço for a única forma de alcançar as pessoas.
 
+### Quando um canal para de entregar
+
+Na página **Canais personalizados**, o **Status** de cada canal diz como andam os acionamentos dele. **Com falha** diz desde quando eles não passam, e por quê: o status que o seu serviço respondeu, como HTTP 503, ou que ele não respondeu a tempo, recusou a conexão, tem um nome de host que não é encontrado ou um certificado TLS que o OneUptime recusa. **Funcionando** diz quando um acionamento passou pela última vez, e **Não testado**, que nenhum acionamento ou teste passou por ele ainda. Ele nunca mostra a URL.
+
+Enquanto um canal ativado está com falha, a Integridade do OneUptime no Admin Dashboard o lista, como algo a corrigir quando ele aciona todo mundo. Os administradores mestres são avisados pelas [Notificações de interrupção](/docs/emails/email-providers#ser-avisado-quando-o-e-mail-ou-as-sondas-param) deles, e mais uma vez quando os canais voltam a entregar.
+
+O próximo acionamento ou **Enviar teste** que passar limpa isso. Salvar outra URL ou outro segredo de assinatura deixa o canal **Não testado** de novo.
+
 ## Solicitações de teste
 
 **Enviar teste**, na página do Admin Dashboard ou nos métodos de notificação de uma pessoa, envia uma solicitação com `event` definido como `test`, a pessoa que o apertou como `user`, e `notificationId`, `record` e `actions` definidos como `null`. Use-o para experimentar o seu serviço antes que chegue um acionamento de verdade.

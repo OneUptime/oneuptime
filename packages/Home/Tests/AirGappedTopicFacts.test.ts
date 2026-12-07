@@ -72,6 +72,7 @@ function fact(claim: string, file: string, says: string): Evidence {
 const CHART_VALUES: string = "HelmChart/Public/oneuptime/values.yaml";
 const CHART_CONFIGURATION: string =
   "HelmChart/Public/oneuptime/docs/configuration.md";
+const CHART_DATABASES: string = "HelmChart/Public/oneuptime/docs/databases.md";
 const AGENT_VALUES: string = "HelmChart/Public/kubernetes-agent/values.yaml";
 const AGENT_README: string = "HelmChart/Public/kubernetes-agent/README.md";
 const AGENT_AIR_GAPPED_VALUES: string =
@@ -79,6 +80,8 @@ const AGENT_AIR_GAPPED_VALUES: string =
 const AGENT_CHART_TEMPLATES: string =
   "HelmChart/Public/kubernetes-agent/templates";
 const PROBE_DOCKERFILE: string = "packages/Probe/Dockerfile.tpl";
+const SYNTHETIC_BROWSER_TRUST: string =
+  "packages/Probe/Utils/Monitors/SyntheticRuntime/SyntheticBrowserTrust.ts";
 
 const AGENT_INSTALL: string = docs("monitor/kubernetes-agent");
 const AI_AGENT: string = docs("ai/ai-agent");
@@ -241,7 +244,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "No object store to run",
       SIZING,
-      "OneUptime does **not** archive or move old telemetry to object storage.",
+      "OneUptime never needs object storage (S3, MinIO) to run.",
     ),
   ],
   "observability/proof/3": [
@@ -318,11 +321,18 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "Recordings are stored in ClickHouse. No object storage is required.",
     ),
   ],
+  /*
+   * gRPC no longer waits on the certificate Let's Encrypt gives OneUptime's
+   * own ingress. Since #12971 the ingress serves HTTPS, and so gRPC over TLS
+   * on port 443, with your own certificate; a proxy or ingress controller
+   * of yours can end TLS in front of it; and since #12977 the ingress takes
+   * gRPC without TLS on port 4317.
+   */
   "observability/change/otlp-grpc": [
     fact(
-      "An ingress that ends TLS itself",
+      "TLS on port 443",
       COMPOSE,
-      "OTLP over gRPC reaches OneUptime only when its own ingress ends TLS (`PROVISION_SSL=true`).",
+      "send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself",
     ),
     fact(
       "with a certificate from Let's Encrypt",
@@ -330,9 +340,44 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "This requires port 80/443 to be reachable for Let's Encrypt validation",
     ),
     fact(
-      "Send over OTLP/HTTP to /otlp. It works behind your own proxy",
+      "Send over TLS to port 443 with your own certificate",
+      OPENTELEMETRY,
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself",
+    ),
+    fact(
+      "served by your install",
       COMPOSE,
-      "Behind your own proxy, send telemetry over OTLP/HTTP (`/otlp`).",
+      "OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have",
+    ),
+    fact(
+      "served by your install",
+      CHART_CONFIGURATION,
+      "The gateway mounts the Secret and serves `host` with it on `nginx.ports.https`.",
+    ),
+    fact(
+      "your own proxy",
+      COMPOSE,
+      "Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS.",
+    ),
+    fact(
+      "or your ingress controller",
+      CHART_CONFIGURATION,
+      "**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second",
+    ),
+    fact(
+      "Or send to port 4317 without TLS",
+      COMPOSE,
+      "The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default",
+    ),
+    fact(
+      "Or send to port 4317 without TLS",
+      CHART_CONFIGURATION,
+      "The gateway takes OTLP over gRPC without TLS on port 4317 of its Service",
+    ),
+    fact(
+      "on a network you trust",
+      COMPOSE,
+      "so use port 4317 on a network you trust",
     ),
   ],
   "observability/change/build-time": [
@@ -407,14 +452,39 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "observability/faq/1": [
     fact(
-      "gRPC reaches OneUptime only over HTTPS",
-      OPENTELEMETRY,
-      "On a self-hosted installation, gRPC reaches OneUptime only over HTTPS: a plain-HTTP (h2c) connection is refused.",
+      "Give your install your own certificate",
+      COMPOSE,
+      "OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have",
     ),
     fact(
-      "only when its own ingress ends TLS",
+      "Give your install your own certificate",
+      CHART_CONFIGURATION,
+      "The gateway mounts the Secret and serves `host` with it on `nginx.ports.https`.",
+    ),
+    fact(
+      "it takes OTLP over gRPC over TLS on port 443",
+      OPENTELEMETRY,
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself",
+    ),
+    fact(
+      "let your own proxy or ingress controller end TLS and pass gRPC on",
       COMPOSE,
-      "only when its own ingress ends TLS",
+      "Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS.",
+    ),
+    fact(
+      "let your own proxy or ingress controller end TLS and pass gRPC on",
+      CHART_CONFIGURATION,
+      "**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second",
+    ),
+    fact(
+      "on port 4317, the OpenTelemetry default",
+      OPENTELEMETRY,
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default",
+    ),
+    fact(
+      "keep that path on a network you trust",
+      COMPOSE,
+      "so use port 4317 on a network you trust",
     ),
     fact(
       "and over plain HTTP",
@@ -422,16 +492,40 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "or `http://YOUR-ONEUPTIME-HOST/otlp` if you serve OneUptime over plain HTTP.",
     ),
   ],
+  /*
+   * The Helm chart can move older telemetry to a bucket, ClickHouse's cold
+   * tier, but OneUptime never needs one to run.
+   */
   "observability/faq/2": [
     fact(
-      "OneUptime does not archive or move old telemetry to object storage",
+      "OneUptime never needs object storage to run",
       SIZING,
-      "OneUptime does **not** archive or move old telemetry to object storage.",
+      "OneUptime never needs object storage (S3, MinIO) to run.",
     ),
     fact(
-      "Decide your retention first, and size ClickHouse storage to match",
+      "ClickHouse in your cluster keeps your telemetry",
+      ARCHITECTURE,
+      "keeps telemetry in ClickHouse",
+    ),
+    fact(
+      "With the Helm chart, ClickHouse can also keep older telemetry in a bucket of yours",
+      SIZING,
+      "With the Helm chart, ClickHouse can keep older telemetry in an S3, GCS or Azure bucket of yours, as its cold tier",
+    ),
+    fact(
+      "such as one on MinIO",
+      CHART_DATABASES,
+      "to S3 (or S3-compatible stores like MinIO/R2), Google Cloud Storage, or Azure",
+    ),
+    fact(
+      "Decide your retention first",
       SIZING,
       "decide it before you size disk",
+    ),
+    fact(
+      "size ClickHouse storage, or its bucket, to match",
+      SIZING,
+      "size ClickHouse storage, or its bucket, to match",
     ),
   ],
   "observability/faq/3": [
@@ -676,9 +770,19 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "The project's default retention is in every edition and plan.",
     ),
     fact(
-      "extend the window and size ClickHouse storage to match",
+      "ClickHouse can move older logs to a bucket of yours",
       SIZING,
-      "extend the retention window and size ClickHouse storage to match",
+      "the Helm chart can move it to an S3, GCS or Azure bucket of yours as ClickHouse fills its volume",
+    ),
+    fact(
+      "such as one on MinIO",
+      CHART_DATABASES,
+      "to S3 (or S3-compatible stores like MinIO/R2), Google Cloud Storage, or Azure",
+    ),
+    fact(
+      "extend the window and size ClickHouse storage, or its bucket, to match",
+      SIZING,
+      "extend the retention window and size ClickHouse storage, or its bucket, to match",
     ),
   ],
 
@@ -820,21 +924,54 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "`PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`",
     ),
   ],
+  /*
+   * Since #12974 one setting trusts your CA everywhere, and the probes hand
+   * it to the browsers of synthetic monitors, so no image needs it baked in.
+   */
   "monitoring/change/private-ca": [
     fact(
-      "point NODE_EXTRA_CA_CERTS at it",
+      "Name your CA's certificate in ssl.trustedCaBundle",
       CHART_CONFIGURATION,
-      "`NODE_EXTRA_CA_CERTS` at a mounted bundle is enough for every outbound TLS call",
+      "| `ssl.trustedCaBundle.pem`, `.existingConfigMap`, `.existingSecret`, `.key` | Your own certificate authorities, which OneUptime then trusts besides the public ones",
     ),
     fact(
-      "Chromium reads the OS trust store instead",
-      CHART_CONFIGURATION,
-      "trust store instead. Synthetic monitors against an internally-signed site need",
+      "or TRUSTED_CA_CERTIFICATES_FILE on Docker Compose",
+      COMPOSE,
+      "TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem",
     ),
     fact(
-      "the certificate baked into the image",
+      "the install's probes trust it",
+      COMPOSE,
+      "Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner",
+    ),
+    fact(
+      "the install's probes trust it",
+      PRIVATE_NETWORK,
+      "in every pod that runs OneUptime's code, the global Runner and the probes included.",
+    ),
+    fact(
+      "their synthetic browsers included",
+      COMPOSE,
+      "As they start, the probes also give it to the browsers of synthetic monitors.",
+    ),
+    /*
+     * The chart's reference wraps this sentence across two lines since
+     * #12984 named your own ACME server beside Let's Encrypt: its first.
+     */
+    fact(
+      "their synthetic browsers included",
       CHART_CONFIGURATION,
-      "the certificate baked into the image's `/usr/local/share/ca-certificates`",
+      "and every monitor. As they start, the probes also give them to the browsers",
+    ),
+    fact(
+      "On a probe you run yourself, point NODE_EXTRA_CA_CERTS at it",
+      CHART_CONFIGURATION,
+      "own code makes. As they start, the probes also give the file it names to the",
+    ),
+    fact(
+      "On a probe you run yourself, point NODE_EXTRA_CA_CERTS at it",
+      SYNTHETIC_BROWSER_TRUST,
+      "The probe writes both from NODE_EXTRA_CA_CERTS when it starts",
     ),
   ],
   "monitoring/change/dnssec": [
@@ -892,6 +1029,11 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       CUSTOM_PROBE,
       "| `ONEUPTIME_URL` | Where OneUptime is: `https://oneuptime.com`, or your own installation's URL.",
     ),
+    fact(
+      "at the release your install runs",
+      CUSTOM_PROBE,
+      "Each setup starts the probe from the image of the release this OneUptime runs",
+    ),
   ],
   "monitoring/step/private-addresses": [
     fact(
@@ -911,7 +1053,12 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "does not need public internet connectivity",
       "packages/Probe/Utils/OnlineCheck.ts",
-      "// Self-hosted probes do not require public internet connectivity.",
+      "A self-hosted probe does not need the internet:",
+    ),
+    fact(
+      "does not need public internet connectivity",
+      CUSTOM_PROBE,
+      "Outbound HTTPS to the internet is optional",
     ),
   ],
   "monitoring/faq/1": [
@@ -923,19 +1070,34 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "monitoring/faq/2": [
     fact(
-      "covers every outbound TLS call OneUptime's own code makes",
+      "Name your CA's certificate in ssl.trustedCaBundle",
       CHART_CONFIGURATION,
-      "`NODE_EXTRA_CA_CERTS` covers Node.js, which is every outbound call OneUptime's",
+      "| `ssl.trustedCaBundle.pem`, `.existingConfigMap`, `.existingSecret`, `.key` | Your own certificate authorities, which OneUptime then trusts besides the public ones",
     ),
     fact(
-      "the probes' included",
-      CHART_CONFIGURATION,
-      "That reaches app, worker, every probe",
+      "or TRUSTED_CA_CERTIFICATES_FILE on Docker Compose",
+      PRIVATE_NETWORK,
+      "TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem",
     ),
     fact(
-      "Chromium reads the OS trust store instead",
+      "the install's probes trust it",
+      PRIVATE_NETWORK,
+      "in every pod that runs OneUptime's code, the global Runner and the probes included.",
+    ),
+    fact(
+      "they also give it to the browsers of synthetic monitors",
+      COMPOSE,
+      "As they start, the probes also give it to the browsers of synthetic monitors.",
+    ),
+    fact(
+      "they also give it to the browsers of synthetic monitors",
+      PRIVATE_NETWORK,
+      "Either way, OneUptime trusts your certificate authorities besides the public ones, and so do the browsers of synthetic monitors.",
+    ),
+    fact(
+      "mount the certificate and point NODE_EXTRA_CA_CERTS at it",
       CHART_CONFIGURATION,
-      "trust store instead. Synthetic monitors against an internally-signed site need",
+      "own code makes. As they start, the probes also give the file it names to the",
     ),
   ],
   "monitoring/faq/3": [
@@ -1690,9 +1852,14 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "status-pages/caption": [
     fact(
-      "a self-hosted install without one issues no free certificates",
+      "with none of these, a self-hosted install issues no free certificates",
       BRANDING,
-      "(`letsEncrypt.accountKey` in the Helm chart), issues no free certificates",
+      "With none of these, it issues no free certificates.",
+    ),
+    fact(
+      "Leave ssl.provision and letsEncrypt.enabled off",
+      BRANDING,
+      "`CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true` in the Helm chart)",
     ),
   ],
   "status-pages/faq/0": [
@@ -2012,7 +2179,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "A probe on the device network runs the image you mirrored",
       CUSTOM_PROBE,
-      "-d oneuptime/probe:release",
+      "-d oneuptime/probe:{{PROBE_IMAGE_TAG}}",
     ),
   ],
   "network-monitoring/proof/0": [
@@ -2150,6 +2317,11 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "so devices can reach its ports",
       CUSTOM_PROBE,
       "Inside a container, a port is reachable from other machines only with host networking or when you publish it.",
+    ),
+    fact(
+      "at the release your install runs",
+      CUSTOM_PROBE,
+      "Each setup starts the probe from the image of the release this OneUptime runs",
     ),
   ],
   "network-monitoring/step/point-devices": [
@@ -3435,13 +3607,19 @@ function expectLinesIn(
   }
 }
 
-// A page shows its own host and registry where the docs show oneuptime.com's.
+/*
+ * A page shows its own host and registry where the docs show oneuptime.com's,
+ * and a probe's release as <version> where the docs name the release of the
+ * OneUptime that serves them (#12960).
+ */
 function asTheDocsWriteIt(line: string): string {
   return line
     .split("https://oneuptime.example.com")
     .join("https://oneuptime.com")
     .split("registry.example.com/oneuptime/")
-    .join("oneuptime/");
+    .join("oneuptime/")
+    .split("oneuptime/probe:<version>")
+    .join("oneuptime/probe:{{PROBE_IMAGE_TAG}}");
 }
 
 describe("the code each page shows is the code the docs and the chart give", () => {

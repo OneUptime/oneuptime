@@ -817,6 +817,50 @@ describe("GET /on-call-readiness/policy/:policyId", () => {
     expect(team["_id"]).not.toBe(subjectUserId.toString());
   });
 
+  /*
+   * A fifth field on a method, and only on one whose last pages were not
+   * delivered (#12946): a fact about the pages, never about the number, and
+   * every other method reads as it did.
+   */
+  test("a method whose last pages were not delivered says so, and no other method does", async () => {
+    const summary: ReadinessSummary = stubSummary();
+    const smsMethodId: ObjectID = ObjectID.generate();
+
+    summary.users[0]!.methods.push({
+      methodId: smsMethodId,
+      methodType: ReadinessMethodType.SMS,
+      maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 4821`,
+      isVerified: true,
+      isUndelivered: true,
+    });
+    policySpy.mockResolvedValue(summary as never);
+
+    await callGetRoute({
+      uri: POLICY_ROUTE,
+      params: { policyId: policyId.toString() },
+    });
+
+    const users: Array<Record<string, unknown>> = jsonPayload()[
+      "users"
+    ] as Array<Record<string, unknown>>;
+
+    expect(users[0]!["methods"]).toEqual([
+      {
+        methodId: stubEmailMethodId.toString(),
+        methodType: ReadinessMethodType.Email,
+        maskedIdentifier: `a${IDENTIFIER_MASK}@example.com`,
+        isVerified: true,
+      },
+      {
+        methodId: smsMethodId.toString(),
+        methodType: ReadinessMethodType.SMS,
+        maskedIdentifier: `+1 ${IDENTIFIER_MASK} ${IDENTIFIER_MASK} 4821`,
+        isVerified: true,
+        isUndelivered: true,
+      },
+    ]);
+  });
+
   test("a coverage cell carries its severity id as a string, and undefined when it has none", async () => {
     await callGetRoute({
       uri: POLICY_ROUTE,

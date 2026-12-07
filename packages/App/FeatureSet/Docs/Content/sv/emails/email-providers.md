@@ -232,17 +232,126 @@ På en egenvärdad server slutar **Inställningar > Notifieringar > E-post** i A
 - Loggen sparar aldrig själva meddelandet, eftersom en lösenordsåterställning eller en inloggningslänk släpper in den som har den. En länk i en ämnesrad sparas som `[link]`.
 - Bara huvudadministratörer kan läsa den. Varje e-postmeddelande sparas i 30 dagar.
 
+## Läs studsar och spamklagomål
+
+Att en e-posttjänst tar emot ett e-postmeddelande betyder inte att det kommer fram: en brevlåda som tagits bort efter att dess ägare slutat studsar det senare, och en prenumerant som inte längre vill ha e-post från statussidan markerar ett som spam. Peka serverns e-posttjänst mot OneUptime så läser den båda:
+
+- E-postmeddelandets rad i projektets **E-postlogg** går från **Framgång** till **Levererade**, **Studsat**, med vad mottagarens e-postserver svarade, eller **Markerat som spam**.
+- En adress som studsade hamnar under **Adresser som e-postservern avvisade** på **Inställningar > Notifieringar > E-post**, och tas bort därifrån när ett e-postmeddelande till den levereras.
+- **OneUptime-hälsa > Leverans** räknar varje studs som ett e-postmeddelande som inte levererades, med dess SMTP-svarskod.
+- Kortet **Studsar och spamklagomål** på **Inställningar > Notifieringar > E-post** visar andelen studsar och klagomål under de senaste 24 timmarna. OneUptime-hälsa varnar när andelen klagomål passerar 0,1 % eller andelen studsar når 5 % (minst fem studsar), de nivåer där Amazon SES granskar ett konto, och säger att det ska åtgärdas vid 0,5 % och 10 %, där SES kan pausa kontot och all e-post misslyckas.
+
+Bara serverns egen e-posttjänst läses. Ett e-postmeddelande som skickats via ett projekts egen e-postserver, via Microsoft Graph, eller innan det här konfigurerades behåller **Framgång**. En tillfällig studs, till exempel en full brevlåda, läses inte: e-posttjänsten försöker igen.
+
+För att konfigurera det kopierar du e-posttjänstens adress från **Händelse-URL:er** på kortet, till exempel `https://oneuptime.example.com/api/notification/email/events/sendgrid`, och sedan:
+
+| E-posttjänst | I e-posttjänsten | Spara under **Redigera e-posthändelser** |
+| --- | --- | --- |
+| Amazon SES | Skapa ett SNS-ämne och skicka identitetens eller konfigurationsuppsättningens aviseringar om studsar, klagomål och leveranser till det. Spara först dess ARN här och prenumerera sedan adressen på ämnet över HTTPS: OneUptime bekräftar prenumerationen. | Ämnets ARN, i **ARN:er för Amazon SNS-ämnen**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced och Spam Reports, och **Signed Event Webhook Requests** påslaget. | Den **Verification Key** som SendGrid visar. |
+| Mailgun | **Sending > Webhooks**: adressen för Delivered Messages, Permanent Failure och Spam Complaints. | **HTTP webhook signing key**. |
+| Postmark | Serverns **Webhooks**: adressen med ett eget användarnamn och lösenord i, till exempel `https://name:password@oneuptime.example.com/...`, för Delivery, Bounce och Spam Complaint. | Samma användarnamn och lösenord. |
+| Resend | **Webhooks**: adressen, för `email.delivered`, `email.bounced` och `email.complained`. | Webhookens **Signing Secret**, som börjar med `whsec_`. |
+
+En händelse som inte är signerad med det du sparade avvisas, och det gör även varje händelse från en e-posttjänst där inget är sparat: serverns logg säger varför, en gång i minuten. Mailguns signeringsnyckel, Resends signeringshemlighet och Postmarks lösenord lagras krypterade. SendGrids verifieringsnyckel är en publik nyckel, och ett ämnes ARN är ingen hemlighet.
+
 ## Få veta när e-post eller sonderna slutar fungera
 
 När serverns e-post slutar fungera, ingen global sond rapporterar längre, en global sond hamnar efter (dess monitorer kontrolleras, eller dess nätverksenheter avfrågas, mer sällan än inställt), eller App-replikerna slutar ge sonderna deras arbete (de avvisar de flesta av deras förfrågningar om arbete i flera minuter), meddelar OneUptime huvudadministratörerna, och en gång till när allt är i ordning. En server vars sonder alla är anpassade meddelas också om App-replikerna. Välj vart i kortet **Aviseringar om avbrott** på samma sida:
 
 - **Push till huvudadministratörernas enheter** skickar en push-avisering till varje enhet där en huvudadministratör har loggat in i OneUptime-appen. Den är på tills du stänger av den.
 - **Skicka sms till det här numret** skickar ett sms via serverns egna sms-inställningar.
-- **Admin-notifierings-e-post** får också veta om sonderna.
+- **Admin-notifierings-e-post** får veta om allt utom e-posten själv.
+- När ingen av dessa tar emot ett meddelande, till exempel på en ny server vars push inte når någon enhet än, får varje huvudadministratörs egen e-postadress det, om det inte gäller e-post.
 
-Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. Bara en ändring meddelas, högst en gång i timmen för var och en, och projektmedlemmar meddelas aldrig.
+Ett meddelande går aldrig via kanalen som slutade fungera, så ett meddelande om e-post skickas aldrig med e-post, och aldrig via en kanal som servern inte kan skicka genom just nu. En ändring meddelas högst en gång i timmen för var och en, och något som förblir trasigt en gång om dagen, med hur länge. Projektmedlemmar meddelas aldrig.
 
 Ett meddelande om App-replikerna nämner dem, säger hur länge de har avvisat sondernas arbete, och hur många sonder. Att de delar ut arbetet igen meddelas först när ingen har avvisat på en halvtimme, så en replik som om och om igen stannar och startar meddelas bara en gång. OneUptime-hälsa i Administratörspanelen visar dem under **Arbetsfördelning till sonder**, med när det började, i din tidszon och i ditt tidsformat.
+
+En [anpassad aviseringskanal](/docs/self-hosted/custom-notification-channels#när-en-kanal-slutar-leverera) som är påslagen och slutar leverera larm meddelas också, **Admin-notifierings-e-post** inräknad, och en gång till när kanalerna levererar igen. Meddelandet nämner kanalen och varför, till exempel HTTP 503, aldrig dess URL.
+
+OneUptime meddelar dem också, på samma sätt, när en global Runner slutar skicka heartbeats. Meddelandet nämner den som gick offline, eller säger hur många som gjorde det, och om runbook-steg fortfarande körs på en annan global Runner. En global Runner räknas som offline när den inte har skickat någon heartbeat på 5 minuter, aldrig för de minuter då OneUptime självt var nere, och som tillbaka när den skickar en heartbeat igen, tidigast 6 minuter efter att den gick offline, så en som om och om igen stannar och startar meddelas en gång. Se [När en global Runner slutar skicka heartbeats](/docs/runbooks/agents#när-en-global-runner-slutar-skicka-heartbeats).
+
+OneUptime meddelar dem också, på samma sätt, när en global sond slutar rapportera medan en annan fortfarande rapporterar, och en gång till när alla rapporterar igen. Meddelandet nämner sonden, säger hur länge den inte har rapporterat och hur många av dess monitorer som ingen annan sond kontrollerar. En global sond räknas som stoppad när den inte har rapporterat på 3 minuter, aldrig för de minuter då OneUptime självt var nere, och var och en nämns en gång när den stannar, sedan en gång om dagen så länge den är stoppad. En som ingen monitor använder och som stannade för mer än 30 dagar sedan meddelas inte alls. OneUptime-hälsa i administratörspanelen nämner var och en, med när den senast rapporterade, i din tidszon och i ditt tidsformat. Se [Felsök en frånkopplad sond](/docs/probe/custom-probe#felsök-en-frånkopplad-sond).
+
+Serverns egna sms, telefonsamtal, push-aviseringar, WhatsApp och Telegram meddelas också när de slutar skickas, aldrig via den som slutade fungera. Ett meddelande om sms eller samtal anger Twilios felkod och vad den betyder.
+
+En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, meddelas också, så som **Serverkonfiguration** i administratörspanelen säger det, och det gör även allt annat som OneUptime-hälsa hittar att åtgärda: när två kontroller har sett det, en gång om dagen medan det består, och när det är åtgärdat, med hur länge det varade. Det som ett e-postmeddelande om kapacitet redan har berättat för varje huvudadministratör skickas inte till dem igen med e-post.
+
+Under sina val listar kortet allt som det meddelar, när det senast gjorde det och vart dess nästa meddelande går. Det säger hur många enheter push når, och varnar när ingen skulle få veta att e-posten slutade fungera. **Skicka test** skickar ett test via varje valt sätt och säger vad vart och ett gjorde.
+
+### En veckosammanfattning
+
+På måndagsmorgnar, mellan 08:00 och 09:00 enligt serverns tid, får varje huvudadministratör och **Admin-notifierings-e-post** ett e-postmeddelande som sammanfattar veckan i OneUptime-hälsa:
+
+- varje dags hälsopoäng: andelen av dagens kontroller som inte hittade något att åtgärda;
+- det som fortfarande pågår, och det som började och upphörde under veckan, det som behöver åtgärdas först och sedan det som har pågått längst: fem av dem, var och en med en länk till sidan där det åtgärdas, och en länk till OneUptime-hälsa för resten;
+- det som tar slut inom 30 dagar i sin nuvarande takt, till exempel en ClickHouse-disk eller Valkeys minne;
+- en nyare version av OneUptime, när det finns en.
+
+Det skickas bara när det finns något att säga: en vecka där inget pågår, inget började eller upphörde och inget håller på att ta slut skickar ingenting. För att stoppa det stänger du av **Veckovis hälsosammanfattning** på kortet **Aviseringar om avbrott**. Tills en huvudadministratör har valt är det på för en självhostad server och av på OneUptime Cloud.
+
+### Skicka dem någon annanstans också
+
+Under **Larmmål**, nedanför kortet **Aviseringar om avbrott**, lägger du till upp till 10 ställen som varje avisering om avbrott också går till, så att de som tar hand om OneUptime får veta det där de redan arbetar:
+
+- **Webhook**: varje händelse skickas som JSON till URL:en, signerad med en delad hemlighet. Se [En webhooks händelser](#en-webhooks-händelser).
+- **Slack** och **Microsoft Teams**: en kanals inkommande webhook, eller URL:en till ett Teams-arbetsflöde som skickar till en kanal. Meddelandet säger det som e-postmeddelandet säger, med länkar till OneUptime-hälsa och till guiden.
+- **PagerDuty**: integrationsnyckeln för Events API v2 för en tjänst, i regionen US eller EU. Varje sak öppnar en incident, som löses när saken är över.
+- **Opsgenie**: nyckeln till ett teams API-integration, i regionen US eller EU. Varje sak öppnar ett larm, som stängs när saken är över.
+- **En annan OneUptime eller OneUptime Cloud**: dess URL och en API-nyckel för det projekt som larm ska öppnas i.
+- **Ett projekt på den här servern**.
+
+Välj hellre en annan OneUptime eller OneUptime Cloud än ett projekt på den här servern. När den här servern är nere är ett projekt på den också nere, och det larmar sin jour via den här serverns egen e-post, sms, samtal och push. Så ett projekt på den här servern får aldrig något meddelande om det som skulle hindra det från att larma: den här serverns e-post, sms, samtal, push, WhatsApp, Telegram, anpassade aviseringskanaler, bakgrundsarbete, Valkey eller PostgreSQL-anslutningar.
+
+Ett OneUptime-projekt får ett larm för varje sak, med projektets högsta allvarlighetsgrad för larm och etiketten `oneuptime-server`, så att projektets jourregler för larm kan larma den som de anger för den etiketten. Ange en jourpolicys ID för att larma den policyn också. Larmet löses när saken är över.
+
+Ett mål som inte tar emot ett meddelande hindrar inget annat mål från att få det. När ett mål har tagit emot det får huvudadministratörernas egen e-post det inte. Ett meddelande om att saken är löst som ett mål inte tar emot skickas igen 5 minuter senare. **Skicka test** på ett måls rad skickar ett test till det, som löses direkt där det öppnar en incident eller ett larm, och säger om det kom fram och, om inte, vad mottagaren svarade.
+
+#### En webhooks händelser
+
+Varje händelse är en `POST` med JSON:
+
+```json
+{
+  "event": "opened",
+  "findingKey": "clickhouse-disk-default",
+  "level": "fix",
+  "title": "ClickHouse disk",
+  "words": "The disk default is 93% full.",
+  "fix": "Give the disk more space, or turn on automatic pruning.",
+  "adminUrl": "https://oneuptime.example.com/admin/health/clickhouse",
+  "guideUrl": null,
+  "server": "oneuptime.example.com",
+  "at": "2026-12-05T10:00:00.000Z",
+  "openedAt": "2026-12-05T09:50:00.000Z"
+}
+```
+
+- `event` är `opened`, `reminder` (en gång om dagen medan saken pågår), `cleared` eller `test`.
+- `findingKey` namnger saken: ett fynd i OneUptime-hälsa, eller `outage:` och det som slutade fungera, till exempel `outage:email`.
+- `level` är `fix` eller `warn`. `fix` säger vad som ska göras, och är tomt när `words` säger det.
+- `adminUrl` öppnar sidan där saken åtgärdas, eller OneUptime-hälsa. `guideUrl` öppnar dess guide, eller är `null`.
+- Huvudet `X-OneUptime-Event` namnger också händelsen, till exempel `server-alert.opened`.
+- Huvudet `X-OneUptime-Signature` är `sha256=` och HMAC-SHA256 av innehållet, i hex, med den delade hemligheten som nyckel. Kontrollera det mot innehållet så som det kom fram innan du agerar på händelsen:
+
+```javascript
+const crypto = require("crypto");
+
+function isFromOneUptime(rawBody, signatureHeader, secret) {
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+
+  return (
+    typeof signatureHeader === "string" &&
+    signatureHeader.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected))
+  );
+}
+```
+
+Svara med en 2xx när du har tagit emot händelsen. En mottagare som svarar 429 eller en 5xx får den igen, högst två gånger, efter 1 sekund och sedan 2, eller efter dess `Retry-After` när den anger en, upp till 5 sekunder.
 
 ## Felsökning
 

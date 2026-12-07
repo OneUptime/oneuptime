@@ -1,0 +1,537 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { Mock } from "jest-mock";
+
+/*
+ * THE SLACK AND MICROSOFT TEAMS APPS THE SERVER RUNS WITH, AS IT WRITES
+ * THEM DOWN (#12944).
+ *
+ * WorkspaceAppHealthStatus writes how the apps fare on the one settings
+ * row, from what the code that uses them tells (recordOutcome) and from the
+ * server's own check of its Teams app (checkMicrosoftTeamsApp). The row is
+ * stood in for here: findOneById answers what was written, and every write
+ * is caught. The settings are the test's to set.
+ */
+
+const mockRow: { slack: unknown; teams: unknown } = {
+  slack: null,
+  teams: null,
+};
+const findOneById: Mock = jest.fn();
+const updateColumnsByIdWithoutHooks: Mock = jest.fn();
+
+const mockSettings: Record<string, string | null> = {};
+
+jest.mock("../../../../Server/Services/GlobalConfigService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findOneById: (...args: Array<unknown>): unknown => {
+        return findOneById(...args);
+      },
+      updateColumnsByIdWithoutHooks: (...args: Array<unknown>): unknown => {
+        return updateColumnsByIdWithoutHooks(...args);
+      },
+    },
+  };
+});
+
+jest.mock("../../../../Server/Utils/Logger", () => {
+  return {
+    __esModule: true,
+    default: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  };
+});
+
+jest.mock("../../../../Server/EnvironmentConfig", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "../../../../Server/EnvironmentConfig",
+  ) as Record<string, unknown>;
+  const mocked: Record<string, unknown> = { ...actual, __esModule: true };
+
+  for (const name of [
+    "SlackAppClientId",
+    "SlackAppClientSecret",
+    "SlackAppSigningSecret",
+    "MicrosoftTeamsAppClientId",
+    "MicrosoftTeamsAppClientSecret",
+    "MicrosoftTeamsAppTenantId",
+  ]) {
+    Object.defineProperty(mocked, name, {
+      enumerable: true,
+      get: (): string | null => {
+        return mockSettings[name] ?? null;
+      },
+    });
+  }
+
+  return mocked;
+});
+
+import WorkspaceAppHealthStatus from "../../../../Server/Utils/Workspace/WorkspaceAppHealthStatus";
+import WorkspaceAppOutcomes from "../../../../Server/Utils/Workspace/WorkspaceAppOutcomes";
+import GlobalConfig from "../../../../Models/DatabaseModels/GlobalConfig";
+import ObjectID from "../../../../Types/ObjectID";
+import { JSONObject } from "../../../../Types/JSON";
+import WorkspaceAppHealthUtil, {
+  MicrosoftTeamsSignInOutcome,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../../Types/Workspace/WorkspaceAppHealth";
+import logger from "../../../../Server/Utils/Logger";
+
+const T0: number = new Date("2026-12-04T08:00:00.000Z").getTime();
+const MINUTE: number = 60 * 1000;
+const HOUR: number = 60 * MINUTE;
+
+function at(offset: number): Date {
+  return new Date(T0 + offset);
+}
+
+function setAll(): void {
+  Object.assign(mockSettings, {
+    SlackAppClientId: "1234.5678",
+    SlackAppClientSecret: "slack-client-secret",
+    SlackAppSigningSecret: "slack-signing-secret",
+    MicrosoftTeamsAppClientId: "3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80",
+    MicrosoftTeamsAppClientSecret: "teams-client-secret",
+    MicrosoftTeamsAppTenantId: "0d3b1c0e-58f1-4bd1-8bb0-2b0f6f3f6c11",
+  });
+}
+
+// What MSAL throws when Entra refuses an expired client secret.
+function expiredSecretError(): Error {
+  return Object.assign(
+    new Error(
+      "invalid_client: Error(s): 7000222 - Timestamp: 2026-12-04 08:12:00Z - Description: AADSTS7000222: The provided client secret keys for app '3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80' are expired. Visit the Azure portal to create new keys for your app. Trace ID: 0c7f5c0e Correlation ID: 5d2c8b1a",
+    ),
+    {
+      errorCode: "invalid_client",
+      errorMessage:
+        "Error(s): 7000222 - Timestamp: 2026-12-04 08:12:00Z - Description: AADSTS7000222: The provided client secret keys for app '3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80' are expired. Visit the Azure portal to create new keys for your app. Trace ID: 0c7f5c0e Correlation ID: 5d2c8b1a",
+      errorNo: "7000222",
+      status: 401,
+    },
+  );
+}
+
+function statusOf(
+  statuses: Array<WorkspaceAppStatus>,
+  app: WorkspaceApp,
+): WorkspaceAppStatus {
+  return statuses.find((status: WorkspaceAppStatus): boolean => {
+    return status.app === app;
+  })!;
+}
+
+beforeEach(() => {
+  mockRow.slack = null;
+  mockRow.teams = null;
+
+  for (const name of Object.keys(mockSettings)) {
+    delete mockSettings[name];
+  }
+
+  setAll();
+  WorkspaceAppHealthStatus.clearCache();
+
+  findOneById.mockImplementation(async (): Promise<GlobalConfig> => {
+    const config: GlobalConfig = new GlobalConfig();
+
+    config.slackAppHealth = mockRow.slack as JSONObject;
+    config.microsoftTeamsAppHealth = mockRow.teams as JSONObject;
+
+    return config;
+  });
+
+  updateColumnsByIdWithoutHooks.mockImplementation(
+    async (input: unknown): Promise<void> => {
+      const data: Record<string, unknown> = (
+        input as { data: Record<string, unknown> }
+      ).data;
+
+      if ("slackAppHealth" in data) {
+        mockRow.slack = data["slackAppHealth"];
+      }
+
+      if ("microsoftTeamsAppHealth" in data) {
+        mockRow.teams = data["microsoftTeamsAppHealth"];
+      }
+    },
+  );
+});
+
+afterEach(() => {
+  findOneById.mockReset();
+  updateColumnsByIdWithoutHooks.mockReset();
+  WorkspaceAppOutcomes.register(null);
+  jest.restoreAllMocks();
+});
+
+describe("a wrong Slack signing secret", () => {
+  test("Slack's requests refused for 10 minutes: Slack fails, since the first; one accepted clears it", async () => {
+    for (let minute: number = 0; minute <= 9; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        { kind: "slack-request", isAccepted: false },
+        at(minute * MINUTE),
+      );
+    }
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.Slack,
+      ).state,
+    ).toBe(WorkspaceAppState.Untested);
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "slack-request", isAccepted: false },
+      at(10 * MINUTE),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.Slack,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SigningSecretRefused,
+          since: at(0).toISOString(),
+        },
+      ],
+    });
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "slack-request", isAccepted: true },
+      at(11 * MINUTE),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.Slack,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+      lastWorkedAt: at(11 * MINUTE).toISOString(),
+    });
+  });
+
+  test("only news is written, one column at a time, with no hooks and updatedAt left alone", async () => {
+    for (let minute: number = 0; minute <= 4; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        { kind: "slack-request", isAccepted: false },
+        at(minute * MINUTE),
+      );
+    }
+
+    expect(updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(1);
+
+    const input: {
+      id: ObjectID;
+      data: Record<string, unknown>;
+      skipUpdateDateColumn: boolean;
+    } = updateColumnsByIdWithoutHooks.mock.calls[0]![0] as {
+      id: ObjectID;
+      data: Record<string, unknown>;
+      skipUpdateDateColumn: boolean;
+    };
+
+    expect(input.id.toString()).toBe(ObjectID.getZeroObjectID().toString());
+    expect(Object.keys(input.data)).toEqual(["slackAppHealth"]);
+    expect(input.skipUpdateDateColumn).toBe(true);
+
+    // No secret is kept, only keyed hashes of the settings.
+    expect(JSON.stringify(mockRow.slack)).not.toContain("slack-signing-secret");
+  });
+
+  test("a new signing secret starts the check again", async () => {
+    for (let minute: number = 0; minute <= 10; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        { kind: "slack-request", isAccepted: false },
+        at(minute * MINUTE),
+      );
+    }
+
+    mockSettings["SlackAppSigningSecret"] = "the-right-signing-secret";
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.Slack,
+      ).state,
+    ).toBe(WorkspaceAppState.Untested);
+  });
+});
+
+describe("a Slack client secret Slack refuses", () => {
+  test("a token exchange refused with bad_client_secret fails Slack at once, and one that works clears it", async () => {
+    await WorkspaceAppHealthStatus.recordOutcome(
+      {
+        kind: "slack-exchange",
+        outcome: { isExchanged: false, error: "bad_client_secret" },
+      },
+      at(0),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.Slack,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.ClientCredentialsRefused,
+          code: "bad_client_secret",
+        },
+      ],
+    });
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "slack-exchange", outcome: { isExchanged: true } },
+      at(MINUTE),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.Slack,
+      ).state,
+    ).toBe(WorkspaceAppState.Working);
+  });
+});
+
+describe("an expired Microsoft Teams client secret", () => {
+  test("found at the first post that fails, with Entra's error; a sign-in that works clears it", async () => {
+    await WorkspaceAppHealthStatus.recordOutcome(
+      {
+        kind: "microsoft-teams-sign-in",
+        isSignedIn: false,
+        error: expiredSecretError(),
+      },
+      at(0),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SecretExpired,
+          since: at(0).toISOString(),
+          code: "AADSTS7000222",
+        },
+      ],
+    });
+    expect(JSON.stringify(mockRow.teams)).not.toContain("Trace ID");
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "microsoft-teams-sign-in", isSignedIn: true },
+      at(HOUR),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ).state,
+    ).toBe(WorkspaceAppState.Working);
+  });
+
+  test("found by the server's own check within a day when nothing is posted; checked hourly while it fails; clears once it works", async () => {
+    const requestToken: Mock<() => Promise<MicrosoftTeamsSignInOutcome>> =
+      jest.fn(async (): Promise<MicrosoftTeamsSignInOutcome> => {
+        return {
+          isSignedIn: false,
+          error: WorkspaceAppHealthUtil.readEntraError(expiredSecretError()),
+        };
+      });
+    let now: Date = at(0);
+    const clock: () => Date = (): Date => {
+      return now;
+    };
+
+    await WorkspaceAppHealthStatus.checkMicrosoftTeamsApp({
+      requestToken: requestToken,
+      now: clock,
+    });
+
+    expect(requestToken).toHaveBeenCalledTimes(1);
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [{ problem: WorkspaceAppProblem.SecretExpired }],
+      lastCheckedAt: at(0).toISOString(),
+    });
+
+    // Within the hour, it is not asked again.
+    now = at(30 * MINUTE);
+    await WorkspaceAppHealthStatus.checkMicrosoftTeamsApp({
+      requestToken: requestToken,
+      now: clock,
+    });
+    expect(requestToken).toHaveBeenCalledTimes(1);
+
+    // An hour on, with a new secret that works.
+    now = at(HOUR);
+    requestToken.mockResolvedValue({ isSignedIn: true });
+    await WorkspaceAppHealthStatus.checkMicrosoftTeamsApp({
+      requestToken: requestToken,
+      now: clock,
+    });
+
+    expect(requestToken).toHaveBeenCalledTimes(2);
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+      lastWorkedAt: at(HOUR).toISOString(),
+    });
+
+    // Working: the next check is a day on.
+    now = at(HOUR + 23 * HOUR);
+    await WorkspaceAppHealthStatus.checkMicrosoftTeamsApp({
+      requestToken: requestToken,
+      now: clock,
+    });
+    expect(requestToken).toHaveBeenCalledTimes(2);
+  });
+
+  test("a check that could not ask says so, and never that the app works", async () => {
+    await WorkspaceAppHealthStatus.checkMicrosoftTeamsApp({
+      requestToken: async (): Promise<MicrosoftTeamsSignInOutcome> => {
+        return {
+          isSignedIn: false,
+          error: WorkspaceAppHealthUtil.readEntraError(
+            new Error(
+              "The outbound proxy did not open a connection to login.microsoftonline.com:443: it answered 403 Forbidden.",
+            ),
+          ),
+        };
+      },
+      now: (): Date => {
+        return at(0);
+      },
+    });
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Untested,
+      failures: [],
+      checkProblem:
+        "The outbound proxy did not open a connection to login.microsoftonline.com:443: it answered 403 Forbidden.",
+    });
+  });
+});
+
+describe("an app that is not fully set up", () => {
+  test("learns nothing, and is never checked: its settings say what is wrong", async () => {
+    mockSettings["MicrosoftTeamsAppClientSecret"] = null;
+    mockSettings["SlackAppSigningSecret"] = "  ";
+
+    const requestToken: Mock<() => Promise<MicrosoftTeamsSignInOutcome>> =
+      jest.fn(async (): Promise<MicrosoftTeamsSignInOutcome> => {
+        return { isSignedIn: true };
+      });
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "slack-request", isAccepted: true },
+      at(0),
+    );
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "microsoft-teams-sign-in", isSignedIn: true },
+      at(0),
+    );
+    await WorkspaceAppHealthStatus.checkMicrosoftTeamsApp({
+      requestToken: requestToken,
+    });
+
+    expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+    expect(requestToken).not.toHaveBeenCalled();
+
+    const statuses: Array<WorkspaceAppStatus> =
+      await WorkspaceAppHealthStatus.readStatuses();
+
+    expect(statusOf(statuses, WorkspaceApp.Slack)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SettingMissing,
+          setting: "SLACK_APP_SIGNING_SECRET",
+        },
+      ],
+    });
+    expect(statusOf(statuses, WorkspaceApp.MicrosoftTeams)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SettingMissing,
+          setting: "MICROSOFT_TEAMS_APP_CLIENT_SECRET",
+        },
+      ],
+    });
+  });
+
+  test("none of an app's settings: not set up", async () => {
+    for (const name of Object.keys(mockSettings)) {
+      mockSettings[name] = null;
+    }
+
+    for (const status of await WorkspaceAppHealthStatus.readStatuses()) {
+      expect(status.state).toBe(WorkspaceAppState.NotSetUp);
+    }
+  });
+});
+
+describe("as the process starts", () => {
+  test("what the code tells reaches recordOutcome, and a write that fails is logged, never thrown", async () => {
+    WorkspaceAppHealthStatus.startRecordingOutcomes();
+
+    updateColumnsByIdWithoutHooks.mockImplementation(
+      async (): Promise<void> => {
+        throw new Error("Postgres is away");
+      },
+    );
+
+    await expect(
+      WorkspaceAppOutcomes.slackRequest(false),
+    ).resolves.toBeUndefined();
+    expect(updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalled();
+  });
+});

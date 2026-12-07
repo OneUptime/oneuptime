@@ -1,6 +1,6 @@
 {{- define "oneuptime.cnpg.cluster" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
-{{- if $cnpg.enabled }}
+{{- if include "oneuptime.cnpg.on" . }}
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -29,6 +29,15 @@ metadata:
 spec:
   instances: {{ include "oneuptime.cnpg.instances" . }}
   imageName: {{ $cnpg.imageName | default "ghcr.io/cloudnative-pg/postgresql:17" | quote }}
+  # The pods get no label from the cluster's own metadata: these labels
+  # CloudNativePG puts on each object it makes, updating the pods in place.
+  # The label every other OneUptime pod carries, so `kubectl get pods -l
+  # appname=oneuptime` and diagnose.sh list PostgreSQL too (#12813). Not
+  # app=<release>-postgresql: that names the built-in StatefulSet's pod,
+  # whose Secret and checks are not these.
+  inheritedMetadata:
+    labels:
+      appname: oneuptime
   {{- if .Values.imagePullSecrets }}
   # The chart-wide pull secrets, for a PostgreSQL image in a private registry.
   imagePullSecrets:
@@ -42,14 +51,38 @@ spec:
   superuserSecret:
     name: {{ .Release.Name }}-postgresql-cnpg-superuser
 
-  # Bootstrap a fresh, empty cluster. This does NOT migrate data from an existing
-  # StatefulSet — see HelmChart/Docs/Postgres.md for the migration runbook.
+  {{- include "oneuptime.cnpg.validateRecovery" . }}
+  {{- $recovery := include "oneuptime.cnpg.recovery" . | fromYaml }}
   bootstrap:
+    {{- if $recovery }}
+    # Starts the cluster from one of its volume snapshots
+    # (postgresOperator.cnpg.recovery), as it was when the snapshot was
+    # taken. CloudNativePG reads this only when it creates the cluster:
+    # HelmChart/Docs/Postgres.md says how to restore one.
+    recovery:
+      {{- if eq $recovery.kind "Backup" }}
+      backup:
+        name: {{ $recovery.name | quote }}
+      {{- else }}
+      volumeSnapshots:
+        storage:
+          name: {{ $recovery.name | quote }}
+          kind: VolumeSnapshot
+          apiGroup: snapshot.storage.k8s.io
+      {{- end }}
+      # The database and owner the snapshot holds already: named, so that
+      # CloudNativePG does not add its default "app" ones.
+      database: {{ include "oneuptime.envValue" ($cnpg.database | default "oneuptimedb") }}
+      owner: {{ $cnpg.owner | default "oneuptime" | quote }}
+    {{- else }}
+    # Bootstrap a fresh, empty cluster. This does NOT migrate data from an existing
+    # StatefulSet — see HelmChart/Docs/Postgres.md for the migration runbook.
     initdb:
       # The database the app connects to (its DATABASE_NAME), written the
       # same way: through oneuptime.envValue, without the whitespace around it.
       database: {{ include "oneuptime.envValue" ($cnpg.database | default "oneuptimedb") }}
       owner: {{ $cnpg.owner | default "oneuptime" | quote }}
+    {{- end }}
 
   {{- $persistence := $cnpg.persistence | default dict }}
   {{- $cnpgEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" $cnpg.resources) | fromYaml }}
@@ -108,6 +141,9 @@ spec:
     synchronous:
       method: any
       number: {{ $syncReplicas }}
+      {{- with $cnpg.dataDurability }}
+      dataDurability: {{ . | quote }}
+      {{- end }}
     {{- end }}
   {{- end }}
 
@@ -138,8 +174,23 @@ spec:
   them once the operator serves them (oneuptime.cnpg.applyAfterInstall,
   oneuptime.applyWhenServedJob); the next upgrade takes them into the release.
   Tested in tests/cnpg-one-pass-install_test.yaml.
+
+  While postgresOperator.cnpg.migrateFrom moves an install's data here, the
+  cutover's hook creates the Cluster with the data in it
+  (templates/postgresql-cnpg-move.yaml), and the release takes it over in the
+  next upgrade (oneuptime.cnpg.clusterRendered).
+
+  postgresOperator.cnpg.recovery starts the Cluster from one of its volume
+  snapshots instead (oneuptime.cnpg.recovery, #12905): checked here, so that
+  it is refused with CloudNativePG off as well, and again in the Cluster
+  itself, which the cutover's hook renders too.
 */}}
-{{- $cnpgCluster := include "oneuptime.cnpg.cluster" . }}
+{{- include "oneuptime.cnpg.validateSynchronous" . }}
+{{- include "oneuptime.cnpg.validateRecovery" . }}
+{{- $cnpgCluster := "" }}
+{{- if include "oneuptime.cnpg.clusterRendered" . }}
+{{- $cnpgCluster = include "oneuptime.cnpg.cluster" . }}
+{{- end }}
 {{- if trim $cnpgCluster }}
 {{- if eq (include "oneuptime.cnpg.applyAfterInstall" .) "true" }}
 {{- $cnpgObjects := $cnpgCluster }}

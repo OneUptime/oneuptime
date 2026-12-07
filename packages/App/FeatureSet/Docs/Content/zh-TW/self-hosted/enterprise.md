@@ -47,7 +47,7 @@ flowchart TB
 | 狀態頁面、公開儀表板與表單的 IP 允許清單 | 否 | 是 | Scale 方案以上 |
 | 狀態頁面存取控制：私人狀態頁面的讀者保持登入的時間長度，以及誰可以訂閱 | 否 | 是 | Scale 方案以上 |
 | 在狀態頁面上隱藏「Powered by OneUptime」 | 否 | 是 | Scale 方案以上 |
-| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、執行個體日誌、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
+| 管理端的 **Health** 儀表板：執行個體概覽、背景佇列、PostgreSQL、Valkey、ClickHouse 叢集、診斷日誌與遙測擷取 | 否 | 是 | 不適用 |
 | 管理端的 **Query Console** | 否 | 是 | 無法使用 |
 | PostgreSQL 與 Valkey（Redis）健康警示 | 否 | 是 | 不適用 |
 | 依排程將 PostgreSQL 與 ClickHouse [備份](/docs/installation/backups)到您自己的儲存空間，並可還原 | 否 | 是 | 不適用 |
@@ -55,7 +55,8 @@ flowchart TB
 | [工作階段長度](/docs/self-hosted/session-length)：使用者保持登入的時間，以及未使用 OneUptime 時保持登入的時間 | 否 | 是 | 不適用 |
 | [說明與支援](/docs/self-hosted/help-and-support)：將支援電子郵件、聊天、說明連結、意見回饋、行動應用程式提示與登入訊息指向你自己的團隊 | 否 | 是 | 不適用 |
 | ClickHouse 容量檢視、容量警示與磁碟自動清理 | 是 | 是 | 不適用 |
-| 管理員儀表板中的移轉狀態、支援套件與全域探測器 | 是 | 是 | 不適用 |
+| OneUptime 健康狀態：需要注意的事項、附電子郵件警示的容量、故障通知與健康狀態記錄 | 是 | 是 | 不適用 |
+| 管理員儀表板中的遷移狀態、支援套件、診斷記錄、全域探測器、PostgreSQL 鎖定等待、背景工作失敗原因、過去需要注意的事項及其時間，以及伺服器上的變更 | 是 | 是 | 不適用 |
 | Enterprise 授權、席位與執行個體管理 | 否 | 是 | 不適用 |
 
 在兩個版本中，單一登入都包括針對專案、私人狀態頁面與整個執行個體的「Require SSO to sign in」。
@@ -70,7 +71,7 @@ flowchart TB
 
 ## 執行 Enterprise Edition
 
-兩個版本使用相同的設定、相同的資料庫與相同的資料。切換版本只會改變您執行的映像檔，其他一概不變。無論哪個方向都不需要移轉。
+兩個版本使用相同的設定、相同的資料庫與相同的資料。切換版本只會改變您執行的映像檔，其他一概不變。無論哪個方向都不需要遷移。
 
 :::tabs
 @tab Kubernetes
@@ -227,7 +228,7 @@ stateDiagram-v2
 - **工作階段長度不再生效。** 每次登入的時間與 Community Edition 相同。這些時間保留在資料庫中，切換回來後會再次生效。
 - **說明與支援恢復為 OneUptime 預設值。** 你儲存的設定會保留在資料庫中，切回 Enterprise 後會再次生效。
 - **企業設定頁面會顯示升級提示。** 透過 API，您仍然可以讀取和刪除企業設定、重設 SCIM 持有人權杖，但不能建立或變更其他任何內容。稽核日誌記錄無法開啟。
-- **企業版 Health 儀表板、Query Console 以及 PostgreSQL 與 Valkey 健康警示會停止。** ClickHouse 容量監控與清理、移轉狀態與支援套件會繼續運作。
+- **企業版 Health 儀表板、Query Console 以及 PostgreSQL 與 Valkey 健康警示會停止。** ClickHouse 容量監控與清理、遷移狀態與支援套件會繼續運作。
 
 > [!CAUTION]
 > **在把身分識別提供者透過 SCIM 取消佈建使用者的安裝切換到 Community 映像檔之前，請檢查誰擁有存取權。** 沒有 SCIM，您在身分識別提供者處移除的人員會保留他們的 OneUptime 帳戶，除非「Require SSO to sign in」適用於他們，否則任何仍能存取這類帳戶電子郵件收件匣的人都可以設定密碼並登入。請先移除這些使用者。

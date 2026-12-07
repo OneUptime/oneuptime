@@ -139,6 +139,8 @@ Om alleen te waarschuwen wanneer de latentie hoog blijft, zet u **Evalueer deze 
 
 :::details De host draait, maar de monitor meldt offline
 De host, of een firewall ervoor, beantwoordt geen ICMP-echoverzoeken van de sonde. Veel servers en cloudnetwerken laten ping standaard vallen. Sta ICMP-echoverzoeken van de sondes toe, of bewaak in plaats daarvan een dienst op de host met een [poortmonitor](/docs/monitor/port-monitor). **Netwerkpad op het moment van de storing**, bij de mislukte controle, toont hoe ver de route kwam.
+
+Toont het resultaat van de controle **Gecontroleerd met**, dan kon de sonde geen pings versturen en controleerde ze in plaats daarvan TCP-poort `80`, zodat een host die op pings antwoordt maar niets op poort `80` heeft, zoals een router, als offline wordt gemeld. Laat de monitor draaien op een sonde die pings kan versturen.
 :::
 
 :::details De controle mislukt met "This probe could not resolve" voor de host
@@ -147,6 +149,8 @@ De DNS-server van de sonde kent de hostnaam niet. Controleer de naam, of vul in 
 
 :::details Pakketverlies en jitter zijn leeg
 De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
+
+Het resultaat van de controle zegt dat onder **Gecontroleerd met**, met de reden van de sonde. Om een [aangepaste sonde](/docs/probe/custom-probe) weer te laten pingen, geeft u haar container `CAP_NET_RAW` of stelt u `net.ipv4.ping_group_range` in, en start u haar daarna opnieuw; waar haar netwerk ICMP blokkeert, staat u uitgaand ICMP vanaf de sonde toe. De pagina van de sonde toont onder **Zelfcontroles** of ze pings kan versturen.
 :::
 
 ## Volgende stappen

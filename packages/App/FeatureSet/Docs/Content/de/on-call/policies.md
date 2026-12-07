@@ -160,7 +160,7 @@ Ausführungsprotokolle finden Sie an drei Stellen:
 - unter **Bereitschaft → Erweitert → Ausführungsprotokolle**, für jede Richtlinie, wobei direkte Alarmierungen aus Workflows und Chat als **Direkte Alarmierung** erscheinen;
 - auf der Seite **Bereitschaftsausführungen** eines Vorfalls oder einer Warnung.
 
-Jede Zeile zeigt, was den Lauf ausgelöst hat, wann, seinen **Status** und wer ihn bestätigt hat. **Zeitachse anzeigen** öffnet seine **Zeitachse der Ausführung**: jede Eskalationsregel, wen sie alarmiert hat, über welchen Plan und wie jeder Alarm geendet hat. **Benachrichtigt über** zeigt, wie jeder Alarm die Person erreicht hat: Telefonanruf, SMS, E-Mail, Push-Benachrichtigung und so weiter. Ein Plan, in dem niemand Bereitschaft hat, zeigt statt einer Person **Niemand hatte Bereitschaft**. Eine Stufe, die niemanden alarmiert hat, sagt, warum, mit **Ohne Wartezeit fortgesetzt** darunter: Die Richtlinie hat nicht auf sie gewartet. Wer bereits von einer anderen Richtlinie oder durch eine direkte Alarmierung alarmiert wurde, erscheint als **Bereits alarmiert**: siehe [Wenn mehrere Richtlinien alarmieren](#wenn-mehrere-richtlinien-alarmieren). In OneUptime Cloud brauchen Ausführungsprotokolle den Plan **Growth**.
+Jede Zeile zeigt, was den Lauf ausgelöst hat, wann, seinen **Status** und wer ihn bestätigt hat. **Zeitachse anzeigen** öffnet seine **Zeitachse der Ausführung**: jede Eskalationsregel, wen sie alarmiert hat, über welchen Plan und wie jede Alarmierung endete. **Benachrichtigt über** zeigt, wie jede Alarmierung ihre Person erreicht hat: Telefonanruf, SMS, E-Mail, Push-Benachrichtigung und so weiter. Ein Plan, in dem niemand Bereitschaft hat, zeigt statt einer Person **Niemand hatte Bereitschaft**. Eine Stufe, die niemanden alarmiert hat, sagt warum, mit **Ohne Wartezeit fortgesetzt** darunter: Die Richtlinie hat nicht auf sie gewartet. Ebenso eine Stufe, von deren Alarmierungen keine zugestellt wurde; sie zeigt **Auf dieser Stufe wurde keine Alarmierung zugestellt**. Wen bereits eine andere Richtlinie oder eine direkt an ihn gesendete Alarmierung alarmiert hat, der zeigt **Bereits alarmiert**: siehe [Wenn mehrere Richtlinien alarmieren](#wenn-mehrere-richtlinien-alarmieren). Auf OneUptime Cloud brauchen Ausführungsprotokolle den Plan **Growth**.
 
 ## Eine Richtlinie archivieren oder löschen
 
@@ -209,6 +209,8 @@ OneUptime bringt laufende Richtlinien einmal pro Minute einen Schritt weiter, da
 
 :::details Die nächste Stufe wurde sofort alarmiert, ohne Wartezeit
 Die Stufe davor hatte niemanden zu alarmieren: keine Empfänger, niemand mit Bereitschaft in ihren Plänen oder niemand, der erreichbar war. Eine Stufe, die niemanden alarmiert, hat keine Wartezeit, daher wird die nächste Stufe alarmiert, sobald die Richtlinie sie erreicht. **Zeitachse anzeigen** zeigt, warum diese Stufe niemanden alarmiert hat.
+
+Oder jede Alarmierung, die die Stufe davor gesendet hat, wurde als nicht zugestellt gemeldet, etwa eine SMS, die der Netzbetreiber nicht zustellen konnte, und ihre Personen hatten nichts mehr zu senden: Niemand konnte die Alarmierung sehen, um sie zu bestätigen. Der Verlauf des Vorfalls oder der Warnung sagt das, nach einer Zeile für jede fehlgeschlagene Alarmierung, und **Wer benachrichtigt wurde** beim Vorfall oder bei der Warnung sagt, warum jede fehlschlug. Siehe [Wie die Stufen Personen alarmieren](/docs/on-call/escalation-rules#wie-die-stufen-personen-alarmieren).
 :::
 
 :::details Ein Vorfall nennt eine Richtlinie, die niemanden alarmiert hat

@@ -40,7 +40,7 @@ RunCron(
       logger.error(
         "Discovered devices: copying what the list knows onto monitored devices failed.",
       );
-      logger.error(error);
+      throw error;
     }
   },
 );

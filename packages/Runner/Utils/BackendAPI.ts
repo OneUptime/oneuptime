@@ -9,6 +9,8 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
 import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
@@ -113,6 +115,8 @@ interface SubjectTaskDetailsResponse {
   infrastructureFix?: unknown;
   // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
   telemetryLeakFix?: unknown;
+  // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
+  costOptimizationFix?: unknown;
 }
 
 interface RepositoryTokenResponse {
@@ -272,6 +276,12 @@ export interface SubjectTaskDetails {
    * every other recipe.
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
+  /*
+   * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+   * (FixCostOptimization, #13211) only: target sizing, safety headroom floors,
+   * and DeclaredCodeOwner hints. None for every other recipe.
+   */
+  costOptimizationFix?: CostOptimizationFixTaskContext | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -880,6 +890,9 @@ export default class BackendAPI {
         data.infrastructureFix,
       ),
       telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
+      costOptimizationFix: getCostOptimizationFixTaskContext(
+        data.costOptimizationFix,
+      ),
     };
   }
 

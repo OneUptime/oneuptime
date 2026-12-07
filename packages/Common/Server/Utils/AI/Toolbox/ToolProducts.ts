@@ -75,6 +75,7 @@ export const TOOL_PRODUCTS: Readonly<
   baseline_anomaly: [ProductKey.Metrics],
   query_traces: [ProductKey.Traces],
   get_trace: [ProductKey.Traces],
+  query_feature_flag_impact: [ProductKey.Traces],
   get_profile_hotspots: [ProductKey.Profiles],
   compare_profiles: [ProductKey.Profiles],
   get_profile_function: [ProductKey.Profiles],

@@ -8,6 +8,7 @@ import GitHubCommits, {
   GitHubPullRequestSummary,
   GitHubRepositoryName,
 } from "../GitHub/GitHubCommits";
+import GitHubInstallationBinding from "../GitHub/GitHubInstallationBinding";
 import CodeHostAccess, {
   CODE_HOST_REPOSITORY_SELECT,
   CodeHostConnectionApi,
@@ -15,6 +16,7 @@ import CodeHostAccess, {
 import ForgejoApi from "./ForgejoApi";
 import GitLabApi from "./GitLabApi";
 import {
+  CodeHostChangedFile,
   CodeHostCommitFile,
   CodeHostCommitRange,
   CodeHostCommitSummary,
@@ -66,6 +68,17 @@ export interface CodeHostCommitReader {
   listPullRequestsForCommit(
     sha: string,
   ): Promise<Array<CodeHostPullRequestSummary>>;
+  // Recent commits touching a specific repository file path, newest first.
+  listCommitsForFile?(data: {
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<CodeHostCommitSummary>>;
+  // One commit and its changed files with unified diff patches when available.
+  getCommitWithPatches?(sha: string): Promise<{
+    commit: CodeHostCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }>;
 }
 
 /*
@@ -111,6 +124,88 @@ export default class CodeHostCommits {
     const type: CodeRepositoryType = CodeHost.readType(
       repository.repositoryHostedAt,
     );
+
+    if (
+      type !== CodeRepositoryType.GitLab &&
+      type !== CodeRepositoryType.Forgejo
+    ) {
+      return null;
+    }
+
+    const api: CodeHostConnectionApi | null =
+      await CodeHostAccess.getConnectionApi(repository);
+
+    if (api?.gitLab) {
+      return CodeHostCommits.gitLab(api, api.gitLab);
+    }
+
+    if (api?.forgejo) {
+      return CodeHostCommits.forgejo(api, api.forgejo);
+    }
+
+    return null;
+  }
+
+  /*
+   * Opens a commit reader for ANY supported repository host (GitHub via
+   * project-bound App installation, GitLab, or Forgejo/Gitea). Returns null
+   * for plain Git servers or unreachable/unbound repositories.
+   */
+  @CaptureSpan()
+  public static async openReaderForRepository(data: {
+    projectId: ObjectID;
+    repositoryId: ObjectID;
+  }): Promise<CodeHostCommitReader | null> {
+    const repository: CodeRepository | null =
+      await CodeRepositoryService.findOneBy({
+        query: {
+          _id: data.repositoryId.toString(),
+          projectId: data.projectId,
+        },
+        select: CODE_HOST_REPOSITORY_SELECT,
+        props: { isRoot: true },
+      });
+
+    if (!repository) {
+      return null;
+    }
+
+    return await CodeHostCommits.openReaderForLoadedRepository({
+      projectId: data.projectId,
+      repository,
+    });
+  }
+
+  // Opens a commit reader for an already-loaded repository row (with CODE_HOST_REPOSITORY_SELECT).
+  @CaptureSpan()
+  public static async openReaderForLoadedRepository(data: {
+    projectId: ObjectID;
+    repository: CodeRepository;
+  }): Promise<CodeHostCommitReader | null> {
+    const repository: CodeRepository = data.repository;
+    const type: CodeRepositoryType = CodeHost.readType(
+      repository.repositoryHostedAt,
+    );
+
+    if (type === CodeRepositoryType.GitHub) {
+      const boundInstallationId: string | null =
+        await GitHubInstallationBinding.getBoundInstallationId(data.projectId);
+
+      if (
+        !boundInstallationId ||
+        repository.gitHubAppInstallationId !== boundInstallationId ||
+        !repository.organizationName ||
+        !repository.repositoryName
+      ) {
+        return null;
+      }
+
+      return CodeHostCommits.gitHub({
+        installationId: boundInstallationId,
+        organizationName: repository.organizationName,
+        repositoryName: repository.repositoryName,
+      });
+    }
 
     if (
       type !== CodeRepositoryType.GitLab &&
@@ -210,6 +305,29 @@ export default class CodeHostCommits {
 
         return pullRequests;
       },
+      listCommitsForFile: async (args: {
+        filePath: string;
+        ref?: string | undefined;
+        limit?: number | undefined;
+      }): Promise<Array<CodeHostCommitSummary>> => {
+        return await GitHubCommits.listCommitsForFile({
+          ...(await target()),
+          filePath: args.filePath,
+          ...(args.ref !== undefined ? { ref: args.ref } : {}),
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+        });
+      },
+      getCommitWithPatches: async (
+        sha: string,
+      ): Promise<{
+        commit: CodeHostCommitSummary;
+        files: Array<CodeHostChangedFile>;
+      }> => {
+        return await GitHubCommits.getCommitWithPatches({
+          ...(await target()),
+          sha,
+        });
+      },
     };
   }
 
@@ -250,6 +368,30 @@ export default class CodeHostCommits {
       ): Promise<Array<CodeHostPullRequestSummary>> => {
         return await api.call(() => {
           return gitLab.listMergeRequestsOfCommit({ project, sha });
+        });
+      },
+      listCommitsForFile: async (args: {
+        filePath: string;
+        ref?: string | undefined;
+        limit?: number | undefined;
+      }): Promise<Array<CodeHostCommitSummary>> => {
+        return await api.call(() => {
+          return gitLab.listCommitsForFile({
+            project,
+            filePath: args.filePath,
+            ...(args.ref !== undefined ? { ref: args.ref } : {}),
+            ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          });
+        });
+      },
+      getCommitWithPatches: async (
+        sha: string,
+      ): Promise<{
+        commit: CodeHostCommitSummary;
+        files: Array<CodeHostChangedFile>;
+      }> => {
+        return await api.call(() => {
+          return gitLab.getCommitWithPatches({ project, sha });
         });
       },
     };
@@ -294,6 +436,31 @@ export default class CodeHostCommits {
       ): Promise<Array<CodeHostPullRequestSummary>> => {
         return await api.call(() => {
           return forgejo.getPullRequestOfCommit({ owner, name, sha });
+        });
+      },
+      listCommitsForFile: async (args: {
+        filePath: string;
+        ref?: string | undefined;
+        limit?: number | undefined;
+      }): Promise<Array<CodeHostCommitSummary>> => {
+        return await api.call(() => {
+          return forgejo.listCommitsForFile({
+            owner,
+            name,
+            filePath: args.filePath,
+            ...(args.ref !== undefined ? { ref: args.ref } : {}),
+            ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          });
+        });
+      },
+      getCommitWithPatches: async (
+        sha: string,
+      ): Promise<{
+        commit: CodeHostCommitSummary;
+        files: Array<CodeHostChangedFile>;
+      }> => {
+        return await api.call(() => {
+          return forgejo.getCommitWithPatches({ owner, name, sha });
         });
       },
     };

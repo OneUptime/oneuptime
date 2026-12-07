@@ -912,7 +912,7 @@ describe("the Microsoft Graph per-mailbox gate is not shared across configs", ()
     const provider: MicrosoftGraphMailProvider =
       new MicrosoftGraphMailProvider();
 
-    const attackerSends: Array<Promise<void>> = Array.from(
+    const attackerSends: Array<Promise<string | null>> = Array.from(
       { length: GRAPH_MAX_CONCURRENT_PER_MAILBOX + 2 },
       () => {
         return provider.send(testMail(), attacker);

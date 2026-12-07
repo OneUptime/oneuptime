@@ -5,6 +5,9 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import QueueJobFailuresHealthUtil, {
+  InstallationHealthQueueFailures,
+} from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import {
   classifyQueueJobFailure,
@@ -28,6 +31,7 @@ import Card from "Common/UI/Components/Card/Card";
 import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import API from "Common/UI/Utils/API/API";
@@ -52,6 +56,15 @@ import { translatableTerm, translationKey } from "Common/Types/Translator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
+import {
+  QueueFailedJobsAction,
+  QueueFailedJobsActionAnswer,
+} from "Common/Types/InstallationHealth/QueueFailedJobsHealth";
+import {
+  FAILED_JOB_ACTIONS_COPY,
+  postFailedJobsAction,
+  showFailedJobsActionToast,
+} from "@oneuptime/admin-dashboard/Components/FailedJobs/FailedJobActions";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -413,6 +426,11 @@ const buildDiagnosticClipboardText: (
  * stalled vs error), queue-wait vs run-time timeline, last recorded step,
  * per-job execution logs, human-readable repeat schedule, and collapsible raw
  * payloads/traces with one-click diagnostic copy.
+ *
+ * And what to do with them (#12933): Retry All runs each failed job the
+ * queue keeps once more - the dialog's one primary action - and Discard All,
+ * beside Refresh, removes them with their data once asked, in a question
+ * that takes the dialog's place until it is answered.
  */
 export interface FailedJobsModalProps {
   queueName: string;
@@ -427,6 +445,11 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<HealthRequestError | null>(null);
   const [failedJobs, setFailedJobs] = useState<JSONArray>([]);
+  // How many failed jobs the queue keeps: more than the latest shown.
+  const [keptCount, setKeptCount] = useState<number>(0);
+  const [running, setRunning] = useState<QueueFailedJobsAction | null>(null);
+  const [isAskingToDiscard, setIsAskingToDiscard] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string>("");
   const [expandedSections, setExpandedSections] = useState<Set<string>>(
     new Set<string>(),
   );
@@ -449,7 +472,11 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
         throw response;
       }
 
-      setFailedJobs((response.data["failedJobs"] || []) as JSONArray);
+      const jobs: JSONArray = (response.data["failedJobs"] || []) as JSONArray;
+      const stats: JSONObject = (response.data["stats"] || {}) as JSONObject;
+
+      setFailedJobs(jobs);
+      setKeptCount(Math.max(toCount(stats["failed"]), jobs.length));
     } catch (err) {
       setError(toHealthRequestError(err));
     } finally {
@@ -462,6 +489,31 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
       // handled via setError
     });
   }, []);
+
+  // Retry or discard every failed job the queue keeps, then read them again.
+  const runAction: (action: QueueFailedJobsAction) => void = (
+    action: QueueFailedJobsAction,
+  ): void => {
+    setRunning(action);
+    setActionError("");
+
+    postFailedJobsAction({ queue: props.queueName, job: null, action: action })
+      .then((answer: QueueFailedJobsActionAnswer): Promise<void> => {
+        showFailedJobsActionToast({ answer: answer, translator: translator });
+        setIsAskingToDiscard(false);
+        setIsLoading(true);
+
+        return loadFailedJobs();
+      })
+      .catch((err: unknown): void => {
+        setActionError(API.getFriendlyMessage(err));
+      })
+      .finally((): void => {
+        setRunning(null);
+      });
+  };
+
+  const hasFailedJobs: boolean = !error && failedJobs.length > 0;
 
   const normalizedJobs: Array<NormalizedFailedJob> =
     useMemo((): Array<NormalizedFailedJob> => {
@@ -1454,6 +1506,34 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
     );
   };
 
+  if (isAskingToDiscard) {
+    return (
+      <ConfirmModal
+        title={FAILED_JOB_ACTIONS_COPY.discardTitle}
+        description={translator.translatePlural(
+          FAILED_JOB_ACTIONS_COPY.discardQueue,
+          keptCount,
+          { queue: props.queueName },
+          { setsValuesApart: true },
+        )}
+        submitButtonText={FAILED_JOB_ACTIONS_COPY.discardAll}
+        submitButtonType={ButtonStyleType.DANGER}
+        isLoading={running === QueueFailedJobsAction.Discard}
+        error={actionError || undefined}
+        errorWhatFailed={translator.translateText(
+          FAILED_JOB_ACTIONS_COPY.notDiscarded,
+        )}
+        onClose={() => {
+          setActionError("");
+          setIsAskingToDiscard(false);
+        }}
+        onSubmit={() => {
+          runAction(QueueFailedJobsAction.Discard);
+        }}
+      />
+    );
+  }
+
   return (
     <Modal
       title={translator.translateTemplate("Failed jobs · {{queue}} queue", {
@@ -1465,24 +1545,58 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
       isBodyLoading={isLoading}
       /*
        * Refresh is a utility rather than what this viewer is for, so it sits
-       * on the footer's left as a plain button and the dialog has no primary
-       * action: its one way out, Close, is on the right.
+       * on the footer's left as a plain button, with Discard All, outlined
+       * red, beside it. Retry All is the dialog's one primary action, while
+       * the queue keeps failed jobs; its way out, Close, is beside it.
        */
       leftFooterElement={
-        <Button
-          title="Refresh"
-          icon={IconProp.Refresh}
-          buttonStyle={ButtonStyleType.NORMAL}
-          disabled={isLoading}
-          dataTestId="failed-jobs-refresh"
-          onClick={() => {
-            setIsLoading(true);
-            loadFailedJobs().catch(() => {
-              // handled via setError
-            });
-          }}
-        />
+        <div className="flex flex-wrap gap-2">
+          <Button
+            title="Refresh"
+            icon={IconProp.Refresh}
+            buttonStyle={ButtonStyleType.NORMAL}
+            disabled={isLoading || running !== null}
+            dataTestId="failed-jobs-refresh"
+            onClick={() => {
+              setIsLoading(true);
+              loadFailedJobs().catch(() => {
+                // handled via setError
+              });
+            }}
+          />
+          {hasFailedJobs ? (
+            <Button
+              title={FAILED_JOB_ACTIONS_COPY.discardAll}
+              icon={IconProp.Trash}
+              buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+              disabled={isLoading || running !== null}
+              dataTestId="failed-jobs-discard-all"
+              onClick={() => {
+                setActionError("");
+                setIsAskingToDiscard(true);
+              }}
+            />
+          ) : (
+            <></>
+          )}
+        </div>
       }
+      submitButtonText={
+        hasFailedJobs ? FAILED_JOB_ACTIONS_COPY.retryAll : undefined
+      }
+      onSubmit={
+        hasFailedJobs
+          ? () => {
+              runAction(QueueFailedJobsAction.Retry);
+            }
+          : undefined
+      }
+      isLoading={running === QueueFailedJobsAction.Retry}
+      disableSubmitButton={isLoading || running !== null}
+      error={actionError || undefined}
+      errorWhatFailed={translator.translateText(
+        FAILED_JOB_ACTIONS_COPY.notRetried,
+      )}
       onClose={props.onClose}
       closeButtonText="Close"
     >
@@ -1555,6 +1669,74 @@ export const SCHEDULED_METRIC_INFO: MetricInfo = {
   ),
 };
 
+/*
+ * Where a queue stands, worst first: what its status says, and what
+ * "Needs attention", the problems-first order and the red rows follow.
+ * No server takes its jobs - nothing fails then - or its scheduled jobs are
+ * overdue: a worker that stopped taking them (#12927). Failing by its
+ * failures now - ten or more in the last 15 minutes, counted by job name -
+ * not by the failed jobs it keeps, however old; where those could not be
+ * counted, by the jobs it keeps (#12932). Jobs failed in the last hour, too
+ * few to call it failing, are worth a look.
+ */
+type QueueCondition =
+  | "unavailable"
+  | "noWorkers"
+  | "overdue"
+  | "failing"
+  | "failedLastHour"
+  | "healthy";
+
+const QUEUE_CONDITION_RANK: Record<QueueCondition, number> = {
+  unavailable: 5,
+  noWorkers: 4,
+  overdue: 3,
+  failing: 2,
+  failedLastHour: 1,
+  healthy: 0,
+};
+
+const getQueueCondition: (queueObject: JSONObject) => QueueCondition = (
+  queueObject: JSONObject,
+): QueueCondition => {
+  if (queueObject["error"]) {
+    return "unavailable";
+  }
+
+  if (toNumberOrNull(queueObject["workers"]) === 0) {
+    return "noWorkers";
+  }
+
+  if (toCount(queueObject["overdue"]) > 0) {
+    return "overdue";
+  }
+
+  if (
+    QueueJobFailuresHealthUtil.isQueueFailing({
+      recentFailures: queueObject["recentFailures"],
+      failedJobsKept: toCount(queueObject["failed"]),
+    })
+  ) {
+    return "failing";
+  }
+
+  const recentFailures: InstallationHealthQueueFailures | null =
+    QueueJobFailuresHealthUtil.toQueueFailures(queueObject["recentFailures"]);
+
+  if (recentFailures && recentFailures.lastHour > 0) {
+    return "failedLastHour";
+  }
+
+  return "healthy";
+};
+
+// Red: the queue's jobs are not getting done, or keep failing now.
+const isQueueInTrouble: (condition: QueueCondition) => boolean = (
+  condition: QueueCondition,
+): boolean => {
+  return QUEUE_CONDITION_RANK[condition] >= QUEUE_CONDITION_RANK.failing;
+};
+
 const COMPACT_VIEWPORT_QUERY: string = "(max-width: 639px)";
 
 function useIsCompactViewport(): boolean {
@@ -1622,12 +1804,13 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     columns: [
       { id: "queue", cellNumber: 1 },
       { id: "status", cellNumber: 2 },
-      { id: "waiting", cellNumber: 3 },
-      { id: "active", cellNumber: 4 },
-      { id: "delayed", cellNumber: 5 },
-      { id: "scheduled", cellNumber: 6 },
-      { id: "failed", cellNumber: 7 },
-      { id: "completed", cellNumber: 8 },
+      { id: "workers", cellNumber: 3 },
+      { id: "waiting", cellNumber: 4 },
+      { id: "active", cellNumber: 5 },
+      { id: "delayed", cellNumber: 6 },
+      { id: "scheduled", cellNumber: 7 },
+      { id: "failed", cellNumber: 8 },
+      { id: "completed", cellNumber: 9 },
     ],
   });
 
@@ -1645,6 +1828,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     scheduledQueues: number;
     healthyQueues: number;
     attentionQueues: number;
+    isAnyQueueFailing: boolean;
   } = useMemo(() => {
     let waiting: number = 0;
     let active: number = 0;
@@ -1656,11 +1840,14 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     let scheduledQueues: number = 0;
     let healthyQueues: number = 0;
     let attentionQueues: number = 0;
+    // The failed jobs kept are red only while a queue is failing now (#12932).
+    let isAnyQueueFailing: boolean = false;
 
     for (const queue of queues) {
       const queueObject: JSONObject = queue as JSONObject;
+      const condition: QueueCondition = getQueueCondition(queueObject);
 
-      if (queueObject["error"]) {
+      if (condition === "unavailable") {
         attentionQueues += 1;
         continue;
       }
@@ -1688,10 +1875,14 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
         scheduledQueues += 1;
       }
 
-      if (queueFailed > 0) {
-        attentionQueues += 1;
-      } else {
+      if (condition === "failing") {
+        isAnyQueueFailing = true;
+      }
+
+      if (condition === "healthy") {
         healthyQueues += 1;
+      } else {
+        attentionQueues += 1;
       }
     }
 
@@ -1706,10 +1897,11 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       scheduledQueues,
       healthyQueues,
       attentionQueues,
+      isAnyQueueFailing,
     };
   }, [queues]);
 
-  // Sort problems first (unavailable, highest failed, then highest delayed), then filter.
+  // Sort problems first (the worst condition, highest failed, then highest delayed), then filter.
   const visibleQueues: Array<JSONObject> = useMemo((): Array<JSONObject> => {
     const trimmedSearch: string = queueSearch.trim().toLowerCase();
 
@@ -1734,10 +1926,10 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
         a: { queue: JSONObject; delayed: number; originalIndex: number },
         b: { queue: JSONObject; delayed: number; originalIndex: number },
       ): number => {
-        const aErr: number = a.queue["error"] ? 1 : 0;
-        const bErr: number = b.queue["error"] ? 1 : 0;
-        if (aErr !== bErr) {
-          return bErr - aErr;
+        const aRank: number = QUEUE_CONDITION_RANK[getQueueCondition(a.queue)];
+        const bRank: number = QUEUE_CONDITION_RANK[getQueueCondition(b.queue)];
+        if (aRank !== bRank) {
+          return bRank - aRank;
         }
 
         const aFailed: number = toCount(a.queue["failed"]);
@@ -1758,7 +1950,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       .filter((entry: { queue: JSONObject; delayed: number }): boolean => {
         const queueObject: JSONObject = entry.queue;
         const needsAttention: boolean =
-          Boolean(queueObject["error"]) || toCount(queueObject["failed"]) > 0;
+          getQueueCondition(queueObject) !== "healthy";
 
         if (filterMode === "attention" && !needsAttention) {
           return false;
@@ -1844,7 +2036,9 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
   const renderQueueStatus: (queueObject: JSONObject) => ReactElement = (
     queueObject: JSONObject,
   ): ReactElement => {
-    if (queueObject["error"]) {
+    const condition: QueueCondition = getQueueCondition(queueObject);
+
+    if (condition === "unavailable") {
       return (
         <Pill
           text={translationKey("Unavailable")}
@@ -1854,17 +2048,60 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
       );
     }
 
-    const failed: number = toCount(queueObject["failed"]);
+    if (condition === "noWorkers") {
+      return (
+        <Pill
+          text={translationKey("No workers")}
+          tone={PillTone.Danger}
+          size={PillSize.Small}
+        />
+      );
+    }
 
-    if (failed > 0) {
+    if (condition === "overdue") {
+      return (
+        <Pill
+          text={translator.translatePlural(
+            { one: "{{count}} job overdue", other: "{{count}} jobs overdue" },
+            toCount(queueObject["overdue"]),
+          )}
+          isUserContent={true}
+          tone={PillTone.Danger}
+          size={PillSize.Small}
+        />
+      );
+    }
+
+    const failed: number = toCount(queueObject["failed"]);
+    const recentFailures: InstallationHealthQueueFailures | null =
+      QueueJobFailuresHealthUtil.toQueueFailures(queueObject["recentFailures"]);
+
+    if (condition === "failing") {
       return (
         <Pill
           text={translator.translatePlural(
             { one: "{{count}} failing", other: "{{count}} failing" },
-            failed,
+            recentFailures ? recentFailures.lastFifteenMinutes : failed,
           )}
           isUserContent={true}
           tone={PillTone.Danger}
+          size={PillSize.Small}
+        />
+      );
+    }
+
+    if (condition === "failedLastHour" && recentFailures) {
+      return (
+        <Pill
+          text={translator.translatePlural(
+            {
+              one: "{{count}} failed in the last hour",
+              other: "{{count}} failed in the last hour",
+            },
+            recentFailures.lastHour,
+          )}
+          isUserContent={true}
+          tone={PillTone.Warning}
           size={PillSize.Small}
         />
       );
@@ -1880,6 +2117,67 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
     );
   };
 
+  /*
+   * How many workers take the queue's jobs, and the release each runs, so
+   * a rollout stuck halfway shows two (#12927). Unknown where Valkey would
+   * not say (CLIENT LIST refused): never read as none.
+   */
+  const renderWorkers: (queueObject: JSONObject) => ReactElement = (
+    queueObject: JSONObject,
+  ): ReactElement => {
+    const workers: number | null = toNumberOrNull(queueObject["workers"]);
+
+    if (workers === null) {
+      return (
+        <span className="italic text-gray-500 dark:text-slate-400">
+          {translator.translateText("Unknown")}
+        </span>
+      );
+    }
+
+    const releases: JSONArray = Array.isArray(queueObject["workerReleases"])
+      ? (queueObject["workerReleases"] as JSONArray)
+      : [];
+
+    return (
+      <>
+        <div
+          className={
+            workers === 0
+              ? "font-semibold text-red-600 dark:text-red-400"
+              : "text-gray-700 dark:text-slate-300"
+          }
+        >
+          {translator.formatNumber(workers)}
+        </div>
+        {releases.map((entry: unknown, index: number): ReactElement => {
+          const releaseObject: JSONObject = (entry || {}) as JSONObject;
+          const release: string = String(releaseObject["release"] || "");
+
+          return (
+            <div
+              key={index}
+              className="text-xs text-gray-500 dark:text-slate-400"
+            >
+              {translator.translatePlural(
+                {
+                  one: "{{count}} on {{release}}",
+                  other: "{{count}} on {{release}}",
+                },
+                toCount(releaseObject["workers"]),
+                {
+                  release:
+                    release ||
+                    (translator.translateText("an unnamed release") as string),
+                },
+              )}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
   const activeTabClass: string =
     "rounded-md border border-indigo-600 bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white dark:border-indigo-500 dark:bg-indigo-500 dark:text-white";
   const inactiveTabClass: string =
@@ -1888,7 +2186,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
   return (
     <Card
       title="Background queues"
-      description="Job backlog and failures across the queue workers. A growing backlog or a non-zero failed count means workers are unhealthy — drill into a queue to read its failed job logs."
+      description="Job backlog and failures across the queue workers. A growing backlog, or 10 or more failed jobs in a queue in the last 15 minutes, means workers are unhealthy — drill into a queue to read its failed job logs."
       buttons={[
         {
           title: "Refresh",
@@ -1982,7 +2280,8 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
           {renderSummaryTile(
             translationKey("Failed"),
             summary.failed,
-            "danger",
+            // Red while a queue is failing now, not for the failed jobs it keeps (#12932).
+            summary.isAnyQueueFailing ? "danger" : "neutral",
             {
               className: "col-span-2 lg:col-span-1",
               subtitle:
@@ -2106,17 +2405,19 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                   const waiting: number = toCount(queueObject["waiting"]);
                   const active: number = toCount(queueObject["active"]);
                   const failed: number = toCount(queueObject["failed"]);
+                  const condition: QueueCondition =
+                    getQueueCondition(queueObject);
                   const resolved: ResolvedQueueDelayedAndScheduled =
                     resolveQueueDelayedAndScheduled(queueObject);
                   const delayed: number = resolved.delayed ?? 0;
                   const scheduled: number = resolved.scheduled ?? 0;
 
-                  const mobileCardClass: string =
-                    queueObject["error"] || failed > 0
-                      ? "border-red-200 bg-red-50/40 dark:border-red-900/60 dark:bg-red-950/20"
-                      : delayed > 0
-                        ? "border-amber-200 bg-amber-50/30 dark:border-amber-800/60 dark:bg-amber-950/15"
-                        : "border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-800/50";
+                  // Red for a queue in trouble now only, not for old failed jobs it keeps (#12932).
+                  const mobileCardClass: string = isQueueInTrouble(condition)
+                    ? "border-red-200 bg-red-50/40 dark:border-red-900/60 dark:bg-red-950/20"
+                    : delayed > 0
+                      ? "border-amber-200 bg-amber-50/30 dark:border-amber-800/60 dark:bg-amber-950/15"
+                      : "border-gray-200 bg-white dark:border-slate-700 dark:bg-slate-800/50";
 
                   return (
                     <div
@@ -2142,6 +2443,14 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                       ) : (
                         <>
                           <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                            <div className="col-span-2">
+                              <div className="text-gray-500 dark:text-slate-400">
+                                {translator.translateText("Workers")}
+                              </div>
+                              <div className="font-medium tabular-nums">
+                                {renderWorkers(queueObject)}
+                              </div>
+                            </div>
                             <div>
                               <div className="text-gray-500 dark:text-slate-400">
                                 {translator.translateText("Waiting")}
@@ -2219,9 +2528,11 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                               </div>
                               <div
                                 className={`tabular-nums ${
-                                  failed > 0
+                                  condition === "failing"
                                     ? "font-semibold text-red-600 dark:text-red-400"
-                                    : "text-gray-500 dark:text-slate-400"
+                                    : failed > 0
+                                      ? "font-medium text-gray-900 dark:text-slate-100"
+                                      : "text-gray-500 dark:text-slate-400"
                                 }`}
                               >
                                 {getValueOrQuietDash(
@@ -2247,11 +2558,21 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                           </div>
 
                           {failed > 0 ? (
-                            <div className="mt-3 border-t border-red-200/60 pt-2.5 dark:border-red-900/50">
+                            <div
+                              className={`mt-3 border-t pt-2.5 ${
+                                isQueueInTrouble(condition)
+                                  ? "border-red-200/60 dark:border-red-900/50"
+                                  : "border-gray-200 dark:border-slate-700"
+                              }`}
+                            >
                               <Button
                                 title="View failures"
                                 icon={IconProp.Eye}
-                                buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+                                buttonStyle={
+                                  condition === "failing"
+                                    ? ButtonStyleType.DANGER_OUTLINE
+                                    : ButtonStyleType.OUTLINE
+                                }
                                 buttonSize={ButtonSize.Small}
                                 onClick={() => {
                                   setSelectedQueue(queueName);
@@ -2298,6 +2619,16 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                     )}
                   >
                     <span>{translator.translateText("Status")}</span>
+                  </ResizableHeaderCell>
+                  <ResizableHeaderCell
+                    className="px-3 py-2.5 text-start font-medium"
+                    resize={queueColumns.getResize(
+                      "workers",
+                      translator.translateText("Workers") as string,
+                      ColumnWidthKind.Text,
+                    )}
+                  >
+                    <span>{translator.translateText("Workers")}</span>
                   </ResizableHeaderCell>
                   <ResizableHeaderCell
                     className="px-3 py-2.5 text-end font-medium tabular-nums"
@@ -2372,7 +2703,7 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                 {visibleQueues.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={9}
+                      colSpan={10}
                       className="py-8 text-center text-sm text-gray-500 dark:text-slate-400"
                     >
                       <div>
@@ -2410,6 +2741,9 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                             <td className="px-3 py-3">
                               {renderQueueStatus(queueObject)}
                             </td>
+                            <td className="px-3 py-3 tabular-nums">
+                              {renderWorkers(queueObject)}
+                            </td>
                             <td
                               className="px-3 py-3 italic text-gray-500 dark:text-slate-400"
                               colSpan={7}
@@ -2425,17 +2759,19 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                       const waiting: number = toCount(queueObject["waiting"]);
                       const active: number = toCount(queueObject["active"]);
                       const failed: number = toCount(queueObject["failed"]);
+                      const condition: QueueCondition =
+                        getQueueCondition(queueObject);
                       const resolved: ResolvedQueueDelayedAndScheduled =
                         resolveQueueDelayedAndScheduled(queueObject);
                       const delayed: number = resolved.delayed ?? 0;
                       const scheduled: number = resolved.scheduled ?? 0;
 
-                      const rowClass: string =
-                        failed > 0
-                          ? "bg-red-50/35 hover:bg-red-50/65 dark:bg-red-950/15 dark:hover:bg-red-950/30"
-                          : delayed > 0
-                            ? "bg-amber-50/25 hover:bg-amber-50/55 dark:bg-amber-950/10 dark:hover:bg-amber-950/20"
-                            : "hover:bg-gray-50 dark:hover:bg-slate-800/50";
+                      // Red for a queue in trouble now only, not for old failed jobs it keeps (#12932).
+                      const rowClass: string = isQueueInTrouble(condition)
+                        ? "bg-red-50/35 hover:bg-red-50/65 dark:bg-red-950/15 dark:hover:bg-red-950/30"
+                        : delayed > 0
+                          ? "bg-amber-50/25 hover:bg-amber-50/55 dark:bg-amber-950/10 dark:hover:bg-amber-950/20"
+                          : "hover:bg-gray-50 dark:hover:bg-slate-800/50";
 
                       return (
                         <tr key={queueName || index} className={rowClass}>
@@ -2444,6 +2780,9 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                           </td>
                           <td className="whitespace-nowrap px-3 py-3">
                             {renderQueueStatus(queueObject)}
+                          </td>
+                          <td className="px-3 py-3 tabular-nums">
+                            {renderWorkers(queueObject)}
                           </td>
                           <td
                             className={`whitespace-nowrap px-3 py-3 text-end tabular-nums ${
@@ -2502,7 +2841,11 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                                   failed,
                                   { queue: queueName },
                                 )}
-                                className="font-semibold text-red-600 underline decoration-red-300 underline-offset-2 hover:text-red-700 dark:text-red-400 dark:decoration-red-700 dark:hover:text-red-300"
+                                className={
+                                  condition === "failing"
+                                    ? "font-semibold text-red-600 underline decoration-red-300 underline-offset-2 hover:text-red-700 dark:text-red-400 dark:decoration-red-700 dark:hover:text-red-300"
+                                    : "text-gray-700 underline decoration-gray-300 underline-offset-2 hover:text-gray-900 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-slate-100"
+                                }
                                 onClick={() => {
                                   setSelectedQueue(queueName);
                                 }}
@@ -2527,7 +2870,11 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
                               <Button
                                 title="View failures"
                                 icon={IconProp.Eye}
-                                buttonStyle={ButtonStyleType.DANGER_OUTLINE}
+                                buttonStyle={
+                                  condition === "failing"
+                                    ? ButtonStyleType.DANGER_OUTLINE
+                                    : ButtonStyleType.OUTLINE
+                                }
                                 buttonSize={ButtonSize.Small}
                                 onClick={() => {
                                   setSelectedQueue(queueName);

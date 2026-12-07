@@ -30,9 +30,18 @@ import TelemetryException from "../../../../../Models/DatabaseModels/TelemetryEx
 import {
   ProductionReviewOperationJSON,
   ProductionReviewOperationMatch,
+  ProductionReviewPosting,
+  ProductionReviewReport,
   ProductionReviewSection,
   ProductionReviewWhere,
 } from "../../../../../Types/CodeRepository/ProductionReview";
+import { CodeHostCommitReader } from "../../../../../Server/Utils/CodeRepository/CodeHost/CodeHostCommits";
+import ProductionReviewAI, {
+  ProductionReviewFacts,
+} from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewAI";
+import ProductionReviewComposer from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer";
+import CodeRepositoryType from "../../../../../Types/CodeRepository/CodeRepositoryType";
+import { fullReport } from "./ProductionReviewFixtures";
 import Includes from "../../../../../Types/BaseDatabase/Includes";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
@@ -1350,5 +1359,186 @@ describe("ProductionReviewFindings — source-map-resolved frames (#13185)", () 
     });
 
     expect(exceptions).toEqual([]);
+  });
+});
+
+describe("ProductionReviewFindings suspect-commit attribution", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("attributes matched exceptions and hot functions to touching commits and exposes them safely in AI facts and PR comments", async () => {
+    const commitSha: string = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+    const exc: TelemetryException = new TelemetryException();
+    exc._id = "2b3c4d5e-0000-4000-8000-0000000000aa";
+    exc.primaryEntityId = new ObjectID(CHECKOUT);
+    exc.exceptionType = "TypeError";
+    exc.stackTrace =
+      "TypeError: boom\n    at chargeCard (/app/src/billing/charge.ts:41:5)";
+    exc.firstSeenAt = new Date("2026-10-21T10:00:00.000Z");
+    exc.lastSeenAt = new Date("2026-10-22T09:00:00.000Z");
+
+    jest
+      .spyOn(TelemetryExceptionService, "findBy")
+      .mockResolvedValue([exc] as never);
+    jest
+      .spyOn(ExceptionInstanceService, "countBy")
+      .mockResolvedValue(new PositiveNumber(120));
+    jest
+      .spyOn(TelemetrySourceMapService, "findBy")
+      .mockResolvedValue([] as never);
+    jest
+      .spyOn(IncidentStateService, "getResolvedIncidentStateIds")
+      .mockResolvedValue([new ObjectID(RESOLVED_STATE_ID)]);
+    jest.spyOn(IncidentService, "findBy").mockResolvedValue([] as never);
+
+    const reader: CodeHostCommitReader = {
+      provider: CodeRepositoryType.GitHub,
+      pullRequestTerm: "pull request",
+      compare: jest.fn(),
+      getCommit: jest.fn(),
+      listPullRequestsForCommit: jest.fn().mockResolvedValue([
+        {
+          number: 89,
+          title: "Use card.id directly",
+          url: "https://github.com/acme/checkout/pull/89",
+          authorLogin: "alice",
+        },
+      ]),
+      listCommitsForFile: jest.fn().mockResolvedValue([
+        {
+          sha: commitSha,
+          message: "feat: access card.id directly (@everyone) (#89)",
+          authorName: "Alice @team",
+          authorLogin: "alice",
+          date: "2026-10-22T08:30:00.000Z",
+          pullRequestNumbers: [89],
+        },
+      ]),
+      getCommitWithPatches: jest.fn().mockResolvedValue({
+        commit: {
+          sha: commitSha,
+          message: "feat: access card.id directly (@everyone) (#89)",
+          authorName: "Alice @team",
+          authorLogin: "alice",
+          date: "2026-10-22T08:30:00.000Z",
+          pullRequestNumbers: [89],
+        },
+        files: [
+          {
+            filename: "services/checkout/src/billing/charge.ts",
+            status: "modified",
+            additions: 1,
+            deletions: 0,
+            patch:
+              "@@ -40,2 +40,3 @@\n   const amount = card.amount;\n+  const id = card.id;",
+          },
+        ],
+      }),
+    };
+
+    const result: ProductionReviewFindingsResult =
+      await ProductionReviewFindings.find({
+        projectId: PROJECT_ID,
+        changed: changed(),
+        services: services(),
+        touched: [services()[0]!],
+        profile: profile(),
+        now: NOW,
+        commitReader: reader,
+        baseCommitSha: commitSha,
+        baseRefName: "main",
+      });
+
+    expect(result.suspectCommits).toHaveLength(1);
+    expect(result.suspectCommits![0]!.sha).toBe(commitSha);
+    expect(result.suspectCommits![0]!.pullRequestNumbers).toEqual([89]);
+    expect(result.exceptions[0]!.suspectCommit).toMatchObject({
+      sha: commitSha,
+      shortSha: commitSha.slice(0, 7),
+      pullRequestNumber: 89,
+      precision: "exact-hunk-line",
+    });
+
+    // Facts sent to ProductionReviewAI carry C1 + exception.lastTouchedByCommit.
+    const report: ProductionReviewReport = fullReport({
+      exceptions: result.exceptions,
+      suspectCommits: result.suspectCommits,
+    });
+    const facts: ProductionReviewFacts = ProductionReviewAI.buildFacts(report);
+    expect(facts.ids.has("C1")).toBe(true);
+    expect(facts.json["suspectCommits"]).toHaveLength(1);
+
+    // Composer renders suspect commits safely, breaking @-mentions and using GitLab's !89 term.
+    const body: string = ProductionReviewComposer.compose({
+      report,
+      posting: ProductionReviewPosting.Review,
+      reviewUrl: "https://oneuptime.com/dashboard/p/code/tasks/t",
+      dashboardUrl: "https://oneuptime.com/dashboard",
+      projectId: PROJECT_ID.toString(),
+      productName: "OneUptime",
+      reviewCommand: null,
+      updatesOnPush: true,
+      isPublicRepository: false,
+      pullRequestTerm: "merge request",
+    });
+
+    expect(body).toContain("**Recent commits touching failing code**");
+    expect(body).toContain(`\`${commitSha.slice(0, 7)}\``);
+    expect(body).toContain("!89");
+    expect(body).not.toContain("@everyone");
+    expect(body).not.toContain("@team");
+    expect(body).not.toContain("pull request");
+  });
+
+  test("degrades gracefully when commitReader fails during ProductionReviewFindings.find", async () => {
+    const exc: TelemetryException = new TelemetryException();
+    exc._id = "2b3c4d5e-0000-4000-8000-0000000000ab";
+    exc.primaryEntityId = new ObjectID(CHECKOUT);
+    exc.exceptionType = "TypeError";
+    exc.stackTrace =
+      "TypeError: boom\n    at chargeCard (/app/src/billing/charge.ts:41:5)";
+
+    jest
+      .spyOn(TelemetryExceptionService, "findBy")
+      .mockResolvedValue([exc] as never);
+    jest
+      .spyOn(ExceptionInstanceService, "countBy")
+      .mockResolvedValue(new PositiveNumber(5));
+    jest
+      .spyOn(TelemetrySourceMapService, "findBy")
+      .mockResolvedValue([] as never);
+    jest
+      .spyOn(IncidentStateService, "getResolvedIncidentStateIds")
+      .mockResolvedValue([new ObjectID(RESOLVED_STATE_ID)]);
+    jest.spyOn(IncidentService, "findBy").mockResolvedValue([] as never);
+
+    const failingReader: CodeHostCommitReader = {
+      provider: CodeRepositoryType.GitHub,
+      pullRequestTerm: "pull request",
+      compare: jest.fn(),
+      getCommit: jest.fn(),
+      listPullRequestsForCommit: jest
+        .fn()
+        .mockRejectedValue(new Error("Host down")),
+      listCommitsForFile: jest.fn().mockRejectedValue(new Error("Host down")),
+    };
+
+    const result: ProductionReviewFindingsResult =
+      await ProductionReviewFindings.find({
+        projectId: PROJECT_ID,
+        changed: changed(),
+        services: services(),
+        touched: [services()[0]!],
+        profile: profile(),
+        now: NOW,
+        commitReader: failingReader,
+        baseRefName: "main",
+      });
+
+    expect(result.exceptions).toHaveLength(1);
+    expect(result.suspectCommits).toBeUndefined();
+    expect(result.unreadSections).toEqual([]);
   });
 });

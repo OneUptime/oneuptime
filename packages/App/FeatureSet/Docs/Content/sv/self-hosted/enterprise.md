@@ -47,7 +47,7 @@ Den här sidan beskriver vad varje utgåva innehåller, hur du kör Enterprise E
 | IP-tillåtelselistor för statussidor, offentliga instrumentpaneler och formulär | Nej | Ja | Planen Scale och högre |
 | Åtkomstkontroller för statussidor: hur länge läsare av en privat statussida förblir inloggade, och vem som kan prenumerera | Nej | Ja | Planen Scale och högre |
 | Dölja "Powered by OneUptime" på statussidor | Nej | Ja | Planen Scale och högre |
-| Administrationens **Health**-instrumentpaneler: översikt över instansen, bakgrundsköer, instansloggar, PostgreSQL, Valkey, ClickHouse-kluster, diagnostikloggar och telemetriinmatning | Nej | Ja | Inte tillämpligt |
+| Administrationens **Health**-instrumentpaneler: översikt över instansen, bakgrundsköer, PostgreSQL, Valkey, ClickHouse-kluster, diagnostikloggar och telemetriinmatning | Nej | Ja | Inte tillämpligt |
 | Administrationens **Query Console** | Nej | Ja | Inte tillgängligt |
 | Hälsolarm för PostgreSQL och Valkey (Redis) | Nej | Ja | Inte tillämpligt |
 | [Säkerhetskopior](/docs/installation/backups) av PostgreSQL och ClickHouse till din egen lagring, enligt ett schema, med återställning | Nej | Ja | Inte tillämpligt |
@@ -55,7 +55,8 @@ Den här sidan beskriver vad varje utgåva innehåller, hur du kör Enterprise E
 | [Sessionslängd](/docs/self-hosted/session-length): hur länge personer förblir inloggade, och hur länge utan att använda OneUptime | Nej | Ja | Inte tillämpligt |
 | [Hjälp och support](/docs/self-hosted/help-and-support): rikta support-e-post, chatt, hjälplänkar, feedback, mobilappsuppmaningar och inloggningsmeddelanden till ditt eget team | Nej | Ja | Inte tillämpligt |
 | Kapacitetsvy för ClickHouse, kapacitetslarm och automatisk rensning av disken | Ja | Ja | Inte tillämpligt |
-| Migreringsstatus, supportpaket och globala sonder i administratörspanelen | Ja | Ja | Inte tillämpligt |
+| OneUptime-hälsa: det som kräver uppmärksamhet, kapacitet med larm via e-post, aviseringar om avbrott och hälsologgen | Ja | Ja | Inte tillämpligt |
+| Migreringsstatus, supportpaket, diagnostikloggar, globala sonder, låsväntan i PostgreSQL, varför bakgrundsjobb misslyckades, vad som krävde uppmärksamhet och när, och vad som ändrades på servern, i administratörspanelen | Ja | Ja | Inte tillämpligt |
 | Hantering av Enterprise-licens, platser och instanser | Nej | Ja | Inte tillämpligt |
 
 Enkel inloggning omfattar "Require SSO to sign in" för projekt, privata statussidor och hela instansen, i båda utgåvorna.

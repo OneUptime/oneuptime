@@ -100,7 +100,7 @@ oneuptime resources
 | `oneuptime login [api-key] [instance-url]` | Проверяет и сохраняет API-ключ и адрес как контекст | [Аутентификация](/docs/cli/authentication#вход) |
 | `oneuptime context list`, `use`, `current`, `delete` | Выводит, переключает, показывает и удаляет сохранённые контексты | [Аутентификация](/docs/cli/authentication#контексты) |
 | `oneuptime whoami` | Показывает URL и API-ключ, которые использует следующая команда, а с `--check` — принимает ли OneUptime ключ | [Аутентификация](/docs/cli/authentication#проверьте-что-будет-использовать-cli) |
-| `oneuptime doctor` | Проверяет учетные данные, доступность сервера, соответствие версий CLI и состояние администрирования | [Справочник команд](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Проверяет учетные данные, доступность сервера и соответствие версий CLI, а с главным API-ключом показывает, что нашли собственные проверки сервера | [Справочник команд](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Запрашивает или отслеживает журналы приложений с фильтрами по сервису, уровню или времени | [Справочник команд](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | Выводит скрипт автодополнения оболочки для `bash`, `zsh` или `fish` | [Справочник команд](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Записывает развёртывание или другое изменение для графиков и OneUptime AI | [Развёртывания и изменения](/docs/telemetry/change-events) |

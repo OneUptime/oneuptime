@@ -156,6 +156,29 @@ export interface ProductionReviewServiceJSON {
   p99Ms?: number | undefined;
 }
 
+export interface ProductionReviewExceptionSuspectCommitJSON {
+  sha: string;
+  shortSha: string;
+  author: string;
+  subject: string;
+  pullRequestNumber?: number | undefined;
+  precision: string;
+}
+
+// A recent commit attributed to exceptions or hot functions in the changed code.
+export interface ProductionReviewSuspectCommitJSON {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author: string;
+  authorLogin?: string | undefined;
+  committedAt?: string | undefined;
+  pullRequestNumbers: Array<number>;
+  bestPrecision: string;
+  matchedFiles: Array<string>;
+  reasons: Array<string>;
+}
+
 // An exception group thrown in the changed code.
 export interface ProductionReviewExceptionJSON {
   exceptionId: string;
@@ -178,6 +201,8 @@ export interface ProductionReviewExceptionJSON {
   isUnhandled: boolean;
   // First seen inside the exceptions window.
   isNew: boolean;
+  // Most recent commit attributed to this exception's file/line, when resolved.
+  suspectCommit?: ProductionReviewExceptionSuspectCommitJSON | undefined;
 }
 
 // An operation (span name) that runs the changed code.
@@ -424,6 +449,11 @@ export interface ProductionReviewReport {
   hotFunctions: Array<ProductionReviewHotFunctionJSON>;
   incidents: ProductionReviewIncidentsJSON;
   suspectDeploys: Array<ProductionReviewDeployJSON>;
+  /*
+   * Recent commits deterministically attributed to exceptions or hot functions
+   * in the changed code. Unset when no commit attribution was available.
+   */
+  suspectCommits?: Array<ProductionReviewSuspectCommitJSON> | undefined;
   /*
    * The watched tables its migrations and dbt models change, with the
    * services, tables and data products that depend on them. Unset on a

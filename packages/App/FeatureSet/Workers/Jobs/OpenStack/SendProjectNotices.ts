@@ -23,6 +23,7 @@ RunCron(
       logger.error(
         `OpenStack project notices did not finish: ${error instanceof Error ? error.message : String(error)}`,
       );
+      throw error;
     }
   },
 );

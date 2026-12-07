@@ -1,0 +1,263 @@
+#!/bin/sh
+# OneUptime's everyday operations on Docker Compose, in one command (#12840).
+#
+#   ./oneuptime help
+#
+# WHY
+#
+# A server ran OneUptime through `npm run` scripts written for developing
+# it: lint, evaluations and maintainers' deploys beside start and backup,
+# and scripts that stopped or removed every container and image of the
+# whole Docker host. A service's log needed `npm run logs --services=app`,
+# a flag npm 11 warns will stop working - and then every service's log is
+# printed. This runs the same scripts (package.json's, Scripts/Install's),
+# so nothing is done another way:
+#
+#   - logs, ps, stop, restart and uninstall need only Docker and this
+#     folder: no Node.js, no npm;
+#   - start, update and the other operations run package.json's scripts as
+#     npm runs them, with Node.js and without npm;
+#   - every command acts on this folder's Compose project alone: nothing
+#     here stops or removes another project's containers, images or
+#     volumes;
+#   - the doctor and `config` name these commands in what they say
+#     (Scripts/Install/OneUptimeCommand.js), as ONEUPTIME_COMMAND tells them.
+#
+# The npm scripts stay, so `npm start` and `npm run doctor` work as before.
+#
+# POSIX sh, as WithConfig.sh: it runs where only Docker is.
+
+set -e
+
+# This folder, where the script is - through a link to it too.
+oneuptime_script="$0"
+while [ -L "$oneuptime_script" ]; do
+    oneuptime_link="$(readlink "$oneuptime_script")"
+    case "$oneuptime_link" in
+        /*) oneuptime_script="$oneuptime_link" ;;
+        *) oneuptime_script="$(dirname "$oneuptime_script")/$oneuptime_link" ;;
+    esac
+done
+cd "$(dirname "$oneuptime_script")"
+
+# How this was run, for the commands the doctor names: ./oneuptime, or the path it was run by.
+if [ -z "${ONEUPTIME_COMMAND:-}" ]; then
+    case "$0" in
+        */*) ONEUPTIME_COMMAND="$0" ;;
+        *) ONEUPTIME_COMMAND="./$0" ;;
+    esac
+fi
+export ONEUPTIME_COMMAND
+
+usage() {
+    cat <<EOF
+OneUptime on Docker Compose: $ONEUPTIME_COMMAND <command> [arguments]
+
+  start [service...]          start OneUptime, or the services named, with config.env
+  stop [service...]           stop OneUptime and remove its containers, or stop the services named
+  restart [service...]        restart OneUptime's containers, or the services named
+  status                      its containers, then what the doctor says needs attention
+  logs [service...] [-f]      the last 100 lines of each service's log; -f follows them
+  ps                          its containers
+
+  configure                   change the address, HTTPS and products, and start with them
+  config get <NAME>           print a setting of config.env
+  config set <NAME> <value>   change a setting of config.env
+  config check                check config.env's settings
+  doctor [--fix] [--logs]     check this installation, and say how to fix what it finds
+
+  update                      update OneUptime to its latest release
+  upgrade                     update it, with the doctor's checks before and after
+  rollback                    go back to the release before the last update
+  backup / restore            back up OneUptime's data, or restore a backup
+  cleanup                     remove this installation's unused OneUptime images
+  enable-boot                 start Docker, and with it OneUptime, when the server boots
+  uninstall [--delete-data]   remove OneUptime's containers; with --delete-data its data and images too
+
+Each acts on OneUptime's Compose project in this folder alone.
+EOF
+}
+
+compose() {
+    sh ./Scripts/Install/WithConfig.sh docker compose "$@"
+}
+
+need_node() {
+    if ! command -v node >/dev/null 2>&1; then
+        echo "$ONEUPTIME_COMMAND $oneuptime_command needs Node.js, which is not installed: install Node.js 18 or newer (https://nodejs.org), then run it again. Logs, ps, stop and restart need only Docker." >&2
+        exit 1
+    fi
+}
+
+# The scripts of package.json the operations run, among them what start and uninstall run in turn.
+is_operator_script() {
+    case "$1" in
+        backup | cleanup | config | doctor | down | exec | export-helm-values | finish-setup | follow-logs | logs | ps | pull | restore | rollback | rotate-encryption-secret | run-probes | save-logs | start | status-check | stop | update | upgrade | upgrade-postgres | write-logs) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Runs package.json's script <name> as npm runs it, with the arguments
+# after it, and without npm: each `npm run <script>` in it runs through
+# here too.
+run_script() {
+    need_node
+    oneuptime_name="$1"
+    shift
+    if ! is_operator_script "$oneuptime_name"; then
+        echo "$oneuptime_name is not one of OneUptime's operations. Run $ONEUPTIME_COMMAND help to see them." >&2
+        exit 2
+    fi
+    oneuptime_run="$(node -e '
+const scripts = require("./package.json").scripts || {};
+const script = scripts[process.argv[1]];
+if (typeof script !== "string") {
+  process.exit(3);
+}
+process.stdout.write(script.replace(/\bnpm run ([A-Za-z0-9:_-]+)/g, "sh ./oneuptime run-script $1").replace(/\bnpm start\b/g, "sh ./oneuptime run-script start"));
+' "$oneuptime_name")" || {
+        echo "This folder's package.json has no $oneuptime_name script: run $ONEUPTIME_COMMAND in the folder OneUptime is installed in." >&2
+        exit 2
+    }
+    PATH="$PWD/node_modules/.bin:$PATH" sh -c "$oneuptime_run"' "$@"' oneuptime "$@"
+}
+
+oneuptime_command="${1:-help}"
+[ "$#" -eq 0 ] || shift
+
+case "$oneuptime_command" in
+    help | -h | --help)
+        usage
+        ;;
+
+    start)
+        # The services to start, as npm start --services= gave them (Preflight.js reads them).
+        npm_config_services="$*"
+        export npm_config_services
+        run_script start
+        ;;
+
+    stop)
+        # As npm run stop: the project's containers removed, its volumes kept.
+        if [ "$#" -eq 0 ]; then
+            compose down --remove-orphans
+        else
+            compose stop "$@"
+        fi
+        ;;
+
+    restart)
+        compose restart "$@"
+        ;;
+
+    status)
+        compose ps
+        if command -v node >/dev/null 2>&1; then
+            echo
+            echo "What needs attention (nothing below when all is well):"
+            node ./Scripts/Install/Doctor.js --quiet
+        fi
+        ;;
+
+    logs)
+        compose logs --tail=100 "$@"
+        ;;
+
+    follow-logs)
+        compose logs -f --tail=100 "$@"
+        ;;
+
+    ps)
+        compose ps "$@"
+        ;;
+
+    doctor)
+        need_node
+        exec node ./Scripts/Install/Doctor.js "$@"
+        ;;
+
+    configure)
+        need_node
+        exec node ./Scripts/Install/Configure.js "$@"
+        ;;
+
+    config)
+        need_node
+        node ./Scripts/Install/Config.js "$@"
+        # A change applies once OneUptime starts with it: offered, to a person at a terminal.
+        if [ "${1:-}" = "set" ] && [ -t 0 ] && [ -t 1 ]; then
+            printf 'Start OneUptime with it now? [y/N]: '
+            read -r oneuptime_answer || oneuptime_answer=""
+            case "$oneuptime_answer" in
+                [yY]*) run_script start ;;
+            esac
+        fi
+        ;;
+
+    enable-boot)
+        if ! command -v systemctl >/dev/null 2>&1; then
+            echo "This system has no systemctl: have its service manager start Docker at boot. OneUptime's containers start again with Docker, as their restart policy says." >&2
+            exit 1
+        fi
+        if [ "$(id -u)" -eq 0 ]; then
+            systemctl enable docker
+        else
+            sudo systemctl enable docker
+        fi
+        echo "Docker starts when this server boots, and starts OneUptime's containers again with it."
+        ;;
+
+    uninstall)
+        case "${1:-}" in
+            "")
+                compose down --remove-orphans
+                echo "OneUptime's containers are removed. Its data stays, in its Docker volumes: $ONEUPTIME_COMMAND start runs it again, and $ONEUPTIME_COMMAND uninstall --delete-data deletes the data too."
+                ;;
+            --delete-data)
+                if [ ! -t 0 ]; then
+                    echo "$ONEUPTIME_COMMAND uninstall --delete-data asks you to type delete first, and nobody is at a terminal to: nothing was removed." >&2
+                    exit 2
+                fi
+                echo "This removes OneUptime's containers, its volumes - every monitor, incident, status page, log and setting it holds - and its images, for good. Take a backup first ($ONEUPTIME_COMMAND backup) if you may want them."
+                printf 'Type delete to remove them: '
+                read -r oneuptime_answer || oneuptime_answer=""
+                if [ "$oneuptime_answer" != "delete" ]; then
+                    echo "Nothing was removed."
+                    exit 1
+                fi
+                compose down --remove-orphans --volumes --rmi all
+                echo "OneUptime's containers, volumes and images are removed. This folder and its config.env stay."
+                ;;
+            *)
+                echo "$ONEUPTIME_COMMAND uninstall takes --delete-data or nothing, not $1." >&2
+                exit 2
+                ;;
+        esac
+        ;;
+
+    upgrade)
+        # npm run upgrade runs npm start's steps itself, npm run status-check among them (Upgrade.js, #12894): with npm.
+        if ! command -v npm >/dev/null 2>&1; then
+            echo "$ONEUPTIME_COMMAND upgrade runs npm start's steps with npm, which is not installed: install npm, or run $ONEUPTIME_COMMAND update, which needs Node.js alone." >&2
+            exit 1
+        fi
+        run_script upgrade "$@"
+        ;;
+
+    run-script)
+        # How each npm run in a script of package.json runs (run_script).
+        oneuptime_name="${1:-}"
+        [ "$#" -eq 0 ] || shift
+        run_script "$oneuptime_name" "$@"
+        ;;
+
+    *)
+        if is_operator_script "$oneuptime_command"; then
+            run_script "$oneuptime_command" "$@"
+        else
+            echo "$oneuptime_command is not one of OneUptime's operations." >&2
+            usage >&2
+            exit 2
+        fi
+        ;;
+esac

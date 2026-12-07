@@ -28,11 +28,30 @@ import ServerSetupChecklistUtil, {
   ServerSetupFacts,
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { SERVER_SETUP_BROWSER_PUSH_WORDS } from "../../../Types/ServerSetup/ServerSetupBrowserPushWords";
+import {
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import ServerSetUpProblem, {
   SERVER_EMAIL_SETTING_NAMES,
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
+import ServerAlertReachUtil, {
+  ServerAlertReach,
+} from "../../../Types/ServerSending/ServerAlertReach";
+import {
+  BackupScriptClickhouseOutcome,
+  BackupScriptOffsiteOutcome,
+  BackupScriptRefusal,
+  BackupScriptRun,
+  BackupScriptRunSource,
+} from "../../../Types/Backup/BackupScriptRun";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "../../../Types/ServerSetup/ServerSetupKubernetesBackups";
+import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
 
 /*
@@ -87,6 +106,76 @@ function channel(
   };
 }
 
+// A Slack or Microsoft Teams app the server runs with, where it stands (#12944).
+function workspaceApp(
+  app: WorkspaceApp,
+  state: WorkspaceAppState,
+  overrides: Partial<WorkspaceAppStatus> = {},
+): WorkspaceAppStatus {
+  return {
+    app: app,
+    state: state,
+    failures:
+      state === WorkspaceAppState.Failing
+        ? [
+            {
+              problem:
+                app === WorkspaceApp.Slack
+                  ? WorkspaceAppProblem.SigningSecretRefused
+                  : WorkspaceAppProblem.SecretExpired,
+              since: EARLIER,
+              code: app === WorkspaceApp.Slack ? null : "AADSTS7000222",
+              error: null,
+              setting: null,
+            },
+          ]
+        : [],
+    lastWorkedAt: state === WorkspaceAppState.Working ? EARLIER : null,
+    lastCheckedAt: null,
+    checkProblem: null,
+    ...overrides,
+  };
+}
+
+function workspaceApps(
+  slack: WorkspaceAppState,
+  microsoftTeams: WorkspaceAppState,
+): Array<WorkspaceAppStatus> {
+  return [
+    workspaceApp(WorkspaceApp.Slack, slack),
+    workspaceApp(WorkspaceApp.MicrosoftTeams, microsoftTeams),
+  ];
+}
+
+/*
+ * Whom outage notifications reach (#12787): push to a master admin's
+ * device, an SMS to the number given, or - on a new server - nobody.
+ */
+function outageReach(
+  by: "push" | "sms" | "nobody",
+  overrides: { isFallbackOn?: boolean } = {},
+): ServerAlertReach {
+  return ServerAlertReachUtil.getReach({
+    settings: {
+      smsNumber: by === "sms" ? "+15550100" : null,
+      isPushOn: by !== "sms",
+      adminNotificationEmail: null,
+      isMasterAdminsFallbackOn: overrides.isFallbackOn ?? true,
+    },
+    answer: {
+      channels: [
+        channel(ServerSendingChannel.Email, ServerSendingState.Working),
+        channel(ServerSendingChannel.SMS, ServerSendingState.Working),
+        channel(ServerSendingChannel.Push, ServerSendingState.Working),
+      ],
+      globalProbes: null,
+    },
+    masterAdmins: 1,
+    masterAdminsWithDevices: by === "push" ? 1 : 0,
+    devices: by === "push" ? 2 : 0,
+  });
+}
+
 // A server that has just started: nothing set up, nothing chosen.
 function freshFacts(
   overrides: Partial<ServerSetupFacts> = {},
@@ -104,6 +193,8 @@ function freshFacts(
     updateChecks: { isDisabled: false, lastCheckedAt: null, lastFailure: null },
     lastBackup: null,
     hasScheduledBackups: false,
+    // No master admin has signed in to the app, and no number is texted.
+    outageNotifications: outageReach("nobody"),
     isBrowserPushSetUp: false,
     hasAiProvider: false,
     hasSingleSignOn: false,
@@ -128,7 +219,12 @@ function finishedFacts(): ServerSetupFacts {
       lastFailure: null,
     },
     lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
+    outageNotifications: outageReach("push"),
     isBrowserPushSetUp: true,
+    workspaceApps: workspaceApps(
+      WorkspaceAppState.Working,
+      WorkspaceAppState.Working,
+    ),
     hasAiProvider: true,
     hasSingleSignOn: true,
   });
@@ -162,6 +258,38 @@ function daysBeforeNow(days: number): string {
   return new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/*
+ * The global Runners as a server reads them (#12963): unread, none - Runbooks
+ * and Code switched off, or the install's own turned off - one heartbeating,
+ * and one silent since the alive window.
+ */
+const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
+  null,
+  { runners: [], silentBefore: daysBeforeNow(0.01) },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: NOW.toISOString(),
+        markedOfflineAt: null,
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+  {
+    runners: [
+      {
+        id: "runner-1",
+        name: "Global Runner",
+        lastAlive: daysBeforeNow(1),
+        markedOfflineAt: daysBeforeNow(0.9),
+      },
+    ],
+    silentBefore: daysBeforeNow(0.01),
+  },
+];
+
 describe("the catalogue", () => {
   test("every check, once, in the order it matters: required, recommended, optional", () => {
     expect(
@@ -172,11 +300,15 @@ describe("the catalogue", () => {
       ServerSetupCheckId.Email,
       ServerSetupCheckId.Https,
       ServerSetupCheckId.Signups,
+      ServerSetupCheckId.MasterAdminTwoFactor,
       ServerSetupCheckId.SmsAndCalls,
       ServerSetupCheckId.Probes,
       ServerSetupCheckId.Backups,
       ServerSetupCheckId.UpdateChecks,
+      ServerSetupCheckId.OutageNotifications,
+      ServerSetupCheckId.GlobalRunners,
       ServerSetupCheckId.BrowserPush,
+      ServerSetupCheckId.SlackAndMicrosoftTeams,
       ServerSetupCheckId.AiProvider,
       ServerSetupCheckId.SingleSignOn,
     ]);
@@ -195,6 +327,12 @@ describe("the catalogue", () => {
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
       ServerSetupCheckTier.Recommended,
+      ServerSetupCheckTier.Recommended,
+      // Outage notifications that reach someone (#12787).
+      ServerSetupCheckTier.Recommended,
+      // Global Runners (#12963), browser push, Slack and Teams (#12944), LLM, SSO.
+      ServerSetupCheckTier.Optional,
+      ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
       ServerSetupCheckTier.Optional,
@@ -233,11 +371,15 @@ describe("the catalogue", () => {
       [ServerSetupCheckId.Email]: null,
       [ServerSetupCheckId.Https]: null,
       [ServerSetupCheckId.Signups]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.MasterAdminTwoFactor]: null,
       [ServerSetupCheckId.SmsAndCalls]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Probes]: ServerSetupChoiceKind.Skipped,
       [ServerSetupCheckId.Backups]: ServerSetupChoiceKind.Confirmed,
       [ServerSetupCheckId.UpdateChecks]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.OutageNotifications]: ServerSetupChoiceKind.Skipped,
+      [ServerSetupCheckId.GlobalRunners]: null,
       [ServerSetupCheckId.BrowserPush]: null,
+      [ServerSetupCheckId.SlackAndMicrosoftTeams]: null,
       [ServerSetupCheckId.AiProvider]: null,
       [ServerSetupCheckId.SingleSignOn]: null,
     });
@@ -256,12 +398,15 @@ describe("the catalogue", () => {
       };
       const facts: ServerSetupFacts = freshFacts({
         isHttpsSetUp: random(2) === 1,
+        isServedCertificateRefused: random(2) === 1,
         areSignupsClosed: random(2) === 1,
         email: channel(ServerSendingChannel.Email, pick()),
         sms: channel(ServerSendingChannel.SMS, pick()),
         call: channel(ServerSendingChannel.Call, pick()),
         globalProbes:
           random(3) === 0 ? null : { total: 2, reporting: random(3) },
+        // Global Runners unread, none, one heartbeating or silent (#12963).
+        globalRunners: GLOBAL_RUNNERS_SEEN[i % GLOBAL_RUNNERS_SEEN.length],
         updateChecks: {
           isDisabled: random(3) === 0,
           lastCheckedAt: random(2) ? EARLIER : null,
@@ -275,7 +420,11 @@ describe("the catalogue", () => {
                 finishedAt: EARLIER,
                 error: "boom",
               },
-        // npm run backup's last run: none, failed, fresh or a week old and more (#7026).
+        /*
+         * npm run backup's last run: none, failed, fresh or a week old and
+         * more (#7026), its ClickHouse part unsaid, ok, failed or skipped
+         * (#12910), and refused for lack of disk space or not (#12897).
+         */
         lastScriptBackup:
           random(2) === 0
             ? null
@@ -283,11 +432,32 @@ describe("the catalogue", () => {
                 at: daysBeforeNow([0.5, 3, 8, 30][random(4)]!),
                 succeeded: random(3) !== 0,
                 sizeInBytes: 1024,
+                clickhouse: [
+                  undefined,
+                  BackupScriptClickhouseOutcome.Ok,
+                  BackupScriptClickhouseOutcome.Failed,
+                  BackupScriptClickhouseOutcome.Skipped,
+                ][random(4)],
+                refused: [undefined, BackupScriptRefusal.NoRoom][random(2)],
               },
         push: channel(ServerSendingChannel.Push, pick()),
         isBrowserPushSetUp: random(2) === 1,
+        workspaceApps: workspaceApps(
+          Object.values(WorkspaceAppState)[random(4)]!,
+          Object.values(WorkspaceAppState)[random(4)]!,
+        ),
         hasAiProvider: random(2) === 1,
         hasSingleSignOn: random(2) === 1,
+        // Whom outage notifications reach (#12787), or not read.
+        outageNotifications: [
+          null,
+          outageReach("push"),
+          outageReach("sms"),
+          outageReach("nobody"),
+        ][random(4)],
+        masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
+          random(3)
+        ],
         choices: {
           choices: Object.fromEntries(
             SERVER_SETUP_CHECKS.filter(
@@ -396,6 +566,7 @@ describe("the catalogue", () => {
       }).filter(Boolean),
       ...[
         ServerInstallKind.DockerCompose,
+        ServerInstallKind.DockerComposeQuickstart,
         ServerInstallKind.Kubernetes,
         ServerInstallKind.Unknown,
       ].flatMap((installKind: ServerInstallKind) => {
@@ -468,7 +639,9 @@ describe("a server that has just started", () => {
       [ServerSetupCheckId.Probes, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.Backups, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.UpdateChecks, ServerSetupStatus.Done],
+      [ServerSetupCheckId.OutageNotifications, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.BrowserPush, ServerSetupStatus.NotSetUp],
+      [ServerSetupCheckId.SlackAndMicrosoftTeams, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.AiProvider, ServerSetupStatus.NotSetUp],
       [ServerSetupCheckId.SingleSignOn, ServerSetupStatus.NotSetUp],
     ]);
@@ -487,6 +660,197 @@ describe("a server that has just started", () => {
         return result.isFinished;
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * Outage notifications (#12787): recommended, and done while a master
+ * admin is told when the server's email stops working - push reaches a
+ * device of theirs, or an SMS goes to the number given. Their own email
+ * stops with the server's, so it never counts. Not checked while who they
+ * reach could not be read: never done, and never "nobody".
+ */
+describe("outage notifications", () => {
+  const status: (facts: ServerSetupFacts) => ServerSetupStatus = (
+    facts: ServerSetupFacts,
+  ): ServerSetupStatus => {
+    return check(facts, ServerSetupCheckId.OutageNotifications).status;
+  };
+
+  test("recommended, and set on the Emails page", () => {
+    expect(
+      SERVER_SETUP_CHECKS.find((definition: ServerSetupCheckDefinition) => {
+        return definition.id === ServerSetupCheckId.OutageNotifications;
+      }),
+    ).toMatchObject({
+      tier: ServerSetupCheckTier.Recommended,
+      adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+      choice: ServerSetupChoiceKind.Skipped,
+      tests: [],
+    });
+  });
+
+  test("done while push reaches a master admin's device, or a number is texted", () => {
+    expect(
+      status(freshFacts({ outageNotifications: outageReach("push") })),
+    ).toBe(ServerSetupStatus.Done);
+    expect(
+      status(freshFacts({ outageNotifications: outageReach("sms") })),
+    ).toBe(ServerSetupStatus.Done);
+  });
+
+  test("a new server reaches nobody: not set up, unless an admin chose to do without", () => {
+    expect(status(freshFacts())).toBe(ServerSetupStatus.NotSetUp);
+    expect(
+      status(
+        freshFacts({
+          choices: chose(
+            ServerSetupCheckId.OutageNotifications,
+            ServerSetupChoiceKind.Skipped,
+          ),
+        }),
+      ),
+    ).toBe(ServerSetupStatus.Skipped);
+  });
+
+  test("the master admins' own email does not count: it stops with the server's", () => {
+    const reach: ServerAlertReach = outageReach("nobody", {
+      isFallbackOn: true,
+    });
+
+    expect(reach.masterAdminsEmail.reaches).toBe(true);
+    expect(status(freshFacts({ outageNotifications: reach }))).toBe(
+      ServerSetupStatus.NotSetUp,
+    );
+  });
+
+  test("not checked while who they reach could not be read, nor by an older server", () => {
+    for (const outageNotifications of [null, undefined]) {
+      const result: ServerSetupCheckResult = check(
+        freshFacts({ outageNotifications: outageNotifications }),
+        ServerSetupCheckId.OutageNotifications,
+      );
+
+      expect(result.status).toBe(ServerSetupStatus.Untested);
+      expect(result.isFinished).toBe(false);
+    }
+  });
+});
+
+/*
+ * The Slack and Microsoft Teams apps the server runs with (#12944): an
+ * optional check, done once each app set up has worked with the settings
+ * it runs with, failing while one is refused or set up in part.
+ */
+describe("Slack and Microsoft Teams", () => {
+  test.each([
+    [
+      "neither set up",
+      WorkspaceAppState.NotSetUp,
+      WorkspaceAppState.NotSetUp,
+      ServerSetupStatus.NotSetUp,
+      null,
+    ],
+    [
+      "one set up and not checked yet",
+      WorkspaceAppState.Untested,
+      WorkspaceAppState.NotSetUp,
+      ServerSetupStatus.Untested,
+      null,
+    ],
+    [
+      "one failing, the other working",
+      WorkspaceAppState.Working,
+      WorkspaceAppState.Failing,
+      ServerSetupStatus.Failing,
+      EARLIER,
+    ],
+    [
+      "each set up working",
+      WorkspaceAppState.NotSetUp,
+      WorkspaceAppState.Working,
+      ServerSetupStatus.Done,
+      EARLIER,
+    ],
+  ])(
+    "%s",
+    (
+      _label: string,
+      slack: WorkspaceAppState,
+      microsoftTeams: WorkspaceAppState,
+      status: ServerSetupStatus,
+      time: string | null,
+    ) => {
+      const facts: ServerSetupFacts = freshFacts({
+        workspaceApps: workspaceApps(slack, microsoftTeams),
+      });
+      const result: ServerSetupCheckResult = check(
+        facts,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      );
+
+      expect(result).toMatchObject({
+        tier: ServerSetupCheckTier.Optional,
+        status: status,
+        time: time,
+        canChoose: null,
+        tests: [],
+        workspaceApps: workspaceApps(slack, microsoftTeams),
+      });
+    },
+  );
+
+  test("a server that says nothing of its apps: not set up", () => {
+    expect(
+      check(freshFacts(), ServerSetupCheckId.SlackAndMicrosoftTeams),
+    ).toMatchObject({ status: ServerSetupStatus.NotSetUp, workspaceApps: [] });
+  });
+
+  test("failing never brings the Dashboard's card back: it is optional", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: {
+          ...finishedFacts(),
+          workspaceApps: workspaceApps(
+            WorkspaceAppState.Failing,
+            WorkspaceAppState.Failing,
+          ),
+        },
+        readerUserId: null,
+        now: NOW,
+      });
+
+    expect(answer.openRequired).toEqual([]);
+  });
+
+  test("its apps reach the browser as the server sent them", () => {
+    const facts: ServerSetupFacts = freshFacts({
+      workspaceApps: workspaceApps(
+        WorkspaceAppState.Failing,
+        WorkspaceAppState.Working,
+      ),
+    });
+    const sent: ServerSetupChecklistAnswer = ServerSetupChecklistUtil.getAnswer(
+      { facts: facts, readerUserId: null, now: NOW },
+    );
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(JSON.parse(JSON.stringify(sent)));
+
+    expect(
+      ServerSetupChecklistUtil.getCheck(
+        read!,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      ),
+    ).toEqual(
+      ServerSetupChecklistUtil.getCheck(
+        sent,
+        ServerSetupCheckId.SlackAndMicrosoftTeams,
+      ),
+    );
+    // No other check carries them.
+    expect(
+      ServerSetupChecklistUtil.getCheck(read!, ServerSetupCheckId.BrowserPush),
+    ).not.toHaveProperty("workspaceApps");
   });
 });
 
@@ -594,6 +958,47 @@ describe("HTTPS and sign-ups", () => {
         .status,
     ).toBe(ServerSetupStatus.Done);
     expect(check(freshFacts(), ServerSetupCheckId.Https).canChoose).toBeNull();
+  });
+
+  /*
+   * #12970: HTTP_PROTOCOL=https with a certificate browsers refuse - the
+   * ingress's temporary one while Let's Encrypt has not issued HOST's, or
+   * an expired one at the operator's proxy - is not done: people get a
+   * warning. One that could not be read from the server says nothing
+   * against it.
+   */
+  test("HTTPS with a certificate browsers refuse is failing, not done", () => {
+    const https: ServerSetupCheckResult = check(
+      freshFacts({ isHttpsSetUp: true, isServedCertificateRefused: true }),
+      ServerSetupCheckId.Https,
+    );
+
+    expect(https.status).toBe(ServerSetupStatus.Failing);
+    expect(https.isFinished).toBe(false);
+    expect(ServerSetupChecklistUtil.getStatusWords(https)).toBe(
+      "Not working: browsers refuse the certificate people get at this server's address. OneUptime Health says why.",
+    );
+  });
+
+  test("HTTPS is done with a valid certificate, or one that could not be read; over plain HTTP it is not set up", () => {
+    for (const refused of [false, undefined]) {
+      expect(
+        check(
+          freshFacts({
+            isHttpsSetUp: true,
+            isServedCertificateRefused: refused,
+          }),
+          ServerSetupCheckId.Https,
+        ).status,
+      ).toBe(ServerSetupStatus.Done);
+    }
+
+    expect(
+      check(
+        freshFacts({ isHttpsSetUp: false, isServedCertificateRefused: true }),
+        ServerSetupCheckId.Https,
+      ).status,
+    ).toBe(ServerSetupStatus.NotSetUp);
   });
 
   test("sign-ups are done once off, or once an admin chose to keep them open", () => {
@@ -1564,6 +1969,38 @@ describe("how to back up, by how the server was installed", () => {
     }
   });
 
+  /*
+   * #12839: the standalone quickstart has no npm run backup, and its keys
+   * are in its Docker volumes: its admin is sent to the quickstart's own
+   * steps, which back up the volumes with the database.
+   */
+  test("the standalone quickstart: the quickstart's own steps, which carry its keys", () => {
+    expect(
+      getServerSetupBackupGuides(ServerInstallKind.DockerComposeQuickstart),
+    ).toEqual([
+      {
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+        path: "/docs/installation/docker-compose#back-up-the-quickstart",
+      },
+    ]);
+
+    const guide: string = fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+    const steps: string = guide
+      .split("\n### Back up the quickstart\n")[1]!
+      .split("\n### ")[0]!;
+
+    expect(steps).toContain("compose.quickstart.yml");
+    expect(steps).toContain("ENCRYPTION_SECRET");
+    expect(steps).toContain("oneuptime-secrets");
+    expect(steps).not.toContain("npm run backup");
+  });
+
   test("the chart's checklist says how a Kubernetes install backs up, and never asks for npm run backup", () => {
     const checklist: string = fs.readFileSync(
       path.join(
@@ -1770,6 +2207,303 @@ describe("backups npm run backup made", () => {
     );
   });
 
+  /*
+   * #12910: a run asked to back up ClickHouse said pg_dump's outcome alone,
+   * so a ClickHouse backup that failed every night read "Backed up with npm
+   * run backup.". PostgreSQL backed up and ClickHouse failed is failing,
+   * and says which part failed.
+   */
+  test("a run that backed up PostgreSQL but failed its ClickHouse part is failing, and says which part failed", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.isFinished).toBe(false);
+    expect(failed.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+    expect(failed.reason).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed,
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed).toBe(
+      "PostgreSQL was backed up, but the ClickHouse backup failed. Run npm run backup on the server to see why.",
+    );
+    // As a failed dump: the admin may still say the server is backed up.
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+
+    // Out of date as well: the failure is what it says.
+    expect(
+      check(
+        freshFacts({
+          lastScriptBackup: {
+            at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
+            succeeded: true,
+            sizeInBytes: 2048,
+            clickhouse: BackupScriptClickhouseOutcome.Failed,
+          },
+        }),
+        ServerSetupCheckId.Backups,
+      ).status,
+    ).toBe(ServerSetupStatus.Failing);
+  });
+
+  /*
+   * #12897: backup.sh refuses a dump the disk has no room for, so that it
+   * never fills the disk the database lives on. That run failed, and says
+   * why: for lack of disk space, and what to do about it.
+   */
+  test("a run refused for lack of disk space is failing, and says so in its status and its reason", () => {
+    const refused: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          clickhouse: BackupScriptClickhouseOutcome.Skipped,
+          refused: BackupScriptRefusal.NoRoom,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(refused.status).toBe(ServerSetupStatus.Failing);
+    expect(refused.backupMadeBy).toBe(ServerSetupBackupMadeBy.Script);
+    expect(refused.backupRefused).toBe(BackupScriptRefusal.NoRoom);
+    expect(refused.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom);
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.noRoom).toBe(
+      "There was not enough free disk space for the next backup, so nothing was written. Free some space, or keep fewer days of backups (BACKUP_KEEP_DAYS in config.env). Run npm run backup on the server to see how much it needs.",
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(refused)).toBe(
+      "Failing: the last backup failed on {{time}} for lack of disk space.",
+    );
+    expect(refused.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+
+    // Read back in a browser as the server said it; anything else is left out.
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [refused] })),
+      );
+
+    expect(read!.checks[0]!.backupRefused).toBe(BackupScriptRefusal.NoRoom);
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedForRoom,
+    );
+    expect(
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [{ id: "backups", status: "failing", backupRefused: "full" }],
+      })!.checks[0]!.backupRefused,
+    ).toBeUndefined();
+  });
+
+  test("a failed dump that was not refused says the dump failed, as before", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+    expect(failed.backupRefused).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+  });
+
+  test("a failed dump says the dump failed, whatever the ClickHouse part said", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          clickhouse: BackupScriptClickhouseOutcome.Skipped,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+  });
+
+  test("a run without ClickHouse, or whose ClickHouse part was backed up, or from a script that never said, is done as before", () => {
+    for (const clickhouse of [
+      BackupScriptClickhouseOutcome.Ok,
+      BackupScriptClickhouseOutcome.Skipped,
+      undefined,
+    ]) {
+      const done: ServerSetupCheckResult = check(
+        freshFacts({
+          lastScriptBackup: {
+            at: daysBeforeNow(1),
+            succeeded: true,
+            sizeInBytes: 2048,
+            clickhouse: clickhouse,
+          },
+        }),
+        ServerSetupCheckId.Backups,
+      );
+
+      expect(done.status).toBe(ServerSetupStatus.Done);
+      expect(done.reason).toBeNull();
+      expect(ServerSetupChecklistUtil.getStatusWords(done)).toBe(
+        SERVER_SETUP_BACKUP_SCRIPT_WORDS.done,
+      );
+    }
+  });
+
+  /*
+   * #12899: with BACKUP_OFFSITE_DESTINATION set, backup.sh copies each good
+   * dump off the server. A backup copied off is told from one on the
+   * server only, and a copy that failed is failing - said apart from the
+   * backup, which is there.
+   */
+  test("a backup copied off the server says so; one on the server only says that, and where to copy it", () => {
+    const backups: (
+      offsite: BackupScriptOffsiteOutcome | undefined,
+    ) => ServerSetupCheckResult = (
+      offsite: BackupScriptOffsiteOutcome | undefined,
+    ): ServerSetupCheckResult => {
+      return check(
+        freshFacts({
+          lastScriptBackup: {
+            at: daysBeforeNow(1),
+            succeeded: true,
+            sizeInBytes: 2048,
+            clickhouse: BackupScriptClickhouseOutcome.Skipped,
+            offsite: offsite,
+          },
+        }),
+        ServerSetupCheckId.Backups,
+      );
+    };
+    const copied: ServerSetupCheckResult = backups(
+      BackupScriptOffsiteOutcome.Ok,
+    );
+    const hereOnly: ServerSetupCheckResult = backups(
+      BackupScriptOffsiteOutcome.Skipped,
+    );
+    const neverSaid: ServerSetupCheckResult = backups(undefined);
+
+    for (const done of [copied, hereOnly, neverSaid]) {
+      expect(done.status).toBe(ServerSetupStatus.Done);
+      expect(done.isFinished).toBe(true);
+      expect(done.reason).toBeNull();
+    }
+
+    expect(copied.backupOffsite).toBe(BackupScriptOffsiteOutcome.Ok);
+    expect(ServerSetupChecklistUtil.getStatusWords(copied)).toBe(
+      "Backed up with npm run backup, and copied off the server.",
+    );
+    expect(hereOnly.backupOffsite).toBe(BackupScriptOffsiteOutcome.Skipped);
+    expect(ServerSetupChecklistUtil.getStatusWords(hereOnly)).toBe(
+      "Backed up with npm run backup, on this server only.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.hereOnly).toBe(
+      "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.",
+    );
+    // A script from before it copied says nothing of it.
+    expect(neverSaid.backupOffsite).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(neverSaid)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.done,
+    );
+  });
+
+  test("a copy off the server that failed is failing, says the backup is on the server, and is read back so in a browser", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Skipped,
+          offsite: BackupScriptOffsiteOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.isFinished).toBe(false);
+    expect(failed.time).toBe(daysBeforeNow(1));
+    expect(failed.backupOffsite).toBe(BackupScriptOffsiteOutcome.Failed);
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed);
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed).toBe(
+      "The backup is on this server, but copying it off the server failed. Run npm run backup on the server to see why.",
+    );
+    // Not "the last backup failed": it did not.
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup, on {{time}}, was not copied off the server.",
+    );
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [failed] })),
+      );
+
+    expect(read!.checks[0]!.backupOffsite).toBe(
+      BackupScriptOffsiteOutcome.Failed,
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedCopy,
+    );
+    expect(
+      ServerSetupChecklistUtil.parseAnswer({
+        checks: [{ id: "backups", status: "done", backupOffsite: "true" }],
+      })!.checks[0]!.backupOffsite,
+    ).toBeUndefined();
+  });
+
+  test("a failed ClickHouse part is said first; a failed dump was copied nowhere", () => {
+    const both: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Failed,
+          offsite: BackupScriptOffsiteOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+    const noDump: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          offsite: BackupScriptOffsiteOutcome.Skipped,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(both.status).toBe(ServerSetupStatus.Failing);
+    expect(both.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseFailed);
+    expect(ServerSetupChecklistUtil.getStatusWords(both)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+    expect(noDump.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.failed);
+    expect(noDump.backupOffsite).toBeUndefined();
+  });
+
   test("the latest word wins: a confirmation after the run says more than it, and the next run more than the confirmation", () => {
     const ranThenConfirmed: ServerSetupCheckResult = check(
       freshFacts({
@@ -1925,6 +2659,161 @@ describe("backups npm run backup made", () => {
  * #7028: Send test push, on the push row, whenever push is not turned off
  * for the server - done or not: browsers set up says nothing of phones.
  */
+
+/*
+ * #12904: a Kubernetes install's own backups tell the server they ran, as
+ * npm run backup does - the chart's CronJob for CloudNativePG's, any other
+ * tool with the request the docs give - dated when each backup finished.
+ * The Backups item is then measured without an admin's click: done in
+ * their own words, failing, or out of date a week after the last one
+ * finished, saying where to look in the cluster.
+ */
+describe("backups a Kubernetes install's own backups reported", () => {
+  function reported(overrides: Partial<BackupScriptRun> = {}): BackupScriptRun {
+    return {
+      at: daysBeforeNow(1),
+      succeeded: true,
+      sizeInBytes: null,
+      source: BackupScriptRunSource.Kubernetes,
+      ...overrides,
+    };
+  }
+
+  test("one that completed is done, measured, in their words, with no admin's click", () => {
+    const backups: ServerSetupCheckResult = check(
+      freshFacts({
+        installKind: ServerInstallKind.Kubernetes,
+        lastScriptBackup: reported(),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.status).toBe(ServerSetupStatus.Done);
+    expect(backups.isFinished).toBe(true);
+    expect(backups.time).toBe(daysBeforeNow(1));
+    expect(backups.backupMadeBy).toBe(ServerSetupBackupMadeBy.Kubernetes);
+    expect(backups.canChoose).toBeNull();
+    expect(ServerSetupChecklistUtil.getStatusWords(backups)).toBe(
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done,
+    );
+    expect(SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done).toBe(
+      "Backed up, as your Kubernetes backups reported.",
+    );
+  });
+
+  test("once none has finished for a week, out of date; the admin may still say it is backed up", () => {
+    const justInside: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS - 0.01),
+        }),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(justInside.status).toBe(ServerSetupStatus.Done);
+
+    const stale: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 0.01),
+        }),
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(stale.status).toBe(ServerSetupStatus.Stale);
+    expect(stale.isFinished).toBe(false);
+    expect(stale.backupMadeBy).toBe(ServerSetupBackupMadeBy.Kubernetes);
+    expect(stale.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(stale)).toBe(
+      "Out of date: the last backup finished on {{time}}, more than a week ago.",
+    );
+  });
+
+  test("one that failed is failing, saying where to look - in the cluster, never npm run backup", () => {
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({ lastScriptBackup: reported({ succeeded: false }) }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.backupMadeBy).toBe(ServerSetupBackupMadeBy.Kubernetes);
+    expect(failed.reason).toBe(SERVER_SETUP_KUBERNETES_BACKUP_WORDS.failed);
+    expect(failed.canChoose).toBe(ServerSetupChoiceKind.Confirmed);
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      "Failing: the last backup failed on {{time}}.",
+    );
+
+    for (const words of Object.values(SERVER_SETUP_KUBERNETES_BACKUP_WORDS)) {
+      expect(words).not.toContain("npm run backup");
+      expect(words).not.toContain("config.env");
+    }
+  });
+
+  test("an admin's word from before the backup finished says less than it; one from after says more, until the next backup", () => {
+    const confirmedBefore: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({ at: daysBeforeNow(1) }),
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Confirmed,
+              at: daysBeforeNow(20),
+              byUserId: "ada",
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(confirmedBefore.status).toBe(ServerSetupStatus.Done);
+    expect(confirmedBefore.backupMadeBy).toBe(
+      ServerSetupBackupMadeBy.Kubernetes,
+    );
+
+    const confirmedAfter: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: reported({ at: daysBeforeNow(20) }),
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Confirmed,
+              at: daysBeforeNow(1),
+              byUserId: "ada",
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(confirmedAfter.status).toBe(ServerSetupStatus.Confirmed);
+  });
+
+  test("who made it is read back in a browser, with its words", () => {
+    const done: ServerSetupCheckResult = check(
+      freshFacts({ lastScriptBackup: reported() }),
+      ServerSetupCheckId.Backups,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [done] })),
+      );
+
+    expect(read!.checks[0]!.backupMadeBy).toBe(
+      ServerSetupBackupMadeBy.Kubernetes,
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      SERVER_SETUP_KUBERNETES_BACKUP_WORDS.done,
+    );
+  });
+});
+
 describe("the test push", () => {
   test("is offered while push is on, set up or not; never while it is off, or on a server that does not say", () => {
     for (const state of [
@@ -2070,6 +2959,137 @@ describe("the push row, while the server's pushes fail", () => {
 });
 
 /*
+ * #12793: browser push needs VAPID keys, which go in config.env on Docker
+ * Compose and in the Helm values on Kubernetes. The push row said
+ * config.env to every server, a Kubernetes one too. Not set up, it now
+ * names this install's place, and both, each named, while the server
+ * cannot tell; a browser reads the install back with the row.
+ */
+describe("where the push row says the VAPID keys go", () => {
+  const notSetUp: (
+    installKind: ServerInstallKind | undefined,
+  ) => ServerSetupCheckResult = (
+    installKind: ServerInstallKind | undefined,
+  ): ServerSetupCheckResult => {
+    return check(
+      freshFacts(installKind ? { installKind: installKind } : {}),
+      ServerSetupCheckId.BrowserPush,
+    );
+  };
+
+  const BOTH: string = SERVER_SETUP_STATUS_WORDS[
+    ServerSetupCheckId.BrowserPush
+  ][ServerSetupStatus.NotSetUp] as string;
+
+  test("config.env on Docker Compose, the Helm values on Kubernetes, and both while the server cannot tell", () => {
+    const dockerCompose: string = ServerSetupChecklistUtil.getStatusWords(
+      notSetUp(ServerInstallKind.DockerCompose),
+    );
+    const kubernetes: string = ServerSetupChecklistUtil.getStatusWords(
+      notSetUp(ServerInstallKind.Kubernetes),
+    );
+
+    expect(dockerCompose).toBe(
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose,
+    );
+    expect(dockerCompose).toContain("config.env");
+    expect(dockerCompose).not.toContain("Helm");
+
+    expect(kubernetes).toBe(
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes,
+    );
+    expect(kubernetes).toContain("in the Helm values");
+    expect(kubernetes).toContain("vapid.publicKey and vapid.privateKey");
+    expect(kubernetes).not.toContain("config.env");
+
+    for (const unknown of [ServerInstallKind.Unknown, undefined]) {
+      expect(ServerSetupChecklistUtil.getStatusWords(notSetUp(unknown))).toBe(
+        BOTH,
+      );
+    }
+
+    expect(BOTH).toContain("in config.env on Docker Compose");
+    expect(BOTH).toContain("in the Helm values on Kubernetes");
+  });
+
+  test("each says what the keys are for, that a phone needs none, and takes no value", () => {
+    for (const sentence of [
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnDockerCompose,
+      SERVER_SETUP_BROWSER_PUSH_WORDS.notSetUpOnKubernetes,
+      BOTH,
+    ]) {
+      expect(sentence).toMatch(
+        /^Not set up: browser notifications need VAPID keys.* Mobile push works without them\.$/,
+      );
+      expect(getTemplatePlaceholders(sentence)).toEqual([]);
+    }
+  });
+
+  test("set up, or failing, it says the same on every install", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      expect(
+        ServerSetupChecklistUtil.getStatusWords(
+          check(
+            freshFacts({ installKind: installKind, isBrowserPushSetUp: true }),
+            ServerSetupCheckId.BrowserPush,
+          ),
+        ),
+      ).toBe("Set up: people can get alerts as browser notifications.");
+      expect(
+        ServerSetupChecklistUtil.getStatusWords(
+          check(
+            freshFacts({
+              installKind: installKind,
+              push: channel(
+                ServerSendingChannel.Push,
+                ServerSendingState.Failing,
+              ),
+            }),
+            ServerSetupCheckId.BrowserPush,
+          ),
+        ),
+      ).toBe("Failing: push notifications have not gone out since {{time}}.");
+    }
+  });
+
+  test("the push row carries how the server was installed, and a browser reads it back", () => {
+    for (const installKind of Object.values(ServerInstallKind)) {
+      const push: ServerSetupCheckResult = notSetUp(installKind);
+
+      expect(push.installKind).toBe(installKind);
+
+      const read: ServerSetupChecklistAnswer | null =
+        ServerSetupChecklistUtil.parseAnswer(
+          JSON.parse(
+            JSON.stringify({ checks: [push], isHiddenForReader: false }),
+          ),
+        );
+
+      expect(read!.checks[0]!.installKind).toBe(installKind);
+      expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+        ServerSetupChecklistUtil.getStatusWords(push),
+      );
+    }
+
+    // A server that does not say (an older one), or says something else: unknown, so both.
+    expect(notSetUp(undefined).installKind).toBe(ServerInstallKind.Unknown);
+
+    for (const sent of [undefined, "helm", 3]) {
+      const read: ServerSetupCheckResult = ServerSetupChecklistUtil.parseAnswer(
+        {
+          checks: [
+            { id: "browser-push", status: "not-set-up", installKind: sent },
+          ],
+        },
+      )!.checks[0]!;
+
+      expect(read.installKind).toBe(ServerInstallKind.Unknown);
+      expect(ServerSetupChecklistUtil.getStatusWords(read)).toBe(BOTH);
+    }
+  });
+});
+
+/*
  * #9437: what Email's settings are missing reaches a page as words too - a
  * sentence every language the Admin Dashboard speaks has, and what fills
  * it - beside the English sentence, which a page of an older version and
@@ -2165,5 +3185,293 @@ describe("what is missing, in words a page says in its reader's language", () =>
         ],
       })!.checks[0]!.reasonWords,
     ).toBeUndefined();
+  });
+});
+
+/*
+ * #12936: a channel can fail with every message going out - Twilio takes
+ * each SMS, and the carriers refuse it (30034); Expo takes each push, and
+ * Apple refuses the app's credentials. Its row says what was sent was not
+ * delivered, since when and why, rather than that nothing went out.
+ */
+describe("a row whose messages went out and were not delivered", () => {
+  const A2P: string =
+    "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.";
+
+  const CREDENTIALS: string =
+    "Apple or Google refused the push credentials of the OneUptime push relay (InvalidCredentials). Contact OneUptime support.";
+
+  test("SMS: failing, since when and why, in words that say they were not delivered", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          lastFailure: A2P,
+          isUndelivered: true,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.status).toBe(ServerSetupStatus.Failing);
+    expect(sms.time).toBe(EARLIER);
+    expect(sms.reason).toBe(A2P);
+    expect(sms.isUndelivered).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls sent since {{time}} were not delivered.",
+    );
+  });
+
+  test("push: the same, for push notifications", () => {
+    const push: ServerSetupCheckResult = check(
+      freshFacts({
+        isBrowserPushSetUp: true,
+        push: channel(ServerSendingChannel.Push, ServerSendingState.Failing, {
+          lastFailure: CREDENTIALS,
+          isUndelivered: true,
+        }),
+      }),
+      ServerSetupCheckId.BrowserPush,
+    );
+
+    expect(push.status).toBe(ServerSetupStatus.Failing);
+    expect(push.reason).toBe(CREDENTIALS);
+    expect(ServerSetupChecklistUtil.getStatusWords(push)).toBe(
+      "Failing: push notifications sent since {{time}} were not delivered.",
+    );
+  });
+
+  test("a channel whose sends are refused keeps the words it had", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.isUndelivered).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls have not gone out since {{time}}.",
+    );
+  });
+
+  test("a browser reads it back as it was said; on a row that does not fail, it is not read", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          lastFailure: A2P,
+          isUndelivered: true,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [sms] })),
+      );
+
+    expect(read!.checks[0]!.isUndelivered).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(read!.checks[0]!)).toBe(
+      "Failing: SMS or calls sent since {{time}} were not delivered.",
+    );
+
+    const done: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(
+          JSON.stringify({
+            checks: [
+              {
+                ...check(finishedFacts(), ServerSetupCheckId.SmsAndCalls),
+                isUndelivered: true,
+              },
+            ],
+          }),
+        ),
+      );
+
+    expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+    expect(done!.checks[0]!.isUndelivered).toBeUndefined();
+  });
+});
+
+/*
+ * #12788: outage notifications read the Backups step alone, from the facts
+ * it reads, so the step and the notification never disagree.
+ */
+describe("the Backups step alone", () => {
+  test("is the step the whole checklist answers, whatever the backups", () => {
+    const cases: Array<ServerSetupFacts> = [
+      freshFacts(),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: false,
+          sizeInBytes: null,
+          refused: BackupScriptRefusal.NoRoom,
+        },
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
+          succeeded: true,
+          sizeInBytes: 2048,
+        },
+        installKind: ServerInstallKind.DockerCompose,
+      }),
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(2),
+          succeeded: false,
+          sizeInBytes: null,
+        },
+        choices: chose(
+          ServerSetupCheckId.Backups,
+          ServerSetupChoiceKind.Confirmed,
+        ),
+      }),
+      freshFacts({
+        hasScheduledBackups: true,
+        lastBackup: {
+          succeeded: false,
+          finishedAt: EARLIER,
+          error: "pg_dump: connection refused",
+        },
+      }),
+      finishedFacts(),
+    ];
+
+    for (const facts of cases) {
+      expect(ServerSetupChecklistUtil.getBackupsCheck(facts, NOW)).toEqual(
+        check(facts, ServerSetupCheckId.Backups),
+      );
+    }
+  });
+});
+
+/*
+ * #12949: a channel whose provider refused the server's credentials when
+ * they were checked, without sending, says that, and when they were
+ * checked - nothing may have been sent, so "have not gone out since" would
+ * say what did not happen.
+ */
+describe("a row whose credentials were refused when they were checked", () => {
+  const CHECKED: string = "2026-11-11T07:00:00.000Z";
+  const TWILIO_REFUSED: string =
+    "Twilio error 20003: Twilio did not accept the account's credentials.";
+
+  function refused(name: ServerSendingChannel): ServerChannelStatus {
+    return channel(name, ServerSendingState.Failing, {
+      failingSince: EARLIER,
+      lastFailure: TWILIO_REFUSED,
+      credentialsCheckedAt: CHECKED,
+      isCredentialsRefused: true,
+    });
+  }
+
+  test("SMS and calls: failing, when they were checked, and in Twilio's words", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.status).toBe(ServerSetupStatus.Failing);
+    expect(sms.time).toBe(CHECKED);
+    expect(sms.reason).toBe(TWILIO_REFUSED);
+    expect(sms.sentThrough).toBe("Twilio");
+    expect(sms.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("Email: the same, through the mail server it names", () => {
+    const email: ServerSetupCheckResult = check(
+      freshFacts({
+        email: channel(ServerSendingChannel.Email, ServerSendingState.Failing, {
+          lastFailure:
+            "SendGrid did not accept the API key (HTTP 401): authorization required",
+          credentialsCheckedAt: CHECKED,
+          isCredentialsRefused: true,
+        }),
+        emailSentThrough: "SendGrid",
+      }),
+      ServerSetupCheckId.Email,
+    );
+
+    expect(email.status).toBe(ServerSetupStatus.Failing);
+    expect(email.time).toBe(CHECKED);
+    expect(email.isCredentialsRefused).toBe(true);
+    expect(ServerSetupChecklistUtil.getStatusWords(email)).toBe(
+      "Failing: {{sentThrough}} refused this server's credentials when they were checked on {{time}}.",
+    );
+  });
+
+  test("a channel whose sends are refused keeps the words it had, and its time", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: channel(ServerSendingChannel.SMS, ServerSendingState.Failing, {
+          credentialsCheckedAt: CHECKED,
+        }),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    expect(sms.time).toBe(EARLIER);
+    expect(sms.isCredentialsRefused).toBeUndefined();
+    expect(ServerSetupChecklistUtil.getStatusWords(sms)).toBe(
+      "Failing: SMS or calls have not gone out since {{time}}.",
+    );
+  });
+
+  test("a browser reads it back as it was said, with when each channel was checked; on a row that does not fail, it is not read", () => {
+    const sms: ServerSetupCheckResult = check(
+      freshFacts({
+        sms: refused(ServerSendingChannel.SMS),
+        call: refused(ServerSendingChannel.Call),
+      }),
+      ServerSetupCheckId.SmsAndCalls,
+    );
+
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(JSON.stringify({ checks: [sms] })),
+      );
+
+    expect(read!.checks[0]!.isCredentialsRefused).toBe(true);
+    expect(read!.checks[0]!.time).toBe(CHECKED);
+    expect(
+      read!.checks[0]!.channels.map(
+        (status: ServerSetupCheckResult["channels"][number]) => {
+          return [
+            status.channel,
+            status.credentialsCheckedAt,
+            status.isCredentialsRefused,
+          ];
+        },
+      ),
+    ).toEqual([
+      [ServerSendingChannel.SMS, CHECKED, true],
+      [ServerSendingChannel.Call, CHECKED, true],
+    ]);
+
+    const done: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(
+        JSON.parse(
+          JSON.stringify({
+            checks: [
+              {
+                ...check(finishedFacts(), ServerSetupCheckId.SmsAndCalls),
+                isCredentialsRefused: true,
+              },
+            ],
+          }),
+        ),
+      );
+
+    expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
+    expect(done!.checks[0]!.isCredentialsRefused).toBeUndefined();
   });
 });

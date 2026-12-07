@@ -10,6 +10,7 @@ import {
   HasRegisterProbeKey,
   IsBillingEnabled,
 } from "Common/Server/EnvironmentConfig";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import PrivateNetworkMonitorPolicy, {
   ResolvedPrivateNetworkMonitorPolicy,
 } from "./Utils/PrivateNetworkMonitorPolicy";
@@ -49,6 +50,10 @@ import {
   isInvertedMonitorBatching,
   readProbeConfigEnvPrefix,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import {
+  ProbeHelmDeployment,
+  readProbeHelmDeploymentFromEnvironment,
+} from "Common/Types/Probe/ProbeDeployment";
 
 if (!process.env["PROBE_INGEST_URL"] && !process.env["ONEUPTIME_URL"]) {
   logger.error(ProbeStartupMessages.noServerAddress);
@@ -90,6 +95,16 @@ export const PROBE_DESCRIPTION: string | null =
 export const PROBE_CONFIG_ENV_PREFIX: string | null = readProbeConfigEnvPrefix(
   process.env["PROBE_CONFIG_ENV_PREFIX"],
 );
+
+/*
+ * How the Helm chart runs this probe (templates/probe.yaml): its values,
+ * probes.<name>, and the autoscaler that runs its replicas, with its
+ * maximum. It says so on /alive, so OneUptime Health's advice names this
+ * probe's own values, and the autoscaler's maximum rather than replicaCount
+ * (#12962). Null on a probe the chart does not run.
+ */
+export const PROBE_HELM_DEPLOYMENT: ProbeHelmDeployment | null =
+  readProbeHelmDeploymentFromEnvironment(process.env);
 
 export const PROBE_ID: ObjectID | null = process.env["PROBE_ID"]
   ? new ObjectID(process.env["PROBE_ID"])
@@ -318,7 +333,7 @@ export const PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK: number =
   });
 
 export const PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: boolean =
-  process.env["PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED"] === "true";
+  parseBooleanEnvVar("PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED", false);
 
 export const PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: number =
   NumberUtil.parseNumberWithDefault({
@@ -387,7 +402,7 @@ export const PROBE_PRIVATE_NETWORK_HINT: string =
  * PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED=false to stop asking at all.
  */
 export const PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: boolean =
-  process.env["PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED"] !== "false";
+  parseBooleanEnvVar("PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED", true);
 
 /*
  * The memory, in megabytes, the certificate revocation check keeps CRLs in
@@ -455,6 +470,32 @@ export const PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS: number =
     defaultValue: 10000,
     min: 100,
   });
+
+/*
+ * Whether the probe sends, with its check-ins, the warnings and errors it
+ * logged, when it could not reach OneUptime and where its requests stalled,
+ * and the settings it started with (#12964, Utils/ProbeRecentProblems), for
+ * its page to show its project's owners and admins. Set to "false" to keep
+ * them in the probe's own log: nothing of them is sent.
+ */
+export const PROBE_SEND_RECENT_LOGS: boolean = parseBooleanEnvVar(
+  "PROBE_SEND_RECENT_LOGS",
+  true,
+);
+
+/*
+ * Whether a probe that reached the internet and then lost it holds the
+ * results of failed checks of public addresses until it is back, as
+ * OneUptime Cloud's probes do (#12957, Utils/ProbeEgress), so their
+ * monitors keep their status instead of all reading down at once. Checks
+ * of private addresses are reported either way, and a probe that never
+ * reached the internet (air-gapped) reports every check. Set to "false" to
+ * report every failed check.
+ */
+export const PROBE_HOLD_RESULTS_WHEN_OFFLINE: boolean = parseBooleanEnvVar(
+  "PROBE_HOLD_RESULTS_WHEN_OFFLINE",
+  true,
+);
 
 /*
  * The host's addresses, for a probe without host networking (#10633): a
@@ -732,8 +773,10 @@ export const PROBE_INGRESS_PORT: Port | null = process.env["PROBE_INGRESS_PORT"]
  * for ports < 1024 outside Docker) logs an error and leaves polling
  * untouched. Set PROBE_SNMP_TRAP_RECEIVER_ENABLED=false to opt out.
  */
-export const PROBE_SNMP_TRAP_RECEIVER_ENABLED: boolean =
-  process.env["PROBE_SNMP_TRAP_RECEIVER_ENABLED"] !== "false";
+export const PROBE_SNMP_TRAP_RECEIVER_ENABLED: boolean = parseBooleanEnvVar(
+  "PROBE_SNMP_TRAP_RECEIVER_ENABLED",
+  true,
+);
 
 export const PROBE_SNMP_TRAP_RECEIVER_PORT: number =
   NumberUtil.parseNumberWithDefault({
@@ -777,8 +820,10 @@ export const PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE: number =
  * default port is 5140 rather than the standard 514 because ports < 1024
  * need privileges outside Docker.
  */
-export const PROBE_SYSLOG_RECEIVER_ENABLED: boolean =
-  process.env["PROBE_SYSLOG_RECEIVER_ENABLED"] !== "false";
+export const PROBE_SYSLOG_RECEIVER_ENABLED: boolean = parseBooleanEnvVar(
+  "PROBE_SYSLOG_RECEIVER_ENABLED",
+  true,
+);
 
 export const PROBE_SYSLOG_RECEIVER_PORT: number =
   NumberUtil.parseNumberWithDefault({
@@ -816,8 +861,10 @@ export const PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE: number =
  * and leaves polling untouched. Set PROBE_NETFLOW_RECEIVER_ENABLED=false to
  * turn the collector off, or a port to 0 to close just that one.
  */
-export const PROBE_NETFLOW_RECEIVER_ENABLED: boolean =
-  process.env["PROBE_NETFLOW_RECEIVER_ENABLED"] !== "false";
+export const PROBE_NETFLOW_RECEIVER_ENABLED: boolean = parseBooleanEnvVar(
+  "PROBE_NETFLOW_RECEIVER_ENABLED",
+  true,
+);
 
 /*
  * Packet captures started from the dashboard (Utils/PacketCapture). Off
@@ -888,8 +935,10 @@ export const PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE: number =
  * sign-up) looks up public addresses only: its resolver is the one
  * OneUptime's own network uses (FlowAddressNamer says why).
  */
-export const PROBE_FLOW_NAME_LOOKUP_ENABLED: boolean =
-  process.env["PROBE_FLOW_NAME_LOOKUP_ENABLED"] !== "false";
+export const PROBE_FLOW_NAME_LOOKUP_ENABLED: boolean = parseBooleanEnvVar(
+  "PROBE_FLOW_NAME_LOOKUP_ENABLED",
+  true,
+);
 
 export const PROBE_FLOW_NAME_LOOKUP_PRIVATE_ADDRESSES: boolean =
   isPrivateFlowNameLookupAllowed({

@@ -3,6 +3,8 @@ import AuthenticationEmail from "../Utils/AuthenticationEmail";
 import CredentialGuard from "../Utils/CredentialGuard";
 import SignupUser from "../Utils/SignupUser";
 import EmailProvedSignUp from "../Utils/EmailProvedSignUp";
+import { isFirstAdminSignUp } from "../Utils/FirstAccount";
+import { readSetupToken } from "Common/Types/Accounts/FirstAdminSetup";
 import SignUpAttempt, {
   SignUpAttemptKind,
   SignUpAttemptRecord,
@@ -85,6 +87,7 @@ import {
   HttpProtocol,
   IsBillingEnabled,
 } from "Common/Server/EnvironmentConfig";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import API from "Common/Utils/API";
 import AccessTokenService from "Common/Server/Services/AccessTokenService";
 import EmailVerificationTokenService from "Common/Server/Services/EmailVerificationTokenService";
@@ -929,8 +932,28 @@ router.post(
         Boolean(suppliedRegistrationToken) &&
         ObjectID.isValidUUID(suppliedRegistrationToken!);
 
+      /*
+       * The setup token a self-hosted server's setup link carries
+       * (Common/Types/Accounts/FirstAdminSetup, #12837): only with it does a
+       * sign-up create the server's first account, its admin.
+       * UserService.createUserOnSignup asks for it, and ignores it once the
+       * server has an account.
+       */
+      const setupToken: string | undefined = readSetupToken(miscDataProps);
+
       const isSignUpTurnedOff: boolean =
         await DatabaseConfig.shouldDisableSignup();
+
+      /*
+       * The person who installed the server, creating its admin with the
+       * setup link: sign-up being turned off from the first start
+       * (DISABLE_SIGNUP) does not stop them, or nobody could ever create it.
+       * Asked only while sign-up is off.
+       */
+      const isCreatingFirstAdmin: boolean =
+        isSignUpTurnedOff && setupToken
+          ? await isFirstAdminSignUp(setupToken)
+          : false;
 
       /*
        * Sign-up turned off: one refusal for every address, before anything
@@ -940,7 +963,7 @@ router.post(
        * following their invitation's link carries its token, and is let on
        * to claim their account below.
        */
-      if (isSignUpTurnedOff && !hasRegistrationToken) {
+      if (isSignUpTurnedOff && !hasRegistrationToken && !isCreatingFirstAdmin) {
         return await refuseWhileSignUpIsOff({ req, res, data });
       }
 
@@ -1047,7 +1070,7 @@ router.post(
       }
 
       // A token that claimed nothing, while sign-up is turned off.
-      if (isSignUpTurnedOff) {
+      if (isSignUpTurnedOff && !isCreatingFirstAdmin) {
         return await refuseWhileSignUpIsOff({ req, res, data });
       }
 
@@ -1058,6 +1081,7 @@ router.post(
           account: alreadySavedUser,
           partialUser,
           miscDataProps,
+          setupToken,
         });
       }
 
@@ -1120,9 +1144,11 @@ router.post(
        * token is stored before the test follows it: timing is not what the
        * end-to-end stack tests. The flag is unset in every shipped config.
        */
-      const isTestSeamOn: boolean =
-        process.env["EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E"] ===
-        "true";
+      const isTestSeamOn: boolean = parseBooleanEnvVar(
+        "EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E",
+        false,
+        { isExact: true },
+      );
 
       const actOnAddress: () => Promise<void> = async (): Promise<void> => {
         await EmailProvedSignUp.actOnAddress({
@@ -1132,6 +1158,7 @@ router.post(
           welcomeToken: welcomeToken,
           origin: RequestOriginUtil.fromRequest(req),
           permit: permit,
+          setupToken: setupToken,
           onAccountCreated: async (account: User): Promise<void> => {
             registerSelfHostedDeploymentIfAsked({
               req,
@@ -1390,6 +1417,8 @@ type SignUpWithoutProvingTheAddressFunction = (data: {
   account: User | null;
   partialUser: User;
   miscDataProps: JSONObject;
+  // The server's setup token, which only its first account needs (#12837).
+  setupToken: string | undefined;
 }) => Promise<void>;
 
 const signUpWithoutProvingTheAddress: SignUpWithoutProvingTheAddressFunction =
@@ -1399,8 +1428,9 @@ const signUpWithoutProvingTheAddress: SignUpWithoutProvingTheAddressFunction =
     account: User | null;
     partialUser: User;
     miscDataProps: JSONObject;
+    setupToken: string | undefined;
   }): Promise<void> => {
-    const { req, res, account, partialUser, miscDataProps } = data;
+    const { req, res, account, partialUser, miscDataProps, setupToken } = data;
 
     if (account && account.password) {
       return Response.sendErrorResponse(
@@ -1473,6 +1503,7 @@ const signUpWithoutProvingTheAddress: SignUpWithoutProvingTheAddressFunction =
         props: {
           isRoot: true,
         },
+        setupToken: setupToken,
       });
     } catch (err) {
       /*

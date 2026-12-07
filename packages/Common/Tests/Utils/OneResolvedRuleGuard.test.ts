@@ -63,6 +63,15 @@ const ALLOWED: Record<string, string> = {
    */
   "packages/Common/Server/Services/ScheduledMaintenanceStateService.ts":
     "the scheduled maintenance phase queries of every project",
+
+  /*
+   * An outage notification's alert in a project of another OneUptime
+   * (#12789), resolved through that OneUptime's REST API: the project's
+   * resolved alert state is asked for by its flag, the one way the API
+   * names it, to move the alert there. Nothing is decided resolved by it.
+   */
+  "packages/Common/Server/Utils/ServerAlerts/ServerAlertOneUptimeProject.ts":
+    "the resolved alert state of a project on another OneUptime, asked for through its REST API",
 };
 
 // Every read of the resolved flag, and every query on it, in one file's text.

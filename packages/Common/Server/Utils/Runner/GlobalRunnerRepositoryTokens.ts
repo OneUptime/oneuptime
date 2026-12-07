@@ -2,6 +2,7 @@ import {
   GlobalRunnerKeptOffReason,
   getGlobalRunnerKeptOffReason,
 } from "../../../Types/Runner/GlobalRunnerRepositoryTokens";
+import { parseBooleanEnvVar } from "../EnvParse";
 
 /*
  * The server's side of Types/Runner/GlobalRunnerRepositoryTokens: whether
@@ -27,8 +28,8 @@ export interface GlobalRunnerRepositoryFacts {
 export default class GlobalRunnerRepositoryTokens {
   public static keepsConnectionTokensOffGlobalRunners(): boolean {
     return (
-      process.env["BILLING_ENABLED"] === "true" ||
-      process.env[GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING] === "true"
+      parseBooleanEnvVar("BILLING_ENABLED", false, { isExact: true }) ||
+      parseBooleanEnvVar(GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY_SETTING, false)
     );
   }
 

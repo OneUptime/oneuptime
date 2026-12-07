@@ -50,7 +50,7 @@ import React, {
  * Settings > Backups, below the page chrome: before anything is set up,
  * what backups do and the one button that sets them up; afterwards, how
  * they are doing (live, while one runs), what they are set to, every backup
- * - each one restorable - and every restore.
+ * - each one restorable - every restore, and every weekly restore drill.
  *
  * The page follows a running backup or restore by reading its row every few
  * seconds, and looks for a new one (a scheduled backup starting) every
@@ -77,6 +77,7 @@ export const BACKUP_SETTING_SELECT: {
   dayOfWeek: true,
   retentionInDays: true,
   includesClickhouse: true,
+  isDrillEnabled: true,
   nextBackupAt: true,
 };
 
@@ -112,19 +113,24 @@ export interface BackupsPageData {
   lastBackup: BackupRun | null;
   newestSucceeded: BackupRun | null;
   restoreCount: number;
+  // The newest restore drill that passed or failed, and how many there are (#12907).
+  lastDrill: BackupRun | null;
+  drillCount: number;
 }
 
 async function findFirstRun(data: {
   query: Record<string, unknown>;
   sortBy: "startedAt" | "createdAt";
   sortOrder: SortOrder;
+  // Read beside BACKUP_RUN_SELECT.
+  alsoSelect?: { [key: string]: true } | undefined;
 }): Promise<BackupRun | null> {
   const result: ListResult<BackupRun> = await AdminModelAPI.getList<BackupRun>({
     modelType: BackupRun,
     query: data.query as never,
     limit: 1,
     skip: 0,
-    select: BACKUP_RUN_SELECT as never,
+    select: { ...BACKUP_RUN_SELECT, ...(data.alsoSelect || {}) } as never,
     sort: { [data.sortBy]: data.sortOrder } as never,
   });
 
@@ -147,6 +153,33 @@ export async function findActiveBackupRun(): Promise<BackupRun | null> {
   );
 }
 
+// The newest restore drill that passed or failed, and how many there are (#12907).
+async function loadRestoreDrills(): Promise<
+  Pick<BackupsPageData, "lastDrill" | "drillCount">
+> {
+  const [lastDrill, drillCount] = await Promise.all([
+    findFirstRun({
+      query: {
+        kind: BackupRunKind.Drill,
+        status: new Includes([
+          BackupRunStatus.Succeeded,
+          BackupRunStatus.Failed,
+        ]),
+      },
+      sortBy: "startedAt",
+      sortOrder: SortOrder.Descending,
+      // Whether ClickHouse was restored too (clickhouseNotRestored).
+      alsoSelect: { runnerState: true },
+    }),
+    AdminModelAPI.count<BackupRun>({
+      modelType: BackupRun,
+      query: { kind: BackupRunKind.Drill },
+    }),
+  ]);
+
+  return { lastDrill, drillCount };
+}
+
 export async function loadBackupsPageData(): Promise<BackupsPageData> {
   const [settings, overview] = await Promise.all([
     AdminModelAPI.getList<BackupSetting>({
@@ -160,7 +193,7 @@ export async function loadBackupsPageData(): Promise<BackupsPageData> {
     BackupsApi.getOverview(),
   ]);
 
-  const [activeRun, lastBackup, newestSucceeded, restoreCount] =
+  const [activeRun, lastBackup, newestSucceeded, restoreCount, drills] =
     await Promise.all([
       findActiveBackupRun(),
       findFirstRun({
@@ -186,6 +219,7 @@ export async function loadBackupsPageData(): Promise<BackupsPageData> {
         modelType: BackupRun,
         query: { kind: BackupRunKind.Restore },
       }),
+      loadRestoreDrills(),
     ]);
 
   return {
@@ -195,6 +229,8 @@ export async function loadBackupsPageData(): Promise<BackupsPageData> {
     lastBackup,
     newestSucceeded,
     restoreCount,
+    lastDrill: drills.lastDrill,
+    drillCount: drills.drillCount,
   };
 }
 
@@ -493,6 +529,7 @@ const BackupsView: FunctionComponent<ComponentProps> = (
             activeRun={data.activeRun}
             lastBackup={data.lastBackup}
             newestSucceeded={data.newestSucceeded}
+            lastDrill={data.lastDrill}
             nextBackupAt={overview.nextBackupAt}
             canBackUp={canBackUp}
             lockedReason={BackupsCopy.licenseRequired}
@@ -580,6 +617,28 @@ const BackupsView: FunctionComponent<ComponentProps> = (
               <BackupRunsTable
                 kind={BackupRunKind.Restore}
                 refreshToggle={`restores-${tablesToggle}`}
+                currentFingerprint={fingerprint}
+                isBusy={isRunning}
+                onRestore={setRestoreRun}
+                onViewSteps={setStepsRun}
+                onCancel={(run: BackupRun) => {
+                  BackupsApi.cancel(run.id!.toString())
+                    .then(() => {
+                      return reload({ refreshTables: true });
+                    })
+                    .catch(showError);
+                }}
+              />
+            </div>
+          ) : (
+            <></>
+          )}
+
+          {data.drillCount > 0 ? (
+            <div className="mt-5">
+              <BackupRunsTable
+                kind={BackupRunKind.Drill}
+                refreshToggle={`drills-${tablesToggle}`}
                 currentFingerprint={fingerprint}
                 isBusy={isRunning}
                 onRestore={setRestoreRun}

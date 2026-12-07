@@ -45,6 +45,7 @@ import ProductKey from "../../../../../Types/Product/ProductKey";
 import AdaptiveAutonomyEvaluator, {
   DetectorEffectiveTuning,
 } from "../../Outcomes/AdaptiveAutonomyEvaluator";
+import InsightCorrelator from "../../../../../Utils/AI/InsightCorrelator";
 
 /*
  * A run of the scan (Workers' AIInsight:ScanForInsights, every 15 minutes)
@@ -623,11 +624,19 @@ export default class InsightScanner {
       /*
        * Only NEWLY created insights are routed — refreshed rows were routed
        * on the tick that created them and their status is owned by humans
-       * and the fix flow from then on.
+       * and the fix flow from then on. Track episode keys that already
+       * dispatched a fix in this tick so at most ONE coordinated fix is ever
+       * dispatched per correlated episode (#13195).
        */
+      const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
       for (const insight of upsertResult.created) {
         try {
-          await this.routeNewInsight({ insight: insight, project: project });
+          await this.routeNewInsight({
+            insight: insight,
+            project: project,
+            dispatchedFixEpisodes: dispatchedFixEpisodes,
+          });
         } catch (error) {
           logger.error(
             `AI Insights: routing failed for insight ${insight.id?.toString()} (project ${projectId.toString()}) — continuing with the remaining insights: ${error}`,
@@ -717,9 +726,15 @@ export default class InsightScanner {
       return;
     }
 
+    const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
     for (const insight of stranded) {
       try {
-        await this.routeNewInsight({ insight: insight, project: project });
+        await this.routeNewInsight({
+          insight: insight,
+          project: project,
+          dispatchedFixEpisodes: dispatchedFixEpisodes,
+        });
       } catch (error) {
         logger.error(
           `AI Insights: re-routing failed for stranded insight ${insight.id?.toString()} (project ${projectId.toString()}) — continuing with the remaining stranded insights: ${error}`,
@@ -795,6 +810,10 @@ export default class InsightScanner {
         });
 
       for (const insight of prioritizedUntriaged) {
+        if (InsightCorrelator.isDuplicateFixSuppressed(insight.evidence)) {
+          continue;
+        }
+
         try {
           const failedTriageAttempts: number = (
             await AIRunService.countBy({
@@ -903,11 +922,24 @@ export default class InsightScanner {
           now: OneUptimeDate.getCurrentDate(),
         });
 
+      const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
       for (const insight of prioritizedUnrouted) {
         if (
           insight.insightType === AIInsightType.TraceLatencyRegression ||
           insight.insightType === AIInsightType.DeployRegression
         ) {
+          continue;
+        }
+
+        if (InsightCorrelator.isDuplicateFixSuppressed(insight.evidence)) {
+          continue;
+        }
+
+        const episodeKey: string | undefined =
+          insight.evidence?.correlation?.episodeKey;
+
+        if (episodeKey && dispatchedFixEpisodes.has(episodeKey)) {
           continue;
         }
 
@@ -919,6 +951,10 @@ export default class InsightScanner {
             });
 
           if (fixResult.fixAiRunId) {
+            if (episodeKey) {
+              dispatchedFixEpisodes.add(episodeKey);
+            }
+
             await AIInsightService.updateOneBy({
               query: {
                 _id: insight.id!.toString(),
@@ -968,8 +1004,9 @@ export default class InsightScanner {
   private static async routeNewInsight(data: {
     insight: AIInsight;
     project: Project;
+    dispatchedFixEpisodes?: Set<string> | undefined;
   }): Promise<void> {
-    const { insight, project } = data;
+    const { insight, project, dispatchedFixEpisodes } = data;
 
     /*
      * A telemetry lane's problem waits, ActionRequired, for its lane's look
@@ -989,6 +1026,14 @@ export default class InsightScanner {
       return;
     }
 
+    const isSuppressedSibling: boolean =
+      InsightCorrelator.isDuplicateFixSuppressed(insight.evidence);
+    const episodeKey: string | undefined =
+      insight.evidence?.correlation?.episodeKey;
+    const episodeAlreadyDispatchedFix: boolean = Boolean(
+      episodeKey && dispatchedFixEpisodes?.has(episodeKey),
+    );
+
     /*
      * TraceLatencyRegression and DeployRegression keep DETERMINISTIC scan-time
      * fix routing:
@@ -999,12 +1044,16 @@ export default class InsightScanner {
      *     proposal, one-click / opt-in auto Git revert PR, and opt-in
      *     offending PR alert comments).
      * Exception insights go through the verdict gate instead.
+     * Correlated secondary siblings skip automatic fix dispatch so only ONE
+     * coordinated fix is dispatched per Insight Episode (#13195).
      */
     let fixAiRunId: ObjectID | undefined = undefined;
 
     if (
-      insight.insightType === AIInsightType.TraceLatencyRegression ||
-      insight.insightType === AIInsightType.DeployRegression
+      !isSuppressedSibling &&
+      !episodeAlreadyDispatchedFix &&
+      (insight.insightType === AIInsightType.TraceLatencyRegression ||
+        insight.insightType === AIInsightType.DeployRegression)
     ) {
       try {
         const fixResult: InsightFixRoutingResult =
@@ -1013,11 +1062,22 @@ export default class InsightScanner {
             project: project,
           });
         fixAiRunId = fixResult.fixAiRunId;
+
+        if (
+          episodeKey &&
+          (fixResult.fixAiRunId || fixResult.rollbackSuggestionId)
+        ) {
+          dispatchedFixEpisodes?.add(episodeKey);
+        }
       } catch (error) {
         logger.error(
           `AI Insights: fix routing threw for ${insight.insightType} insight ${insight.id?.toString()} (treating as no fix opened): ${error}`,
         );
       }
+    } else if (isSuppressedSibling || episodeAlreadyDispatchedFix) {
+      logger.debug(
+        `AI Insights: skipping duplicate fix dispatch for correlated sibling insight ${insight.id?.toString()} (episode ${episodeKey || "unknown"}, primary ${insight.evidence?.correlation?.primaryFingerprint || "unknown"}).`,
+      );
     }
 
     if (fixAiRunId) {
@@ -1037,6 +1097,13 @@ export default class InsightScanner {
         },
         props: { isRoot: true },
       });
+    }
+
+    if (isSuppressedSibling) {
+      logger.debug(
+        `AI Insights: skipping duplicate triage enqueue for correlated secondary insight ${insight.id?.toString()} (episode ${episodeKey || "unknown"}, primary ${insight.evidence?.correlation?.primaryFingerprint || "unknown"}).`,
+      );
+      return;
     }
 
     let triageAiRunId: ObjectID | undefined = undefined;

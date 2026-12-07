@@ -136,7 +136,7 @@ outboundConnections:
 
 Diese Einstellung gilt nicht für einen Globalen LLM-Anbieter, den ein Administrator statt eines Projekts konfiguriert (mit den Variablen `GLOBAL_LLM_PROVIDER_*`, dem Wert `vllm.globalProvider` des Helm-Charts oder im Admin-Dashboard unter **Einstellungen** > **Globale LLM-Anbieter**): Ein solcher Anbieter kann weiterhin private Adressen erreichen, wobei Loopback und Link-Local auch für ihn verweigert bleiben.
 
-Nur der genaue Wert `true` schaltet sie ein. Auf einer Instanz mit `BILLING_ENABLED=true` ist sie immer an, egal was Sie setzen. Sie ändert nicht, welche Ziele die Webhook-Einstellungen oben oder die Sondeneinstellung unten erlauben; jedes Tor wird für sich konfiguriert. Sie ändert aber, wie Ablehnungen formuliert sind, auch für Webhooks und Workflow-Anfragen: Ist sie an, wird ein abgelehnter Hostname gemeldet, ohne zu sagen, wozu er aufgelöst wurde (siehe [Prüfen, ob es funktioniert](#prüfen-ob-es-funktioniert)).
+`true` schaltet sie ein, in beliebiger Groß- und Kleinschreibung; jeder andere Wert lässt sie aus, und OneUptime protokolliert eine Warnung, die ihn nennt. Auf einer Instanz mit `BILLING_ENABLED=true` ist sie immer an, egal was Sie setzen. Sie ändert nicht, welche Ziele die Webhook-Einstellungen oben oder die Sondeneinstellung unten erlauben; jedes Tor wird für sich konfiguriert. Sie ändert aber, wie Ablehnungen formuliert sind, auch für Webhooks und Workflow-Anfragen: Ist sie an, wird ein abgelehnter Hostname gemeldet, ohne zu sagen, wozu er aufgelöst wurde (siehe [Prüfen, ob es funktioniert](#prüfen-ob-es-funktioniert)).
 
 Unter Docker Compose enthält `config.env` eine Zeile `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=false` (fügen Sie sie hinzu, wenn Ihre `config.env` älter ist). Ändern Sie diese Zeile auf `true`, statt eine zweite hinzuzufügen, und führen Sie dann `npm run start` aus, damit die Container mit dem neuen Wert neu erstellt werden; `docker compose restart` liest `config.env` nicht neu ein. Unter Kubernetes setzen Sie den Wert in Ihrer Values-Datei und aktualisieren das Release; das Chart gibt ihn an die App- und Worker-Pods weiter.
 
@@ -144,9 +144,59 @@ Ist sie an, wird ein abgelehnter Hostname gemeldet, ohne zu sagen, wozu er aufge
 
 Hinter einem ausgehenden Proxy gehen die Verbindungen über HTTP durch ihn, wie Webhooks: Datenquellen und Verbindungen für Sicherheitsereignisse, die über HTTP gelesen werden, Threat-Intel-Feeds, LLM-Anbieter, OAuth-Token-URLs, Single Sign-on mit OIDC, externe Kalender, MCP-Server, Backups, die Überprüfung eigener Domains, HTTP-Schritte in Runbooks und der Grafana-OnCall-Import nutzen den Proxy aus `HTTPS_PROXY`, `HTTP_PROXY` oder `ALL_PROXY`, ob er mit einer Adresse oder einem Hostnamen angegeben ist. Ein Benutzername oder Passwort mit einem Zeichen, das eine URL reserviert, etwa `@`, `:` oder `%`, wird prozentkodiert geschrieben, wie in `http://user:p%40ss@proxy.internal:3128` für das Passwort `p@ss`, und OneUptime meldet sich mit dem dekodierten Wert an. OneUptime prüft die Adresse trotzdem zuerst und folgt nie einer Weiterleitung, aber der Proxy löst den Namen auf und baut die Verbindung auf; sperren Sie daher Link-Local-Ziele auf dem Proxy selbst, vor allem `169.254.169.254`. Auch die eigenen Anfragen des Servers an die Dienste, mit denen er arbeitet, gehen durch den Proxy: E-Mails über Amazon SES, Mailgun, Postmark, Resend, SendGrid und Microsoft Graph, SMS und Anrufe über Twilio, Push-Benachrichtigungen an die mobile App und an Browser, die Anmeldung mit Google und mit Microsoft, Besprechungen in Zoom, Google Meet und Microsoft Teams, Google SecOps, die Cloud-Marktplätze und AWS STS für die eigene AWS-Rolle des Servers. Auch der Microsoft Teams-Bot geht durch den Proxy: wenn er die Schlüssel abruft, mit denen er jede Nachricht aus Teams prüft, wenn er seine Tokens von Microsoft holt und wenn er antwortet. Lehnt der Proxy eine Anfrage ab, sagt der Fehler das, mit der Antwort des Proxys (`407`, wenn er Benutzername und Passwort nicht angenommen hat), und nennt den Proxy nie. Ein Host in `NO_PROXY` wird direkt verbunden, unter der Adresse, die OneUptime geprüft hat, wo es eine prüft: Tragen Sie Ihre internen Hosts dort ein, mit Namen, mit einer Endung wie `.corp.example` oder mit einem Adressbereich wie `10.0.0.0/8`. Der eigene Client von Twilio las nur `HTTP_PROXY`: Ist das der einzige gesetzte Proxy, gehen SMS und Anrufe weiter durch ihn, und der Server protokolliert einmal, dass seine übrigen HTTPS-Anfragen direkt gehen. Der Instanzmetadatendienst von EC2 und die Agenten von ECS und EKS Pod Identity, die dem Server seine eigenen AWS-Zugangsdaten geben, antworten nur dieser Maschine und werden daher immer direkt gefragt. Datenbank- und SMTP-Verbindungen und Git-Server verbinden sich immer direkt, ohne Proxy.
 
+## Hinter einem ausgehenden Proxy
+
+Legen Sie den Proxy an einer Stelle fest:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+HTTPS_PROXY=http://proxy.corp.example:3128
+HTTP_PROXY=http://proxy.corp.example:3128
+NO_PROXY=.corp.example,10.0.0.0/8
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+outboundProxy:
+  httpsProxy: http://proxy.corp.example:3128
+  httpProxy: http://proxy.corp.example:3128
+  noProxy: .corp.example,10.0.0.0/8
+```
+:::
+
+Unter Docker Compose übernehmen ihn die App und der globale Runner, ebenso der Worker, der kritische Worker und der Telemetry Writer des Scale-Overlays. Die Sonde nimmt `GLOBAL_PROBE_1_HTTPS_PROXY_URL` und die Einstellungen daneben, und der Docker-Daemon einen eigenen Proxy: siehe [Hinter einem ausgehenden Proxy](/docs/installation/docker-compose#hinter-einem-ausgehenden-proxy). Führen Sie `npm start` aus, nachdem Sie sie geändert haben. Unter Kubernetes setzt das Chart sie auf jedem Pod, der den Code von OneUptime ausführt, den globalen Runner und die Sonden eingeschlossen: siehe [Hinter einem ausgehenden Proxy](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-an-outbound-proxy) in der Referenz des Charts.
+
+Die eigenen Dienste von OneUptime werden immer direkt erreicht, was `NO_PROXY` auch sagt, daher listen Sie sie dort nicht auf. Es sind die Hosts, die `SERVER_APP_HOSTNAME`, `SERVER_HOME_HOSTNAME`, `DATABASE_HOST`, `CLICKHOUSE_HOST`, `VALKEY_HOST` und `TELEMETRY_WRITER_URL` nennen, und jeder Kubernetes-Service: ein Name, der auf `.svc` endet, oder auf `.svc.cluster.local` (`.svc.` und die Domain Ihres Clusters, wenn er eine andere hat). Diese Maschine (`localhost`, `127.0.0.1` und `::1`) wird ebenfalls direkt erreicht, außer der Proxy läuft auf ihr. Tragen Sie Ihre anderen internen Hosts in `NO_PROXY` ein, etwa eine API, die ein Webhook oder ein HTTP-Schritt eines Runbooks aufruft.
+
+Um zu sehen, was der Server verwendet, öffnen Sie das Support-Paket im Admin-Dashboard. Sein `outboundProxy` nennt den Proxy mit Host und Port, nie seinen Benutzernamen oder sein Passwort, und listet die Hosts auf, die direkt erreicht werden, was `NO_PROXY` auch sagt.
+
+Um zu sehen, was durchkommt, öffnen Sie **Netzwerk & Domains** unter **OneUptime-Zustand** im Admin-Dashboard und wählen **Erneut ausführen**. Seine Karte **Ausgehend** verbindet sich mit jedem Dienst, den Ihre Einstellungen verwenden, so wie die eigenen Anfragen von OneUptime, und sagt für jeden, ob die Verbindung direkt oder über den Proxy ging und was sie aufgehalten hat: ein Name, der nicht aufgelöst wird, eine Firewall, die die Verbindung ablehnt oder verwirft, der Proxy, der den Tunnel verweigert (`407`, wenn er Benutzername und Passwort nicht angenommen hat), oder ein Zertifikat, das von einer Stelle signiert ist, der der Server nicht vertraut.
+
+## Ihrer eigenen Zertifizierungsstelle vertrauen
+
+OneUptime lehnt einen Server ab, dessen Zertifikat Ihre eigene Zertifizierungsstelle signiert hat, bis es dieser Stelle vertraut: einen internen Webhook, ein SMTP-Relay, einen SSO-Anbieter, eine Website, die eine Sonde überwacht, oder einen Proxy, der TLS untersucht. Geben Sie ihm das Zertifikat der Stelle im PEM-Format, mit einer einzigen Einstellung:
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+ssl:
+  trustedCaBundle:
+    existingConfigMap: corp-ca
+    key: ca.crt
+```
+:::
+
+Unter Docker Compose liegt die Datei auf dem Server, und Docker Compose bindet sie in jeden Container ein, der den Code von OneUptime ausführt: siehe [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/installation/docker-compose#ihrer-eigenen-zertifizierungsstelle-vertrauen). Führen Sie `npm start` aus, nachdem Sie sie gesetzt haben. Unter Kubernetes bindet das Chart die ConfigMap, oder das Secret, das `existingSecret` nennt, in jeden Pod ein, der den Code von OneUptime ausführt, den globalen Runner und die Sonden eingeschlossen. `pem` nimmt stattdessen die Zertifikate selbst: siehe [Ihrer eigenen Zertifizierungsstelle vertrauen](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in der Referenz des Charts. So oder so vertraut OneUptime Ihren Zertifizierungsstellen zusätzlich zu den öffentlichen, und ebenso die Browser synthetischer Monitore.
+
+`NODE_EXTRA_CA_CERTS` in `config.env` erreicht keinen Container. Zertifikatsprüfungen auszuschalten, mit `NODE_TLS_REJECT_UNAUTHORIZED=0` oder dem `ssl.skipVerification` des Charts, lässt jeden im Netzwerk lesen und ändern, was OneUptime sendet. **OneUptime-Zustand** im Admin-Dashboard meldet das und nennt die Einstellung oben für Ihre Installation.
+
 ## Sonden und Monitore
 
-Vier Monitortypen sind betroffen: **API**, **Website**, **Externe Statusseite** und **Benutzerdefinierter JavaScript-Code**. Auf einer Standard-Sonde können sie öffentliche HTTP(S)-Ziele erreichen, verweigern aber privaten Adressraum. Monitore vom Typ API, Website und Externe Statusseite validieren DNS-Ergebnisse für jede Verbindung, legen sie fest und prüfen jede Weiterleitung erneut; Benutzerdefinierter JavaScript-Code wendet dieselbe Adressrichtlinie in seiner Sandbox-Brücke an.
+Fünf Monitortypen sind betroffen: **API**, **Website**, **Externe Statusseite**, **Benutzerdefinierter JavaScript-Code** und **Synthetischer Monitor**. Auf einer Standard-Sonde können sie öffentliche HTTP(S)-Ziele erreichen, verweigern aber privaten Adressraum. Monitore vom Typ API, Website und Externe Statusseite validieren DNS-Ergebnisse für jede Verbindung, legen sie fest und prüfen jede Weiterleitung erneut; Benutzerdefinierter JavaScript-Code wendet dieselbe Adressrichtlinie in seiner Sandbox-Brücke an; der Browser eines synthetischen Monitors und die HTTP-Anfragen seines Skripts gehen alle über einen Proxy auf der Sonde hinaus, der sie auf jede Seite, jede Anfrage, jeden WebSocket und jede Weiterleitung anwendet und sich nur mit der Adresse verbindet, die er geprüft hat; eine Navigation, die er ablehnt, schlägt mit dem Grund als Fehler des Skripts fehl und wird im Protokoll des Laufs genannt.
 
 Den Schalter liest der **Sondenprozess aus seiner eigenen Umgebung**, nicht aus der des API-Servers, und jede Sonde liest ihn: die mit Docker Compose mitgelieferten, die vom Helm-Chart bereitgestellten und jede [eigene Sonde](/docs/probe/custom-probe), die Sie selbst betreiben. Wer eine Sonde bereitstellt, kontrolliert ihre Umgebung und weiß, welches Netzwerk diese Sonde sehen kann – eine eigene Sonde ist meist eine andere Maschine, oft von einer anderen Person betrieben, und sie liest nie die Konfiguration des API-Servers.
 
@@ -173,12 +223,14 @@ Die mitgelieferten Sonden sind **globale Sonden**: Sie registrieren sich mit dem
 
 Es gibt eine Ausnahme. Eine Sonde, die sich mit `REGISTER_PROBE_KEY` registriert und `BILLING_ENABLED=true` in ihrer eigenen Umgebung hat – eine globale Sonde des gehosteten Produkts mit offener Registrierung, bei dem sich jeder anmelden kann und alle Projekte die globalen Sonden teilen –, bleibt auch mit eingeschaltetem Schalter rein öffentlich und protokolliert beim Start eine Warnung, dass sie ihn nicht berücksichtigt. Die mit Docker Compose und dem Helm-Chart mitgelieferten Sonden erhalten das `BILLING_ENABLED` der Instanz automatisch; geben Sie es jeder anderen `REGISTER_PROBE_KEY`-Sonde, die Sie für eine solche Instanz betreiben. Auf andere Weise kann eine Sonde nicht erkennen, dass sie global ist; eine im Admin-Dashboard angelegte und mit `PROBE_ID` und `PROBE_KEY` betriebene globale Sonde beachtet den Schalter daher wie eine private: Schalten Sie ihn dort nicht ein, wenn Projekte das Netzwerk dieser Sonde nicht teilen sollen. Eine private Sonde beachtet den Schalter auf jeder Instanz.
 
-Jede Sonde protokolliert beim Start ihre wirksame Richtlinie für private Netzwerke: ob die Überwachung privater Netzwerke an oder aus ist, und warum. Ein Wert, der nicht berücksichtigt wird, und eine globale Sonde, die der Schalter für jedes Projekt öffnet, werden auf jedem `LOG_LEVEL` als Warnungen protokolliert. Die normale Zeile „an“ oder „aus“ und das JSON „Probe environment“, das dieselbe Entscheidung unter `privateNetworkMonitors` festhält, werden bei `LOG_LEVEL=INFO` protokolliert, dem Standard des Helm-Charts; Docker Compose wird mit `LOG_LEVEL=ERROR` ausgeliefert, setzen Sie dort also `LOG_LEVEL=INFO`, um sie zu sehen. Prüfen Sie zuerst dieses Log, wenn ein Monitor auf einer gerade geänderten Sonde weiterhin abgelehnt wird.
+Jede Sonde protokolliert beim Start ihre wirksame Richtlinie für private Netzwerke: ob die Überwachung privater Netzwerke an oder aus ist, und warum. Ein Wert, der nicht berücksichtigt wird, und eine globale Sonde, die der Schalter für jedes Projekt öffnet, werden auf jedem `LOG_LEVEL` als Warnungen protokolliert. Die normale Zeile „an“ oder „aus“ und das JSON „Probe environment“, das dieselbe Entscheidung unter `privateNetworkMonitors` festhält, werden bei `LOG_LEVEL=INFO` protokolliert, dem Standard von Docker Compose und des Helm-Charts. Eine Docker-Compose-Installation, die vor diesem Standard eingerichtet wurde, läuft womöglich noch mit `LOG_LEVEL=ERROR`, das sie nicht ausgibt: Setzen Sie dort `LOG_LEVEL=INFO`, um sie zu sehen. Prüfen Sie zuerst dieses Log, wenn ein Monitor auf einer gerade geänderten Sonde weiterhin abgelehnt wird.
 
 Das Einschalten öffnet Loopback, Link-Local und den Cloud-Metadaten-Endpunkt **nicht**. Diese bleiben auf jeder Sonde verweigert, was vor allem für Sonden zählt, die in einem Netzwerk laufen, das dem Autor des Monitors nicht gehört.
 
 > [!WARNING]
 > Lassen Sie es auf Sonden aus, die Sie im Auftrag anderer Personen betreiben.
+
+Hinter einem ausgehenden Proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sendet eine Sonde die HTTP-Anfragen ihrer Monitore über ihn, außer an die Hosts, die ihr `NO_PROXY` nennt, und ein Proxy außerhalb Ihres Netzwerks erreicht eine private Adresse meist nicht. Führen Sie diese Hosts im `NO_PROXY` der Sonde so auf, wie Sie sie für den Server aufführen: nach Namen, nach einem Suffix wie `.corp.example` oder nach einem Adressbereich wie `10.0.0.0/8`. Ein Bereich trifft auf einen Monitor zu, dessen URL eine Adresse darin enthält, nicht auf einen Hostnamen, der in ihn aufgelöst wird. Jeder Monitor auf der Sonde liest die Liste auf dieselbe Weise: siehe [Über einen Proxy verbinden](/docs/probe/custom-probe#über-einen-proxy-verbinden).
 
 ## Prüfen, ob es funktioniert
 

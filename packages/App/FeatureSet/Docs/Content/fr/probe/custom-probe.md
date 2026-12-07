@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **Le plan Growth, sur OneUptime Cloud.** La création d'une sonde l'exige. Une installation auto-hébergée n'a pas de limites de plan.
 - **L'autorisation de créer des sondes.** Les Propriétaires du projet, Administrateurs du projet et Membres du projet l'ont, ainsi que toute personne dont le rôle permet de créer des sondes.
-- **Une machine dans le réseau à surveiller.** Elle a besoin de Docker, de Docker Compose ou de Kubernetes, d'une route vers les services que la sonde vérifiera, et d'un accès HTTPS sortant vers `ONEUPTIME_URL`.
+- **Une machine dans le réseau à surveiller.** Elle a besoin de Docker, de Docker Compose ou de Kubernetes, d'une route vers les services que la sonde vérifiera, et d'un accès HTTPS sortant vers `ONEUPTIME_URL`. L'accès HTTPS sortant vers Internet est facultatif : voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet).
 
 ## Installer une sonde
 
@@ -39,6 +39,8 @@ sequenceDiagram
 ### Créer la sonde
 
 Ouvrez **Moniteurs → Paramètres → Sondes** et cliquez sur **Créer : Sonde**. Donnez-lui un **Nom** et une **Description** : les deux sont obligatoires. **Plus de champs** contient le **Logo de la sonde**, **Ajouter aux nouveaux moniteurs**, qui fait démarrer chaque nouveau moniteur avec cette sonde sélectionnée, et les **Étiquettes**.
+
+Sur un OneUptime auto-hébergé, un administrateur principal peut plutôt créer une sonde globale, que chaque projet peut utiliser, dans l'Admin Dashboard sous **Paramètres > Sondes globales**. Là, **Ajouter aux nouveaux moniteurs**, sous **Plus de champs**, est activé au départ : les nouveaux moniteurs démarrent avec la sonde sélectionnée, sauf dans un projet qui a désactivé **Ajouter les sondes globales aux nouveaux moniteurs** sur cette page. Pour mettre la sonde sur les moniteurs qui existent déjà, choisissez **Ajouter aux moniteurs existants** dans son menu, qui indique combien de moniteurs cela représente avant d'ajouter la sonde. Elle l'ajoute à chaque moniteur qu'une sonde vérifie, mais pas dans ces projets, ni à un moniteur créé pour un équipement réseau, qui garde la sonde de son équipement. Un moniteur dont quelqu'un a retiré la sonde la retrouve.
 
 ### Copier son ID et sa clé
 
@@ -55,28 +57,36 @@ Chaque instance de OneUptime sert le script d'installation de sa propre version 
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -d oneuptime/probe:release
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 Démarrez-la ensuite avec `docker compose up -d`.
 @tab Kubernetes
+Placez d'abord la clé de la sonde dans un Secret, pour que le Deployment ne la contienne pas :
+
+```bash
+kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
+```
+
 ```yaml title="oneuptime-probe.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -91,12 +101,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -105,6 +119,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 
 Appliquez-la ensuite avec `kubectl apply -f oneuptime-probe.yaml`.
@@ -120,7 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Le réseau de l'hôte (`--network host`, `network_mode: host`) permet à la sonde d'utiliser le propre réseau de l'hôte, IPv6 compris. Lisez [Surveiller des destinations IPv6](#surveiller-des-destinations-ipv6) avant de la lancer sans le réseau de l'hôte.
 
+Chaque installation relance la sonde après un plantage et après un redémarrage de son hôte : Docker et Docker Compose avec la politique de redémarrage `unless-stopped`, que le script d'installation définit aussi, et Kubernetes avec son Deployment. Une sonde lancée avec une commande plus ancienne, sans `--restart`, reste arrêtée après un redémarrage : donnez-lui la politique avec `docker update --restart unless-stopped oneuptime-probe`.
+
+Chaque installation lance la sonde depuis l'image de la version qu'exécute cette instance de OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, comme le font le script d'installation et la commande de la page de la sonde : la sonde exécute ainsi chaque vérification que OneUptime lui confie. Cette documentation indique la version de l'instance de OneUptime qui la sert : sur un OneUptime auto-hébergé, ouvrez-la sur ce serveur, ou copiez la commande depuis la page de la sonde.
+
 Sans réseau de l'hôte, comme dans le Deployment Kubernetes ci-dessus ou avec Docker sur un réseau bridge, les vérifications de la sonde quittent la machine depuis l'adresse propre de l'hôte, que la sonde ne peut pas voir depuis son conteneur. `PROBE_HOST_IP_ADDRESSES` lui indique cette adresse, pour qu'[Événements de sécurité](/docs/telemetry/security-events) reconnaisse les interrogations, découvertes et vérifications de moniteurs de la sonde comme son propre travail. Le Deployment Kubernetes la définit depuis `status.hostIPs`, qui contient les deux adresses d'un nœud double pile ; sur un Kubernetes antérieur à 1.29, utilisez `status.hostIP`. Sur un réseau bridge Docker, indiquez vous-même l'adresse de l'hôte, par exemple `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
+
+Le Deployment Kubernetes définit aussi `enableServiceLinks: false`. Sinon, Kubernetes donne à la sonde une variable pour chaque Service de son namespace, et un Service nommé `redis`, `database` ou `clickhouse` lui donne une valeur comme `REDIS_PORT=tcp://10.96.12.7:6379` sous le nom d'un réglage de OneUptime : la sonde l'ignore et le dit dans son journal. Avec sa limite de mémoire de 2Gi, la sonde exécute une vérification synthétique à la fois : [Surveillance synthétique](/docs/monitor/synthetic-monitor) dit ce qu'il faut pour en exécuter davantage à la fois. Kubernetes redémarre la sonde quand `/status/live` cesse de répondre, et la compte comme prête dès que `/status/ready` indique qu'elle s'est connectée à OneUptime.
 
 ### Vérifier qu'elle se connecte
 
@@ -142,42 +178,58 @@ Les moniteurs que les sondes ne vérifient pas (Manuel, Requête entrante, E-mai
 
 ## Mettre à jour une sonde
 
-Une sonde exécute la version de l'image à partir de laquelle elle a été lancée : pour la mettre à jour, relancez-la donc à partir d'une image plus récente, avec le même ID et la même clé de sonde. L'image `oneuptime/probe:release` est toujours la version la plus récente.
+Une sonde exécute la version de l'image depuis laquelle elle a été lancée. Pour la mettre à jour, relancez-la avec le même ID et la même clé de sonde depuis l'image de la version qu'exécute OneUptime, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. L'image `oneuptime/probe:release` est toujours la version la plus récente, qui peut être plus récente qu'un OneUptime auto-hébergé.
+
+Une sonde d'un serveur qui suit le canal stable peut plutôt exécuter `oneuptime/probe:stable`, la version stable la plus récente : voir [Canaux de version](/docs/installation/upgrading#canaux-de-version).
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 Exécutez ensuite à nouveau la commande de [Lancer la sonde](#lancer-la-sonde).
 @tab Docker Compose
+
+Réglez l'`image` de la sonde dans `docker-compose.yml` sur `oneuptime/probe:{{PROBE_IMAGE_TAG}}`, puis :
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-Remplacez `<version>` par la version à exécuter, par exemple `17.1.0`, et écrivez la même image dans `oneuptime-probe.yaml`, pour qu'elle reste quand vous appliquez à nouveau le fichier.
+Écrivez la même image dans `oneuptime-probe.yaml`, pour qu'appliquer de nouveau le fichier la conserve.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh` se trouve dans le dossier de la sonde, `./oneuptime-probe` sauf si vous définissez `ONEUPTIME_PROBE_DIR`. Il demande à OneUptime quelle version il exécute, lance la sonde depuis l'image de cette version et écrit la version dans le `.env` de la sonde. Quand OneUptime ne peut pas être joint, il ne change rien et le dit. Pour une sonde installée avant que le script d'installation n'écrive `update.sh`, exécutez de nouveau `install.sh` avec le même ID et la même clé.
+
+Pour garder la sonde sur la version de OneUptime sans que personne n'exécute `update.sh`, définissez `ONEUPTIME_PROBE_DAILY_UPDATE=true` quand vous exécutez `install.sh` : il ajoute `update.sh` à la crontab de l'utilisateur qui l'exécute, une fois par jour.
 :::
 
 La page de la sonde indique la version qu'elle exécute, sous **Statut de la sonde**. Une sonde antérieure à 17.1.0 ne peut pas produire les codes d'un [secret de code à usage unique](/docs/monitor/monitor-secrets#se-connecter-avec-un-code-à-usage-unique) : sa page le signale, tout comme le formulaire d'un moniteur qu'elle vérifie. Il en va de même pour une sonde trop ancienne pour envoyer le corps de requête d'un moniteur API qui est un tableau JSON, une valeur unique ou du texte.
+
+Une sonde sur une version plus récente que OneUptime, comme une sonde lancée depuis `oneuptime/probe:release` avant qu'un OneUptime auto-hébergé ne soit mis à niveau vers cette version, l'indique aussi sur sa page, avec l'image de la version de OneUptime depuis laquelle la lancer.
 
 Lorsqu'une sonde prend une version majeure de retard ou plus sur OneUptime, ses propriétaires sont prévenus une fois, avec ce qui lui manque et un lien vers cette section ; une sonde sans propriétaire prévient les Propriétaires du projet. Ils ne sont prévenus à nouveau que lorsqu'elle prend du retard sur une version majeure plus récente, ou qu'elle reprend du retard après avoir été mise à jour. Chacun choisit comment il en est informé avec **Sonde en retard d'une version majeure**, sous **Paramètres utilisateur → Paramètres de notification** : par défaut, par e-mail. Une sonde en retard seulement de versions mineures l'indique sur sa page, et personne n'est prévenu.
 
 ## Ce qu'une sonde envoie quand elle se signale
 
-Chaque requête de la sonde porte son ID et sa clé, la version qu'elle exécute et ce qu'elle sait faire, et une fois par minute elle se signale avec les adresses sous lesquelles elle se connaît. Rien d'autre sur votre réseau n'est envoyé, en dehors des résultats de ses vérifications.
+Chaque requête que la sonde envoie porte son ID et sa clé, la version qu'elle exécute et ce qu'elle sait faire, et une fois par minute elle se signale avec les adresses sous lesquelles elle se connaît et ce qui s'est mal passé chez elle depuis son dernier signalement. Rien d'autre sur votre réseau n'est envoyé, au-delà des résultats de ses vérifications et de ce que disent ses avertissements et ses erreurs.
 
 | Champ | Envoyé | Ce qu'en fait OneUptime |
 | --- | --- | --- |
 | `probeVersion` | À chaque requête | Garde la version qu'exécute la sonde. Sa page et **Sondes personnalisées** indiquent quand elle est plus ancienne que OneUptime, et ses propriétaires sont prévenus une fois quand elle prend une version majeure de retard. |
 | `probeCapabilities` | À chaque requête | Ne confie à la sonde que le travail qu'elle sait faire. Une vérification qui demande une sonde plus récente échoue, avec une phrase qui dit de la mettre à jour. |
 | `probeInterfaceAddresses` | Une fois par minute | Garde les adresses des interfaces réseau de la sonde, et celles que lui donne `PROBE_HOST_IP_ADDRESSES`. [Événements de sécurité](/docs/telemetry/security-events) reconnaît grâce à elles les interrogations, découvertes et vérifications de moniteurs de la sonde dans vos flux réseau, et la liste de blocage ne les bloque jamais. Les adresses de bouclage, link-local et multicast sont laissées de côté. |
+| `recentProblems` | Avec un signalement, quand il y a du nouveau | Garde 24 heures, dans Valkey seulement, les avertissements et erreurs que la sonde a journalisés (les 50 derniers au plus), chaque fois qu'elle n'a pas pu joindre OneUptime, et les réglages qu'elle a affichés au démarrage, envoyés une fois puis toutes les heures. Les clés et mots de passe sont masqués, comme dans son journal. Sa page les montre sous **Problèmes récents** et **Paramètres de démarrage** aux Propriétaires du projet et aux Administrateurs du projet. Non envoyé quand la sonde a été lancée avec `PROBE_SEND_RECENT_LOGS=false`. |
 
 OneUptime garde aussi l'adresse depuis laquelle la sonde se signale, telle qu'il la voit : le NAT de votre réseau, s'il en a un. La page de la sonde montre les deux sous **Statut de la sonde**, comme **Adresse de signalement** et **Adresses des interfaces**, à quiconque peut lire la sonde, et aucune des deux pour une sonde qui ne s'est pas encore signalée.
 
@@ -198,30 +250,32 @@ Si la sonde doit passer par un proxy pour joindre OneUptime ou les sites qu'elle
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -238,12 +292,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -258,6 +316,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 :::
 
@@ -267,7 +341,7 @@ Ce qui passe par le proxy :
 - **Les vérifications HTTP des moniteurs** : les moniteurs Website, API, Page de statut externe, Custom Code, de certificat SSL, synthétiques et de domaine. Les moniteurs de certificat SSL et synthétiques utilisent `HTTPS_PROXY_URL`, ou `HTTP_PROXY_URL` quand seule celle-ci est définie.
 - **Pas les autres vérifications.** Ping, Port, DNS, SNMP et les autres vérifications qui ne sont pas en HTTP se connectent directement.
 
-Une entrée de `NO_PROXY` est un nom d'hôte (`api.internal`), un domaine précédé d'un point ou de `*.` pour tous les noms en dessous (`.internal.example.com`), l'un ou l'autre avec un `:port`, ou `*` pour tout. Les plages d'adresses IP ne sont pas lues : listez chaque adresse. Les noms en minuscules `http_proxy`, `https_proxy` et `no_proxy`, ainsi que `HTTP_PROXY` et `HTTPS_PROXY`, fonctionnent aussi.
+Une entrée de `NO_PROXY` est un nom d'hôte (`api.internal`), un domaine précédé d'un point ou de `*.` pour chaque nom en dessous (`.internal.example.com`), l'un ou l'autre avec un `:port`, une adresse (`10.0.0.5`, `fd00::5`), une plage d'adresses (`10.0.0.0/8`, `fd00::/8`), ou `*` pour tout. Une plage correspond à un moniteur dont l'URL contient une adresse de cette plage, pas à un nom d'hôte qui s'y résout : listez aussi ces noms. Chaque moniteur lit la liste de la même façon, et la sonde journalise au démarrage un avertissement pour chaque entrée qu'elle ne peut pas lire, et qu'elle ignore. Les noms en minuscules `http_proxy`, `https_proxy` et `no_proxy`, ainsi que `HTTP_PROXY` et `HTTPS_PROXY`, fonctionnent aussi.
 
 ## Surveiller des destinations IPv6
 
@@ -312,7 +386,7 @@ Si vous ne pouvez pas utiliser le réseau de l'hôte, rattachez la sonde à un r
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 et les versions suivantes choisissent un sous-réseau IPv6 pour le réseau et masquent l'IPv6 sortant de la sonde derrière l'adresse de l'hôte. Les versions plus anciennes ont besoin d'un sous-réseau IPv6 explicite (par exemple `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`) et de `"ip6tables": true` avec `"experimental": true` dans `/etc/docker/daemon.json`. Avec Docker Compose, retirez `network_mode: host` et définissez `enable_ipv6: true` sur le réseau de la sonde.
@@ -356,6 +430,7 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | Mémoire, en mégaoctets, dans laquelle cette sonde conserve les listes de révocation de certificats (CRL), minimum 1. Chaque CRL est conservée jusqu'à la prochaine mise à jour de son émetteur, une heure au plus, puis n'est téléchargée à nouveau que si elle a changé. Si les CRL utilisées par vos moniteurs ne tiennent pas, la sonde en télécharge certaines avant leur échéance et journalise un avertissement au plus une fois par heure. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Nombre d'appareils réseau que la sonde interroge à la fois. Augmentez-le pour une sonde qui interroge de nombreux appareils. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Nombre maximal de traceroutes que la sonde lance à la fois après des vérifications de moniteurs réseau en échec, de 1 à 64. |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Réglez sur `false` pour signaler chaque vérification en échec d'une adresse publique pendant que la sonde a perdu l'accès à Internet qu'elle avait, au lieu de retenir son résultat jusqu'au retour de la sonde. Voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet). |
 
 Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à la fois, leur mémoire et leur disque) figurent sur la page [Surveillance synthétique](/docs/monitor/synthetic-monitor).
 
@@ -373,6 +448,7 @@ Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Nombre maximal de résultats d'interrogation d'équipements réseau regroupés par la sonde dans une requête par lot vers OneUptime, de 1 à 100. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Attente maximale en millisecondes avant que la sonde n'envoie un lot partiel de résultats d'équipements réseau, de 0 à 10000. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Nombre maximal de résultats d'équipements réseau non envoyés conservés en mémoire sur la sonde lorsque OneUptime est occupé, de 1 à 20000. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | Réglez sur `false` pour n'envoyer avec ses signalements aucun des avertissements et erreurs que la sonde journalise, ni les moments où elle n'a pas pu joindre OneUptime, ni ses paramètres de démarrage : ils restent dans son propre journal. Voir [Ce qu'une sonde envoie quand elle se signale](#ce-quune-sonde-envoie-quand-elle-se-signale). |
 
 ### Découverte réseau
 
@@ -425,10 +501,12 @@ Le récepteur syslog transmet au plus `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messa
 
 Une sonde est signalée `Disconnected` quand ses requêtes vers OneUptime cessent d'aboutir. Le journal de la sonde dit où chaque requête échouée s'est bloquée : vous avez rarement à deviner.
 
+Dès que la sonde joint de nouveau OneUptime, vous pouvez lire la même chose sur sa page, sans shell sur son hôte. **Problèmes récents** indique de quand à quand elle n'a pas pu joindre OneUptime, combien de requêtes ont échoué, où elles se sont bloquées et comment s'est passé son autotest de connectivité, et liste les avertissements et erreurs qu'elle a journalisés. **Paramètres de démarrage** montre le bloc d'environnement qu'elle a affiché au démarrage. Les deux sont montrés aux Propriétaires du projet et aux Administrateurs du projet, pendant 24 heures ; ceux d'une sonde globale sont sous **Santé OneUptime > Sondes globales** dans l'Admin Dashboard. Tant que la sonde ne peut pas joindre OneUptime, elle ne peut rien envoyer : lisez donc son journal.
+
 :::steps
 #### Lire le bloc d'environnement affiché au démarrage
 
-Chaque sonde affiche au démarrage un bloc JSON avec l'URL OneUptime qu'elle utilise, son délai de requête, ses réglages de proxy, les résolveurs DNS dont elle a hérité, la version de Node et du système, et l'indication que la vérification TLS a été désactivée ou non. Joignez ce bloc à chaque signalement de problème.
+Chaque sonde affiche au démarrage un bloc JSON avec l'URL de OneUptime qu'elle utilise, le délai de ses requêtes, ses réglages de proxy, les résolveurs DNS dont elle a hérité, la version de Node et de l'OS, et si la vérification TLS a été désactivée. Sa page le montre sous **Paramètres de démarrage**. Joignez ce bloc chaque fois que vous signalez un problème.
 
 #### Trouver le rapport d'échec
 
@@ -478,14 +556,48 @@ Une sonde interroge jusqu'à `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` équipement
 
 Tant qu'elle est en retard sur ses équipements, sa page indique combien elle en interroge par minute, combien elle devrait en interroger pour interroger chacun aussi souvent que prévu, et sur quelle valeur régler `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, et sur combien de copies, pour suivre le rythme. La notification envoyée à ses propriétaires dit la même chose. Pour les sondes qu'un OneUptime auto-hébergé fait tourner lui-même, Santé OneUptime indique dans le tableau de bord admin ce qu'il faut régler.
 
+### Quand une sonde perd son accès à Internet
+
+Une sonde qui joint Internet vérifie qu'elle le joint toujours, à son démarrage puis toutes les dix minutes : elle interroge google.com, facebook.com, microsoft.com, youtube.com et apple.com en HTTPS, en passant par ses réglages de proxy. Quand elle joignait l'un d'eux et n'en joint plus aucun, elle a perdu sa sortie (un changement de pare-feu ou de proxy, un résolveur DNS en panne sur son hôte, une panne de passerelle NAT), et chaque vérification d'une adresse publique échoue avec elle. La sonde alors :
+
+- l'écrit en une ligne dans son journal, et signale quand et pourquoi avec ses signalements : Santé OneUptime, dans l'Admin Dashboard, la nomme, et la page d'une sonde personnalisée l'indique sous **Accès à Internet** ;
+- retient les résultats de ses vérifications en échec d'adresses publiques jusqu'à ce qu'elle joigne de nouveau ces sites, comme le font les sondes de OneUptime Cloud : leurs moniteurs gardent ainsi leur statut au lieu de tomber tous en même temps. Une vérification en échec interroge de nouveau les sites : la rétention commence donc dès la première. Les vérifications d'adresses privées (adresses RFC 1918, CGNAT et IPv6 locales uniques, noms à un seul label, noms se terminant par `.local` ou `.internal`, et noms qui se résolvent en de telles adresses) sont toujours signalées, de même que chaque exécution de « Tester le moniteur ».
+
+Définissez `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` pour signaler chaque vérification en échec telle quelle. Une sonde qui n'a joint aucun de ces sites depuis son démarrage, comme une sonde dans un réseau isolé (air-gapped), ne retient jamais de résultat : elle signale chaque vérification comme elle l'a toujours fait.
+
+Quand plusieurs sondes vérifient les mêmes moniteurs, OneUptime nomme aussi une sonde qui échoue là où les autres réussissent : plus de 80 % de ses vérifications d'au moins 10 moniteurs qu'une autre sonde a vus en ligne dans les 10 dernières minutes. Santé OneUptime l'indique, ainsi que la page d'une sonde personnalisée, sous **Autres sondes**.
+
 ### Autres problèmes
 
 :::details La sonde s'arrête juste après avoir démarré
-Son journal nomme ce qui manque : `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` ou `PROBE_ID is not set`. Si les trois sont définies mais que l'ID et la clé ne correspondent à aucune sonde, la sonde essaie 10 fois, à 30 secondes d'intervalle, puis s'arrête avec `Unable to register probe after 10 attempts`. Copiez de nouveau l'ID et la clé avec **Afficher l'ID et la clé**.
+Son journal nomme ce qui manque : `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` ou `PROBE_ID is not set`. Quand les trois sont définis mais que l'ID et la clé ne correspondent à aucune sonde, OneUptime les refuse et la sonde s'arrête aussitôt, avec la réponse de OneUptime dans son journal : `No probe has this ID and key`. Copiez de nouveau l'ID et la clé avec **Afficher l'ID et la clé**.
+
+Quand l'ID est celui d'une sonde mais que la clé n'est pas la sienne, la page de la sonde l'indique aussi, sous son statut de connexion : quand la sonde a été refusée pour la dernière fois, et depuis quelle adresse, pendant 24 heures.
+:::
+
+:::details La sonde a démarré alors que OneUptime était injoignable
+Elle continue d'essayer, et se connecte dès que OneUptime répond : 30 secondes après le premier échec, puis deux fois plus longtemps après chacun, jusqu'à toutes les 5 minutes. Chaque échec est journalisé avec ce qui s'est mal passé et le moment où la sonde réessaie, en commençant par `Failed to register probe`. Tant qu'elle n'est pas connectée, `/status/ready` répond qu'elle n'est pas encore enregistrée.
+:::
+
+:::details La sonde est déconnectée après le redémarrage de son hôte
+Elle a été lancée sans politique de redémarrage : elle est donc restée arrêtée. Démarrez-la avec `docker start oneuptime-probe`, puis donnez-lui la politique avec `docker update --restart unless-stopped oneuptime-probe`, pour qu'elle démarre d'elle-même après le prochain redémarrage.
 :::
 
 :::details La sonde fonctionnait jusqu'à ce que quelqu'un réinitialise sa clé
 **Réinitialiser la clé de la sonde**, sur la page de la sonde, crée une nouvelle clé et l'ancienne cesse aussitôt de fonctionner. Copiez la nouvelle clé avec **Afficher l'ID et la clé**, définissez-la comme `PROBE_KEY` et redémarrez la sonde.
+
+D'ici là, la page de la sonde l'indique sous son statut de connexion : quand la sonde a été refusée pour la dernière fois, depuis quelle adresse, et que la clé qu'elle envoie est celle qu'elle avait avant la réinitialisation.
+:::
+
+:::details Une sonde globale auto-hébergée apparaît deux fois, et l'ancienne reste déconnectée
+Une sonde globale n'est reconnue qu'à sa clé. Lancée avec une nouvelle clé, elle s'enregistre comme une nouvelle sonde globale du même nom, et chaque moniteur reste sur l'ancienne, qui reste au statut **Déconnecté**. Cela arrive quand la clé est générée de nouveau, par exemple par le chart Helm sous Argo CD ou avec `helm template` sans `gitops: argocd`. Le journal du serveur nomme alors la nouvelle sonde et dit quoi faire. OneUptime ne déplace jamais les moniteurs de lui-même : quiconque détient `REGISTER_PROBE_KEY` peut enregistrer une sonde de n'importe quel nom, donc un nom ne prouve rien. Les nouveaux moniteurs ne reçoivent plus une sonde globale au statut **Déconnecté** depuis plus d'un jour.
+
+Pour que les moniteurs soient de nouveau vérifiés, faites l'une de ces actions dans l'Admin Dashboard, sous **Paramètres > Sondes globales** :
+
+- Rendez à la sonde son ancienne clé. Choisissez **Afficher l'ID et la clé** sur l'ancienne ligne, définissez cette clé comme `PROBE_KEY` de la sonde (la `key` de la sonde dans les valeurs du chart Helm, ou `GLOBAL_PROBE_1_KEY` dans `config.env`), redémarrez la sonde, puis supprimez la nouvelle ligne.
+- Ou choisissez **Déplacer les moniteurs** sur l'ancienne ligne et sélectionnez la nouvelle sonde. Chaque moniteur de l'ancienne sonde, dans chaque projet, passe sur elle en une seule fois. Un moniteur qui tourne déjà sur les deux garde les deux. Supprimez ensuite l'ancienne ligne.
+
+Fixez la clé pour qu'elle ne change plus : avec le chart Helm, définissez la `key` ou l'`existingSecret` de la sonde, ou `gitops: argocd` (voir [Argo CD et `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) dans la documentation du chart).
 :::
 
 :::details Un moniteur dit qu'il ne peut pas joindre une adresse privée

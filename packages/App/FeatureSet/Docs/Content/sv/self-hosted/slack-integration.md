@@ -149,6 +149,7 @@ Manifestet konfigurerar de här funktionerna. Var och en når din server via den
 | Händelser | Omnämnanden, meddelanden, reaktioner och fästningar, till exempel för att spara ett meddelande som en anteckning | `POST /api/slack/events` |
 | Appens flik **Home** | Dina jourpass och de öppna incidenterna och larmen, med knappar för att deklarera en incident, schemalägga underhåll, larma någon och se vem som har jour | `POST /api/slack/events` och `POST /api/slack/interactive` |
 | En hälsning i varje kanal som appen läggs till i | Hur man ställer en fråga till OneUptime AI, och var man lägger till en aviseringsregel | `POST /api/slack/events` |
+| Att få veta att appen avinstallerades | Projektets Slack-kort säger **Fungerar inte** direkt, och Projektägarna och Projektadministratörerna får ett e-postmeddelande | `POST /api/slack/events` |
 
 ### Bilder i meddelanden
 
@@ -171,6 +172,8 @@ En app som skapades före `/oneuptime page` behöver samma uppdatering: tills de
 En app som skapades före fliken **Home** behöver samma uppdatering: tills den har den visar Slack ingen flik **Home** för appen, och appen publicerar ingen hälsning i en kanal den läggs till i. Uppdateringen slår på fliken och prenumererar appen på händelserna `app_home_opened` och `member_joined_channel`. Den lägger inte till något scope, så inget behöver anslutas igen.
 
 En app som är installerad för en hel organisation på Slack Enterprise Grid behöver samma uppdatering för att få veta när en administratör lägger till OneUptime i en av organisationens arbetsytor eller tar bort det. Uppdateringen prenumererar appen på händelserna `team_access_granted` och `team_access_revoked`, och OneUptime läser då arbetsytorna igen direkt. Till dess läser den dem igen när de behövs och senast lästes för mer än 10 minuter sedan, eller när någon klickar på **Uppdatera** på kortet **Slack-arbetsytor**. Den lägger inte till något scope, så inget behöver anslutas igen.
+
+En app som skapades innan OneUptime fick veta när den själv avinstalleras behöver samma uppdatering för att säga det direkt. Uppdateringen prenumererar appen på händelserna `app_uninstalled` och `tokens_revoked`: när appen avinstalleras från en arbetsyta, eller dess bots token återkallas, säger Slack-kortet i varje projekt som är anslutet till den **Fungerar inte**, och Projektägarna och Projektadministratörerna får ett e-postmeddelande. Till dess får OneUptime veta det vid det första inlägg som Slack avvisar. Den lägger inte till något scope, så inget behöver anslutas igen.
 
 ## Nätverksåtkomst för egenvärdade installationer
 
@@ -249,6 +252,18 @@ När Slack skickar tillbaka dig och anslutningen inte gjordes visar Slack-sidan 
 | **"Anslutningen avbröts, så inget ändrades."** | Begäran tilläts inte i Slack. Börja om och tillåt den. |
 | **"Slack är inte konfigurerat på den här OneUptime-servern."** | Ange `SLACK_APP_CLIENT_ID` och `SLACK_APP_CLIENT_SECRET` (se [Miljövariabler](#miljövariabler)) och starta om OneUptime. |
 | **"OneUptime kunde inte slutföra anslutningen. Försök igen."** | Slack svarade med ett fel, eller så misslyckades en begäran eller en skrivning under slutförandet. OneUptime-serverns logg säger vilken. Försök igen; om det fortsätter, kontrollera loggen och Slack-appens inställningar. |
+
+### När OneUptime-hälsa säger att Slack-appen inte fungerar
+
+Slack-appens inställningar är serverns, så när de slutar fungera slutar Slack att fungera i alla projekt på en gång. OneUptime kontrollerar dem när Slack används, och **OneUptime-hälsa** och **Serverkonfiguration** i administratörspanelen säger vad som är fel, med åtgärden. `npm run doctor` skriver ut samma fynd.
+
+| OneUptime-hälsa säger | Vad du gör |
+| --- | --- |
+| OneUptime har avvisat Slacks begäranden: deras signatur matchar inte `SLACK_APP_SIGNING_SECRET` | Slacks begäranden har avvisats i 10 minuter eller mer, och ingen har godtagits sedan dess, så knappar, snedstreckskommandon och händelser gör ingenting. Kopiera **Signing Secret** från appens sida **Basic Information** igen, sätt `SLACK_APP_SIGNING_SECRET` och [tillämpa konfigurationen](#tillämpa-konfigurationen). Fyndet försvinner vid nästa begäran från Slack som matchar. |
+| Slack har avvisat Slack-appens klient-ID eller hemlighet | Slack svarade på en anslutning med `invalid_client_id` eller `bad_client_secret`, så inget projekt kan ansluta Slack och ingen kan logga in med det. Kopiera **Client ID** och **Client Secret** igen (den nya, om du genererade en ny), sätt `SLACK_APP_CLIENT_ID` och `SLACK_APP_CLIENT_SECRET` och tillämpa konfigurationen. Fyndet försvinner vid nästa anslutning som slutförs. |
+| Slack-appen är bara delvis konfigurerad | Några av de tre inställningarna är angivna och några inte. Ange alla tre, som i [Miljövariabler](#miljövariabler). |
+
+Tills Slack skickar en begäran till servern, till exempel ett knapptryck, säger Serverkonfiguration att appen inte är kontrollerad än, och en ändring av dess inställningar startar kontrollen igen. En begäran med en saknad, felformad eller inaktuell signatur avvisas som tidigare och räknas aldrig.
 
 ### Andra problem
 

@@ -149,6 +149,7 @@ OneUptime 恢复运行后，**项目设置 > 工作区 > Slack** 会显示 **通
 | 事件 | 提及、消息、表情回应和置顶，例如把一条消息保存为备注 | `POST /api/slack/events` |
 | 应用的 **Home** 标签页 | 您的值班班次以及未解决的事件和警报，并带有用于声明事件、安排维护、呼叫某人和查看谁在值班的按钮 | `POST /api/slack/events` 和 `POST /api/slack/interactive` |
 | 在应用被添加到的每个频道中的问候 | 如何向 OneUptime AI 提问，以及在哪里添加通知规则 | `POST /api/slack/events` |
+| 得知应用已被卸载 | 项目的 Slack 卡片会立即显示 **异常**，并向项目所有者和项目管理员发送电子邮件 | `POST /api/slack/events` |
 
 ### 消息中的图片
 
@@ -171,6 +172,8 @@ OneUptime 恢复运行后，**项目设置 > 工作区 > Slack** 会显示 **通
 在 **Home** 标签页之前创建的应用也需要同样的更新：在更新之前，Slack 不会为该应用显示 **Home** 标签页，应用也不会在它被添加到的频道中发布问候。更新会打开该标签页，并让应用订阅 `app_home_opened` 和 `member_joined_channel` 事件。它不会添加任何 scope，因此无需重新连接。
 
 在 Slack Enterprise Grid 上为整个组织安装的应用，也需要同样的更新，才能得知管理员何时将 OneUptime 添加到组织的某个工作区或从中移除。更新会让应用订阅 `team_access_granted` 和 `team_access_revoked` 事件，之后 OneUptime 会立即重新读取工作区。在此之前，它会在需要工作区且上次读取已超过 10 分钟时重新读取，也会在有人点击 **Slack 工作区列表** 卡片上的 **刷新** 时重新读取。它不会添加任何 scope，因此无需重新连接。
+
+在 OneUptime 能得知自身被卸载之前创建的应用，也需要同样的更新才能立即显示这一点。更新会让应用订阅 `app_uninstalled` 和 `tokens_revoked` 事件：当应用从某个工作区卸载，或其机器人的令牌被撤销时，连接到它的每个项目的 Slack 卡片都会显示 **异常**，并向项目所有者和项目管理员发送电子邮件。在此之前，OneUptime 要到 Slack 第一次拒绝发布消息时才会发现这一点。它不会添加任何 scope，因此无需重新连接。
 
 ## 自托管部署的网络访问
 
@@ -249,6 +252,18 @@ Slack 期望快速确认，包括 [对交互在三秒内作出响应](https://do
 | **"连接已取消，因此未做任何更改。"** | 请求没有在 Slack 中获得允许。重新开始并允许它。 |
 | **"此 OneUptime 服务器未设置 Slack。"** | 设置 `SLACK_APP_CLIENT_ID` 和 `SLACK_APP_CLIENT_SECRET`（请参阅 [环境变量](#环境变量)），然后重启 OneUptime。 |
 | **"OneUptime 无法完成连接。请重试。"** | Slack 返回了错误，或者在完成过程中某个请求或写入失败了。OneUptime 服务器日志会说明是哪一种。请重试；如果问题持续，请检查日志和 Slack 应用的设置。 |
+
+### OneUptime 健康状况显示 Slack 应用无法工作时
+
+Slack 应用的设置属于服务器，因此当它们失效时，Slack 会在所有项目中同时停止工作。OneUptime 会在使用 Slack 时检查这些设置，Admin Dashboard 中的 **OneUptime 健康状况** 和 **服务器设置** 会说明问题所在以及修复方法。`npm run doctor` 会打印同样的发现。
+
+| OneUptime 健康状况显示 | 处理方法 |
+| --- | --- |
+| OneUptime 一直拒绝 Slack 的请求：它们的签名与 `SLACK_APP_SIGNING_SECRET` 不匹配 | Slack 的请求已被拒绝 10 分钟或更久，且此后没有一个被接受，因此按钮、斜杠命令和事件都不起作用。请再次从应用的 **Basic Information** 页面复制 **Signing Secret**，设置 `SLACK_APP_SIGNING_SECRET`，然后[应用配置](#应用配置)。下一个来自 Slack 且签名匹配的请求会清除该发现。 |
+| Slack 一直拒绝该 Slack 应用的客户端 ID 或密钥 | Slack 以 `invalid_client_id` 或 `bad_client_secret` 回复了一次连接，因此没有项目能连接 Slack，也没有人能用它登录。请再次复制 **Client ID** 和 **Client Secret**（如果你重新生成过，请复制新的），设置 `SLACK_APP_CLIENT_ID` 和 `SLACK_APP_CLIENT_SECRET`，然后应用配置。下一次完成的连接会清除该发现。 |
+| Slack 应用只完成了部分设置 | 三项设置中有些已设置，有些没有。请按照[环境变量](#环境变量)中的说明设置全部三项。 |
+
+在 Slack 向服务器发送请求（例如按下按钮）之前，服务器设置会显示该应用尚未检查；更改其设置会重新开始检查。缺少签名、签名格式错误或签名过期的请求会像以前一样被拒绝，并且从不计入。
 
 ### 其他问题
 

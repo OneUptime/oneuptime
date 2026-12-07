@@ -35,7 +35,8 @@ export interface MasterAdminApiDocumentation {
    * /instance-health-logs: ClickHouse capacity alerts and automatic pruning are
    * Community features, and the instance log is their audit trail. So is
    * /doctor (#6826): a self-hoster who cannot tell why their server is broken
-   * needs the answer, not an upsell.
+   * needs the answer, not an upsell - and /findings-history, its record of
+   * what needed attention and when (#12786).
    */
   isEnterpriseEdition: boolean;
 }
@@ -55,6 +56,12 @@ export const MasterAdminApis: Array<MasterAdminApiDocumentation> = [
   { path: "/overview", key: "overview", isEnterpriseEdition: true },
   // What needs attention: the list the OneUptime Health page starts with.
   { path: "/doctor", key: "doctor", isEnterpriseEdition: false },
+  // What needed attention, and when (#12786): every edition.
+  {
+    path: "/findings-history",
+    key: "findingsHistory",
+    isEnterpriseEdition: false,
+  },
   { path: "/queues", key: "queues", isEnterpriseEdition: true },
   {
     path: "/queues/{queueName}/failed-jobs",
@@ -92,7 +99,8 @@ export const MasterAdminApis: Array<MasterAdminApiDocumentation> = [
     key: "instanceHealthLogs",
     isEnterpriseEdition: false,
   },
-  { path: "/logs", key: "logs", isEnterpriseEdition: true },
+  // Every edition too (#12830): the support bundle carries the same logs.
+  { path: "/logs", key: "logs", isEnterpriseEdition: false },
   { path: "/migrations", key: "migrations", isEnterpriseEdition: false },
   { path: "/support-bundle", key: "supportBundle", isEnterpriseEdition: false },
 ];

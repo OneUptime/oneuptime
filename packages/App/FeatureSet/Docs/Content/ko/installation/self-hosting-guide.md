@@ -44,6 +44,8 @@ npm start
 ```
 
 **제대로 되었다면** `npm start`가 **OneUptime is up!** 와 열어야 할 주소로 끝납니다. 첫 시작은 Docker가 이미지를 내려받는 동안 몇 분 걸립니다. `npm start`가 그 전에 멈추면 무엇을 바꿔야 하는지 알려 줍니다. 자세한 내용은 [Docker Compose](/docs/installation/docker-compose)에 있습니다.
+
+OneUptime을 체험만 하려면 [독립 실행 빠른 시작](/docs/installation/docker-compose#독립-실행-빠른-시작-클론-없음-nodejs-없음)이 파일 하나로 시작합니다. 클론도 Node.js도 필요 없지만, 업데이트, 백업, 점검을 하는 스크립트는 없습니다.
 @tab Kubernetes
 도메인 이름이나 IP 주소를 `http://` 없이 적은 `values.yaml`을 만듭니다:
 
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Caddy, Nginx, 로드 밸런서 같은 리버스 프록시를 이미 쓰고 있나요? `PROVISION_SSL=false`를 그대로 두고, `HTTP_PROTOCOL=https`와 `TRUSTED_PROXY_HOPS=2`를 설정한 뒤 [직접 운영하는 리버스 프록시 사용](/docs/installation/docker-compose#직접-운영하는-리버스-프록시-사용)을 참고하세요.
+
+자체 인증 기관에서 발급했거나, 와일드카드이거나, 구입한 인증서가 이미 있나요? `PROVISION_SSL=false`를 그대로 두고 [직접 준비한 인증서 사용](/docs/installation/docker-compose#직접-준비한-인증서-사용)을 참고하세요.
 @tab Kubernetes
 `values.yaml`에 다음 값을 설정한 뒤 적용합니다:
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-대신 직접 운영하는 인그레스 컨트롤러에서 TLS를 종료하려면 `ssl.provision`을 끈 채로 두고 `httpProtocol: https`만 설정합니다.
+대신 직접 운영하는 인그레스 컨트롤러에서 TLS를 종료하려면 `ssl.provision`을 끈 상태로 두고, `httpProtocol: https`를 설정한 뒤, 컨트롤러의 `ingress.className`과 함께 `ingress.enabled: true`를 설정하세요. 그러면 차트가 게이트웨이의 Service를 내부용으로 만들고 `trustedProxyHops`를 설정하므로, OneUptime이 각 방문자의 실제 주소를 볼 수 있습니다.
+
+대신 이미 가진 인증서를 제공하려면 `ssl.provision`을 끈 상태로 두고, 인증서가 들어 있는 `kubernetes.io/tls` Secret의 이름을 `ssl.certificate.existingSecret`에 지정하세요. [직접 준비한 인증서 사용](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)을 참고하세요.
 :::
 
-**제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다.
+**제대로 되었다면** `https://oneuptime.example.com`이 인증서 경고 없이 열립니다. 첫 인증서는 보통 몇 분 안에 도착합니다. `localhost`에서 OneUptime을 시험하는 중인가요? 이 단계는 건너뛰세요. 인증서에는 도메인 이름이 필요합니다. 그 뒤로는 Admin Dashboard의 OneUptime 상태가 누가 제공하든 이 주소에서 사람들이 받는 인증서를 확인하고, 브라우저가 인증서를 거부하거나 인증서가 곧 만료되면 마스터 관리자에게 이메일을 보냅니다. 헤어핀 NAT나 분할 DNS 뒤에 있어 자기 주소를 열 수 없는 서버는 확인할 수 없었다고 알려 줍니다. 이때는 어느 프로젝트에서든 이 주소에 SSL 인증서 모니터를 두면 외부에서 인증서를 지켜볼 수 있습니다.
 
 ## 관리자 계정 만들기
 
-`https://oneuptime.example.com` 같은 주소를 열고 가입합니다. 새 서버의 첫 계정은 마스터 관리자가 되며, `/admin`에서 Admin Dashboard를 열 수 있습니다.
+서버의 설정 토큰이 들어 있는 가입 링크를 열고 가입하세요. 새 서버의 첫 계정은 마스터 관리자가 되며, `/admin`에서 Admin Dashboard를 열 수 있습니다. 이 계정은 그 링크로만 만들 수 있으며, 토큰 없이 가입하면 거부됩니다. Docker Compose에서는 OneUptime이 실행되면 `npm start`가 링크를 출력하고, `npm run status-check`로 다시 출력할 수 있습니다. Helm 차트에서는 `helm install`이 링크를 읽는 명령을 출력합니다. 대신 OneUptime이 시작할 때 계정을 만들게 하려면 [Docker Compose](/docs/installation/docker-compose) 또는 [Kubernetes 및 Helm](/docs/installation/kubernetes)을 참고하세요.
 
 **제대로 되었다면** `/admin`에서 Admin Dashboard가 열립니다. 이메일, HTTPS, 가입에 대한 선택이 남아 있는 동안에는 **이 서버 설정 마치기** 화면으로 열립니다.
 
 ## 서버 설정 마치기
 
-Admin Dashboard의 **서버 설정** 페이지(`/admin/setup`)는 새 서버에 필요한 것을 중요한 순서대로 보여 줍니다. 이메일, HTTPS, 가입할 수 있는 사람은 필수입니다. SMS와 전화, 글로벌 프로브, 백업, 업데이트 확인은 권장 사항입니다. 각 항목에는 설정하는 곳을 여는 버튼이 있고, `npm start`는 마지막에 이 페이지의 주소를 출력합니다.
+Admin Dashboard의 **서버 설정** 페이지(`/admin/setup`)는 새 서버에 필요한 것을 중요한 순서대로 보여 줍니다. 이메일, HTTPS, 가입할 수 있는 사람은 필수입니다. 모든 마스터 관리자의 2단계 인증, SMS와 전화, 글로벌 프로브, 백업, 업데이트 확인은 권장 사항입니다. 각 마스터 관리자는 Dashboard의 자기 프로필에서 2단계 인증을 켜며, 그때까지 아직 켜지 않은 사람이 체크리스트와 OneUptime 상태 페이지에 표시됩니다. 각 항목에는 설정하는 곳을 여는 버튼이 있고, `npm start`는 마지막에 이 페이지의 주소를 출력합니다.
 
 :::steps
 ### 이메일 설정
@@ -143,7 +149,7 @@ npm run doctor
 [차트 문제 해결 가이드](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)에 나온 대로 차트의 진단 스크립트를 클러스터에 대해 실행합니다. 읽기만 하며, 찾은 내용을 심각한 순서로 요약하며 끝납니다.
 :::
 
-**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 요약에 `CRITICAL` 항목이 없습니다.
+**제대로 되었다면** doctor가 **Everything looks right.** 로 끝나고 `0`으로 종료합니다. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다. Kubernetes에서는 진단 스크립트도 같은 방식으로 종료합니다. 요약에 `CRITICAL` 발견 사항이 없고 모든 확인이 실행되었으면 `0`, 고칠 것이 있으면 `1`, 확인을 실행하지 못했으면 `2`로 종료하며, 실행하지 못한 확인은 요약의 `COULD NOT CHECK` 아래에 나열됩니다.
 
 ## 무언가를 모니터링하고 알림 받기
 

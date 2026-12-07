@@ -332,7 +332,8 @@ const SUBSCRIBER_LOG_KINDS: ReadonlyArray<{
 }> = [
   {
     service: EmailLogService as never,
-    failedStatuses: [MailStatus.Error],
+    // Not sent, or bounced for good as the mail service said later (#12950).
+    failedStatuses: [MailStatus.Error, MailStatus.Bounced],
   },
   {
     service: SmsLogService as never,

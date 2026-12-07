@@ -12,6 +12,8 @@ import Incident from "../../../../Models/DatabaseModels/Incident";
 import SecurityCase from "../../../../Models/DatabaseModels/SecurityCase";
 import TelemetryException from "../../../../Models/DatabaseModels/TelemetryException";
 import CodeFixTaskContext, {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
@@ -443,6 +445,33 @@ export default class CodeTaskOrigin {
         ...(ObjectID.isValidUUID(firstIssueId)
           ? { recordId: firstIssueId }
           : {}),
+      };
+    }
+
+    const costOptimizationFix: CostOptimizationFixTaskContext | null =
+      getCostOptimizationFixTaskContext(data.taskContext?.costOptimizationFix);
+
+    if (costOptimizationFix) {
+      if (
+        costOptimizationFix.serviceId &&
+        ObjectID.isValidUUID(costOptimizationFix.serviceId)
+      ) {
+        return {
+          type: CodeTaskOriginType.Service,
+          label: CodeTaskOrigin.shorten(
+            costOptimizationFix.serviceName ||
+              costOptimizationFix.resourceName ||
+              costOptimizationFix.title,
+          ),
+          recordId: costOptimizationFix.serviceId,
+        };
+      }
+
+      return {
+        type: CodeTaskOriginType.Unknown,
+        label: CodeTaskOrigin.shorten(
+          costOptimizationFix.title || costOptimizationFix.resourceName,
+        ),
       };
     }
 

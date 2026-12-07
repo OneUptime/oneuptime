@@ -118,6 +118,19 @@ describe("CORS preflight and exposed headers", () => {
     expect(exposed).toContain("x-oneuptime-fields-left-out");
   });
 
+  test("a request's id, which a failure's reference is the start of, is readable from another origin (#12828)", () => {
+    const exposed: Array<string> = (
+      runCors("POST").headers["Access-Control-Expose-Headers"] || ""
+    )
+      .toLowerCase()
+      .split(",")
+      .map((header: string): string => {
+        return header.trim();
+      });
+
+    expect(exposed).toContain("x-request-id");
+  });
+
   test("allowedHeaders is left to the cors default, which reflects the request", () => {
     const result: CorsProbeResult = runCors("OPTIONS");
 

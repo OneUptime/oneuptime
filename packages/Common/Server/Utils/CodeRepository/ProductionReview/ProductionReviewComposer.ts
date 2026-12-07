@@ -23,6 +23,7 @@ import {
   ProductionReviewSection,
   ProductionReviewServiceJSON,
   ProductionReviewSloBudgetJSON,
+  ProductionReviewSuspectCommitJSON,
   ProductionReviewUtil,
   ProductionReviewWhere,
 } from "../../../../Types/CodeRepository/ProductionReview";
@@ -1214,6 +1215,7 @@ export default class ProductionReviewComposer {
       ProductionReviewComposer.hotFunctionsSection(input),
       ProductionReviewComposer.incidentsSection(input),
       ProductionReviewComposer.deploysSection(input),
+      ProductionReviewComposer.suspectCommitsSection(input),
     ].filter((part: MarkdownText): boolean => {
       return !part.isEmpty();
     });
@@ -1746,6 +1748,53 @@ export default class ProductionReviewComposer {
 
     return FeedMarkdown.join(
       [mdText`**Recent deploys**`, FeedMarkdown.bulletList(lines)],
+      "\n\n",
+    );
+  }
+
+  private static suspectCommitsSection(
+    input: ProductionReviewCommentInput,
+  ): MarkdownText {
+    const commits: Array<ProductionReviewSuspectCommitJSON> = (
+      input.report.suspectCommits || []
+    ).slice(0, MAX_LISTED_IN_COMMENT);
+
+    if (commits.length === 0) {
+      return FeedMarkdown.empty();
+    }
+
+    const prPrefix: string = termOf(input) === "merge request" ? "!" : "#";
+
+    const lines: Array<MarkdownText> = commits.map(
+      (commit: ProductionReviewSuspectCommitJSON): MarkdownText => {
+        const sha: MarkdownText = FeedMarkdown.code(
+          githubSafeText(commit.shortSha, 16),
+        );
+        const prs: MarkdownText =
+          commit.pullRequestNumbers.length > 0
+            ? mdText` (${commit.pullRequestNumbers
+                .slice(0, 3)
+                .map((num: number): string => {
+                  return `${prPrefix}${num}`;
+                })
+                .join(", ")})`
+            : FeedMarkdown.empty();
+        const author: string = githubSafeText(commit.author, 80);
+        const subject: string = githubSafeText(commit.subject, 160);
+        const reason: string = githubSafeText(
+          commit.reasons.slice(0, 2).join("; "),
+          200,
+        );
+
+        return mdText`${sha}${prs} by ${author}: ${subject}${reason ? ` — ${reason}` : ""}.`;
+      },
+    );
+
+    return FeedMarkdown.join(
+      [
+        mdText`**Recent commits touching failing code**`,
+        FeedMarkdown.bulletList(lines),
+      ],
       "\n\n",
     );
   }

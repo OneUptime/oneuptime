@@ -116,6 +116,38 @@ describe("the Kubernetes backup steps Server Setup opens", () => {
   });
 });
 
+/*
+ * How to check the install, and what to read when something does not work
+ * (#12817, #12811): diagnose.sh, downloaded from the server itself as every
+ * OneUptime serves the one of its own release, and the errors each pod
+ * logged, with the script or with kubectl alone.
+ */
+describe("the Kubernetes check and troubleshooting", () => {
+  it("download diagnose.sh from the server itself, or from OneUptime Cloud while it does not answer", () => {
+    expect(ENGLISH).toContain("\n### Check your installation\n");
+    expect(ENGLISH).toContain(
+      "\ncurl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh\nbash diagnose.sh\n",
+    );
+    expect(ENGLISH).toContain("`https://oneuptime.com/install/diagnose`");
+  });
+
+  it("have a troubleshooting section that names diagnose.sh and the logs command", () => {
+    const index: number = h2(ENGLISH_SCANNED).findIndex(
+      (heading: DocsHeading) => {
+        return heading.slug === "troubleshooting";
+      },
+    );
+    const section: string = sectionAt(ENGLISH, index);
+
+    expect(index).toBeGreaterThan(1);
+    expect(section).toContain("](#check-your-installation)");
+    expect(section).toContain("\nbash diagnose.sh --logs\n");
+    expect(section).toContain(
+      "\nkubectl logs -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1 --ignore-errors",
+    );
+  });
+});
+
 describe.each(TRANSLATED_LANGUAGES)("the page in %s", (language: string) => {
   const markdown: string = readPage(language, PAGE);
   const scanned: ScannedPage = scanMarkdown(markdown);

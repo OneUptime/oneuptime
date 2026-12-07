@@ -44,6 +44,7 @@ const EXPECTED: Record<string, DashboardResourceScope | null> = {
   [DashboardTemplateType.Traces]: null,
   [DashboardTemplateType.Exceptions]: null,
   [DashboardTemplateType.Metrics]: null,
+  [DashboardTemplateType.OneUptime]: null,
   [DashboardTemplateType.Rum]: null,
   [DashboardTemplateType.Slo]: null,
   [DashboardTemplateType.Network]: null,

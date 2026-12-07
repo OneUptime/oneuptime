@@ -445,6 +445,9 @@ export default class ProductionReviewRunner {
           ...(pullRequest.body ? { body: pullRequest.body } : {}),
         },
         sloFreezeCheckEnforcement,
+        commitReader: host.getCommitReader ? host.getCommitReader() : null,
+        baseCommitSha: pullRequest.diffRefs?.baseSha,
+        baseRefName: pullRequest.baseRefName,
       });
 
     /*
