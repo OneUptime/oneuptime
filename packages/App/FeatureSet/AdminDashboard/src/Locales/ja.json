@@ -6070,7 +6070,7 @@
   "PostgreSQL nears its connection limit, and recovers.": "PostgreSQL が接続数の上限に近づいたときと、回復したとき。",
   "ClickHouse refuses telemetry, and takes it again.": "ClickHouse がテレメトリを拒否したときと、再び受け付けたとき。",
   "ClickHouse's disk is almost full, and has room again.": "ClickHouse のディスクがほぼいっぱいになったときと、再び空きができたとき。",
-  "A backup fails, or none is made for a week, and backups work again.": "バックアップが失敗したときや 1 週間作成されなかったときと、バックアップが再び動作したとき。",
+  "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.": "バックアップが失敗したとき、1 週間作成されなかったとき、スケジュールされたバックアップが止まったときと、バックアップが再び動作したとき。",
   "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.": "OneUptime のヘルスがほかに直すべきことを見つけたとき: 見つかったとき、続いている間は 1 日に 1 回、直ったときに知らせます。",
   "Push": "プッシュ",
   "SMS": "SMS メッセージ",

@@ -6070,7 +6070,7 @@
   "PostgreSQL nears its connection limit, and recovers.": "PostgreSQL이 연결 한도에 가까워졌을 때와 회복될 때.",
   "ClickHouse refuses telemetry, and takes it again.": "ClickHouse가 텔레메트리를 거부할 때와 다시 받을 때.",
   "ClickHouse's disk is almost full, and has room again.": "ClickHouse 디스크가 거의 가득 찼을 때와 다시 공간이 생겼을 때.",
-  "A backup fails, or none is made for a week, and backups work again.": "백업이 실패하거나 일주일 동안 백업이 없을 때와 백업이 다시 작동할 때.",
+  "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.": "백업이 실패하거나, 일주일 동안 백업이 없거나, 예약 백업이 멈출 때와 백업이 다시 작동할 때.",
   "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.": "OneUptime 상태가 그 밖에 고칠 것을 찾을 때: 찾았을 때 한 번, 남아 있는 동안 하루에 한 번, 고쳐졌을 때 한 번.",
   "Push": "푸시",
   "SMS": "문자(SMS)",

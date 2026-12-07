@@ -229,8 +229,9 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertSubject.ClickhouseDisk]: translationKey(
       "ClickHouse's disk is almost full, and has room again.",
     ),
+    // Scheduled backups that stop are told too, with why (#13089).
     [ServerAlertSubject.Backups]: translationKey(
-      "A backup fails, or none is made for a week, and backups work again.",
+      "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.",
     ),
     [ServerAlertSubject.HealthFindings]: translationKey(
       "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.",

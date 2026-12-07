@@ -276,7 +276,7 @@ OneUptime tells them too, the same way, when a global probe stops reporting whil
 
 Auch die eigenen SMS, Anrufe, Push-Benachrichtigungen, WhatsApp- und Telegram-Nachrichten des Servers werden gemeldet, wenn sie nicht mehr hinausgehen, nie über den Weg, der ausgefallen ist. Eine Nachricht über SMS oder Anrufe nennt den Fehlercode von Twilio und was er bedeutet.
 
-Auch ein Backup, das fehlschlägt, oder eine Woche ohne Backup wird gemeldet, so wie es **Server-Einrichtung** im Admin-Dashboard sagt, und ebenso alles andere, was „OneUptime-Zustand“ zu beheben findet: sobald zwei Prüfungen es gesehen haben, einmal täglich, solange es besteht, und sobald es behoben ist, mit seiner Dauer. Was eine Kapazitäts-E-Mail allen Master-Admins bereits mitgeteilt hat, wird ihnen nicht noch einmal gemailt.
+Auch ein Backup, das fehlschlägt, oder eine Woche ohne Backup wird gemeldet, so wie es **Server-Einrichtung** im Admin-Dashboard sagt, und ebenso alles andere, was „OneUptime-Zustand“ zu beheben findet: sobald zwei Prüfungen es gesehen haben, einmal täglich, solange es besteht, und sobald es behoben ist, mit seiner Dauer. Wenn die geplanten Backups der Enterprise Edition aufhören, sagt die Nachricht, warum, und hat ein Master-Admin sie ausgeschaltet, wird sie einmal gesendet, nicht jeden Tag. Was eine Kapazitäts-E-Mail allen Master-Admins bereits mitgeteilt hat, wird ihnen nicht noch einmal gemailt.
 
 Unter ihren Auswahlmöglichkeiten listet die Karte alles auf, was sie meldet, wann sie es zuletzt getan hat und wohin ihre nächste Nachricht geht. Sie sagt, wie viele Geräte Push erreicht, und warnt, wenn niemand erfahren würde, dass die E-Mail ausgefallen ist. **Test senden** sendet einen Test über jeden gewählten Weg und sagt, was jeder bewirkt hat.
 

@@ -6070,7 +6070,7 @@
   "PostgreSQL nears its connection limit, and recovers.": "PostgreSQL 接近连接上限，以及恢复。",
   "ClickHouse refuses telemetry, and takes it again.": "ClickHouse 拒绝遥测数据，以及再次接收。",
   "ClickHouse's disk is almost full, and has room again.": "ClickHouse 的磁盘快满了，以及再次有空间。",
-  "A backup fails, or none is made for a week, and backups work again.": "某次备份失败，或一周内没有进行任何备份，以及备份恢复正常。",
+  "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.": "某次备份失败、一周内没有进行任何备份或计划备份停止，以及备份恢复正常。",
   "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.": "OneUptime 健康状况发现任何其他需要修复的问题：发现时一次，问题持续期间每天一次，修复后一次。",
   "Push": "推送",
   "SMS": "短信",

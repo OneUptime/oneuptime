@@ -6070,7 +6070,7 @@
   "PostgreSQL nears its connection limit, and recovers.": "PostgreSQL nærmer seg tilkoblingsgrensen sin, og kommer seg igjen.",
   "ClickHouse refuses telemetry, and takes it again.": "ClickHouse avviser telemetri, og tar imot den igjen.",
   "ClickHouse's disk is almost full, and has room again.": "Disken til ClickHouse er nesten full, og har plass igjen.",
-  "A backup fails, or none is made for a week, and backups work again.": "En sikkerhetskopi feiler, eller ingen blir laget på en uke, og sikkerhetskopiene virker igjen.",
+  "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.": "En sikkerhetskopi feiler, ingen blir laget på en uke, eller planlagte sikkerhetskopier stopper, og sikkerhetskopiene virker igjen.",
   "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.": "OneUptime-tilstand finner noe annet som må rettes: én gang når det blir funnet, én gang om dagen så lenge det varer, og én gang når det er rettet.",
   "Push": "Push-varsling",
   "SMS": "SMS",

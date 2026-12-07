@@ -6070,7 +6070,7 @@
   "PostgreSQL nears its connection limit, and recovers.": "PostgreSQL nears its connection limit, and recovers.",
   "ClickHouse refuses telemetry, and takes it again.": "ClickHouse refuses telemetry, and takes it again.",
   "ClickHouse's disk is almost full, and has room again.": "ClickHouse's disk is almost full, and has room again.",
-  "A backup fails, or none is made for a week, and backups work again.": "A backup fails, or none is made for a week, and backups work again.",
+  "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.": "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.",
   "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.": "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.",
   "Push": "Push",
   "SMS": "SMS",

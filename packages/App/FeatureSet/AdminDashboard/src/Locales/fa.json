@@ -6070,7 +6070,7 @@
   "PostgreSQL nears its connection limit, and recovers.": "PostgreSQL به سقف اتصال‌هایش نزدیک می‌شود، و بهبود می‌یابد.",
   "ClickHouse refuses telemetry, and takes it again.": "ClickHouse تله‌متری را رد می‌کند، و دوباره می‌پذیرد.",
   "ClickHouse's disk is almost full, and has room again.": "دیسک ClickHouse تقریباً پر است، و دوباره جا دارد.",
-  "A backup fails, or none is made for a week, and backups work again.": "یک پشتیبان‌گیری شکست می‌خورد، یا یک هفته هیچ پشتیبانی گرفته نمی‌شود، و پشتیبان‌گیری دوباره کار می‌کند.",
+  "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.": "یک پشتیبان‌گیری شکست می‌خورد، یک هفته هیچ پشتیبانی گرفته نمی‌شود، یا پشتیبان‌گیری‌های زمان‌بندی‌شده متوقف می‌شوند، و پشتیبان‌گیری دوباره کار می‌کند.",
   "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.": "سلامت OneUptime هر چیز دیگری برای رفع پیدا می‌کند: یک بار وقتی پیدا می‌شود، روزی یک بار تا وقتی می‌ماند، و یک بار وقتی رفع می‌شود.",
   "Push": "پوش",
   "SMS": "پیامک",
