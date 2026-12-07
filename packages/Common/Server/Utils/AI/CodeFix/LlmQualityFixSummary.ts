@@ -94,8 +94,17 @@ const PHONE_REGEX: RegExp =
   /(?<![A-Za-z0-9])(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}(?![A-Za-z0-9])/g;
 const SSN_REGEX: RegExp = /\b\d{3}-\d{2}-\d{4}\b/g;
 const CARD_DIGIT_RUN_REGEX: RegExp = /\b(?:\d[ -]?){13,19}\b/g;
+/*
+ * A JWT, looked for once per run of the characters it is made of: at the
+ * first place in the run one may begin (the run's start, or just after a
+ * "-" in it, where the word boundary allowed one), with the text of the run
+ * before that place put back ($1). Tried from every word boundary, a long
+ * run of those characters was read again from each "eyJ" in it, in time
+ * that grew with the square of the text's length (TokenPatternsGuard;
+ * LogRedaction says how this redacts the same tokens).
+ */
 const JWT_REGEX: RegExp =
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+  /(?<![A-Za-z0-9_-])(?=((?:[A-Za-z0-9_-]*?-)??)eyJ)\1eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const BEARER_REGEX: RegExp = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const PEM_REGEX: RegExp =
   /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
@@ -358,7 +367,7 @@ export default class LlmQualityFixSummary {
     let text: string = ToolResultSerializer.redactAndOmitEmbeddedData(raw).text;
 
     text = text.replace(PEM_REGEX, "[redacted-secret]");
-    text = text.replace(JWT_REGEX, "[redacted-secret]");
+    text = text.replace(JWT_REGEX, "$1[redacted-secret]");
     text = text.replace(BEARER_REGEX, "Bearer [redacted-secret]");
     text = text.replace(SECRET_ASSIGNMENT_REGEX, "[redacted-secret]");
     text = text.replace(RAW_TOKEN_PREFIX_REGEX, "[redacted-secret]");
