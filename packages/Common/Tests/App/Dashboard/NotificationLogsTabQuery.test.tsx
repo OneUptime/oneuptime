@@ -1,6 +1,12 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import React, { ReactElement } from "react";
 
 /*
@@ -72,6 +78,7 @@ import {
   DEFAULT_NOTIFICATION_LOGS_TAB,
   NOTIFICATION_LOGS_TAB_NAMES,
   NotificationLogsTab,
+  getNotificationLogsTabByName,
   getNotificationLogsTabQueryString,
   readNotificationLogsTab,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogsTabQuery";
@@ -126,6 +133,22 @@ describe("the tab an address asks for", () => {
     expect(
       getNotificationLogsTabQueryString(NotificationLogsTab.WhatsApp),
     ).toBe("?tab=whatsapp");
+  });
+
+  test("each tab's name (including meaning-keyed Call and Push) maps back to its canonical slug", () => {
+    for (const tab of Object.values(NotificationLogsTab)) {
+      expect(getNotificationLogsTabByName(NOTIFICATION_LOGS_TAB_NAMES[tab])).toBe(
+        tab,
+      );
+    }
+
+    expect(getNotificationLogsTabByName("Call (phone call)")).toBe(
+      NotificationLogsTab.Call,
+    );
+    expect(getNotificationLogsTabByName("Push (push notification)")).toBe(
+      NotificationLogsTab.Push,
+    );
+    expect(getNotificationLogsTabByName("Unknown")).toBeNull();
   });
 });
 
@@ -185,5 +208,31 @@ describe("Notification Logs, opened from a link", () => {
       expect(screen.getByTestId("email-logs")).toBeInTheDocument();
       cleanup();
     }
+  });
+
+  test("switching tabs keeps canonical ?tab= slugs in sync (including Call and Push) and clears on Email", async () => {
+    goTo(`${PAGE}?tab=sms`);
+    await renderTabs();
+
+    expect(selectedTab()).toBe("SMS");
+    expect(window.location.search).toBe("?tab=sms");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Call" }));
+    });
+    expect(selectedTab()).toBe("Call");
+    expect(window.location.search).toBe("?tab=call");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Push" }));
+    });
+    expect(selectedTab()).toBe("Push");
+    expect(window.location.search).toBe("?tab=push");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("tab", { name: "Email" }));
+    });
+    expect(selectedTab()).toBe("Email");
+    expect(window.location.search).toBe("");
   });
 });
