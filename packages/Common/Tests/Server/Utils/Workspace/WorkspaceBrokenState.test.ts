@@ -9,8 +9,8 @@ import {
 import type { Mock } from "jest-mock";
 
 /*
- * A SLACK OR MICROSOFT TEAMS CONNECTION, OR A RULE'S CHANNEL, THAT STOPPED
- * TAKING POSTS, WRITTEN DOWN (#12939).
+ * A SLACK, MICROSOFT TEAMS OR MATTERMOST CONNECTION, OR A RULE'S CHANNEL,
+ * THAT STOPPED TAKING POSTS, WRITTEN DOWN (#12939; Mattermost's, #13055).
  *
  * How each post of a message went is written on the project's connection
  * and on the rules whose channel it was: marked once, with since when and
@@ -123,6 +123,7 @@ import {
   WorkspacePostRefusalScope,
 } from "../../../../Server/Utils/Workspace/WorkspacePostRefusal";
 import { SlackRefusalException } from "../../../../Server/Utils/Workspace/Slack/SlackRefusal";
+import { MattermostRequestError } from "../../../../Server/Utils/Workspace/Mattermost/Mattermost";
 import WorkspaceAppOutcomes, {
   WorkspaceAppOutcome,
 } from "../../../../Server/Utils/Workspace/WorkspaceAppOutcomes";
@@ -708,6 +709,156 @@ describe("a rule's channel", () => {
     expect(ruleRows.get(INCIDENTS_RULE)!.brokenReason).toBe(
       "#incidents: is_archived",
     );
+  });
+});
+
+/*
+ * #13055: Mattermost's refusals are written down as Slack's and Microsoft
+ * Teams' are. Its bot's token revoked marks the connection and tells the
+ * owners and admins what to do in Mattermost; a channel that refuses the
+ * bot marks the rules that post there.
+ */
+describe("a Mattermost connection", () => {
+  const MATTERMOST_CONNECTION: string = "c1293900-0000-4000-8000-0000000000c3";
+
+  const revoked: MattermostRequestError = new MattermostRequestError({
+    message:
+      "OneUptime's Mattermost bot token no longer works: it was revoked, or the bot was deactivated.",
+    statusCode: 401,
+    errorId: "api.context.session_expired.app_error",
+  });
+
+  function mattermostPost(data: {
+    response?: WorkspaceSendMessageResponse | undefined;
+    thrown?: unknown;
+    channel?: string | undefined;
+    rules?: Array<WorkspacePayloadRule> | undefined;
+  }): WorkspacePostOutcome {
+    return {
+      workspaceType: WorkspaceType.Mattermost,
+      connection: {
+        id: new ObjectID(MATTERMOST_CONNECTION),
+        brokenSince: connectionRows.get(MATTERMOST_CONNECTION)!.brokenSince,
+      } as WorkspacePostOutcome["connection"],
+      payload: payload({
+        channel: data.channel || "incidents",
+        rules: data.rules,
+        workspaceType: WorkspaceType.Mattermost,
+      }),
+      ...(data.response ? { response: data.response } : {}),
+      ...(data.thrown !== undefined ? { thrown: data.thrown } : {}),
+    };
+  }
+
+  beforeEach(() => {
+    connectionRows.set(MATTERMOST_CONNECTION, {
+      brokenSince: null,
+      brokenReason: null,
+    });
+  });
+
+  test("its bot's token revoked marks it, and tells the owners and admins to make the bot a new access token", async () => {
+    await record([mattermostPost({ thrown: revoked })]);
+
+    expect(connectionRows.get(MATTERMOST_CONNECTION)!.brokenReason).toBe(
+      "401 api.context.session_expired.app_error",
+    );
+    expect(sendEmailToOwnersAndWait).toHaveBeenCalledTimes(1);
+
+    const email: { subject: string; message: string } = sendEmailToOwnersAndWait
+      .mock.calls[0]![0] as never;
+
+    expect(email.subject).toBe(
+      "Mattermost stopped taking OneUptime's posts for Acme <Production>",
+    );
+    expect(email.message).toContain(
+      "Mattermost said: 401 api.context.session_expired.app_error",
+    );
+    expect(email.message).toContain(
+      "was revoked in Mattermost, or the bot account was deactivated. Create a new access token for the bot, then connect Mattermost again in Project Settings &gt; Workspace &gt; Mattermost",
+    );
+    // Slack's and Microsoft Teams' app is installed: Mattermost's is a bot of the project's own.
+    expect(email.message).not.toContain("app was removed");
+    expect(email.message).toContain(
+      `/${PROJECT_ID.toString()}/settings/mattermost-integration`,
+    );
+  });
+
+  test("a channel that refuses the bot marks the rules that post there, with Mattermost's words, and leaves the connection", async () => {
+    await record([
+      mattermostPost({
+        channel: "secret",
+        response: {
+          workspaceType: WorkspaceType.Mattermost,
+          threads: [],
+          errors: [
+            {
+              channel: {
+                id: "p".repeat(26),
+                name: "secret",
+                workspaceType: WorkspaceType.Mattermost,
+              },
+              error:
+                "OneUptime's bot is not a member of the private Mattermost channel Secret.",
+              refusal: {
+                scope: WorkspacePostRefusalScope.Channel,
+                code: "403 api.context.permissions.app_error",
+              },
+            },
+          ],
+        },
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenReason).toBe(
+      "secret: 403 api.context.permissions.app_error",
+    );
+    expect(connectionRows.get(MATTERMOST_CONNECTION)!.brokenSince).toBeNull();
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
+  });
+
+  test("is cleared by the next post that goes out", async () => {
+    await record([mattermostPost({ thrown: revoked })]);
+    await record([
+      mattermostPost({
+        response: {
+          workspaceType: WorkspaceType.Mattermost,
+          threads: [
+            {
+              channel: {
+                id: "c".repeat(26),
+                name: "incidents",
+                workspaceType: WorkspaceType.Mattermost,
+              },
+              threadId: "m".repeat(26),
+            },
+          ],
+        },
+      }),
+    ]);
+
+    expect(connectionRows.get(MATTERMOST_CONNECTION)).toEqual({
+      brokenSince: null,
+      brokenReason: null,
+    });
+  });
+
+  test("Mattermost not answering now marks nothing", async () => {
+    await record([
+      mattermostPost({
+        thrown: new MattermostRequestError({
+          message: "The Mattermost server could not answer just now.",
+          statusCode: 503,
+          errorId: "",
+        }),
+        rules: [rule(INCIDENTS_RULE)],
+      }),
+    ]);
+
+    expect(connectionRows.get(MATTERMOST_CONNECTION)!.brokenSince).toBeNull();
+    expect(ruleRows.get(INCIDENTS_RULE)!.brokenSince).toBeNull();
+    expect(sendEmailToOwnersAndWait).not.toHaveBeenCalled();
   });
 });
 
