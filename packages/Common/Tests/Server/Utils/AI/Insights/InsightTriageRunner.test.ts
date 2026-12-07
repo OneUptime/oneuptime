@@ -1876,7 +1876,7 @@ describe("InsightTriageRunner.executeTriage - DeployRegression findings", () => 
     const llmInsight: AIInsight = makeInsight({
       insightType: AIInsightType.LlmBadAnswerSpike,
       title: "AI bad-answer rate jumped 4.0x on gpt-4o chat in support-copilot",
-      summary: "Refusals jumped from 5% to 20% over the last hour.",
+      detailMarkdown: "Refusals jumped from 5% to 20% over the last hour.",
       evidence: {
         llmBadAnswer: {
           serviceId: ObjectID.generate().toString(),
