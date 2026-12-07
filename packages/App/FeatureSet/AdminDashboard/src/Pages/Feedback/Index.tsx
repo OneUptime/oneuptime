@@ -1,6 +1,17 @@
-import { EnterpriseSettingsPage } from "../../Enterprise/EnterprisePlugins";
-import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
-import AdminModelAPI from "../../Utils/ModelAPI";
+import FeedbackAskAiPanel from "./FeedbackAskAiPanel";
+import FeedbackDocsPanel from "./FeedbackDocsPanel";
+import {
+  FeedbackOverviewMetrics,
+  FeedbackPageDisplay,
+  FeedbackQuickFilter,
+  FeedbackTabName,
+  computeFeedbackOverviewMetrics,
+  getFeedbackAnswerTone,
+  getFeedbackPageDisplay,
+  getFeedbackTopicTone,
+} from "./FeedbackHelpers";
+import FeedbackOverviewStrip from "./FeedbackOverviewStrip";
+import FeedbackSettingsPanel from "./FeedbackSettingsPanel";
 import PageMap from "../../Utils/PageMap";
 import {
   deleteFeedbackAnswer,
@@ -8,16 +19,11 @@ import {
   fetchFeedbackSummary,
 } from "../../Utils/ProductFeedback";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import { AskAiSourceCount } from "Common/Types/AI/AskAiRatings";
 import Route from "Common/Types/API/Route";
-import {
-  AskAiSourceCount,
-  getAskAiSourceTitle,
-} from "Common/Types/AI/AskAiRatings";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
-import ObjectID from "Common/Types/ObjectID";
 import {
   AskAiRatedDownAnswer,
   DOCS_FEEDBACK_REASON_TITLES,
@@ -34,28 +40,34 @@ import {
   getProductFeedbackTopicTitle,
   isDocsFeedbackReason,
 } from "Common/Types/ProductFeedback/ProductFeedback";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import { DELETE_IRREVERSIBLE_SENTENCE } from "Common/UI/Components/DeleteConfirmation/DeleteConfirmationMessage";
 import Dropdown, {
   DropdownOption,
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
-import InfoCard from "Common/UI/Components/InfoCard/InfoCard";
-import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
+import FilterButtons from "Common/UI/Components/FilterButtons/FilterButtons";
+import Input from "Common/UI/Components/Input/Input";
 import Page from "Common/UI/Components/Page/Page";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Table from "Common/UI/Components/Table/Table";
 import TableEmptyState, {
   TableEmptyStateKind,
 } from "Common/UI/Components/Table/TableEmptyState";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import Column from "Common/UI/Components/Table/Types/Column";
+import { Tab, TabsVariant } from "Common/UI/Components/Tabs/Tab";
+import Tabs from "Common/UI/Components/Tabs/Tabs";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import { BILLING_ENABLED, IS_ENTERPRISE_EDITION } from "Common/UI/Config";
+import { BILLING_ENABLED } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translationKey } from "Common/Types/Translator";
-import { DELETE_IRREVERSIBLE_SENTENCE } from "Common/UI/Components/DeleteConfirmation/DeleteConfirmationMessage";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -63,51 +75,40 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
- * FEEDBACK (/admin/feedback): WHAT PEOPLE TOLD THIS SERVER (issue #6832).
+ * FEEDBACK (/admin/feedback): WHAT PEOPLE TOLD THIS SERVER (issues #6832, #13005).
  *
- * Where every answer lands: "How easy was that?" at the end of a guided
- * setup, Give feedback in Help, "Was this clear?" under an explanation and
- * the first-week check-in. On a self-hosted server the master admins who
- * read this are the server's own, and nothing ever went to OneUptime. On
- * OneUptime Cloud they are the OneUptime team. Give feedback is a message
- * as well as an answer (#8893): it is also emailed, with who sent it, to
- * support@oneuptime.com on OneUptime Cloud and to the Admin Notification
- * Email, when one is set, on a self-hosted server. The row here still
- * names nobody.
- *
- *   - Ask people for feedback: the server's switch (GlobalConfig.
- *     disableProductFeedback). Off, nobody is asked and Help offers no Give
- *     feedback.
- *   - By question: the last 90 days, each setup's average score (hardest
- *     first), each explanation's thumbs, the check-in's answers.
- *   - What people said: every answer, newest first, by kind - with the page
- *     (a route with no ids) and the version, the only things an answer
- *     carries. No answer names a person or a project.
- *   - Ask AI answers: the thumbs Ask AI stored (#6828). The questions rated
- *     down are listed only here on a self-hosted server: on Cloud they are
- *     customers' questions about their own projects, so the team sees
- *     counts only - and, everywhere, what the answers rated down read: the
- *     products, the docs or nothing, never a word of them (#7365).
- *   - Docs pages, on a self-hosted server (#7209): the switch that keeps
- *     "Was this page helpful?" on this server (GlobalConfig.
- *     keepDocsFeedback, off by default), and the pages people answered for,
- *     the ones that failed them first, with what went wrong.
- *
- * An answer is kept PRODUCT_FEEDBACK_RETENTION_IN_DAYS, then the daily
- * purge deletes it, as What People Said says; a master admin may delete one
- * sooner, from its row (#7366).
+ * Organized for fast scanning and triage:
+ *   - Top KPI strip: total answers (90d), items needing attention, Ask AI
+ *     helpfulness, and (self-hosted) Docs helpfulness. Clicking any tile
+ *     opens its matching view or filter.
+ *   - Responses (What People Said): searchable, filterable feed of every
+ *     answer, newest first, with semantic rating pills, human-readable page
+ *     labels alongside anonymized routes, retention notice, and delete with
+ *     quoted-words confirmation (#7366).
+ *   - By Question: last 90 days aggregated by question/setup (hardest first),
+ *     with visual indicators and one-click drill-down into Responses.
+ *   - Ask AI: helpfulness bar, compact source breakdown for rated-down
+ *     answers (#7365), and (self-hosted) the questions behind them.
+ *   - Docs Pages (self-hosted, #7209): docs helpfulness bar, failing pages
+ *     first with reasons and drill-down into Responses.
+ *   - Settings: Ask People for Feedback, Docs Feedback (self-hosted), and
+ *     the server's retention and privacy summary grouped in one place.
  */
 
 export const FEEDBACK_PAGE_TITLE: string = "Feedback";
 
 const ALL_KINDS: string = "all";
+const SEARCH_DEBOUNCE_MS: number = 250;
 
 const FeedbackPage: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
   const translator: Translator = useTranslator();
+
+  const [activeTab, setActiveTab] = useState<FeedbackTabName>(
+    FeedbackTabName.Responses,
+  );
 
   const [summary, setSummary] = useState<ProductFeedbackAdminSummary | null>(
     null,
@@ -116,6 +117,13 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
   const [isSummaryLoading, setIsSummaryLoading] = useState<boolean>(true);
 
   const [kind, setKind] = useState<string>(ALL_KINDS);
+  const [topicFilter, setTopicFilter] = useState<string>("");
+  const [quickFilter, setQuickFilter] = useState<FeedbackQuickFilter>(
+    FeedbackQuickFilter.All,
+  );
+  const [searchInput, setSearchInput] = useState<string>("");
+  const [debouncedSearch, setDebouncedSearch] = useState<string>("");
+
   const [pageNumber, setPageNumber] = useState<number>(1);
   const [itemsOnPage, setItemsOnPage] = useState<number>(
     PRODUCT_FEEDBACK_LIST_PAGE_SIZE,
@@ -124,9 +132,31 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
   const [listError, setListError] = useState<string>("");
   const [isListLoading, setIsListLoading] = useState<boolean>(true);
   const [refreshCount, setRefreshCount] = useState<number>(0);
-  // The docs switch's state, once it is read (self-hosted only, #7209).
+
+  // Switch states reported by Settings' ModelSwitchCards once loaded.
+  const [isAskingFeedback, setIsAskingFeedback] = useState<boolean | null>(
+    null,
+  );
   const [isKeepingDocsFeedback, setIsKeepingDocsFeedback] =
     useState<boolean>(false);
+
+  useEffect(() => {
+    const trimmed: string = searchInput.trim();
+
+    if (!trimmed) {
+      setDebouncedSearch("");
+      return undefined;
+    }
+
+    const handle: ReturnType<typeof setTimeout> = setTimeout(() => {
+      setDebouncedSearch(trimmed);
+      setPageNumber(1);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(handle);
+    };
+  }, [searchInput]);
 
   useEffect(() => {
     setIsSummaryLoading(true);
@@ -149,6 +179,14 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       kind: kind === ALL_KINDS ? null : (kind as ProductFeedbackKind),
       skip: (pageNumber - 1) * itemsOnPage,
       limit: itemsOnPage,
+      ...(topicFilter ? { topic: topicFilter } : {}),
+      ...(quickFilter === FeedbackQuickFilter.WithComments
+        ? { onlyWithDetails: true }
+        : {}),
+      ...(quickFilter === FeedbackQuickFilter.NeedsAttention
+        ? { onlyNeedsAttention: true }
+        : {}),
+      ...(debouncedSearch ? { search: debouncedSearch } : {}),
     })
       .then((answer: ProductFeedbackListPage) => {
         setList(answer);
@@ -160,7 +198,15 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       .finally(() => {
         setIsListLoading(false);
       });
-  }, [kind, pageNumber, itemsOnPage, refreshCount]);
+  }, [
+    kind,
+    topicFilter,
+    quickFilter,
+    debouncedSearch,
+    pageNumber,
+    itemsOnPage,
+    refreshCount,
+  ]);
 
   const kindTitle: (value: ProductFeedbackKind) => string = (
     value: ProductFeedbackKind,
@@ -245,13 +291,40 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
     );
   };
 
-  /*
-   * Each column names the row's field it draws (key), though every cell is
-   * its own element: the shared table once drew nothing for a column with
-   * no key, and both tables drew every answer as an empty row (#7457). A
-   * cell with nothing to say is the table's quiet dash (TableEmptyValue),
-   * never a hyphen of the page's own.
-   */
+  const triggerRefresh: () => void = (): void => {
+    setRefreshCount((count: number): number => {
+      return count + 1;
+    });
+  };
+
+  const clearResponseFilters: () => void = (): void => {
+    setKind(ALL_KINDS);
+    setTopicFilter("");
+    setQuickFilter(FeedbackQuickFilter.All);
+    setSearchInput("");
+    setDebouncedSearch("");
+    setPageNumber(1);
+  };
+
+  const inspectTopicResponses: (
+    nextKind: ProductFeedbackKind,
+    nextTopic: string,
+  ) => void = (nextKind: ProductFeedbackKind, nextTopic: string): void => {
+    setKind(nextKind);
+    setTopicFilter(nextTopic);
+    setQuickFilter(FeedbackQuickFilter.All);
+    setSearchInput("");
+    setDebouncedSearch("");
+    setPageNumber(1);
+    setActiveTab(FeedbackTabName.Responses);
+  };
+
+  const hasActiveFilters: boolean =
+    kind !== ALL_KINDS ||
+    Boolean(topicFilter) ||
+    quickFilter !== FeedbackQuickFilter.All ||
+    Boolean(debouncedSearch);
+
   const summaryColumns: Array<Column<ProductFeedbackTopicSummary>> = [
     {
       id: "question",
@@ -275,7 +348,11 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       type: FieldType.Element,
       disableSort: true,
       getElement: (row: ProductFeedbackTopicSummary): ReactElement => {
-        return <span>{translator.formatNumber(row.answers)}</span>;
+        return (
+          <span className="font-medium tabular-nums text-gray-900">
+            {translator.formatNumber(row.answers)}
+          </span>
+        );
       },
     },
     {
@@ -286,16 +363,33 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       disableSort: true,
       getElement: (row: ProductFeedbackTopicSummary): ReactElement => {
         if (row.averageScore !== null) {
+          const scoreLabel: string =
+            translator.translateTemplate("{{score}} of 5", {
+              score: translator.formatNumber(row.averageScore),
+            }) || "";
+
           return (
-            <span data-testid="admin-feedback-average">
-              {translator.translateTemplate(
-                "Average {{average}} of 5, {{hard}} found it hard",
-                {
-                  average: translator.formatNumber(row.averageScore),
-                  hard: translator.formatNumber(row.hardAnswers),
-                },
-              )}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Pill
+                text={scoreLabel}
+                isUserContent={true}
+                tone={getFeedbackTopicTone(row)}
+                size={PillSize.Small}
+                isDotHidden={true}
+              />
+              <span
+                className="text-sm text-gray-700"
+                data-testid="admin-feedback-average"
+              >
+                {translator.translateTemplate(
+                  "Average {{average}} of 5, {{hard}} found it hard",
+                  {
+                    average: translator.formatNumber(row.averageScore),
+                    hard: translator.formatNumber(row.hardAnswers),
+                  },
+                )}
+              </span>
+            </div>
           );
         }
 
@@ -304,13 +398,32 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
           return <TableEmptyValue />;
         }
 
+        const rated: number = row.positiveAnswers + row.negativeAnswers;
+        const yesPercent: number =
+          rated > 0 ? Math.round((row.positiveAnswers / rated) * 100) : 0;
+
         return (
-          <span>
-            {translator.translateTemplate("{{yes}} yes, {{no}} no", {
-              yes: translator.formatNumber(row.positiveAnswers),
-              no: translator.formatNumber(row.negativeAnswers),
-            })}
-          </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {rated > 0 ? (
+              <div
+                className="hidden h-2 w-16 overflow-hidden rounded-full bg-amber-300 sm:block"
+                aria-hidden="true"
+              >
+                <div
+                  className="h-full bg-emerald-500"
+                  style={{ width: `${yesPercent}%` }}
+                />
+              </div>
+            ) : (
+              <></>
+            )}
+            <span className="text-sm text-gray-700">
+              {translator.translateTemplate("{{yes}} yes, {{no}} no", {
+                yes: translator.formatNumber(row.positiveAnswers),
+                no: translator.formatNumber(row.negativeAnswers),
+              })}
+            </span>
+          </div>
         );
       },
     },
@@ -322,32 +435,20 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       disableSort: true,
       hideOnMobile: true,
       getElement: (row: ProductFeedbackTopicSummary): ReactElement => {
-        return <span>{translator.formatNumber(row.answersWithDetails)}</span>;
-      },
-    },
-  ];
-
-  const listColumns: Array<Column<ProductFeedbackListItem>> = [
-    {
-      id: "when",
-      key: "createdAt",
-      title: "When",
-      type: FieldType.Element,
-      disableSort: true,
-      getElement: (row: ProductFeedbackListItem): ReactElement => {
-        if (!row.createdAt) {
-          return <TableEmptyValue />;
-        }
-
         return (
-          <span className="whitespace-nowrap">
-            {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-              row.createdAt,
-            )}
+          <span className="tabular-nums text-gray-700">
+            {translator.formatNumber(row.answersWithDetails)}
           </span>
         );
       },
     },
+    {
+      title: "Actions",
+      type: FieldType.Actions,
+    },
+  ];
+
+  const listColumns: Array<Column<ProductFeedbackListItem>> = [
     {
       id: "about",
       key: "topic",
@@ -357,7 +458,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       getElement: (row: ProductFeedbackListItem): ReactElement => {
         return (
           <div className="min-w-0">
-            <p className="text-gray-900">{topicTitle(row)}</p>
+            <p className="font-medium text-gray-900">{topicTitle(row)}</p>
             <p className="text-xs text-gray-500">{kindTitle(row.kind)}</p>
           </div>
         );
@@ -373,7 +474,21 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
         const answer: string = answerOf(row);
 
         // Give feedback is words only: no score, no yes or no.
-        return answer ? <span>{answer}</span> : <TableEmptyValue />;
+        if (!answer) {
+          return <TableEmptyValue />;
+        }
+
+        return (
+          <Pill
+            text={answer}
+            isUserContent={true}
+            tone={getFeedbackAnswerTone(row)}
+            size={PillSize.Small}
+            isDotHidden={true}
+            isWrapping={true}
+            isKeepingWordsWhole={true}
+          />
+        );
       },
     },
     {
@@ -383,10 +498,11 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       type: FieldType.Element,
       disableSort: true,
       wrapContent: true,
+      wrapMaxWidthClassName: "max-w-lg",
       getElement: (row: ProductFeedbackListItem): ReactElement => {
         return row.details ? (
           <p
-            className="max-w-xl whitespace-pre-wrap break-words text-gray-900"
+            className="whitespace-pre-wrap break-words text-gray-900"
             data-testid="admin-feedback-details"
           >
             <bdi>{row.details}</bdi>
@@ -402,6 +518,8 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       title: "Page",
       type: FieldType.Element,
       disableSort: true,
+      wrapContent: true,
+      wrapMaxWidthClassName: "max-w-xs",
       hideOnMobile: true,
       getElement: (row: ProductFeedbackListItem): ReactElement => {
         if (!row.page) {
@@ -415,7 +533,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
               href={row.page}
               target="_blank"
               rel="noopener noreferrer"
-              className="break-all text-xs text-indigo-600 hover:text-indigo-800"
+              className="break-all text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
               dir="ltr"
             >
               {row.page}
@@ -423,29 +541,73 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
           );
         }
 
+        const display: FeedbackPageDisplay = getFeedbackPageDisplay(
+          row.page,
+          row.kind,
+        );
+
+        if (display.labelKey) {
+          return (
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-gray-900">
+                {translator.translateText(display.labelKey)}
+              </p>
+              <code
+                className="block break-all text-xs text-gray-500"
+                dir="ltr"
+                title={display.fullRoute}
+              >
+                {display.shortRoute}
+              </code>
+            </div>
+          );
+        }
+
         return (
-          <code className="break-all text-xs text-gray-600" dir="ltr">
-            {row.page}
+          <code
+            className="break-all text-xs text-gray-600"
+            dir="ltr"
+            title={display.fullRoute}
+          >
+            {display.shortRoute}
           </code>
         );
       },
     },
     {
-      id: "version",
-      key: "version",
-      title: "Version",
+      id: "when",
+      key: "createdAt",
+      title: "When",
       type: FieldType.Element,
       disableSort: true,
-      hideOnMobile: true,
       getElement: (row: ProductFeedbackListItem): ReactElement => {
-        if (!row.version) {
+        if (!row.createdAt && !row.version) {
           return <TableEmptyValue />;
         }
 
         return (
-          <span className="text-xs text-gray-600" dir="ltr">
-            {row.version}
-          </span>
+          <div className="min-w-0">
+            {row.createdAt ? (
+              <span className="block whitespace-nowrap text-gray-700">
+                {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                  row.createdAt,
+                )}
+              </span>
+            ) : (
+              <TableEmptyValue />
+            )}
+            {row.version ? (
+              <span
+                className="block text-xs text-gray-500"
+                dir="ltr"
+                data-testid="admin-feedback-version"
+              >
+                {row.version}
+              </span>
+            ) : (
+              <></>
+            )}
+          </div>
         );
       },
     },
@@ -453,103 +615,6 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
     {
       title: "Actions",
       type: FieldType.Actions,
-    },
-  ];
-
-  /*
-   * "Was this page helpful?", by page (#7209): the page, opened on this
-   * server's docs; how many said it helped and how many not; and what went
-   * wrong, most said first.
-   */
-  const docsColumns: Array<Column<DocsPageFeedbackSummary>> = [
-    {
-      id: "page",
-      key: "page",
-      title: "Page",
-      type: FieldType.Element,
-      disableSort: true,
-      getElement: (row: DocsPageFeedbackSummary): ReactElement => {
-        return (
-          <a
-            href={`/docs/${row.page}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="break-all text-sm font-medium text-indigo-600 hover:text-indigo-800"
-            dir="ltr"
-            data-testid="admin-feedback-docs-page"
-          >
-            {row.page}
-          </a>
-        );
-      },
-    },
-    {
-      id: "helpful",
-      key: "helpful",
-      title: "Helpful",
-      type: FieldType.Element,
-      disableSort: true,
-      getElement: (row: DocsPageFeedbackSummary): ReactElement => {
-        return <span>{translator.formatNumber(row.helpful)}</span>;
-      },
-    },
-    {
-      id: "notHelpful",
-      key: "notHelpful",
-      title: "Not Helpful",
-      type: FieldType.Element,
-      disableSort: true,
-      getElement: (row: DocsPageFeedbackSummary): ReactElement => {
-        return (
-          <span data-testid="admin-feedback-docs-not-helpful">
-            {translator.formatNumber(row.notHelpful)}
-          </span>
-        );
-      },
-    },
-    {
-      id: "reasons",
-      key: "reasons",
-      title: "What Went Wrong",
-      type: FieldType.Element,
-      disableSort: true,
-      hideOnMobile: true,
-      getElement: (row: DocsPageFeedbackSummary): ReactElement => {
-        if (row.reasons.length === 0) {
-          return <TableEmptyValue />;
-        }
-
-        return (
-          <ul className="space-y-0.5" data-testid="admin-feedback-docs-reasons">
-            {row.reasons.map(
-              (reason: {
-                reason: keyof typeof DOCS_FEEDBACK_REASON_TITLES;
-                answers: number;
-              }): ReactElement => {
-                // The reason and how many said it, set apart by " · ".
-                return (
-                  <li
-                    key={reason.reason}
-                    className="flex flex-wrap gap-x-1.5 text-sm text-gray-700"
-                  >
-                    <span>
-                      {translator.translateText(
-                        DOCS_FEEDBACK_REASON_TITLES[reason.reason],
-                      )}
-                    </span>
-                    <span className="text-gray-500" aria-hidden="true">
-                      <InlineSeparator markOnly />
-                    </span>
-                    <span className="font-medium text-gray-900">
-                      {translator.formatNumber(reason.answers)}
-                    </span>
-                  </li>
-                );
-              },
-            )}
-          </ul>
-        );
-      },
     },
   ];
 
@@ -571,132 +636,55 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
     summary?.askAi.ratedDown || null;
   const ratedDownDrewOn: Array<AskAiSourceCount> =
     summary?.askAi.ratedDownDrewOn || [];
+  const sinceDays: number = summary?.sinceDays || 90;
   const retentionInDays: number =
     summary?.retentionInDays || PRODUCT_FEEDBACK_RETENTION_IN_DAYS;
+  const metrics: FeedbackOverviewMetrics = computeFeedbackOverviewMetrics(
+    summary,
+    BILLING_ENABLED,
+  );
 
-  return (
-    <Page
-      title={FEEDBACK_PAGE_TITLE}
-      breadcrumbLinks={[
+  const activeTopicLabel: string =
+    topicFilter && kind !== ALL_KINDS
+      ? topicTitle({
+          kind: kind as ProductFeedbackKind,
+          topic: topicFilter,
+        })
+      : topicFilter;
+
+  const responsesPanel: ReactElement = (
+    <Card
+      title="What People Said"
+      description={translator.translatePlural(
         {
-          title: t("breadcrumbs.adminDashboard"),
-          isTitleTranslated: true,
-          to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
+          one: "Every answer, newest first. Answers are kept {{count}} day, then deleted. Each carries the page, as a route with no ids, and the OneUptime version, and names no person or project.",
+          other:
+            "Every answer, newest first. Answers are kept {{count}} days, then deleted. Each carries the page, as a route with no ids, and the OneUptime version, and names no person or project.",
         },
-        {
-          title: FEEDBACK_PAGE_TITLE,
-          to: RouteUtil.populateRouteParams(
-            RouteMap[PageMap.FEEDBACK] as Route,
-          ),
-        },
-      ]}
+        retentionInDays,
+      )}
     >
-      <ModelSwitchCard<GlobalConfig>
-        modelType={GlobalConfig}
-        modelId={ObjectID.getZeroObjectID()}
-        column="disableProductFeedback"
-        isInverted={true}
-        modelAPI={AdminModelAPI}
-        cardTitle={translationKey("Ask People for Feedback")}
-        cardDescription={
-          /*
-           * Give feedback is also emailed (#8893): on OneUptime Cloud to the
-           * OneUptime team, on a self-hosted Enterprise server where
-           * Settings > Help and Support sends it (#10865) - its Admin
-           * Notification Email when one is set, by default - and on the
-           * Community Edition to the Admin Notification Email when one is
-           * set, never to OneUptime.
-           */
-          BILLING_ENABLED
-            ? translationKey(
-                "Answers are kept on this server and read here by its master admins. Give feedback is also emailed to support@oneuptime.com, and scores, never words, go to product analytics.",
-              )
-            : IS_ENTERPRISE_EDITION &&
-                (getAdminDashboardPlugins().SettingsPages || []).some(
-                  (page: EnterpriseSettingsPage): boolean => {
-                    return page.path === "help-and-support";
-                  },
-                )
-              ? translationKey(
-                  "Answers are kept on this server and read here by its master admins. Give feedback also goes where Settings › Help and Support sends it, the Admin Notification Email by default. Nothing goes to OneUptime.",
-                )
-              : translationKey(
-                  "Answers are kept on this server and read here by its master admins. Give feedback is also emailed to the Admin Notification Email, when one is set. Nothing is sent to OneUptime.",
-                )
-        }
-        title="Ask people how things went"
-        getDescription={(isOn: boolean): string => {
-          return isOn
-            ? translationKey(
-                "People are asked one short question now and then, at most once a week and never while something is down. Give feedback is in Help.",
-              )
-            : translationKey(
-                "Nobody is asked, and Help offers no Give feedback.",
-              );
-        }}
-        dataTestId="admin-feedback-switch"
-      />
-
-      <Card
-        title="By Question"
-        description={
-          translator.translateTemplate(
-            "What people answered in the last {{days}} days. A guided setup's score runs from 1 (very hard) to 5 (very easy); the hardest setups come first.",
-            {
-              days: translator.formatNumber(summary?.sinceDays || 90),
-            },
-          ) || ""
-        }
+      <div
+        className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"
+        data-testid="admin-feedback-filters"
       >
-        {!isSummaryLoading && !summaryError && topics.length === 0 ? (
-          <TableEmptyState
-            kind={TableEmptyStateKind.Empty}
-            icon={IconProp.ChatBubbleLeftRight}
-            title="No answers yet"
-            description="Answers appear here as people finish guided setups, rate explanations and send Give feedback."
-            isCompact={true}
-            dataTestId="admin-feedback-summary-empty"
-          />
-        ) : (
-          <Table<ProductFeedbackTopicSummary>
-            id="admin-feedback-summary"
-            columnWidthsKey="admin-feedback-summary"
-            data={topics}
-            columns={summaryColumns}
-            singularLabel="Question"
-            pluralLabel="Questions"
-            currentPageNumber={1}
-            totalItemsCount={topics.length}
-            itemsOnPage={Math.max(topics.length, 1)}
-            disablePagination={true}
-            error={summaryError}
-            isLoading={isSummaryLoading}
-            onNavigateToPage={() => {}}
-            sortBy={null}
-            sortOrder={SortOrder.Ascending}
-            onSortChanged={() => {
-              // The server's order: the hardest setups come first.
-            }}
-            onRefreshClick={() => {
-              setRefreshCount(refreshCount + 1);
-            }}
-          />
-        )}
-      </Card>
+        <div className="flex flex-1 flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="w-full sm:max-w-xs">
+            <Input
+              value={searchInput}
+              onChange={(value: string) => {
+                setSearchInput(value);
+                if (!value.trim()) {
+                  setPageNumber(1);
+                }
+              }}
+              placeholder="Search comments, pages, or versions..."
+              ariaLabel="Search"
+              dataTestId="admin-feedback-search"
+            />
+          </div>
 
-      <Card
-        title="What People Said"
-        description={translator.translatePlural(
-          {
-            one: "Every answer, newest first. Answers are kept {{count}} day, then deleted. Each carries the page, as a route with no ids, and the OneUptime version, and names no person or project.",
-            other:
-              "Every answer, newest first. Answers are kept {{count}} days, then deleted. Each carries the page, as a route with no ids, and the OneUptime version, and names no person or project.",
-          },
-          retentionInDays,
-        )}
-        headerLayout="toolbar"
-        rightElement={
-          <div className="w-52">
+          <div className="w-full sm:w-52">
             <Dropdown
               options={kindOptions}
               value={kindOptions.find((option: DropdownOption): boolean => {
@@ -709,12 +697,110 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
                 value: DropdownValue | Array<DropdownValue> | null,
               ) => {
                 setKind(typeof value === "string" ? value : ALL_KINDS);
+                setTopicFilter("");
                 setPageNumber(1);
               }}
             />
           </div>
-        }
-      >
+        </div>
+
+        <FilterButtons
+          ariaLabel="Filter responses"
+          dataTestId="admin-feedback-quick-filter"
+          selectedValue={quickFilter}
+          onSelect={(value: string) => {
+            setQuickFilter(value as FeedbackQuickFilter);
+            setPageNumber(1);
+          }}
+          options={[
+            {
+              label: "All",
+              value: FeedbackQuickFilter.All,
+            },
+            {
+              label: "Needs attention",
+              value: FeedbackQuickFilter.NeedsAttention,
+            },
+            {
+              label: "With comments",
+              value: FeedbackQuickFilter.WithComments,
+            },
+          ]}
+        />
+      </div>
+
+      {hasActiveFilters ? (
+        <div
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2"
+          data-testid="admin-feedback-active-filters"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTopicLabel ? (
+              <Pill
+                text={
+                  translator.translateTemplate("Topic: {{topic}}", {
+                    topic: activeTopicLabel,
+                  }) || activeTopicLabel
+                }
+                isUserContent={true}
+                tone={PillTone.Info}
+                size={PillSize.Small}
+                isDotHidden={true}
+                dataTestId="admin-feedback-topic-pill"
+              />
+            ) : (
+              <></>
+            )}
+            <span className="text-xs text-gray-600">
+              {translator.translatePlural(
+                {
+                  one: "{{count}} matching answer",
+                  other: "{{count}} matching answers",
+                },
+                list?.count || 0,
+              )}
+            </span>
+          </div>
+          <Button
+            title="Clear filters"
+            buttonStyle={ButtonStyleType.SECONDARY_LINK}
+            buttonSize={ButtonSize.Small}
+            onClick={clearResponseFilters}
+            dataTestId="admin-feedback-clear-filters"
+          />
+        </div>
+      ) : (
+        <></>
+      )}
+
+      {!isListLoading && !listError && (list?.items || []).length === 0 ? (
+        hasActiveFilters ? (
+          <TableEmptyState
+            kind={TableEmptyStateKind.Filtered}
+            icon={IconProp.Search}
+            title="No matching answers"
+            description="No answers match your current filters."
+            isCompact={true}
+            dataTestId="admin-feedback-list-filtered-empty"
+            actions={[
+              {
+                title: "Clear filters",
+                onClick: clearResponseFilters,
+                dataTestId: "admin-feedback-empty-clear-filters",
+              },
+            ]}
+          />
+        ) : (
+          <TableEmptyState
+            kind={TableEmptyStateKind.Empty}
+            icon={IconProp.ChatBubbleLeftRight}
+            title="No answers yet"
+            description="Answers appear here as people finish guided setups, rate explanations and send Give feedback."
+            isCompact={true}
+            dataTestId="admin-feedback-list-empty"
+          />
+        )
+      ) : (
         <Table<ProductFeedbackListItem>
           id="admin-feedback-list"
           columnWidthsKey="admin-feedback-list"
@@ -770,9 +856,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
                   await deleteFeedbackAnswer(row.id);
                   onCompleteAction();
                   // The list, and By Question's counts, read again.
-                  setRefreshCount((count: number): number => {
-                    return count + 1;
-                  });
+                  triggerRefresh();
                 } catch (err) {
                   onError(new Error(API.getFriendlyMessage(err)));
                 }
@@ -788,175 +872,223 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
           onSortChanged={() => {
             // Newest first: the only order the server lists answers in.
           }}
-          onRefreshClick={() => {
-            setRefreshCount(refreshCount + 1);
-          }}
+          onRefreshClick={triggerRefresh}
         />
-      </Card>
+      )}
+    </Card>
+  );
 
-      <Card
-        title="Ask AI Answers"
-        description={
-          BILLING_ENABLED
-            ? "How people rated Ask AI's answers in the last 90 days, and what the answers rated down read. The questions belong to each project, so none is shown."
-            : "How people rated Ask AI's answers in the last 90 days, what the answers rated down read, and the questions behind them."
-        }
-      >
-        <div
-          className="grid grid-cols-2 gap-4 md:grid-cols-4"
-          data-testid="admin-feedback-ask-ai"
-        >
-          <InfoCard
-            title={translator.translateText("Helpful") || "Helpful"}
-            value={translator.formatNumber(summary?.askAi.helpful || 0)}
-            dataTestId="admin-feedback-ask-ai-helpful"
-          />
-          <InfoCard
-            title={translator.translateText("Not helpful") || "Not helpful"}
-            value={translator.formatNumber(summary?.askAi.notHelpful || 0)}
-            dataTestId="admin-feedback-ask-ai-not-helpful"
-          />
-        </div>
-        {ratedDownDrewOn.length > 0 ? (
-          <div className="mt-5" data-testid="admin-feedback-ask-ai-drew-on">
-            <p className="mb-1 text-xs font-medium text-gray-500">
-              {translator.translateText("What the answers rated down read")}
-            </p>
-            <dl className="divide-y divide-gray-100">
-              {ratedDownDrewOn.map((source: AskAiSourceCount): ReactElement => {
-                const title: string = getAskAiSourceTitle(source.source);
-
-                return (
-                  <div
-                    key={source.source}
-                    className="flex items-center justify-between gap-3 py-1.5 text-sm"
-                    data-testid="admin-feedback-ask-ai-source"
-                  >
-                    <dt className="min-w-0 text-gray-600">
-                      {translator.translateText(title) || title}
-                    </dt>
-                    <dd className="font-medium text-gray-900">
-                      {translator.formatNumber(source.answers)}
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-          </div>
-        ) : (
-          <></>
-        )}
-        {ratedDown && ratedDown.length > 0 ? (
-          <ul
-            className="mt-5 divide-y divide-gray-100"
-            data-testid="admin-feedback-ask-ai-rated-down"
-          >
-            {ratedDown.map(
-              (answer: AskAiRatedDownAnswer, index: number): ReactElement => {
-                return (
-                  <li key={index} className="py-3">
-                    <p className="whitespace-pre-wrap break-words text-sm text-gray-900">
-                      <bdi>{answer.question}</bdi>
-                    </p>
-                    <p className="mt-0.5 text-xs text-gray-500">
-                      {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-                        answer.ratedAt,
-                      )}
-                    </p>
-                  </li>
-                );
-              },
-            )}
-          </ul>
-        ) : (
-          <></>
-        )}
-      </Card>
-
-      {/*
-       * "Was this page helpful?" on this server's docs (#7209): kept only
-       * once switched on, and never sent anywhere else. On OneUptime Cloud
-       * the docs send answers to product analytics, with consent, instead.
-       */}
-      {!BILLING_ENABLED ? (
-        <ModelSwitchCard<GlobalConfig>
-          modelType={GlobalConfig}
-          modelId={ObjectID.getZeroObjectID()}
-          column="keepDocsFeedback"
-          modelAPI={AdminModelAPI}
-          cardTitle={translationKey("Docs Feedback")}
-          cardDescription={translationKey(
-            "Whether this server's docs keep the answers to “Was this page helpful?” for its master admins: the page, yes or no, and what went wrong. Nothing is sent anywhere else.",
-          )}
-          title="Keep answers on this server"
-          getDescription={(isOn: boolean): string => {
-            return isOn
-              ? translationKey(
-                  "Each docs page says, under its question, that answers go to this server's admins.",
-                )
-              : translationKey(
-                  "The docs keep nothing, and a no offers to tell OneUptime on GitHub.",
-                );
+  const byQuestionPanel: ReactElement = (
+    <Card
+      title="By Question"
+      description={
+        translator.translateTemplate(
+          "What people answered in the last {{days}} days. A guided setup's score runs from 1 (very hard) to 5 (very easy); the hardest setups come first.",
+          {
+            days: translator.formatNumber(sinceDays),
+          },
+        ) || ""
+      }
+    >
+      {!isSummaryLoading && !summaryError && topics.length === 0 ? (
+        <TableEmptyState
+          kind={TableEmptyStateKind.Empty}
+          icon={IconProp.ChatBubbleLeftRight}
+          title="No answers yet"
+          description="Answers appear here as people finish guided setups, rate explanations and send Give feedback."
+          isCompact={true}
+          dataTestId="admin-feedback-summary-empty"
+        />
+      ) : (
+        <Table<ProductFeedbackTopicSummary>
+          id="admin-feedback-summary"
+          columnWidthsKey="admin-feedback-summary"
+          data={topics}
+          columns={summaryColumns}
+          singularLabel="Question"
+          pluralLabel="Questions"
+          currentPageNumber={1}
+          totalItemsCount={topics.length}
+          itemsOnPage={Math.max(topics.length, 1)}
+          disablePagination={true}
+          error={summaryError}
+          isLoading={isSummaryLoading}
+          onNavigateToPage={() => {}}
+          sortBy={null}
+          sortOrder={SortOrder.Ascending}
+          onSortChanged={() => {
+            // The server's order: the hardest setups come first.
           }}
-          onChange={(isOn: boolean) => {
+          onRefreshClick={triggerRefresh}
+          actionButtons={[
+            {
+              title: "View answers",
+              icon: IconProp.ArrowRight,
+              buttonStyleType: ButtonStyleType.SECONDARY_LINK,
+              onClick: async (
+                row: ProductFeedbackTopicSummary,
+                onCompleteAction: () => void,
+              ): Promise<void> => {
+                inspectTopicResponses(row.kind, row.topic);
+                onCompleteAction();
+              },
+            },
+          ]}
+        />
+      )}
+    </Card>
+  );
+
+  const tabs: Array<Tab> = [
+    {
+      name: FeedbackTabName.Responses,
+      countBadge:
+        (list && !hasActiveFilters ? list.count : metrics.totalAnswers) ||
+        undefined,
+      children: responsesPanel,
+    },
+    {
+      name: FeedbackTabName.ByQuestion,
+      countBadge: topics.length || undefined,
+      children: byQuestionPanel,
+    },
+    {
+      name: FeedbackTabName.AskAi,
+      countBadge: metrics.askAiTotal || undefined,
+      children: (
+        <FeedbackAskAiPanel
+          isCloud={BILLING_ENABLED}
+          isLoading={isSummaryLoading}
+          error={summaryError}
+          helpful={metrics.askAiHelpful}
+          notHelpful={metrics.askAiNotHelpful}
+          ratedDown={ratedDown}
+          ratedDownDrewOn={ratedDownDrewOn}
+          onRefresh={triggerRefresh}
+        />
+      ),
+    },
+    ...(!BILLING_ENABLED
+      ? [
+          {
+            name: FeedbackTabName.DocsPages,
+            countBadge: docsPages.length || undefined,
+            children: (
+              <FeedbackDocsPanel
+                docsPages={docsPages}
+                sinceDays={sinceDays}
+                isLoading={isSummaryLoading}
+                error={summaryError}
+                isKeepingDocsFeedback={isKeepingDocsFeedback}
+                onRefresh={triggerRefresh}
+                onOpenSettings={() => {
+                  setActiveTab(FeedbackTabName.Settings);
+                }}
+                onInspectPage={(docsPage: string) => {
+                  inspectTopicResponses(ProductFeedbackKind.DocsPage, docsPage);
+                }}
+              />
+            ),
+          },
+        ]
+      : []),
+    {
+      name: FeedbackTabName.Settings,
+      children: (
+        <FeedbackSettingsPanel
+          isCloud={BILLING_ENABLED}
+          retentionInDays={retentionInDays}
+          onAskingFeedbackChange={(isOn: boolean) => {
+            setIsAskingFeedback(isOn);
+          }}
+          onKeepingDocsFeedbackChange={(isOn: boolean) => {
             setIsKeepingDocsFeedback(isOn);
           }}
-          dataTestId="admin-feedback-docs-switch"
         />
-      ) : (
-        <></>
-      )}
+      ),
+    },
+  ];
 
-      {!BILLING_ENABLED && (isKeepingDocsFeedback || docsPages.length > 0) ? (
-        <Card
-          title="Docs Pages"
-          description={
-            translator.translateTemplate(
-              "How people answered “Was this page helpful?” on this server's docs in the last {{days}} days: the pages that failed them first.",
-              {
-                days: translator.formatNumber(summary?.sinceDays || 90),
-              },
-            ) || ""
-          }
-        >
-          {!isSummaryLoading && !summaryError && docsPages.length === 0 ? (
-            <TableEmptyState
-              kind={TableEmptyStateKind.Empty}
-              icon={IconProp.Book}
-              title="No answers yet"
-              description="Pages appear here as people answer “Was this page helpful?” at the foot of a docs page."
-              isCompact={true}
-              dataTestId="admin-feedback-docs-empty"
+  return (
+    <Page
+      title={FEEDBACK_PAGE_TITLE}
+      description={
+        BILLING_ENABLED
+          ? "See what people struggled with across product flows and Ask AI."
+          : "See what people struggled with across product flows, Ask AI, and docs."
+      }
+      headerRight={
+        <div className="flex flex-wrap items-center gap-2">
+          {isAskingFeedback === false ? (
+            <Pill
+              text="Collection paused"
+              tone={PillTone.Paused}
+              size={PillSize.Small}
+              dataTestId="admin-feedback-paused-pill"
             />
           ) : (
-            <Table<DocsPageFeedbackSummary>
-              id="admin-feedback-docs"
-              columnWidthsKey="admin-feedback-docs"
-              data={docsPages}
-              columns={docsColumns}
-              singularLabel="Page"
-              pluralLabel="Pages"
-              currentPageNumber={1}
-              totalItemsCount={docsPages.length}
-              itemsOnPage={Math.max(docsPages.length, 1)}
-              disablePagination={true}
-              error={summaryError}
-              isLoading={isSummaryLoading}
-              onNavigateToPage={() => {}}
-              sortBy={null}
-              sortOrder={SortOrder.Descending}
-              onSortChanged={() => {
-                // The server's order: the pages that failed people first.
-              }}
-              onRefreshClick={() => {
-                setRefreshCount(refreshCount + 1);
-              }}
-            />
+            <></>
           )}
-        </Card>
-      ) : (
-        <></>
-      )}
+          <Button
+            title="Refresh"
+            icon={IconProp.Refresh}
+            buttonStyle={ButtonStyleType.OUTLINE}
+            buttonSize={ButtonSize.Small}
+            onClick={triggerRefresh}
+            dataTestId="admin-feedback-refresh"
+          />
+        </div>
+      }
+      breadcrumbLinks={[
+        {
+          title: t("breadcrumbs.adminDashboard"),
+          isTitleTranslated: true,
+          to: RouteUtil.populateRouteParams(RouteMap[PageMap.HOME] as Route),
+        },
+        {
+          title: FEEDBACK_PAGE_TITLE,
+          to: RouteUtil.populateRouteParams(
+            RouteMap[PageMap.FEEDBACK] as Route,
+          ),
+        },
+      ]}
+    >
+      <FeedbackOverviewStrip
+        metrics={metrics}
+        sinceDays={sinceDays}
+        isCloud={BILLING_ENABLED}
+        isLoading={isSummaryLoading && !summary}
+        isKeepingDocsFeedback={isKeepingDocsFeedback}
+        activeTab={activeTab}
+        quickFilter={quickFilter}
+        onSelectTotalAnswers={() => {
+          setQuickFilter(FeedbackQuickFilter.All);
+          setPageNumber(1);
+          setActiveTab(FeedbackTabName.Responses);
+        }}
+        onSelectNeedsAttention={() => {
+          setQuickFilter(FeedbackQuickFilter.NeedsAttention);
+          setPageNumber(1);
+          setActiveTab(FeedbackTabName.Responses);
+        }}
+        onSelectAskAi={() => {
+          setActiveTab(FeedbackTabName.AskAi);
+        }}
+        onSelectDocs={() => {
+          setActiveTab(FeedbackTabName.DocsPages);
+        }}
+      />
+
+      <Tabs
+        label="Feedback sections"
+        variant={TabsVariant.Underline}
+        keepPanelsMounted={true}
+        selectedTabName={activeTab}
+        tabs={tabs}
+        onTabChange={(tab: Tab) => {
+          setActiveTab(tab.name as FeedbackTabName);
+        }}
+      />
     </Page>
   );
 };
