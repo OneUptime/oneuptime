@@ -183,6 +183,8 @@ const STEP_TYPE_ICON: Record<RunbookStepType, IconProp> = {
   [RunbookStepType.Kubectl]: IconProp.Cube,
   // Same: one command for an infrastructure resource's AI agent.
   [RunbookStepType.ResourceCommand]: IconProp.Server,
+  // Same: one external MCP call proxied through a project Runner.
+  [RunbookStepType.McpProxy]: IconProp.PuzzlePiece,
 };
 
 const STEP_TYPE_LABEL: Record<RunbookStepType, string> = {
@@ -196,6 +198,7 @@ const STEP_TYPE_LABEL: Record<RunbookStepType, string> = {
   [RunbookStepType.AI]: "AI",
   [RunbookStepType.Kubectl]: "kubectl",
   [RunbookStepType.ResourceCommand]: "AI agent command",
+  [RunbookStepType.McpProxy]: "MCP proxy",
 };
 
 function isTerminal(status?: RunbookExecutionStatus): boolean {

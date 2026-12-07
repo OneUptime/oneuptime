@@ -1,5 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import AIInsightEvidence, {
+  AIInsightCorrelationEvidence,
+  AIInsightImpactPriorityEvidence,
   DeployRegressionInsightEvidence,
   ExceptionInsightEvidence,
   ExceptionStackTraceInsightEvidence,
@@ -23,7 +25,10 @@ import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
  * section survives a JSON round trip with its real numbers intact.
  */
 
-type EvidenceSection = keyof AIInsightEvidence;
+type EvidenceSection = Exclude<
+  keyof AIInsightEvidence,
+  "impactPriority" | "codeOwners" | "correlation"
+>;
 
 /*
  * The compiler rejects this map if an AIInsightType is added without deciding
@@ -571,5 +576,94 @@ describe("AIInsightEvidence", () => {
     expect(roundTrip({ deployRegression: withResponse })).toEqual({
       deployRegression: withResponse,
     });
+  });
+
+  test("impactPriority metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const impactPriority: AIInsightImpactPriorityEvidence = {
+      score: 86.5,
+      band: "Critical",
+      explanation:
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+      explanationSentences: [
+        "Critical impact priority (86.5/100): driven by 420 affected users, 12x SLO error-budget burn, and Tier 1 (Critical) service.",
+        "Affects 420 unique users.",
+        "Burning SLO error budget at 12x.",
+      ],
+      availableFactorCount: 4,
+      totalFactorCount: 7,
+      factors: [
+        {
+          key: "affectedUsers",
+          label: "Affected Users",
+          rawScore: 87.4,
+          normalizedWeight: 0.3235,
+          contribution: 28.3,
+          summary: "420 affected users",
+        },
+      ],
+      affectedUsers: 420,
+      sloBurnRate: 12,
+      serviceTier: "Tier 1 (Critical)",
+      connectedServiceCount: 5,
+      dependentServiceCount: 3,
+      scoredAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      impactPriority,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
+  });
+
+  test("correlation metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const correlation: AIInsightCorrelationEvidence = {
+      episodeKey: "ep-1a2b3c4d5e6f7890",
+      isPrimary: false,
+      primaryFingerprint: "deploy-regression:svc-checkout:chg-42",
+      correlatedCount: 4,
+      correlatedTypes: [
+        AIInsightType.DeployRegression,
+        AIInsightType.NewException,
+        AIInsightType.TraceLatencyRegression,
+        AIInsightType.ErrorLogSpike,
+      ],
+      correlatedSummaries: [
+        {
+          fingerprint: "deploy-regression:svc-checkout:chg-42",
+          insightType: AIInsightType.DeployRegression,
+          title: "Deploy 2.3.1 regressed checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: true,
+        },
+        {
+          fingerprint: "new-exception:typeerror-checkout",
+          insightType: AIInsightType.NewException,
+          title: "New exception: TypeError in checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: false,
+        },
+      ],
+      unifiedSummary:
+        "Correlated episode (4 findings across checkout): primary DeployRegression — Deploy 2.3.1 regressed checkout.",
+      correlatedServices: ["checkout"],
+      commitSha: "1a2b3c4",
+      releaseVersion: "2.3.1",
+      suppressDuplicateFixDispatch: true,
+      truncatedSiblingCount: 2,
+      correlatedAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      correlation,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
   });
 });

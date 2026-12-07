@@ -93,6 +93,7 @@ describe("Runbook step-type maps", () => {
   test("the enum has the AI-only members the maps must cover", () => {
     expect(STEP_TYPES).toContain(RunbookStepType.Kubectl);
     expect(STEP_TYPES).toContain(RunbookStepType.ResourceCommand);
+    expect(STEP_TYPES).toContain(RunbookStepType.McpProxy);
   });
 
   for (const map of MAPS) {
@@ -170,10 +171,12 @@ describe("Runbook step-type maps", () => {
     const aiOnly: Array<RunbookStepType> = [
       RunbookStepType.Kubectl,
       RunbookStepType.ResourceCommand,
+      RunbookStepType.McpProxy,
     ];
 
     expect(offered).not.toContain(RunbookStepType.Kubectl);
     expect(offered).not.toContain(RunbookStepType.ResourceCommand);
+    expect(offered).not.toContain(RunbookStepType.McpProxy);
     expect([...offered].sort()).toEqual(
       STEP_TYPES.filter((type: RunbookStepType): boolean => {
         return !aiOnly.includes(type);

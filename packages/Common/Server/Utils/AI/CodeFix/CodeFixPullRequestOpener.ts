@@ -24,6 +24,10 @@ import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTas
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import FixVerificationStatus from "../../../../Types/AI/FixVerificationStatus";
 import {
+  FixReproductionEvidence,
+  parseFixReproductionEvidence,
+} from "../../../../Types/AI/FixReproductionStatus";
+import {
   CodeHost,
   CodeHostUrl,
 } from "../../../../Types/CodeRepository/CodeHost";
@@ -84,6 +88,7 @@ export interface FixPullRequestRequest {
   body: string;
   runnerVerificationStatus?: FixVerificationStatus | undefined;
   runnerVerificationSummary?: string | undefined;
+  reproductionEvidence?: FixReproductionEvidence | undefined;
   // Repository-relative file paths modified by the fix (used for CODEOWNERS reviewer requests).
   changedFiles?: Array<string> | undefined;
   // Set false to disable automatic CODEOWNERS reviewer requests. Default: true.
@@ -144,6 +149,8 @@ export default class CodeFixPullRequestOpener {
     const body: unknown = data["body"];
     const status: unknown = data["runnerVerificationStatus"];
     const summary: unknown = data["runnerVerificationSummary"];
+    const reproductionEvidence: FixReproductionEvidence | undefined =
+      parseFixReproductionEvidence(data["reproductionEvidence"]) ?? undefined;
     const changedFiles: Array<string> | undefined =
       CodeFixPullRequestOpener.readChangedFiles(data["changedFiles"]);
     const requestCodeOwnersReview: boolean | undefined =
@@ -166,6 +173,7 @@ export default class CodeFixPullRequestOpener {
         : undefined,
       runnerVerificationSummary:
         typeof summary === "string" ? summary : undefined,
+      ...(reproductionEvidence ? { reproductionEvidence } : {}),
       ...(changedFiles ? { changedFiles } : {}),
       ...(requestCodeOwnersReview !== undefined
         ? { requestCodeOwnersReview }

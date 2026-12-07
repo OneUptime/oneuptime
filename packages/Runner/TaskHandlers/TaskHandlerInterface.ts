@@ -16,6 +16,7 @@ import PullRequestCreator, {
 import PushedBranches, { PushedBranch } from "../Utils/PushedBranches";
 import RepositoryManager from "../Utils/RepositoryManager";
 import { VerificationOutcome } from "../Utils/BuildVerification";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 
 // Base interface for task result data
 export interface TaskResultData {
@@ -204,6 +205,7 @@ export abstract class BaseTaskHandler implements TaskHandler {
       body: string;
       summary: string;
       verification: VerificationOutcome;
+      reproductionEvidence?: FixReproductionEvidence | undefined;
       changedFiles?: Array<string> | undefined;
     },
   ): Promise<string | null> {
@@ -239,6 +241,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
       title: data.title,
       body: data.body,
       verification: data.verification,
+      ...(data.reproductionEvidence
+        ? { reproductionEvidence: data.reproductionEvidence }
+        : {}),
       changedFiles: data.changedFiles,
       repositoryPath: data.repositoryPath,
     });
@@ -270,6 +275,7 @@ export abstract class BaseTaskHandler implements TaskHandler {
       title: string;
       body: string;
       verification: VerificationOutcome;
+      reproductionEvidence?: FixReproductionEvidence | undefined;
       changedFiles?: Array<string> | undefined;
       repositoryPath?: string | undefined;
     },
@@ -289,6 +295,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
           body: PullRequestCreator.truncateBody(data.body),
           runnerVerificationStatus: data.verification.status,
           runnerVerificationSummary: data.verification.summary,
+          ...(data.reproductionEvidence
+            ? { reproductionEvidence: data.reproductionEvidence }
+            : {}),
           ...(data.changedFiles && data.changedFiles.length > 0
             ? { changedFiles: data.changedFiles }
             : {}),
@@ -341,6 +350,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
       baseRefName: data.baseBranch,
       runnerVerificationStatus: data.verification.status,
       runnerVerificationSummary: data.verification.summary,
+      ...(data.reproductionEvidence
+        ? { reproductionEvidence: data.reproductionEvidence }
+        : {}),
     });
 
     return prResult;

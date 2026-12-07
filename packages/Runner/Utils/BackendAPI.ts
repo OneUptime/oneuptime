@@ -7,6 +7,7 @@ import API from "Common/Utils/API";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import {
   getInfrastructureFixTaskContext,
   getTelemetryLeakFixTaskContext,
@@ -307,6 +308,8 @@ export interface OpenPullRequestOptions {
   // Outcome of the pre-PR build/test verification loop (Passed/Failed/Skipped).
   runnerVerificationStatus?: string | undefined;
   runnerVerificationSummary?: string | undefined;
+  // Structured Red-to-Green reproduction verification evidence (issue #13198).
+  reproductionEvidence?: FixReproductionEvidence | undefined;
   // Repository-relative files changed by this fix (used by server for CODEOWNERS reviewer requests).
   changedFiles?: Array<string> | undefined;
 }
@@ -338,6 +341,8 @@ export interface RecordPullRequestOptions {
   // Outcome of the pre-PR build/test verification loop (Passed/Failed/Skipped).
   runnerVerificationStatus?: string;
   runnerVerificationSummary?: string;
+  // Structured Red-to-Green reproduction verification evidence (issue #13198).
+  reproductionEvidence?: FixReproductionEvidence | undefined;
 }
 
 export interface RecordPullRequestResult {
@@ -985,6 +990,12 @@ export default class BackendAPI {
         ...(options.runnerVerificationSummary
           ? { runnerVerificationSummary: options.runnerVerificationSummary }
           : {}),
+        ...(options.reproductionEvidence
+          ? {
+              reproductionEvidence:
+                options.reproductionEvidence as unknown as JSONObject,
+            }
+          : {}),
         ...(options.changedFiles && options.changedFiles.length > 0
           ? { changedFiles: options.changedFiles }
           : {}),
@@ -1103,6 +1114,12 @@ export default class BackendAPI {
         baseRefName: options.baseRefName,
         runnerVerificationStatus: options.runnerVerificationStatus,
         runnerVerificationSummary: options.runnerVerificationSummary,
+        ...(options.reproductionEvidence
+          ? {
+              reproductionEvidence:
+                options.reproductionEvidence as unknown as JSONObject,
+            }
+          : {}),
       },
       options: RunnerAPIRequest.getDefaultRequestOptions({
         retries: RECORD_PULL_REQUEST_RETRIES,

@@ -76,6 +76,7 @@ export const getAIGenerateTextDocumentation: AIDocumentationFunction = (
         paragraphs: [
           "System Instructions, Prompt and Context together can be up to 50,000 characters. A request is tried once and stops after at most 60 seconds, and at most three AI steps run at once in a project. Anything over a limit takes **Error**.",
           "**Temperature** (0 to 1, default 0.2) controls how much the wording varies. **Maximum Output Tokens** (1 to 4096, default 1024) caps the length of the answer.",
+          "Under **More fields**, **Use Observability Tools** grants bounded read-only queries against logs, metrics, traces, exceptions, incidents, SLOs and recent changes (up to **Maximum Steps**, 1 to 15, default 5). **Output JSON Schema** enforces validated JSON in **Structured Output** for deterministic **If / Else** and **Switch / Case** branching.",
         ],
       },
       {

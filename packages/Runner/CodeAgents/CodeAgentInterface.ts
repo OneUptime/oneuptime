@@ -1,4 +1,5 @@
 import TaskLogger from "../Utils/TaskLogger";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 
 /*
  * Configuration for the code agent's LLM access. Completions are
@@ -48,6 +49,12 @@ export interface CodeAgentTask {
    * in it (RepositoryInstructions).
    */
   skipsChangeChecks?: boolean;
+  /*
+   * When true (FixException, FixFromIncident, FixPerformance on a Runner that
+   * can execute commands), the agent tracks Red-to-Green reproduction phases
+   * and returns structured FixReproductionEvidence (issue #13198).
+   */
+  reproduceBeforeFixing?: boolean;
 }
 
 // Result from the code agent execution
@@ -60,6 +67,13 @@ export interface CodeAgentResult {
   exitCode?: number;
   // The turn ended by asking the person a question (allowQuestions).
   needsInput?: boolean;
+  // Structured Red-to-Green reproduction evidence when reproduceBeforeFixing was enabled.
+  reproductionEvidence?: FixReproductionEvidence;
+  /*
+   * Exact contents of reproduction test file(s) at Red confirmation so the
+   * surrounding pipeline can re-check test weakening after repair passes.
+   */
+  reproductionRedSnapshots?: Record<string, string>;
 }
 
 // Progress event from the code agent
