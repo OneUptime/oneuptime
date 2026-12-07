@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-当你的服务商要求 TLS 时，请设置 `DATABASE_SSL_ENABLED=true` 和 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`，让 OneUptime 校验数据库的证书。把签发该证书的 CA 写入 `DATABASE_SSL_CA`，除非它由公共 CA 签发，如 Azure Database for PostgreSQL：Amazon RDS 和 Google Cloud SQL 有自己的 CA（[每个服务商需要的 CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)）。只有当它要求客户端证书时，才设置 `DATABASE_SSL_CERT` 和 `DATABASE_SSL_KEY`。
+当你的服务商要求 TLS 时，请设置 `DATABASE_SSL_ENABLED=true` 和 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`，让 OneUptime 校验数据库的证书。把签发该证书的 CA 写入 `DATABASE_SSL_CA`，除非它由公共 CA 签发，如 Azure Database for PostgreSQL：Amazon RDS 和 Google Cloud SQL 有自己的 CA（[每个服务商需要的 CA](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)）。只有当它要求客户端证书时，才设置 `DATABASE_SSL_CERT` 和 `DATABASE_SSL_KEY`。
 @tab Kubernetes
 在该 release 使用的 `values.yaml` 中关闭 chart 的 PostgreSQL，并指定你的 PostgreSQL：
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-当你的服务商要求 TLS 时，请设置 `externalPostgres.ssl.enabled: true` 和 `externalPostgres.ssl.verify: true`，让 OneUptime 校验数据库的证书，并把签发该证书的 CA 写入 `externalPostgres.ssl.ca`，除非它由公共 CA 签发（[每个服务商需要的 CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)）。只有当它要求客户端证书时，才设置 `externalPostgres.ssl.cert` 和 `externalPostgres.ssl.key`。
+当你的服务商要求 TLS 时，请设置 `externalPostgres.ssl.enabled: true` 和 `externalPostgres.ssl.verify: true`，让 OneUptime 校验数据库的证书，并把签发该证书的 CA 写入 `externalPostgres.ssl.ca`，除非它由公共 CA 签发（[每个服务商需要的 CA](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)）。只有当它要求客户端证书时，才设置 `externalPostgres.ssl.cert` 和 `externalPostgres.ssl.key`。
 :::
 
 ### 恢复到托管 PostgreSQL

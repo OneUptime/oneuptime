@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-Quand votre fournisseur demande TLS, définissez `DATABASE_SSL_ENABLED=true` et `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, pour que OneUptime vérifie le certificat de la base de données. Mettez la CA qui l'a signé dans `DATABASE_SSL_CA`, sauf si une CA publique l'a signé, comme chez Azure Database for PostgreSQL : Amazon RDS et Google Cloud SQL ont la leur ([la CA qu'il faut à chaque fournisseur](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Ne définissez `DATABASE_SSL_CERT` et `DATABASE_SSL_KEY` que s'il demande un certificat client.
+Quand votre fournisseur demande TLS, définissez `DATABASE_SSL_ENABLED=true` et `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, pour que OneUptime vérifie le certificat de la base de données. Mettez la CA qui l'a signé dans `DATABASE_SSL_CA`, sauf si une CA publique l'a signé, comme chez Azure Database for PostgreSQL : Amazon RDS et Google Cloud SQL ont la leur ([la CA qu'il faut à chaque fournisseur](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Ne définissez `DATABASE_SSL_CERT` et `DATABASE_SSL_KEY` que s'il demande un certificat client.
 @tab Kubernetes
 Désactivez le PostgreSQL du chart, et nommez le vôtre, dans le `values.yaml` avec lequel tourne la release :
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-Quand votre fournisseur demande TLS, définissez `externalPostgres.ssl.enabled: true` et `externalPostgres.ssl.verify: true`, pour que OneUptime vérifie le certificat de la base de données, avec la CA qui l'a signé dans `externalPostgres.ssl.ca`, sauf si une CA publique l'a signé ([la CA qu'il faut à chaque fournisseur](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Ne définissez `externalPostgres.ssl.cert` et `externalPostgres.ssl.key` que s'il demande un certificat client.
+Quand votre fournisseur demande TLS, définissez `externalPostgres.ssl.enabled: true` et `externalPostgres.ssl.verify: true`, pour que OneUptime vérifie le certificat de la base de données, avec la CA qui l'a signé dans `externalPostgres.ssl.ca`, sauf si une CA publique l'a signé ([la CA qu'il faut à chaque fournisseur](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Ne définissez `externalPostgres.ssl.cert` et `externalPostgres.ssl.key` que s'il demande un certificat client.
 :::
 
 ### Restaurer dans le PostgreSQL managé

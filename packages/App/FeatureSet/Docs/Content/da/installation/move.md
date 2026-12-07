@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-Når din udbyder kræver TLS, så sæt `DATABASE_SSL_ENABLED=true` og `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, så OneUptime tjekker databasens certifikat. Læg den CA, der har udstedt det, i `DATABASE_SSL_CA`, medmindre en offentlig CA har, som hos Azure Database for PostgreSQL: Amazon RDS og Google Cloud SQL har deres egen ([den CA, hver udbyder kræver](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Sæt kun `DATABASE_SSL_CERT` og `DATABASE_SSL_KEY`, når den beder om et klientcertifikat.
+Når din udbyder kræver TLS, så sæt `DATABASE_SSL_ENABLED=true` og `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, så OneUptime tjekker databasens certifikat. Læg den CA, der har udstedt det, i `DATABASE_SSL_CA`, medmindre en offentlig CA har, som hos Azure Database for PostgreSQL: Amazon RDS og Google Cloud SQL har deres egen ([den CA, hver udbyder kræver](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Sæt kun `DATABASE_SSL_CERT` og `DATABASE_SSL_KEY`, når den beder om et klientcertifikat.
 @tab Kubernetes
 Slå chartets PostgreSQL fra, og nævn din egen, i den `values.yaml`, releasen kører med:
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-Når din udbyder kræver TLS, så sæt `externalPostgres.ssl.enabled: true` og `externalPostgres.ssl.verify: true`, så OneUptime tjekker databasens certifikat, med den CA, der har udstedt det, i `externalPostgres.ssl.ca`, medmindre en offentlig CA har ([den CA, hver udbyder kræver](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Sæt kun `externalPostgres.ssl.cert` og `externalPostgres.ssl.key`, når den beder om et klientcertifikat.
+Når din udbyder kræver TLS, så sæt `externalPostgres.ssl.enabled: true` og `externalPostgres.ssl.verify: true`, så OneUptime tjekker databasens certifikat, med den CA, der har udstedt det, i `externalPostgres.ssl.ca`, medmindre en offentlig CA har ([den CA, hver udbyder kræver](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Sæt kun `externalPostgres.ssl.cert` og `externalPostgres.ssl.key`, når den beder om et klientcertifikat.
 :::
 
 ### Gendan i den administrerede PostgreSQL
