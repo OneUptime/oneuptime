@@ -23,6 +23,21 @@ import {
   MAX_STORED_MCP_RESULT_CHARS,
 } from "../../../../Types/AutoRemediation/ExternalMcpToolCallPlan";
 import {
+  CompensatingRollbackOutcome,
+  CompensatingRollbackStatus,
+  McpCompensatingRollbackPlan,
+  McpCompensatingRollbackStep,
+  McpCompensatingRollbackStepStatus,
+  McpCompensatingRollbackSummary,
+  McpCompensatingToolBinding,
+  buildMcpCompensatingRollbackPlan,
+  summarizeMcpCompensatingRollback,
+} from "../../../../Types/AutoRemediation/CompensatingAction";
+import {
+  ExternalMcpServerTool,
+  readExternalMcpServerTools,
+} from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
+import {
   EVERY_EXTERNAL_MCP_SERVER,
   ExternalMcpServerAllowance,
   getExternalMcpServerAllowance,
@@ -61,8 +76,11 @@ import McpRunToolkit, {
   McpChangeDecision,
   McpChangeOutcome,
   McpToolCallRequest,
+  readArgumentsTheToolTakes,
 } from "../Mcp/McpRunToolkit";
+import { McpToolDescription, McpToolList } from "../Mcp/McpClient";
 import McpClientError from "../Mcp/McpClientError";
+import { getMcpToolFingerprint } from "../Mcp/McpToolFingerprint";
 import { McpToolResultText, readMcpToolResult } from "../Mcp/McpToolResult";
 import AiCommandKillSwitch, {
   AI_MCP_CALLS_OFF_MESSAGE,
@@ -76,13 +94,25 @@ import RemediationChatMessage from "../../AutoRemediation/RemediationChatMessage
 import { MessageBlocksByWorkspaceType } from "../../../Services/WorkspaceNotificationRuleService";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import ProductBrandingText from "../../ProductBrandingText";
-import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../../../Utils/Markdown/FeedMarkdown";
+import { JSONObject } from "../../../../Types/JSON";
 import {
   buildExplainNoFixTool,
   EXPLAIN_NO_FIX_RULE,
 } from "./RemediationRoundRun";
 import RemediationReadAudience from "./RemediationReadAudience";
 import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
+import {
+  PolicyActionCategory,
+  PolicyExecutionPlane,
+  PolicyGatewayEvaluationResult,
+  PolicyRiskTier,
+  PolicyTarget,
+} from "../../../../Types/Policy/PolicyGateway";
+import PolicyGatewayService from "../../Policy/PolicyGatewayService";
 
 /*
  * AUTO-REMEDIATION THROUGH THE PROJECT'S EXTERNAL MCP SERVERS.
@@ -114,9 +144,10 @@ import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
  *      monitors), Suggested (waiting for a click), or NoneApplicable.
  *
  * What a server answers is data from outside OneUptime: framed as such,
- * redacted, and it never changes a rule or an approval. A fix never undoes
- * itself: an MCP tool has no undo OneUptime can know of, so a fix that does
- * not recover the service is reported for a person, never rolled back.
+ * redacted, and it never changes a rule or an approval. When a fix fails
+ * verification and compensating undo tool bindings are configured, OneUptime
+ * runs them in strict reverse order of succeeded write calls (with single-shot
+ * CAS, kill-switch, and rug-pull fingerprint guards).
  *
  * Its plan and outcome are posted where everyone who may see the incident
  * or alert reads them, so OneUptime's own tools read only what all of them
@@ -132,6 +163,12 @@ const DEFAULT_VERIFICATION_WINDOW_MINUTES: number = 15;
 const APPROVED_CALLS_LOCK_NAMESPACE: string = "AutoRemediationMcpToolCalls";
 const APPROVED_CALLS_LOCK_TIMEOUT_MS: number = 15 * 60 * 1000;
 const APPROVED_CALLS_LOCK_RENEW_INTERVAL_MS: number = 60 * 1000;
+
+const DEFAULT_COMPENSATING_ROLLBACK_STEP_TIMEOUT_MS: number = 60 * 1000;
+const MAX_COMPENSATING_ROLLBACK_STEP_TIMEOUT_MS: number = 5 * 60 * 1000;
+const DEFAULT_COMPENSATING_ROLLBACK_TOTAL_TIMEOUT_MS: number = 3 * 60 * 1000;
+const MAX_COMPENSATING_ROLLBACK_TOTAL_TIMEOUT_MS: number = 10 * 60 * 1000;
+const MAX_FEED_ROLLBACK_ERROR_CHARS: number = 300;
 
 /*
  * Lock duration for executeApprovedCalls: at least 15 minutes, scaled up when
@@ -196,6 +233,70 @@ function capText(text: string, maxChars: number): string {
   return text.length > maxChars
     ? `${text.slice(0, maxChars)}\n… [truncated]`
     : text;
+}
+
+function readOptionalStringArg(
+  args: JSONObject | undefined,
+  keys: ReadonlyArray<string>,
+): string | undefined {
+  if (!args) {
+    return undefined;
+  }
+
+  for (const key of keys) {
+    const value: unknown = args[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+
+  return undefined;
+}
+
+function buildMcpPolicyTarget(data: {
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  arguments: JSONObject;
+}): PolicyTarget {
+  const namespace: string | undefined = readOptionalStringArg(data.arguments, [
+    "namespace",
+    "k8sNamespace",
+    "kubeNamespace",
+  ]);
+  const environment: string | undefined = readOptionalStringArg(
+    data.arguments,
+    ["environment", "env"],
+  );
+  const repository: string | undefined = readOptionalStringArg(data.arguments, [
+    "repository",
+    "repo",
+  ]);
+  const branchName: string | undefined = readOptionalStringArg(data.arguments, [
+    "branchName",
+    "branch",
+  ]);
+  const resourceType: string | undefined = readOptionalStringArg(
+    data.arguments,
+    ["resourceType", "kind"],
+  );
+  const resourceId: string | undefined = readOptionalStringArg(data.arguments, [
+    "resourceId",
+    "resource",
+    "service",
+  ]);
+
+  return {
+    mcpServerId: data.serverId,
+    mcpServerName: data.serverName,
+    mcpToolName: data.toolName,
+    ...(namespace ? { namespace } : {}),
+    ...(environment ? { environment } : {}),
+    ...(repository ? { repository } : {}),
+    ...(branchName ? { branchName } : {}),
+    ...(resourceType ? { resourceType } : {}),
+    ...(resourceId ? { resourceId } : {}),
+  };
 }
 
 export default class McpRemediationRunner {
@@ -337,6 +438,7 @@ export default class McpRemediationRunner {
             request: McpToolCallRequest,
           ): Promise<McpChangeDecision> => {
             return await this.decideChange({
+              projectId,
               suggestionId,
               plan,
               request,
@@ -558,6 +660,7 @@ export default class McpRemediationRunner {
    * MAX_MCP_TOOL_CALLS_PER_FIX of either.
    */
   public static async decideChange(data: {
+    projectId?: ObjectID | undefined;
     suggestionId: ObjectID;
     plan: ExternalMcpToolCallPlan;
     request: McpToolCallRequest;
@@ -572,6 +675,44 @@ export default class McpRemediationRunner {
       };
     }
 
+    let effectiveMode: McpFixMode = data.mode;
+    let policyDowngradeSummary: string | null = null;
+
+    if (data.projectId) {
+      const policyResult: PolicyGatewayEvaluationResult =
+        await PolicyGatewayService.evaluate({
+          projectId: data.projectId.toString(),
+          plane: PolicyExecutionPlane.ExternalMcp,
+          action: "mcp_tool_call",
+          riskTier: PolicyRiskTier.StandardWrite,
+          category: PolicyActionCategory.ReliabilityFix,
+          isReliabilityFix: true,
+          isAutomated: data.mode === "MakeChanges",
+          target: buildMcpPolicyTarget({
+            serverId: request.serverId,
+            serverName: request.serverName,
+            toolName: request.toolName,
+            arguments: request.arguments,
+          }),
+          correlationId: data.suggestionId.toString(),
+        });
+
+      if (policyResult.decision.denied) {
+        return {
+          run: false,
+          textForLlm: `Not ${data.mode === "MakeChanges" ? "made" : "recorded"}: blocked by policy gateway (${policyResult.decision.summary}) Nothing was sent.`,
+        };
+      }
+
+      if (
+        data.mode === "MakeChanges" &&
+        policyResult.decision.requiresApproval
+      ) {
+        effectiveMode = "Propose";
+        policyDowngradeSummary = policyResult.decision.summary;
+      }
+    }
+
     const call: ExternalMcpToolCall = {
       sequence: plan.calls.length + 1,
       serverId: request.serverId,
@@ -579,18 +720,20 @@ export default class McpRemediationRunner {
       toolName: request.toolName,
       arguments: request.arguments,
       status:
-        data.mode === "MakeChanges"
+        effectiveMode === "MakeChanges"
           ? ExternalMcpToolCallStatus.Running
           : ExternalMcpToolCallStatus.Proposed,
     };
 
-    if (data.mode === "Propose") {
+    if (effectiveMode === "Propose") {
       plan.calls.push(call);
       await this.persistPlan(data.suggestionId, plan);
 
       return {
         run: false,
-        textForLlm: `Recorded for approval as change ${call.sequence}: ${request.toolName} on ${request.serverName} runs only when a person approves this fix with one click. Nothing was sent.`,
+        textForLlm: policyDowngradeSummary
+          ? `Recorded for approval as change ${call.sequence}: policy gateway requires human approval before ${request.toolName} on ${request.serverName} may run (${policyDowngradeSummary}). Nothing was sent.`
+          : `Recorded for approval as change ${call.sequence}: ${request.toolName} on ${request.serverName} runs only when a person approves this fix with one click. Nothing was sent.`,
       };
     }
 
@@ -1035,6 +1178,33 @@ export default class McpRemediationRunner {
           continue;
         }
 
+        const approvedPolicy: PolicyGatewayEvaluationResult =
+          await PolicyGatewayService.evaluate({
+            projectId: suggestion.projectId!.toString(),
+            plane: PolicyExecutionPlane.ExternalMcp,
+            action: "mcp_tool_call_approved",
+            riskTier: PolicyRiskTier.StandardWrite,
+            category: PolicyActionCategory.ReliabilityFix,
+            isReliabilityFix: true,
+            isAutomated: false,
+            target: buildMcpPolicyTarget({
+              serverId: call.serverId,
+              serverName: call.serverNameSnapshot,
+              toolName: call.toolName,
+              arguments: call.arguments,
+            }),
+            correlationId: data.suggestionId.toString(),
+          });
+
+        if (approvedPolicy.decision.denied) {
+          call.status = ExternalMcpToolCallStatus.Failed;
+          call.completedAt = call.startedAt;
+          call.errorMessage = approvedPolicy.decision.summary;
+          stopReason = "Skipped because an earlier change failed.";
+          await this.persistPlan(data.suggestionId, plan);
+          continue;
+        }
+
         call.status = ExternalMcpToolCallStatus.Running;
         await this.persistPlan(data.suggestionId, plan);
 
@@ -1118,6 +1288,640 @@ export default class McpRemediationRunner {
         }
       }
     }
+  }
+
+  // ---- compensating rollback ------------------------------------------------
+
+  /*
+   * Executes compensating undo tool calls in strict REVERSE order for a failed
+   * External MCP remediation suggestion.
+   *
+   * Safety & resilience guarantees:
+   *   - Single-shot atomic DB CAS guard (`attemptMcpCompensatingRollbackClaim`):
+   *     concurrent verifier ticks never double-execute undo calls.
+   *   - Only rolls back forward write calls that actually Succeeded (skips
+   *     Failed, Running, Proposed, Skipped, and read-only calls).
+   *   - Re-checks the project AI kill switch (`AiCommandKillSwitch`) live
+   *     before every undo step (fail closed when off or unreadable).
+   *   - Re-checks server enabled status & tenant ownership (`projectId`).
+   *   - Verifies each undo tool's live definition against its expected SHA-256
+   *     fingerprint (`getMcpToolFingerprint`) before calling it (rug-pull
+   *     protection), and filters arguments through the tool's input schema.
+   *   - Enforces bounded per-step and total rollback timeouts.
+   *   - Partial-failure resilient: when one undo step fails, continues all
+   *     remaining reverse-order undo steps and reports every step's outcome
+   *     clearly on the persisted plan and redacted feed summary.
+   *   - Redacts secrets via both connection credential redaction and generic
+   *     `ToolResultSerializer.redact`.
+   *   - Never throws.
+   */
+  @CaptureSpan()
+  public static async executeCompensatingRollback(data: {
+    suggestion: AutoRemediationSuggestion;
+    stepTimeoutMs?: number | undefined;
+    totalTimeoutMs?: number | undefined;
+    bindingsByServerId?:
+      | Record<string, Array<McpCompensatingToolBinding>>
+      | undefined;
+  }): Promise<McpCompensatingRollbackExecutionResult> {
+    const { suggestion } = data;
+
+    if (!suggestion.id || !suggestion.projectId) {
+      return {
+        outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+        succeededCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        summary: "Missing suggestion or project context for MCP rollback.",
+      };
+    }
+
+    const connections: Map<string, ExternalMcpServerConnection> = new Map<
+      string,
+      ExternalMcpServerConnection
+    >();
+    const liveToolsByServerId: Map<
+      string,
+      { tools: Map<string, McpToolDescription>; error?: string | undefined }
+    > = new Map();
+
+    let plan: ExternalMcpToolCallPlan | null = null;
+    let rollbackPlan: McpCompensatingRollbackPlan | null = null;
+    let claimedSuggestion: AutoRemediationSuggestion = suggestion;
+
+    try {
+      const fresh: AutoRemediationSuggestion | null =
+        await AutoRemediationSuggestionService.findOneById({
+          id: suggestion.id,
+          select: {
+            _id: true,
+            projectId: true,
+            suggestionType: true,
+            mcpToolCallPlan: true,
+            verificationStatus: true,
+            incidentId: true,
+            alertId: true,
+            ruleNameSnapshot: true,
+          },
+          props: { isRoot: true },
+        });
+
+      if (
+        !fresh ||
+        fresh.projectId?.toString() !== suggestion.projectId.toString() ||
+        fresh.suggestionType !== AutoRemediationSuggestionType.McpToolCalls
+      ) {
+        return {
+          outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+          succeededCount: 0,
+          failedCount: 0,
+          skippedCount: 0,
+          summary:
+            "MCP remediation suggestion no longer exists in this project.",
+        };
+      }
+
+      if (
+        fresh.verificationStatus !== AutoRemediationVerificationStatus.Failed
+      ) {
+        return {
+          outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+          succeededCount: 0,
+          failedCount: 0,
+          skippedCount: 0,
+          summary:
+            "Compensating rollback only runs after verification has settled as Failed.",
+        };
+      }
+
+      claimedSuggestion = fresh;
+      plan = ExternalMcpToolCallPlanUtil.parse(fresh.mcpToolCallPlan);
+
+      if (!plan || plan.calls.length === 0) {
+        return {
+          outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+          succeededCount: 0,
+          failedCount: 0,
+          skippedCount: 0,
+          summary: "No MCP tool calls were recorded for this suggestion.",
+        };
+      }
+
+      if (
+        plan.compensatingRollback &&
+        plan.compensatingRollback.status !==
+          CompensatingRollbackStatus.NotAttempted
+      ) {
+        const prior: McpCompensatingRollbackSummary =
+          summarizeMcpCompensatingRollback(plan.compensatingRollback);
+
+        return {
+          outcome: CompensatingRollbackOutcome.AlreadyAttempted,
+          rollbackPlan: plan.compensatingRollback,
+          succeededCount: prior.succeededCount,
+          failedCount: prior.failedCount,
+          skippedCount: prior.skippedCount,
+          summary:
+            plan.compensatingRollback.summary ||
+            "Compensating rollback was already attempted for this MCP remediation.",
+        };
+      }
+
+      const succeededWriteCalls: Array<ExternalMcpToolCall> = plan.calls.filter(
+        (call: ExternalMcpToolCall): boolean => {
+          return (
+            call.status === ExternalMcpToolCallStatus.Succeeded &&
+            call.wasReadOnly !== true
+          );
+        },
+      );
+
+      if (succeededWriteCalls.length === 0) {
+        return {
+          outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+          succeededCount: 0,
+          failedCount: 0,
+          skippedCount: plan.calls.length,
+          summary:
+            "No succeeded MCP write calls to roll back for this suggestion.",
+        };
+      }
+
+      const targetServerIds: Array<string> = Array.from(
+        new Set<string>(
+          succeededWriteCalls.map((call: ExternalMcpToolCall): string => {
+            return call.serverId.toLowerCase();
+          }),
+        ),
+      );
+
+      const servers: Array<ExternalMcpServer> =
+        await ExternalMcpServerService.findServersForRun({
+          projectId: suggestion.projectId,
+          allowance: {
+            isEveryServer: false,
+            serverIds: targetServerIds,
+          },
+          includeTools: true,
+        });
+
+      const serverById: Map<string, ExternalMcpServer> = new Map<
+        string,
+        ExternalMcpServer
+      >();
+      const mergedBindingsByServerId: Record<
+        string,
+        Array<McpCompensatingToolBinding>
+      > = {};
+      const readOnlyToolsByServerId: Record<string, Set<string>> = {};
+      const undoToolFingerprintsByServerId: Record<
+        string,
+        Record<string, string>
+      > = {};
+
+      if (data.bindingsByServerId) {
+        for (const [serverKey, list] of Object.entries(
+          data.bindingsByServerId,
+        )) {
+          mergedBindingsByServerId[serverKey.toLowerCase()] = [...list];
+        }
+      }
+
+      for (const server of servers) {
+        const serverIdStr: string | undefined = server.id?.toString();
+
+        if (
+          !serverIdStr ||
+          server.projectId?.toString() !== suggestion.projectId.toString() ||
+          server.isEnabled === false
+        ) {
+          continue;
+        }
+
+        const key: string = serverIdStr.toLowerCase();
+        serverById.set(key, server);
+
+        const storedTools: Array<ExternalMcpServerTool> =
+          readExternalMcpServerTools(server.tools);
+
+        const readOnlySet: Set<string> = new Set<string>();
+        const fingerprints: Record<string, string> = {};
+        const serverBindings: Array<McpCompensatingToolBinding> =
+          mergedBindingsByServerId[key] || [];
+
+        for (const tool of storedTools) {
+          if (tool.readsOnly) {
+            readOnlySet.add(tool.name);
+          }
+
+          if (tool.fingerprint) {
+            fingerprints[tool.name] = tool.fingerprint;
+          }
+
+          if (tool.compensatingAction) {
+            const alreadyPresent: boolean = serverBindings.some(
+              (existing: McpCompensatingToolBinding): boolean => {
+                return (
+                  existing.writeToolName ===
+                  tool.compensatingAction!.writeToolName
+                );
+              },
+            );
+
+            if (!alreadyPresent) {
+              serverBindings.push(tool.compensatingAction);
+            }
+          }
+        }
+
+        readOnlyToolsByServerId[key] = readOnlySet;
+        undoToolFingerprintsByServerId[key] = fingerprints;
+
+        if (serverBindings.length > 0) {
+          mergedBindingsByServerId[key] = serverBindings;
+        }
+      }
+
+      rollbackPlan = buildMcpCompensatingRollbackPlan({
+        plan,
+        bindingsByServerId: mergedBindingsByServerId,
+        readOnlyToolsByServerId,
+        undoToolFingerprintsByServerId,
+      });
+
+      if (rollbackPlan.steps.length === 0) {
+        return {
+          outcome: CompensatingRollbackOutcome.NoRollbackConfigured,
+          rollbackPlan,
+          succeededCount: 0,
+          failedCount: 0,
+          skippedCount: rollbackPlan.skippedCalls?.length || 0,
+          summary:
+            "No compensating undo actions were configured for the succeeded MCP tool calls.",
+        };
+      }
+
+      rollbackPlan.status = CompensatingRollbackStatus.Running;
+      rollbackPlan.startedAt = OneUptimeDate.getCurrentDate().toISOString();
+      plan.compensatingRollback = rollbackPlan;
+
+      const claimed: number =
+        await AutoRemediationSuggestionService.attemptMcpCompensatingRollbackClaim(
+          {
+            suggestionId: suggestion.id,
+            updatedMcpToolCallPlan: ExternalMcpToolCallPlanUtil.toJSON(plan),
+          },
+        );
+
+      if (claimed === 0) {
+        return {
+          outcome: CompensatingRollbackOutcome.AlreadyAttempted,
+          succeededCount: 0,
+          failedCount: 0,
+          skippedCount: 0,
+          summary:
+            "Compensating rollback was already claimed by another worker.",
+        };
+      }
+
+      const stepTimeoutCapMs: number = Math.max(
+        1000,
+        Math.min(
+          MAX_COMPENSATING_ROLLBACK_STEP_TIMEOUT_MS,
+          data.stepTimeoutMs ?? DEFAULT_COMPENSATING_ROLLBACK_STEP_TIMEOUT_MS,
+        ),
+      );
+      const totalTimeoutBudgetMs: number = Math.max(
+        1000,
+        Math.min(
+          MAX_COMPENSATING_ROLLBACK_TOTAL_TIMEOUT_MS,
+          data.totalTimeoutMs ?? DEFAULT_COMPENSATING_ROLLBACK_TOTAL_TIMEOUT_MS,
+        ),
+      );
+      const deadlineAtMs: number = Date.now() + totalTimeoutBudgetMs;
+
+      for (const step of rollbackPlan.steps) {
+        // Steps that already failed argument resolution stay Failed; continue remaining steps.
+        if (step.status === McpCompensatingRollbackStepStatus.Failed) {
+          if (step.errorMessage) {
+            step.errorMessage = capText(
+              ToolResultSerializer.redact(step.errorMessage).text,
+              2000,
+            );
+          }
+          step.completedAt =
+            step.completedAt || OneUptimeDate.getCurrentDate().toISOString();
+          await this.persistPlan(suggestion.id, plan);
+          continue;
+        }
+
+        const remainingBudgetMs: number = deadlineAtMs - Date.now();
+
+        if (remainingBudgetMs <= 0) {
+          step.status = McpCompensatingRollbackStepStatus.Failed;
+          step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+          step.errorMessage =
+            "Compensating rollback exceeded its total time budget before this undo step could run.";
+          await this.persistPlan(suggestion.id, plan);
+          continue;
+        }
+
+        // Re-check project AI kill switch live before every undo step (fail closed).
+        const aiOffReason: string | null = await this.getAiOffReason(
+          suggestion.projectId,
+        );
+
+        if (aiOffReason) {
+          step.status = McpCompensatingRollbackStepStatus.Failed;
+          step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+          step.errorMessage = capText(
+            ToolResultSerializer.redact(aiOffReason).text,
+            2000,
+          );
+          await this.persistPlan(suggestion.id, plan);
+          continue;
+        }
+
+        const serverKey: string = step.serverId.toLowerCase();
+        const server: ExternalMcpServer | undefined = serverById.get(serverKey);
+
+        if (!server) {
+          step.status = McpCompensatingRollbackStepStatus.Failed;
+          step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+          step.errorMessage = `The MCP server "${step.serverNameSnapshot}" was turned off or removed, so the undo call "${step.undoToolName}" was not sent.`;
+          await this.persistPlan(suggestion.id, plan);
+          continue;
+        }
+
+        let connection: ExternalMcpServerConnection | undefined =
+          connections.get(serverKey);
+
+        if (!connection) {
+          connection = ExternalMcpServerConnection.fromServer(server);
+          connections.set(serverKey, connection);
+        }
+
+        // Load live tool definitions once per server to verify existence & rug-pull fingerprint.
+        let cachedTools:
+          | {
+              tools: Map<string, McpToolDescription>;
+              error?: string | undefined;
+            }
+          | undefined = liveToolsByServerId.get(serverKey);
+
+        if (!cachedTools) {
+          try {
+            const toolList: McpToolList = await connection.listTools();
+            const map: Map<string, McpToolDescription> = new Map<
+              string,
+              McpToolDescription
+            >();
+
+            for (const tool of toolList.tools) {
+              map.set(tool.name, tool);
+            }
+
+            cachedTools = { tools: map };
+          } catch (error) {
+            const rawError: string =
+              error instanceof McpClientError
+                ? error.message
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
+            cachedTools = {
+              tools: new Map<string, McpToolDescription>(),
+              error: capText(
+                ToolResultSerializer.redact(connection.redact(rawError)).text,
+                2000,
+              ),
+            };
+          }
+
+          liveToolsByServerId.set(serverKey, cachedTools);
+        }
+
+        if (cachedTools.error) {
+          step.status = McpCompensatingRollbackStepStatus.Failed;
+          step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+          step.errorMessage = `Could not inspect tools on MCP server "${step.serverNameSnapshot}" before undo: ${cachedTools.error}`;
+          await this.persistPlan(suggestion.id, plan);
+          continue;
+        }
+
+        const liveTool: McpToolDescription | undefined = cachedTools.tools.get(
+          step.undoToolName,
+        );
+
+        if (!liveTool) {
+          step.status = McpCompensatingRollbackStepStatus.Failed;
+          step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+          step.errorMessage = `Undo tool "${step.undoToolName}" is not offered by MCP server "${step.serverNameSnapshot}".`;
+          await this.persistPlan(suggestion.id, plan);
+          continue;
+        }
+
+        if (step.expectedUndoToolFingerprint) {
+          const liveFingerprint: string = getMcpToolFingerprint(liveTool);
+
+          if (liveFingerprint !== step.expectedUndoToolFingerprint) {
+            step.status = McpCompensatingRollbackStepStatus.Failed;
+            step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+            step.errorMessage = `Refused undo call "${step.undoToolName}" on MCP server "${step.serverNameSnapshot}": the tool definition fingerprint changed since configuration (possible rug-pull).`;
+            await this.persistPlan(suggestion.id, plan);
+            continue;
+          }
+        }
+
+        const safeArgs: JSONObject = readArgumentsTheToolTakes(
+          liveTool.inputSchema,
+          step.undoArguments,
+        );
+
+        step.status = McpCompensatingRollbackStepStatus.Running;
+        step.startedAt = OneUptimeDate.getCurrentDate().toISOString();
+        await this.persistPlan(suggestion.id, plan);
+
+        const callTimeoutMs: number = Math.max(
+          1,
+          Math.min(
+            connection.callTimeoutMs,
+            stepTimeoutCapMs,
+            Math.max(1, deadlineAtMs - Date.now()),
+          ),
+        );
+
+        try {
+          const answer: McpToolResultText = readMcpToolResult(
+            await connection.callTool({
+              name: step.undoToolName,
+              arguments: safeArgs,
+              timeoutMs: callTimeoutMs,
+            }),
+          );
+          const redactedText: string = ToolResultSerializer.redact(
+            connection.redact(answer.text, MAX_STORED_MCP_RESULT_CHARS),
+          ).text;
+
+          if (answer.isError) {
+            step.status = McpCompensatingRollbackStepStatus.Failed;
+            step.errorMessage = capText(redactedText, 2000);
+          } else {
+            step.status = McpCompensatingRollbackStepStatus.Succeeded;
+            step.resultText = capText(
+              redactedText,
+              MAX_STORED_MCP_RESULT_CHARS,
+            );
+          }
+        } catch (error) {
+          const rawError: string =
+            error instanceof McpClientError
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : String(error);
+
+          step.status = McpCompensatingRollbackStepStatus.Failed;
+          step.errorMessage = capText(
+            ToolResultSerializer.redact(connection.redact(rawError)).text,
+            2000,
+          );
+        }
+
+        step.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+        await this.persistPlan(suggestion.id, plan);
+      }
+
+      const summary: McpCompensatingRollbackSummary =
+        summarizeMcpCompensatingRollback(rollbackPlan);
+
+      rollbackPlan.status = summary.status;
+      rollbackPlan.outcome = summary.outcome;
+      rollbackPlan.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+      rollbackPlan.summary = summary.summary;
+
+      await this.persistPlan(suggestion.id, plan);
+
+      const feedMarkdown: string =
+        this.buildCompensatingRollbackFeedMarkdown(rollbackPlan);
+
+      await this.postFeedItem({
+        suggestion: claimedSuggestion,
+        markdown: feedMarkdown,
+        pingWorkspace: true,
+        displayColor:
+          summary.outcome === CompensatingRollbackOutcome.Succeeded
+            ? Green500
+            : Red500,
+      });
+
+      return {
+        outcome: summary.outcome,
+        rollbackPlan,
+        succeededCount: summary.succeededCount,
+        failedCount: summary.failedCount,
+        skippedCount: summary.skippedCount,
+        summary: summary.summary,
+        feedMarkdown,
+      };
+    } catch (error) {
+      const redactedError: string = capText(
+        ToolResultSerializer.redact(
+          error instanceof Error ? error.message : String(error),
+        ).text,
+        2000,
+      );
+
+      logger.error(
+        `McpRemediationRunner: compensating rollback failed for suggestion ${suggestion.id.toString()}: ${redactedError}`,
+      );
+
+      if (plan && rollbackPlan) {
+        rollbackPlan.status = CompensatingRollbackStatus.Failed;
+        rollbackPlan.outcome = CompensatingRollbackOutcome.Failed;
+        rollbackPlan.completedAt = OneUptimeDate.getCurrentDate().toISOString();
+        rollbackPlan.errorMessage = redactedError;
+        rollbackPlan.summary =
+          "Compensating rollback could not complete due to an unexpected error. Manual intervention may be needed.";
+        await this.persistPlan(suggestion.id, plan);
+
+        const feedMarkdown: string =
+          mdText`⚠️ **Auto-remediation MCP rollback failed:** ${redactedError}`.toString();
+
+        await this.postFeedItem({
+          suggestion: claimedSuggestion,
+          markdown: feedMarkdown,
+          pingWorkspace: true,
+          displayColor: Red500,
+        });
+
+        return {
+          outcome: CompensatingRollbackOutcome.Failed,
+          rollbackPlan,
+          succeededCount: 0,
+          failedCount: rollbackPlan.steps.length,
+          skippedCount: 0,
+          summary: rollbackPlan.summary,
+          feedMarkdown,
+        };
+      }
+
+      return {
+        outcome: CompensatingRollbackOutcome.Failed,
+        succeededCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        summary: `Compensating rollback could not complete: ${redactedError}`,
+      };
+    } finally {
+      for (const connection of connections.values()) {
+        try {
+          await connection.close();
+        } catch {
+          // Best-effort cleanup of MCP sessions.
+        }
+      }
+    }
+  }
+
+  private static buildCompensatingRollbackFeedMarkdown(
+    rollbackPlan: McpCompensatingRollbackPlan,
+  ): string {
+    const summary: McpCompensatingRollbackSummary =
+      summarizeMcpCompensatingRollback(rollbackPlan);
+    const header: MarkdownText =
+      summary.outcome === CompensatingRollbackOutcome.Succeeded
+        ? mdText`↩️ **Auto-remediation MCP rollback succeeded** — ${summary.summary}`
+        : summary.outcome === CompensatingRollbackOutcome.PartialFailure
+          ? mdText`⚠️ **Auto-remediation MCP rollback partially failed** — ${summary.summary}`
+          : mdText`⚠️ **Auto-remediation MCP rollback failed** — ${summary.summary}`;
+
+    const stepLines: Array<MarkdownText> = rollbackPlan.steps.map(
+      (step: McpCompensatingRollbackStep): MarkdownText => {
+        const redactedError: string = step.errorMessage
+          ? capText(
+              ToolResultSerializer.redact(step.errorMessage).text,
+              MAX_FEED_ROLLBACK_ERROR_CHARS,
+            )
+          : "";
+
+        if (step.status === McpCompensatingRollbackStepStatus.Succeeded) {
+          return mdText`- Step ${step.rollbackSequence} (undoing #${step.forwardSequence} \`${step.forwardToolName}\`): \`${step.undoToolName}\` on "${step.serverNameSnapshot}" — **Succeeded**`;
+        }
+
+        if (redactedError) {
+          return mdText`- Step ${step.rollbackSequence} (undoing #${step.forwardSequence} \`${step.forwardToolName}\`): \`${step.undoToolName}\` on "${step.serverNameSnapshot}" — **${step.status}**: ${redactedError}`;
+        }
+
+        return mdText`- Step ${step.rollbackSequence} (undoing #${step.forwardSequence} \`${step.forwardToolName}\`): \`${step.undoToolName}\` on "${step.serverNameSnapshot}" — **${step.status}**`;
+      },
+    );
+
+    if (stepLines.length === 0) {
+      return header.toString();
+    }
+
+    return FeedMarkdown.join([header, ...stepLines], "\n").toString();
   }
 
   // ---- helpers --------------------------------------------------------------
@@ -1312,4 +2116,14 @@ export default class McpRemediationRunner {
 export interface McpFixTarget {
   allowance: ExternalMcpServerAllowance;
   mode: McpFixMode;
+}
+
+export interface McpCompensatingRollbackExecutionResult {
+  outcome: CompensatingRollbackOutcome;
+  rollbackPlan?: McpCompensatingRollbackPlan | undefined;
+  succeededCount: number;
+  failedCount: number;
+  skippedCount: number;
+  summary: string;
+  feedMarkdown?: string | undefined;
 }

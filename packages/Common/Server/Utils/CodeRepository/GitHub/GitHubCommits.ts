@@ -4,6 +4,7 @@ import URL from "../../../../Types/API/URL";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import API from "../../../../Utils/API";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import { CodeHostChangedFile } from "../CodeHost/CodeHostTypes";
 
 /*
  * What a deploy shipped, from GitHub: the commits between two commits, one
@@ -170,6 +171,51 @@ export default class GitHubCommits {
       });
   }
 
+  // Commit files with their unified diff patches when GitHub includes them.
+  public static parseCommitFilesWithPatches(
+    files: unknown,
+  ): Array<CodeHostChangedFile> {
+    if (!Array.isArray(files)) {
+      return [];
+    }
+
+    return (files as JSONArray)
+      .filter((file: unknown): file is JSONObject => {
+        return typeof file === "object" && file !== null;
+      })
+      .map((file: JSONObject): CodeHostChangedFile => {
+        const previousFilename: string = asString(file["previous_filename"]);
+        const patch: string = asString(file["patch"]);
+
+        return {
+          filename: asString(file["filename"]),
+          ...(previousFilename ? { previousFilename } : {}),
+          status: asString(file["status"]) || "modified",
+          additions: asNumber(file["additions"]),
+          deletions: asNumber(file["deletions"]),
+          patch: patch || null,
+        };
+      })
+      .filter((file: CodeHostChangedFile): boolean => {
+        return Boolean(file.filename);
+      });
+  }
+
+  public static parseCommitList(json: unknown): Array<GitHubCommitSummary> {
+    if (!Array.isArray(json)) {
+      return [];
+    }
+
+    return (json as JSONArray)
+      .filter((commit: unknown): commit is JSONObject => {
+        return typeof commit === "object" && commit !== null;
+      })
+      .map(GitHubCommits.parseCommit)
+      .filter((commit: GitHubCommitSummary): boolean => {
+        return Boolean(commit.sha);
+      });
+  }
+
   // GitHub's compare reply, newest commit first and capped.
   public static parseCompare(json: JSONObject): GitHubCommitRange {
     const commits: Array<GitHubCommitSummary> = (
@@ -290,6 +336,62 @@ export default class GitHubCommits {
       commit: GitHubCommits.parseCommit(json),
       files: GitHubCommits.parseFiles(json["files"]).slice(0, MAX_FILES),
     };
+  }
+
+  // One commit, and the files it changed with unified diff patches when available.
+  @CaptureSpan()
+  public static async getCommitWithPatches(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    sha: string;
+  }): Promise<{
+    commit: GitHubCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }> {
+    const json: JSONObject = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/commits/${encodeURIComponent(data.sha)}`,
+    );
+
+    return {
+      commit: GitHubCommits.parseCommit(json),
+      files: GitHubCommits.parseCommitFilesWithPatches(json["files"]).slice(
+        0,
+        MAX_FILES,
+      ),
+    };
+  }
+
+  // Recent commits touching a specific repository file path, newest first.
+  @CaptureSpan()
+  public static async listCommitsForFile(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<GitHubCommitSummary>> {
+    const perPage: number = Math.max(
+      1,
+      Math.min(MAX_COMMITS, Math.floor(data.limit ?? 10)),
+    );
+    const params: Array<string> = [
+      `path=${encodeURIComponent(data.filePath)}`,
+      `per_page=${perPage}`,
+    ];
+
+    if (data.ref && data.ref.trim()) {
+      params.push(`sha=${encodeURIComponent(data.ref.trim())}`);
+    }
+
+    const json: unknown = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/commits?${params.join("&")}`,
+    );
+
+    return GitHubCommits.parseCommitList(json).slice(0, perPage);
   }
 
   // The pull requests a commit belongs to.

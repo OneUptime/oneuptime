@@ -21,6 +21,7 @@ import {
   McpToolsetName,
   filterToolsByToolsets,
   getDomainToolsetsForTable,
+  normalizeToolsetName,
 } from "./Toolsets";
 
 export const DEFAULT_UNFILTERED_RESOURCES_LIMIT: number = 25;
@@ -631,15 +632,14 @@ function handleListResourcesTool(
 
   let toolset: McpToolsetName | undefined = undefined;
   if (typeof rawToolset === "string" && rawToolset.trim().length > 0) {
-    const normalizedToolset: string = rawToolset.trim().toLowerCase();
-    if (
-      !AVAILABLE_TOOLSET_NAMES.includes(normalizedToolset as McpToolsetName)
-    ) {
+    const normalizedToolset: McpToolsetName | undefined =
+      normalizeToolsetName(rawToolset);
+    if (!normalizedToolset) {
       throw new Error(
         `Unknown toolset "${rawToolset}". Valid toolsets are: ${AVAILABLE_TOOLSET_NAMES.join(", ")}.`,
       );
     }
-    toolset = normalizedToolset as McpToolsetName;
+    toolset = normalizedToolset;
   }
 
   let requestedLimit: number | undefined = undefined;

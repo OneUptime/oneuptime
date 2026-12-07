@@ -4,12 +4,19 @@ import ExternalMcpServerAuthType, {
   readExternalMcpServerAuthType,
 } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import { ExternalMcpServerFailureKind } from "../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
+import {
+  ExtractedMcpRunnerProxyConfig,
+  McpRunnerProxyConfig,
+  extractMcpRunnerProxyConfig,
+} from "../../../../Types/AI/ExternalMcpServer/McpRunnerProxy";
 import { JSONObject } from "../../../../Types/JSON";
+import ObjectID from "../../../../Types/ObjectID";
 import Select from "../../../Types/Database/Select";
 import { AppVersion } from "../../../EnvironmentConfig";
 import OutboundUserAgent from "../../OutboundUserAgent";
 import ProductBrandingText from "../../ProductBrandingText";
 import McpClient, {
+  McpProxyTransportClient,
   McpServerHandshake,
   McpToolCallResultJson,
   McpToolList,
@@ -21,6 +28,9 @@ import {
   resolveExternalMcpToolCallTimeoutMs,
 } from "./ExternalMcpTimeouts";
 import { McpHttpTransport } from "./McpHttpTransport";
+import McpRunnerProxyClient, {
+  McpRunnerProxyClientOptions,
+} from "./McpRunnerProxyClient";
 import McpSignIn, { McpSignInSettings } from "./McpSignIn";
 
 /*
@@ -95,16 +105,44 @@ export default class ExternalMcpServerConnection {
 
   /*
    * A connection to a stored server. `transport` is for tests: production
-   * reaches every server through GuardedMcpHttpTransport.
+   * reaches public servers through GuardedMcpHttpTransport and servers with
+   * Runner proxy metadata (explicit `runnerProxy` or encrypted
+   * `headers._oneuptimeRunnerProxy`) through McpRunnerProxyClient.
    */
   public static fromServer(
     server: ExternalMcpServer,
-    options?: { transport?: McpHttpTransport | undefined },
+    options?: {
+      transport?: McpHttpTransport | undefined;
+      runnerProxy?: McpRunnerProxyConfig | undefined;
+      aiRunId?: ObjectID | undefined;
+      isConnectionTest?: boolean | undefined;
+      createProxyClient?:
+        | ((
+            proxyOptions: McpRunnerProxyClientOptions,
+          ) => McpProxyTransportClient)
+        | undefined;
+    },
   ): ExternalMcpServerConnection {
     const serverId: string = server.id?.toString() || "";
     const authType: ExternalMcpServerAuthType = readExternalMcpServerAuthType(
       server.authType,
     );
+
+    const extractedProxy: ExtractedMcpRunnerProxyConfig =
+      extractMcpRunnerProxyConfig({
+        server: server as unknown as {
+          headers?: unknown;
+          runnerProxy?: unknown;
+        },
+        explicitConfig: options?.runnerProxy,
+      });
+
+    if (extractedProxy.kind === "invalid") {
+      throw new McpClientError({
+        kind: ExternalMcpServerFailureKind.Other,
+        message: `Invalid Runner proxy configuration on MCP server: ${extractedProxy.error}`,
+      });
+    }
 
     const settings: McpSignInSettings = {
       authType,
@@ -138,7 +176,52 @@ export default class ExternalMcpServerConnection {
       tokenRequestTimeoutMs: connectTimeoutMs,
     });
 
+    const clientInfo: {
+      name: string;
+      title: string;
+      version: string;
+    } = {
+      name: MCP_CLIENT_NAME,
+      title: `${ProductBrandingText.getProductName()} AI`,
+      version: getClientVersion(),
+    };
+    const userAgent: string = OutboundUserAgent.get();
+
     const createClient: () => McpClient = (): McpClient => {
+      let proxyClient: McpProxyTransportClient | undefined = undefined;
+
+      if (extractedProxy.kind === "valid") {
+        if (!server.projectId) {
+          throw new McpClientError({
+            kind: ExternalMcpServerFailureKind.Other,
+            message:
+              "An MCP server configured with a Runner proxy must belong to a project.",
+          });
+        }
+
+        const proxyOptions: McpRunnerProxyClientOptions = {
+          projectId: server.projectId,
+          serverId,
+          serverIsEnabled: server.isEnabled,
+          url: (server.url || "").trim(),
+          proxyConfig: extractedProxy.config,
+          getSecretValues: (): Array<string> => {
+            return signIn.getSecretValues();
+          },
+          clientInfo,
+          userAgent,
+          aiRunId: options?.aiRunId,
+          isConnectionTest: options?.isConnectionTest,
+          connectTimeoutMs,
+          listTimeoutMs,
+          callTimeoutMs,
+        };
+
+        proxyClient = options?.createProxyClient
+          ? options.createProxyClient(proxyOptions)
+          : new McpRunnerProxyClient(proxyOptions);
+      }
+
       return new McpClient({
         url: (server.url || "").trim(),
         getSignInHeaders: async (): Promise<Record<string, string>> => {
@@ -147,13 +230,10 @@ export default class ExternalMcpServerConnection {
         getSecretValues: (): Array<string> => {
           return signIn.getSecretValues();
         },
-        clientInfo: {
-          name: MCP_CLIENT_NAME,
-          title: `${ProductBrandingText.getProductName()} AI`,
-          version: getClientVersion(),
-        },
-        userAgent: OutboundUserAgent.get(),
+        clientInfo,
+        userAgent,
         transport: options?.transport,
+        ...(proxyClient ? { proxyClient } : {}),
         connectTimeoutMs,
         listTimeoutMs,
         callTimeoutMs,
@@ -222,6 +302,15 @@ export default class ExternalMcpServerConnection {
   }): Promise<McpToolCallResultJson> {
     return await this.withFreshTokenOnRefusal(async () => {
       return await this.client.callTool(data);
+    });
+  }
+
+  public async ping(options?: {
+    timeoutMs?: number | undefined;
+    signal?: AbortSignal | undefined;
+  }): Promise<void> {
+    return await this.withFreshTokenOnRefusal(async () => {
+      await this.client.ping(options);
     });
   }
 

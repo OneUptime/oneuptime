@@ -1055,6 +1055,11 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       '"/code-fix-run/logs/:runId"': READ,
     },
   },
+  // Regressed fix actions: open a Git revert PR or queue a Round-2 code fix (#13180).
+  "packages/Common/Server/API/AIAgentTaskPullRequestAPI.ts": {
+    products: [ProductKey.Code],
+    leftAlone: {},
+  },
   "packages/Common/Server/API/GitHubAPI.ts": {
     products: [ProductKey.Code],
     leftAlone: {

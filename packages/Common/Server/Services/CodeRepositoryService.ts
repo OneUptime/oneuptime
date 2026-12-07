@@ -13,6 +13,7 @@ import {
   RepoResolution,
   ResolvableRepository,
   StackTraceEnricherFunction,
+  normalizeCommitSha,
   resolveRepositoryForExceptionFix,
 } from "../Utils/CodeRepository/StackTraceRepoResolver";
 import ExceptionStackFrameEnricher, {
@@ -730,6 +731,8 @@ export class Service extends ProjectReferencesService<Model> {
     serviceVersion?: string | null | undefined;
     fallbackServiceVersion?: string | null | undefined;
     resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+    // Optional deployed commit SHA to pin repository tree lookups (falls back to mainBranchName).
+    commitSha?: string | null | undefined;
     /*
      * The repositories the work may be done in (CodeRepositoryAllowance):
      * the others are never candidates. Left out, every resolvable one is.
@@ -790,6 +793,7 @@ export class Service extends ProjectReferencesService<Model> {
       getTreePaths: Service.getRepositoryTreePaths,
       ...(data.resolvedFrames ? { resolvedFrames: data.resolvedFrames } : {}),
       ...(enrichStackTrace ? { enrichStackTrace } : {}),
+      ...(data.commitSha !== undefined ? { commitSha: data.commitSha } : {}),
     });
   }
 
@@ -918,11 +922,18 @@ export class Service extends ProjectReferencesService<Model> {
    * A resolvable repository's file tree, cached: GitHub's through the
    * installation (GitHubUtil), any other host's through its reader. A host
    * whose files OneUptime does not read throws, and the resolver leaves the
-   * repository out of matching stack traces.
+   * repository out of matching stack traces. When `ref` is a validated commit
+   * SHA distinct from `mainBranchName`, reads that commit without silent
+   * fallback so `StackTraceRepoResolver` accurately records fallback state.
    */
   public static async getRepositoryTreePaths(
     repository: ResolvableRepository,
+    ref?: string | undefined,
   ): Promise<Array<string>> {
+    const fallbackBranch: string = repository.mainBranchName || "main";
+    const commitSha: string | null =
+      ref && ref !== fallbackBranch ? normalizeCommitSha(ref) : null;
+
     if (
       !repository.repositoryHostedAt ||
       repository.repositoryHostedAt === CodeRepositoryType.GitHub
@@ -931,7 +942,8 @@ export class Service extends ProjectReferencesService<Model> {
         installationId: repository.gitHubAppInstallationId!,
         organizationName: repository.organizationName,
         repositoryName: repository.repositoryName,
-        branchName: repository.mainBranchName,
+        branchName: ref && !commitSha ? ref : fallbackBranch,
+        ...(commitSha ? { commitSha, fallbackToBranch: false } : {}),
       });
     }
 
@@ -951,11 +963,19 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    return await reader.getTreePaths(repository.mainBranchName);
+    if (commitSha) {
+      return await reader.getTreePaths(fallbackBranch, {
+        commitSha,
+        fallbackToBranch: false,
+      });
+    }
+
+    return await reader.getTreePaths(ref || fallbackBranch);
   }
 
   /*
-   * One file's text on a resolvable repository's main branch, as its tree
+   * One file's text on a resolvable repository's main branch (or pinned
+   * commitSha with automatic fallback to mainBranchName), as its tree
    * is read above: GitHub's through the installation, any other host's
    * through its reader. Null when the file is not there; a host whose
    * files OneUptime does not read throws. What reads a repository's code
@@ -964,7 +984,12 @@ export class Service extends ProjectReferencesService<Model> {
   public static async getRepositoryFileText(
     repository: ResolvableRepository,
     filePath: string,
+    options?: {
+      commitSha?: string | null | undefined;
+    },
   ): Promise<string | null> {
+    const validatedSha: string | null = normalizeCommitSha(options?.commitSha);
+
     if (
       !repository.repositoryHostedAt ||
       repository.repositoryHostedAt === CodeRepositoryType.GitHub
@@ -975,6 +1000,9 @@ export class Service extends ProjectReferencesService<Model> {
         repositoryName: repository.repositoryName,
         branchName: repository.mainBranchName,
         filePath,
+        ...(validatedSha
+          ? { commitSha: validatedSha, fallbackToBranch: true }
+          : {}),
       });
 
       return file ? file.content : null;
@@ -999,6 +1027,9 @@ export class Service extends ProjectReferencesService<Model> {
     const file: { content: string } | null = await reader.getFileContent({
       filePath,
       branchName: repository.mainBranchName,
+      ...(validatedSha
+        ? { commitSha: validatedSha, fallbackToBranch: true }
+        : {}),
     });
 
     return file ? file.content : null;
