@@ -3,7 +3,7 @@ import { EncryptionSecret } from "../../../../Server/EnvironmentConfig";
 import SessionReplayIdentity from "../../../../Server/Utils/SessionReplay/SessionReplayIdentity";
 import ObjectID from "../../../../Types/ObjectID";
 import { SESSION_REPLAY_MAX_USER_REF_LENGTH } from "../../../../Types/Rum/SessionReplay";
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 
 /*
  * SessionReplayIdentity turns the end-user reference a recorder sends into
@@ -164,6 +164,108 @@ describe("SessionReplayIdentity.buildUserKey", () => {
         userRef: "jane",
       }),
     ).not.toBe(messagePrefixed);
+  });
+});
+
+/*
+ * An ENCRYPTION_SECRET rotation (#12875) leaves the keys ClickHouse holds as
+ * they are, so a person's sessions from before it carry the key the old
+ * secret made (#13027). Each OneUptime process here is started with its own
+ * settings, as the rotation starts them.
+ */
+describe("SessionReplayIdentity.buildUserKeys, across an ENCRYPTION_SECRET rotation", () => {
+  const OLD_SECRET: string = "the-old-key-9d8c7b6a5f4e3d2c1b0a";
+  const NEW_SECRET: string = "the-new-key-1f0c9a7e5b3d2c4a6e8f";
+  const JANE: { projectId: ObjectID; userRef: string } = {
+    projectId: PROJECT_A,
+    userRef: "jane@example.com",
+  };
+
+  const originalSecret: string | undefined = process.env["ENCRYPTION_SECRET"];
+  const originalPrevious: string | undefined =
+    process.env["ENCRYPTION_SECRET_PREVIOUS"];
+
+  function setSetting(name: string, value: string | undefined): void {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  }
+
+  // SessionReplayIdentity, as a process started with these settings has it.
+  async function startProcess(settings: {
+    current: string;
+    previous?: string | undefined;
+  }): Promise<typeof SessionReplayIdentity> {
+    setSetting("ENCRYPTION_SECRET", settings.current);
+    setSetting("ENCRYPTION_SECRET_PREVIOUS", settings.previous);
+    jest.resetModules();
+
+    return (
+      await import(
+        "../../../../Server/Utils/SessionReplay/SessionReplayIdentity"
+      )
+    ).default;
+  }
+
+  afterEach(() => {
+    setSetting("ENCRYPTION_SECRET", originalSecret);
+    setSetting("ENCRYPTION_SECRET_PREVIOUS", originalPrevious);
+    jest.resetModules();
+  });
+
+  test("without a rotation under way, one key: the one ingest writes", async () => {
+    const identity: typeof SessionReplayIdentity = await startProcess({
+      current: OLD_SECRET,
+    });
+
+    expect(identity.buildUserKeys(JANE)).toEqual([identity.buildUserKey(JANE)]);
+  });
+
+  test("during one, the key ingest writes now, then the key the sessions from before the rotation carry", async () => {
+    const before: typeof SessionReplayIdentity = await startProcess({
+      current: OLD_SECRET,
+    });
+    const storedBefore: string = before.buildUserKey(JANE);
+
+    const during: typeof SessionReplayIdentity = await startProcess({
+      current: NEW_SECRET,
+      previous: OLD_SECRET,
+    });
+    const storedAfter: string = during.buildUserKey(JANE);
+
+    expect(storedAfter).not.toBe(storedBefore);
+    expect(
+      during.buildUserKeys({
+        projectId: PROJECT_A,
+        userRef: " jane@example.com ",
+      }),
+    ).toEqual([storedAfter, storedBefore]);
+    // Still the project's own: another project's keys for the same person are not among them.
+    expect(
+      during.buildUserKeys({
+        projectId: PROJECT_B,
+        userRef: "jane@example.com",
+      }),
+    ).not.toContain(storedBefore);
+  });
+
+  test("once ENCRYPTION_SECRET_PREVIOUS is taken out, the new key alone", async () => {
+    const after: typeof SessionReplayIdentity = await startProcess({
+      current: NEW_SECRET,
+    });
+
+    expect(after.buildUserKeys(JANE)).toEqual([after.buildUserKey(JANE)]);
+  });
+
+  test("a previous secret that is the current one is none: one key", async () => {
+    const identity: typeof SessionReplayIdentity = await startProcess({
+      current: NEW_SECRET,
+      previous: NEW_SECRET,
+    });
+
+    expect(identity.buildUserKeys(JANE)).toEqual([identity.buildUserKey(JANE)]);
   });
 });
 

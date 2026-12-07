@@ -21,6 +21,9 @@ import {
   MigrationExecuteOptions,
 } from "Common/Server/Services/AnalyticsDatabaseService";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import SessionReplayIdentity from "Common/Server/Utils/SessionReplay/SessionReplayIdentity";
+import PreviousEncryptionSecret from "Common/Server/Utils/EncryptionSecretRotation/PreviousEncryptionSecret";
+import crypto from "crypto";
 import {
   afterEach,
   beforeEach,
@@ -95,6 +98,9 @@ jest.mock("Common/Server/Infrastructure/Redis", () => {
           expire: (): Promise<number> => {
             return Promise.resolve(1);
           },
+          del: (key: string): Promise<number> => {
+            return Promise.resolve(sets.delete(key) ? 1 : 0);
+          },
           zscan: (): Promise<[string, Array<string>]> => {
             return Promise.resolve(["0", []]);
           },
@@ -115,6 +121,7 @@ import {
   ProductAnalyticsErasureResult,
   eraseProductAnalyticsSubject,
   getErasedSessionsKey,
+  getErasureUserKeysKey,
   processErasureRequest,
 } from "../../FeatureSet/Workers/Jobs/Rum/ProcessSessionErasureRequests";
 
@@ -674,6 +681,140 @@ describe("a user's erasure reaches what only product analytics still holds", () 
     expect(harness.deletes[0]!.values).toContain(expiredSession);
     expect(harness.deletes[1]!.values).toContain(expiredSession);
     expect(requests.markCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  /*
+   * An ENCRYPTION_SECRET rotation leaves the keys ClickHouse holds as they
+   * are (#13027): the person's rows from before it carry the key the
+   * previous secret made, and from before an earlier rotation another. The
+   * request names one key; the job finds the person's reference beside it,
+   * and erases their sessions and product analytics rows under every key.
+   */
+  test("after a rotation, the person's rows under every key of theirs go, whichever key the request names", async () => {
+    const previousSecret: string = "the-old-key-9d8c7b6a5f4e3d2c1b0a";
+
+    jest
+      .spyOn(PreviousEncryptionSecret, "get")
+      .mockReturnValue(new ObjectID(previousSecret));
+
+    const keyNow: string = SessionReplayIdentity.buildUserKey({
+      projectId: projectId,
+      userRef: "jane@example.com",
+    });
+    const keyBefore: string = crypto
+      .createHmac("sha256", `${previousSecret}:${projectId.toString()}`)
+      .update("jane@example.com")
+      .digest("hex");
+    // A session from before an earlier rotation, whose secret is long gone.
+    const keyLongBefore: string = "e".repeat(64);
+
+    for (const requestKey of [keyNow, keyBefore]) {
+      sets.clear();
+
+      const harness: Harness = installHarness({
+        headerSessions: [],
+        analyticsSessions: [expiredSession],
+      });
+      const requests: RequestHarness = installRequestHarness();
+      const headerReads: Array<Statement> = [];
+
+      jest.spyOn(RumSessionService, "executeQuery").mockImplementation(((
+        statement: Statement,
+      ): Promise<unknown> => {
+        headerReads.push(statement);
+
+        if (statement.query.includes("AS subjectLabel")) {
+          return Promise.resolve(
+            resultSetOf([{ subjectLabel: "jane@example.com" }]),
+          );
+        }
+
+        if (statement.query.includes("AS subjectKey")) {
+          return Promise.resolve(
+            resultSetOf([
+              { subjectKey: keyLongBefore },
+              { subjectKey: keyNow },
+            ]),
+          );
+        }
+
+        return Promise.resolve(
+          resultSetOf([{ sessionId: sessionA }, { sessionId: sessionB }]),
+        );
+      }) as never);
+
+      await processErasureRequest({
+        databaseName: databaseName,
+        request: requestOf({
+          requestType: RumSessionErasureRequestType.ByIdentifiedUserKey,
+          targetValue: requestKey,
+        }),
+      });
+
+      const everyKey: Array<string> = [keyNow, keyBefore, keyLongBefore];
+
+      // The person's sessions, under any of their keys.
+      const sessionLookup: Statement = headerReads.find(
+        (statement: Statement): boolean => {
+          return statement.query.includes("AS sessionId");
+        },
+      )!;
+
+      expect(sessionLookup.query).toMatch(
+        /identifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
+      );
+      expect(boundValues(sessionLookup)).toEqual(
+        expect.arrayContaining(everyKey),
+      );
+
+      // The reference was read, and never sent back as it is.
+      for (const statement of headerReads) {
+        expect(JSON.stringify(statement.query_params)).not.toContain(
+          "jane@example.com",
+        );
+      }
+
+      // Their sessions in product analytics, and their monthly rows and events by key.
+      for (const lookup of harness.analyticsLookups) {
+        expect(boundValues(lookup)).toEqual(expect.arrayContaining(everyKey));
+      }
+
+      const months: Delete = analyticsDeletes(harness.deletes).find(
+        (entry: Delete): boolean => {
+          return entry.label === "analyticsUsers";
+        },
+      )!;
+
+      expect(months.statement.query).toMatch(
+        /personKey IN \(\{p\d+:Array\(String\)\}\)/,
+      );
+      expect(months.values).toEqual(
+        expect.arrayContaining(
+          everyKey.map((key: string): string => {
+            return `u:${key}`;
+          }),
+        ),
+      );
+
+      const userEvents: Delete = analyticsDeletes(harness.deletes).find(
+        (entry: Delete): boolean => {
+          return (
+            entry.label === "analyticsEvents" &&
+            !entry.statement.query.includes("sessionId")
+          );
+        },
+      )!;
+
+      expect(userEvents.values).toEqual(expect.arrayContaining(everyKey));
+      expect(requests.markCompleted).toHaveBeenCalledTimes(1);
+      // What the job remembered for the request goes with it.
+      expect(sets.has(getErasureUserKeysKey(requestId.toString()))).toBe(false);
+
+      jest.restoreAllMocks();
+      jest
+        .spyOn(PreviousEncryptionSecret, "get")
+        .mockReturnValue(new ObjectID(previousSecret));
+    }
   });
 
   test("a request scoped to an application looks up and deletes in it only", async () => {

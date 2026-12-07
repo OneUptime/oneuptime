@@ -8319,12 +8319,16 @@ router.post(
          * Gated on the identity permission, and validated above so an
          * unusable reference is a 400 rather than a silently unfiltered
          * list.
+         *
+         * Every key the reference has: while a rotation keeps
+         * ENCRYPTION_SECRET_PREVIOUS, the person's sessions from before it
+         * carry the key that secret made, and are theirs too (#13027).
          */
         ...(includeIdentifiedUserLabel &&
           SessionReplayIdentity.isUsableUserRef(
             rawFilters["identifiedUserRef"],
           ) && {
-            identifiedUserKey: SessionReplayIdentity.buildUserKey({
+            identifiedUserKeys: SessionReplayIdentity.buildUserKeys({
               projectId: projectId,
               userRef: rawFilters["identifiedUserRef"] as string,
             }),
@@ -8340,10 +8344,12 @@ router.post(
           !SessionReplayIdentity.isUsableUserRef(
             rawFilters["identifiedUserRef"],
           ) && {
-            identifiedUserKey: readBoundedStringFromBody(
-              rawFilters,
-              "identifiedUserKey",
-            ),
+            identifiedUserKeys: [
+              readBoundedStringFromBody(
+                rawFilters,
+                "identifiedUserKey",
+              ) as string,
+            ],
           }),
         /* Validated above; not identity-gated, for the reason given there. */
         ...(SessionIdentity.isVisitorId(rawVisitorId) && {
@@ -9916,9 +9922,10 @@ const readUserFlowScope: ReadUserFlowScopeFunction = (data: {
         );
       }
 
+      // Every key the reference has, as the session list's user filter (#13027).
       return {
         kind: "user",
-        identifiedUserKey: SessionReplayIdentity.buildUserKey({
+        identifiedUserKeys: SessionReplayIdentity.buildUserKeys({
           projectId: data.projectId,
           userRef: value,
         }),
@@ -9930,7 +9937,7 @@ const readUserFlowScope: ReadUserFlowScopeFunction = (data: {
         );
       }
 
-      return { kind: "user", identifiedUserKey: value };
+      return { kind: "user", identifiedUserKeys: [value] };
     case "visitorId":
       if (!SessionIdentity.isVisitorId(value)) {
         throw new BadDataException(
