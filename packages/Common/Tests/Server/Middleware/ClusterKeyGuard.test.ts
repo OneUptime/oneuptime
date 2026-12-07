@@ -44,7 +44,9 @@ import vm from "vm";
  *     whether one is set at all, as HasClusterKey did for the Runner;
  *   - only ClusterKeyAuthorization reads a key a request carries - the
  *     clusterkey and x-clusterkey headers - and nothing writes one into a
- *     body or a URL (LogRedaction names it only to keep it out of logs);
+ *     body or a URL (LogRedaction names it only to keep it out of logs, and
+ *     McpClosedLoopEvent only to keep it out of the events an agent is
+ *     sent);
  *   - a route takes the cluster key only by handing a router
  *     ClusterKeyAuthorization's one check, never by wrapping or storing it;
  *   - what let the shared Runner register with the cluster key, or with a
@@ -94,6 +96,14 @@ const CLUSTER_KEY_AUTHORIZATION: string =
 const RUNNER_REGISTRATION: string =
   "packages/Runner/Services/RegisterRunner.ts";
 const LOG_REDACTION: string = "packages/Common/Server/Utils/LogRedaction.ts";
+/*
+ * The scrubber of the events a coding agent is streamed or sent (#13343):
+ * like LogRedaction, it names the key only among the fragments of a field
+ * it redacts, so a clusterKey in an event's details never leaves the
+ * installation. It reads no request.
+ */
+const MCP_CLOSED_LOOP_EVENT: string =
+  "packages/Common/Types/Mcp/McpClosedLoopEvent.ts";
 const WEBHOOK_TRIGGER: string =
   "packages/Common/Server/Types/Workflow/Components/Webhook.ts";
 const INCOMING_REQUEST_INGEST: string =
@@ -368,15 +378,16 @@ describe("ONEUPTIME_SECRET is read in one place, with no fallback", () => {
 });
 
 describe("a presented cluster key is read in one place", () => {
-  test("only ClusterKeyAuthorization names the headers or the field, and LogRedaction only to keep it out of logs", () => {
+  test("only ClusterKeyAuthorization names the headers or the field, and LogRedaction and the agents' event scrubber only to keep it out of what they write", () => {
     expect(productFilesWhoseCodeMatches(CLUSTER_KEY_WORD)).toEqual([
       ENVIRONMENT_CONFIG,
       CLUSTER_KEY_AUTHORIZATION,
       LOG_REDACTION,
+      MCP_CLOSED_LOOP_EVENT,
     ]);
   });
 
-  test("EnvironmentConfig names it only as the export ClusterKey, and LogRedaction only as a fragment of what it redacts", () => {
+  test("EnvironmentConfig names it only as the export ClusterKey, and LogRedaction and the agents' event scrubber only as a fragment of what they redact", () => {
     const environmentConfigMentions: Array<string> =
       codeOf(ENVIRONMENT_CONFIG).match(/\bclusterkey\b/gi) || [];
 
@@ -393,6 +404,17 @@ describe("a presented cluster key is read in one place", () => {
       'clusterkey",',
     ]);
     expect(fragments).toContain('"clusterkey",');
+
+    // The agents' event scrubber names it the same way, and nowhere else.
+    const eventFragments: string =
+      codeOf(MCP_CLOSED_LOOP_EVENT)
+        .split("const SENSITIVE_KEY_FRAGMENTS")[1]
+        ?.split("];")[0] || "";
+
+    expect(codeOf(MCP_CLOSED_LOOP_EVENT).match(/\bclusterkey\b.*$/gim)).toEqual(
+      ['clusterkey",'],
+    );
+    expect(eventFragments).toContain('"clusterkey",');
   });
 
   test("nothing writes the key into a request body, and no Runner sends it at all", () => {
