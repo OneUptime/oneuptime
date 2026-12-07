@@ -1004,6 +1004,7 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
           description="Choose whether OneUptime polls Telegram or receives messages via a public HTTPS webhook."
           items={[
             foldedSectionItem(POLL_SWITCH_CONFIG.title, {
+              key: "incoming-messages",
               isSet: isPolling,
               value: isPolling ? "On" : "Off",
               translateValue: true,

@@ -245,7 +245,7 @@ describe("Admin Dashboard > Settings > Call & SMS", () => {
 describe("Admin Dashboard > Settings > WhatsApp", () => {
   const form: FormFacts = formIn(
     `${ADMIN_DASHBOARD}/Pages/Settings/WhatsApp/Index.tsx`,
-    "CardModelDetail: Meta WhatsApp Settings",
+    "BasicForm: Meta WhatsApp Settings",
   );
 
   test("is one page: the two values a message is sent with, the rest folded", () => {

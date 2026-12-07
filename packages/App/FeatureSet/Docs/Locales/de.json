@@ -373,6 +373,7 @@
     "Notification Delivery Metrics": "Metriken zur Benachrichtigungszustellung",
     "SMS and Call Gateway": "SMS- und Anruf-Gateway",
     "Telegram Integration": "Telegram-Integration",
+    "WhatsApp Integration": "WhatsApp-Integration",
     "SendGrid Inbound Email": "SendGrid Inbound E-Mail",
     "Private Network Access": "Zugriff auf private Netzwerke",
     "Behind a VPN or Firewall": "Hinter einem VPN oder einer Firewall",

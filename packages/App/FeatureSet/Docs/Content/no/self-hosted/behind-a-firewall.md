@@ -87,6 +87,7 @@ Knapper, menyer og kommandoer i meldingene deres kaller opp serveren din fra adr
 
 :::cards
 - [Telegram-integrasjon](/docs/self-hosted/telegram-integration): Koble til en Telegram-bot med polling uten oppsett eller med en webhook.
+- [WhatsApp-integrasjon](/docs/self-hosted/whatsapp-integration): Koble til Meta WhatsApp Business med valgfrie leveringswebhooks.
 - [Twilio-integrasjon](/docs/self-hosted/twilio-integration): SMS og anrop gjennom din egen Twilio-konto.
 - [Push-varslinger](/docs/self-hosted/push-notifications): Push-reléet, og hva serveren og telefonene dine når.
 - [Apper – Oversikt](/docs/mobile-desktop-apps/index): Koble OneUptime On-Call-appen til serveren din.

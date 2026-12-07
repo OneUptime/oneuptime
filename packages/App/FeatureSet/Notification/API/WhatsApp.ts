@@ -2,13 +2,19 @@ import {
   getProviderDeliveryStatusMessage,
   readProviderDeliveryStatusMessage,
 } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
-import WhatsAppService from "../Services/WhatsAppService";
+import WhatsAppService, {
+  WhatsAppPhoneNumberIdentity,
+  WhatsAppTemplatesStatusResult,
+} from "../Services/WhatsAppService";
+import { getMetaWhatsAppConfig } from "../Config";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
+import { isValidMetaWhatsAppNumericId } from "Common/Types/WhatsApp/WhatsAppConfigValidation";
 import WhatsAppMessage from "Common/Types/WhatsApp/WhatsAppMessage";
+import { AppApiClientUrl } from "Common/Server/EnvironmentConfig";
 import {
   WhatsAppTemplateId,
   WhatsAppTemplateIds,
@@ -839,7 +845,12 @@ router.get("/webhook", async (req: ExpressRequest, res: ExpressResponse) => {
       return;
     }
 
-    if (verifyToken === configuredVerifyToken) {
+    if (
+      WhatsAppService.isWebhookVerifyTokenValid({
+        configuredToken: configuredVerifyToken,
+        providedToken: verifyToken,
+      })
+    ) {
       res.status(200).send(challenge);
       return;
     }
@@ -1030,6 +1041,201 @@ router.post(
       }
 
       return Response.sendEmptySuccessResponse(req, res);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * Connect Meta WhatsApp from Admin Dashboard > Settings > WhatsApp: verifies
+ * the access token and phone number ID live against Meta Graph API before
+ * saving them to GlobalConfig so typos, expired tokens, or swapped IDs are
+ * caught immediately with actionable feedback.
+ */
+router.post(
+  "/connect",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const accessToken: string = String(body["accessToken"] || "").trim();
+      const phoneNumberId: string = String(body["phoneNumberId"] || "").trim();
+      const businessAccountId: string = String(
+        body["businessAccountId"] || "",
+      ).trim();
+
+      if (!accessToken) {
+        throw new BadDataException("Access token is required.");
+      }
+
+      if (!phoneNumberId) {
+        throw new BadDataException("Phone Number ID is required.");
+      }
+
+      if (
+        businessAccountId &&
+        !isValidMetaWhatsAppNumericId(businessAccountId)
+      ) {
+        throw new BadDataException(
+          "Business Account ID must be the numeric WhatsApp Business Account ID (WABA ID) from Meta Business Manager.",
+        );
+      }
+
+      const identity: WhatsAppPhoneNumberIdentity =
+        await WhatsAppService.verifyCredentials({
+          accessToken,
+          phoneNumberId,
+        });
+
+      const updateData: JSONObject = {
+        metaWhatsAppAccessToken: accessToken,
+        metaWhatsAppPhoneNumberId: phoneNumberId,
+      };
+
+      if (businessAccountId) {
+        updateData["metaWhatsAppBusinessAccountId"] = businessAccountId;
+      }
+
+      await GlobalConfigService.updateOneById({
+        id: ObjectID.getZeroObjectID(),
+        data: updateData,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      return Response.sendJsonObjectResponse(req, res, {
+        connected: true,
+        id: identity.id,
+        ...(identity.displayPhoneNumber
+          ? { displayPhoneNumber: identity.displayPhoneNumber }
+          : {}),
+        ...(identity.verifiedName
+          ? { verifiedName: identity.verifiedName }
+          : {}),
+        ...(identity.qualityRating
+          ? { qualityRating: identity.qualityRating }
+          : {}),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/verify-connection",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const providedToken: string = String(body["accessToken"] || "").trim();
+      const providedPhoneNumberId: string = String(
+        body["phoneNumberId"] || "",
+      ).trim();
+
+      let accessToken: string = providedToken;
+      let phoneNumberId: string = providedPhoneNumberId;
+
+      if (!accessToken || !phoneNumberId) {
+        const savedConfig: { accessToken: string; phoneNumberId: string } =
+          await getMetaWhatsAppConfig();
+        accessToken = accessToken || savedConfig.accessToken;
+        phoneNumberId = phoneNumberId || savedConfig.phoneNumberId;
+      }
+
+      const identity: WhatsAppPhoneNumberIdentity =
+        await WhatsAppService.verifyCredentials({
+          accessToken,
+          phoneNumberId,
+        });
+
+      return Response.sendJsonObjectResponse(req, res, {
+        verified: true,
+        id: identity.id,
+        ...(identity.displayPhoneNumber
+          ? { displayPhoneNumber: identity.displayPhoneNumber }
+          : {}),
+        ...(identity.verifiedName
+          ? { verifiedName: identity.verifiedName }
+          : {}),
+        ...(identity.qualityRating
+          ? { qualityRating: identity.qualityRating }
+          : {}),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/generate-webhook-token",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const verifyToken: string = WhatsAppService.mintWebhookVerifyToken();
+
+      await GlobalConfigService.updateOneById({
+        id: ObjectID.getZeroObjectID(),
+        data: {
+          metaWhatsAppWebhookVerifyToken: verifyToken,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const webhookUrl: string = `${AppApiClientUrl.toString().replace(/\/$/, "")}/notification/whatsapp/webhook`;
+
+      return Response.sendJsonObjectResponse(req, res, {
+        verifyToken,
+        webhookUrl,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/templates-status",
+  MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const savedConfig: {
+        accessToken: string;
+        businessAccountId?: string | undefined;
+      } = await getMetaWhatsAppConfig();
+
+      const providedBusinessAccountId: string = String(
+        body["businessAccountId"] || "",
+      ).trim();
+      const businessAccountId: string =
+        providedBusinessAccountId || savedConfig.businessAccountId || "";
+
+      if (!businessAccountId) {
+        throw new BadDataException(
+          "Add your Business Account ID first so OneUptime can check template approval status with Meta.",
+        );
+      }
+
+      const statusResult: WhatsAppTemplatesStatusResult =
+        await WhatsAppService.getTemplatesStatus({
+          accessToken: savedConfig.accessToken,
+          businessAccountId,
+        });
+
+      return Response.sendJsonObjectResponse(req, res, {
+        totalRequired: statusResult.totalRequired,
+        approvedCount: statusResult.approvedCount,
+        pendingCount: statusResult.pendingCount,
+        rejectedCount: statusResult.rejectedCount,
+        missingCount: statusResult.missingCount,
+        templates: statusResult.templates as unknown as JSONArray,
+      });
     } catch (err) {
       return next(err);
     }
