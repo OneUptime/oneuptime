@@ -72,6 +72,7 @@ import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixL
 import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import FixRegressionFollowUp from "./FixRegressionFollowUp";
+import AutoMergeEligibilityGate from "./AutoMergeEligibilityGate";
 import CodeRepositoryLessonStore from "./CodeRepositoryLessonStore";
 import {
   CHECK_EVERY_MINUTES,
@@ -1934,6 +1935,23 @@ export default class FixProductionVerifier {
       } catch (error) {
         logger.error(
           `Fix verification: production regression lesson capture failed for fix pull request ${fix.id?.toString()}: ${error}`,
+        );
+      }
+
+      /*
+       * Immediately demote earned autonomy back to Level 2 for this
+       * (project, repository, taskType) tuple on any Regressed verdict
+       * (Issue #13221). Best-effort: never throws.
+       */
+      try {
+        await AutoMergeEligibilityGate.recordRegressionDemotionForFix({
+          fix,
+          productionSummary: verdict.summary || fix.productionSummary || "",
+          now: run.now,
+        });
+      } catch (error) {
+        logger.error(
+          `Fix verification: autonomy regression demotion failed for fix pull request ${fix.id?.toString()}: ${error}`,
         );
       }
     }
