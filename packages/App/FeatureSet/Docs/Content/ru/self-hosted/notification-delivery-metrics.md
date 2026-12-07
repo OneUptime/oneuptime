@@ -101,8 +101,8 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | Атрибут | Значения |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel` или `none`, когда ничего никому не передано |
-| `notification.provider.config` | `global` для собственной учётной записи и настроек установки; `project` для собственной учётной записи Twilio, SMTP-сервера, вебхука или подключения рабочего пространства проекта, чьи сбои проекту и исправлять |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel` или `none`, когда ничего никому не передано |
+| `notification.provider.config` | `global` для собственной учётной записи и настроек установки; `project` для собственного провайдера SMS и звонков, SMTP-сервера, вебхука или подключения рабочего пространства проекта, чьи сбои проекту и исправлять |
 | `notification.on_call_page` | `true` для уведомления дежурного вызова, иначе `false` |
 | `outcome` | `success`, `failure` или `not_sent`, как ниже |
 | `notification.destination` | Slack, Microsoft Teams и Mattermost: `direct_message` одному человеку, `channel` для публикации в канал или групповой чат Teams, `incoming_webhook` для входящего вебхука, например подписчика страницы статуса. Вебхуки: `status_page_subscriber` для собственного вебхука подписчика страницы статуса. Отсутствует у вебхука человека и у всех остальных каналов |
@@ -121,7 +121,22 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | Канал | Провайдер | `outcome` | Длительность |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Пока Twilio не сообщит статус |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Пока шлюз не сообщит статус |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Пока SMPP-сервер не сообщит статус |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Пока AWS не сообщит статус |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Пока Telnyx не сообщит статус |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Пока Vonage не сообщит статус |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Пока Plivo не сообщит статус |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Пока Azure не сообщит статус |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Пока Sinch не сообщит статус |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Пока на звонок не ответили, а иначе пока он не завершился |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Пока шлюз не сообщит статус |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Пока Telnyx не сообщит статус |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Пока Vonage не сообщит статус |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Пока Plivo не сообщит статус |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | Пока Azure не сообщит статус |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Пока Sinch не сообщит статус |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Пока SIP Voice Gateway не сообщит статус |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Не измеряется: квитанция говорит, принял ли push Apple или Google, но не когда |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Пока Meta не сообщит статус |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Пока почтовый сервис не сообщит статус |
@@ -130,7 +145,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 Статусы приходят только там, где провайдер может о них сообщить:
 
-- SMS и звонки: через Twilio, когда Twilio может достучаться до вашего сервера по его `HOST` (см. [Интеграция с Twilio](/docs/self-hosted/twilio-integration#3-настройте-сетевой-доступ)). Шлюз SMS и звонков их не сообщает.
+- SMS и звонки: от провайдера, когда он может достучаться до вашего сервера по его `HOST` (для Twilio см. [Интеграция с Twilio](/docs/self-hosted/twilio-integration#3-настройте-сетевой-доступ)), а от SMPP-сервера — по его собственному соединению. Провайдеры HTTP-шаблон, SNPP и Amazon SNS их не сообщают, а шлюз SMS и звонков сообщает их, только когда в его конфигурации `enableStatusCallback` равно `true`.
 - WhatsApp: когда вебхук Meta настроен для вашей установки.
 - Push: из квитанций Expo, которые OneUptime читает примерно через 15 минут после push, в том числе через push-ретранслятор. Его учитывает установка, отправившая push.
 - Email: для письма, отправленного через собственные настройки сервера, когда сервер получает события своего почтового сервиса (см. [Получать возвраты и жалобы на спам](/docs/emails/email-providers#получать-возвраты-и-жалобы-на-спам)).
