@@ -58,6 +58,12 @@ describe("FixProductionCheckHelper.forTaskType", () => {
     ).toBe(FixProductionCheck.CostOptimization);
   });
 
+  test("an AI app golden-eval and prompt/tool/routing fix pull request is watched as an LLM quality check (#13210)", () => {
+    expect(
+      FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixLlmQuality),
+    ).toBe(FixProductionCheck.LlmQuality);
+  });
+
   test("the rest are not watched", () => {
     const watched: Array<CodeFixTaskType> = [
       CodeFixTaskType.FixException,
@@ -69,6 +75,7 @@ describe("FixProductionCheckHelper.forTaskType", () => {
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
       CodeFixTaskType.FixCostOptimization,
+      CodeFixTaskType.FixLlmQuality,
     ];
 
     for (const taskType of Object.values(CodeFixTaskType)) {
@@ -126,6 +133,7 @@ describe("FixProductionCheckHelper.fromDatabaseValue", () => {
       "LogPattern",
       "MetricHealth",
       "CostOptimization",
+      "LlmQuality",
     ]);
   });
 });
@@ -188,6 +196,16 @@ describe("FixProductionCheckHelper.forInsightType", () => {
     ]) {
       expect(FixProductionCheckHelper.forInsightType(metricType)).toBe(
         FixProductionCheck.MetricHealth,
+      );
+    }
+
+    for (const llmType of [
+      AIInsightType.LlmBadAnswerSpike,
+      AIInsightType.LlmToolLoop,
+      AIInsightType.LlmCostRegression,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(llmType)).toBe(
+        FixProductionCheck.LlmQuality,
       );
     }
   });
