@@ -203,10 +203,12 @@ En gendannelse kører trin for trin, og siden viser hvert af dem:
 | **Gendan PostgreSQL** | Sikkerhedskopien gendannes i en ny database ved siden af den aktive og kontrolleres. |
 | **Gendan ClickHouse** | Den aktive telemetri lægges til side, og sikkerhedskopiens gendannes i stedet. |
 | **Skift til de gendannede data** | Den gendannede database overtager den aktives navn på et øjeblik. |
-| **Opdater de gendannede data** | Denne versions databasemigreringer kører på de gendannede data. |
+| **Opdater de gendannede data** | Denne versions databasemigreringer kører på de gendannede data, og trinnet fortæller, hvis backupindstillinger der blev beholdt. |
 | **Ryd op** | Det, der blev lagt til side, fjernes. |
 
 OneUptime kører videre på de aktuelle data indtil skiftet, og intet, den bruger, ændres før da. En gendannelse, der mislykkes eller annulleres før skiftet, efterlader alt, som det var, og en, der mislykkes under skiftet, lægger det tilbage, den lagde til side. Telemetri, der ankommer, mens ClickHouse gendannes, gemmes ikke. Når PostgreSQL er gendannet, bliver du muligvis logget ud: log ind med en konto, der findes i sikkerhedskopien.
+
+Backupindstillingerne ligger også i PostgreSQL. Når backuppen blev lavet på en anden destination, for eksempel en backup fra produktion, der gendannes på en staging-installation, beholder gendannelsen denne installations egne backupindstillinger: dens destination, legitimationsoplysninger, tidsplan og opbevaring. En gendannelse, der ikke kan beholde dem, slår planlagte sikkerhedskopier fra og siger det. En backup, der blev lavet på denne installations destination, som ved en flytning til en ny server, bringer de backupindstillinger tilbage, som den blev lavet med.
 
 :::details Gendannelsen siger, at sikkerhedskopien blev lavet med en anden ENCRYPTION_SECRET
 De loginoplysninger, OneUptime gemmer, som en destinations nøgle, er krypteret med `ENCRYPTION_SECRET`. Angiv den `ENCRYPTION_SECRET`, sikkerhedskopien blev lavet med, før du gendanner, ellers kan disse loginoplysninger ikke læses bagefter, login med adgangskode fejler, og OneUptime starter måske ikke igen, før du gør det. Vil du gendanne den alligevel, så sæt flueben i det felt, der siger det, i dialogen til gendannelse.

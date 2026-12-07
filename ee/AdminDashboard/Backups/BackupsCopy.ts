@@ -190,6 +190,8 @@ export const BackupsCopy: {
   restoreWhileRunningTitle: string;
   restoreWhileRunningText: string;
   restoreSignInText: string;
+  // Whose backup settings a restore of PostgreSQL keeps (#13068).
+  restoreBackupSettingsText: string;
   restoreButton: string;
   restoreChooseSomething: string;
   // License.
@@ -460,6 +462,9 @@ export const BackupsCopy: {
   ),
   restoreSignInText: translationKey(
     "You may be signed out afterwards: sign in with an account that is in the backup.",
+  ),
+  restoreBackupSettingsText: translationKey(
+    "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.",
   ),
   restoreButton: translationKey("Restore"),
   restoreChooseSomething: translationKey("Choose what to restore."),

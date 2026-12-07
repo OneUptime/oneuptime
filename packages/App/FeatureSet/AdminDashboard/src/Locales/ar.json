@@ -1599,6 +1599,7 @@
   "While it restores": "أثناء الاستعادة",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "يستمر OneUptime في العمل على البيانات الحالية، ثم ينتقل إلى البيانات المستعادة في لحظة. تظهر كل خطوة على هذه الصفحة.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "قد يُسجَّل خروجك بعد ذلك: سجّل الدخول بحساب موجود في النسخة الاحتياطية.",
+  "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "يحتفظ هذا التثبيت بإعدادات النسخ الاحتياطي الخاصة به عندما تكون النسخة الاحتياطية قد أُنشئت في وجهة أخرى. أما النسخة الاحتياطية المُنشأة في هذه الوجهة فتُعيد إعدادات النسخ الاحتياطي التي أُنشئت بها.",
   "Choose what to restore.": "اختر ما تريد استعادته.",
   "Needs a valid Enterprise license that includes backups.": "يحتاج إلى ترخيص مؤسسات صالح يشمل النسخ الاحتياطي.",
   "Enterprise license required: no new backups are made.": "يلزم ترخيص المؤسسات: لا تُنشأ نسخ احتياطية جديدة.",

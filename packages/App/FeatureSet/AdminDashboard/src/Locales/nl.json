@@ -1599,6 +1599,7 @@
   "While it restores": "Tijdens het terugzetten",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime blijft draaien op de huidige gegevens en schakelt dan in een moment over naar de teruggezette gegevens. Elke stap verschijnt op deze pagina.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "U wordt daarna mogelijk afgemeld: meld u aan met een account dat in de back-up staat.",
+  "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "Deze installatie houdt haar eigen back-upinstellingen wanneer de back-up op een andere bestemming is gemaakt. Een back-up die op deze bestemming is gemaakt, brengt de back-upinstellingen terug waarmee hij is gemaakt.",
   "Choose what to restore.": "Kies wat u wilt terugzetten.",
   "Needs a valid Enterprise license that includes backups.": "Vereist een geldige Enterprise-licentie met back-ups.",
   "Enterprise license required: no new backups are made.": "Enterprise-licentie vereist: er worden geen nieuwe back-ups gemaakt.",

@@ -123,16 +123,12 @@ En gång om året övar du förlusten av hela servern: följ [Från Docker Compo
 
 ### Öva med Enterprise Editions säkerhetskopior
 
-Öva på en testinstallation, aldrig i produktion: en återställning ersätter data i installationen som den körs på. En återställd databas tar också med sig säkerhetskopieringsinställningarna från installationen som gjorde den, så stegen nedan håller testinstallationen borta från dina säkerhetskopior från produktion. Mellan övningarna återställer den veckovisa [återställningsövningen](/docs/installation/backups#återställningsövningar) den senaste säkerhetskopian till tillfälliga databaser bredvid de aktiva, och Serverkonfiguration visar när en senast lyckades.
+Öva på en testinstallation, aldrig i produktion: en återställning ersätter data i installationen som den körs på. Testinstallationen återställer säkerhetskopian från egen lagring, så den behåller sina egna säkerhetskopieringsinställningar och säkerhetskopierar aldrig till din lagring för produktion. Mellan övningarna återställer den veckovisa [återställningsövningen](/docs/installation/backups#återställningsövningar) den senaste säkerhetskopian till tillfälliga databaser bredvid de aktiva, och Serverkonfiguration visar när en senast lyckades.
 
 :::steps
-#### Gör en säkerhetskopia med schemat avstängt
+#### Kopiera en säkerhetskopia till egen lagring
 
-I produktion, under **Inställningar → Säkerhetskopior**, klickar du på **Stäng av schemalagda säkerhetskopior** i statuskortets meny, och sedan på **Säkerhetskopiera nu**. När den är klar klickar du på **Slå på**. En testinstallation som återställer den här säkerhetskopian gör inga egna säkerhetskopior.
-
-#### Kopiera den till egen lagring
-
-Kopiera säkerhetskopians mapp, `oneuptime/backups/<backup>/` med allt i den, från ditt mål till en bucket eller container som inte används till något annat, under samma sökväg. Testinstallationen läser och skriver sedan där, aldrig bland dina säkerhetskopior från produktion.
+Välj en säkerhetskopia i produktion, till exempel den senaste under **Inställningar → Säkerhetskopior**, och kopiera dess mapp, `oneuptime/backups/<backup>/` med allt i den, från ditt mål till en bucket eller container som inte används till något annat, under samma sökväg. Testinstallationen läser och skriver sedan där, aldrig bland dina säkerhetskopior från produktion.
 
 #### Installera en testinstallation av OneUptime
 
@@ -144,7 +140,7 @@ Under **Inställningar → Säkerhetskopior** på testinstallationen konfigurera
 
 #### Kontrollera testinstallationen och ta sedan bort den
 
-Logga in med ett konto från produktion, hitta dina monitorer och öppna **OneUptime-hälsa**: den listar inte fyndet **Krypteringshemlighet**. Säkerhetskopiera inte, återställ inte och ta inte bort säkerhetskopior på testinstallationen längre: dess säkerhetskopieringsinställningar är nu produktionens. Avinstallera den och ta bort dess bucket.
+Logga in med ett konto från produktion, hitta dina monitorer och öppna **OneUptime-hälsa**: den listar inte fyndet **Krypteringshemlighet**. Återställningen behöll testinstallationens egna säkerhetskopieringsinställningar, så den säkerhetskopierade aldrig till din lagring för produktion. Avinstallera den och ta bort dess bucket.
 :::
 
 ### Öva med Kubernetes

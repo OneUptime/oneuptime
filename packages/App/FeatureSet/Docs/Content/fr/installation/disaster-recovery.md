@@ -123,16 +123,12 @@ Une fois par an, répétez la perte du serveur entier : sur un autre serveur, su
 
 ### Répéter les sauvegardes de l'édition Enterprise
 
-Répétez sur une installation de préproduction, jamais en production : une restauration remplace les données de l'installation sur laquelle elle s'exécute. Une base de données restaurée apporte aussi les paramètres de sauvegarde de l'installation qui l'a faite : les étapes ci-dessous tiennent donc l'installation de préproduction à l'écart de vos sauvegardes de production. Entre deux répétitions, l'[exercice de restauration](/docs/installation/backups#exercices-de-restauration) hebdomadaire restaure la sauvegarde la plus récente dans des bases temporaires à côté des bases actives, et Configuration du serveur montre quand un exercice a réussi pour la dernière fois.
+Répétez sur une installation de préproduction, jamais en production : une restauration remplace les données de l'installation sur laquelle elle s'exécute. La préproduction restaure la sauvegarde depuis un stockage à part : elle garde donc ses propres paramètres de sauvegarde et ne sauvegarde jamais dans votre stockage de production. Entre deux répétitions, l'[exercice de restauration](/docs/installation/backups#exercices-de-restauration) hebdomadaire restaure la sauvegarde la plus récente dans des bases temporaires à côté des bases actives, et Configuration du serveur montre quand un exercice a réussi pour la dernière fois.
 
 :::steps
-#### Faire une sauvegarde avec le planning désactivé
+#### Copier une sauvegarde vers un stockage à part
 
-En production, dans **Paramètres → Sauvegardes**, cliquez sur **Désactiver les sauvegardes planifiées** dans le menu de la carte de statut, puis sur **Sauvegarder maintenant**. Une fois la sauvegarde terminée, cliquez sur **Activer**. Une installation de préproduction qui restaure cette sauvegarde ne fait aucune sauvegarde à elle.
-
-#### La copier vers un stockage à part
-
-Copiez le dossier de la sauvegarde, `oneuptime/backups/<backup>/` avec tout ce qu'il contient, depuis votre destination vers un bucket ou un conteneur qui ne sert à rien d'autre, au même chemin. L'installation de préproduction lit et écrit alors là, jamais dans vos sauvegardes de production.
+Choisissez une sauvegarde en production, par exemple la plus récente dans **Paramètres → Sauvegardes**, et copiez son dossier, `oneuptime/backups/<backup>/` avec tout ce qu'il contient, depuis votre destination vers un bucket ou un conteneur qui ne sert à rien d'autre, au même chemin. L'installation de préproduction lit et écrit alors là, jamais dans vos sauvegardes de production.
 
 #### Installer un OneUptime de préproduction
 
@@ -144,7 +140,7 @@ Dans **Paramètres → Sauvegardes** en préproduction, configurez son bucket à
 
 #### Vérifier la préproduction, puis la supprimer
 
-Connectez-vous avec un compte de production, retrouvez vos moniteurs, et ouvrez **Santé OneUptime** : il ne liste aucun constat **Secret de chiffrement**. Ne sauvegardez, ne restaurez ni ne supprimez plus de sauvegardes en préproduction : ses paramètres de sauvegarde sont désormais ceux de production. Désinstallez-la, et supprimez son bucket.
+Connectez-vous avec un compte de production, retrouvez vos moniteurs, et ouvrez **Santé OneUptime** : il ne liste aucun constat **Secret de chiffrement**. La restauration a gardé les propres paramètres de sauvegarde de la préproduction : elle n'a donc jamais sauvegardé dans votre stockage de production. Désinstallez-la, et supprimez son bucket.
 :::
 
 ### Répéter sur Kubernetes

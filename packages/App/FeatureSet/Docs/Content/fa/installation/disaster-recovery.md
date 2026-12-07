@@ -123,16 +123,12 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### تمرین با پشتیبان‌های Enterprise Edition
 
-Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
+Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. Staging restores the backup from storage of its own, so it keeps its own backup settings and never backs up into your production storage. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
 
 :::steps
-#### با زمان‌بندی خاموش، یک پشتیبان بگیرید
+#### یک پشتیبان را در فضای ذخیره‌سازی جداگانه‌ای کپی کنید
 
-روی نصب عملیاتی، در **تنظیمات ← نسخه‌های پشتیبان**، در منوی کارت وضعیت روی **خاموش کردن پشتیبان‌گیری زمان‌بندی‌شده** کلیک کنید، سپس روی **اکنون پشتیبان بگیر**. وقتی تمام شد، روی **روشن کردن** کلیک کنید. یک نصب staging که این پشتیبان را بازیابی کند، خودش هیچ پشتیبانی نمی‌گیرد.
-
-#### آن را در فضای ذخیره‌سازی جداگانه‌ای کپی کنید
-
-پوشهٔ پشتیبان را، یعنی `oneuptime/backups/<backup>/` با هر چه در آن است، از مقصدتان به باکت یا کانتینری که برای هیچ کار دیگری استفاده نمی‌شود، در همان مسیر کپی کنید. آن‌گاه نصب staging آنجا می‌خواند و می‌نویسد، هرگز در پشتیبان‌های نصب عملیاتی شما.
+یک پشتیبان را روی نصب عملیاتی انتخاب کنید، مثلاً جدیدترین را در **تنظیمات ← نسخه‌های پشتیبان**، و پوشه‌اش را، یعنی `oneuptime/backups/<backup>/` با هر چه در آن است، از مقصدتان به باکت یا کانتینری که برای هیچ کار دیگری استفاده نمی‌شود، در همان مسیر کپی کنید. آن‌گاه نصب staging آنجا می‌خواند و می‌نویسد، هرگز در پشتیبان‌های نصب عملیاتی شما.
 
 #### یک OneUptime برای staging نصب کنید
 
@@ -144,7 +140,7 @@ Enterprise Edition را روی سرور یا خوشه‌ای دیگر نصب ک�
 
 #### نصب staging را بررسی و سپس حذف کنید
 
-با حسابی از نصب عملیاتی وارد شوید، مانیتورهایتان را پیدا کنید و **سلامت OneUptime** را باز کنید: هیچ یافته **کلید رمزنگاری** در آن نیست. دیگر روی staging پشتیبان نگیرید، بازیابی نکنید و پشتیبانی را حذف نکنید: تنظیمات پشتیبان‌گیری آن اکنون همان تنظیمات نصب عملیاتی است. نصب را حذف کنید، و باکتش را پاک کنید.
+با حسابی از نصب عملیاتی وارد شوید، مانیتورهایتان را پیدا کنید و **سلامت OneUptime** را باز کنید: هیچ یافته **کلید رمزنگاری** در آن نیست. بازیابی، تنظیمات پشتیبان‌گیری خودِ staging را نگه داشت، پس staging هرگز در فضای ذخیره‌سازی نصب عملیاتی شما پشتیبان نگرفت. نصب را حذف کنید، و باکتش را پاک کنید.
 :::
 
 ### تمرین در Kubernetes

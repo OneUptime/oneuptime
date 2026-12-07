@@ -123,16 +123,12 @@ Una vez al año, ensaya la pérdida del servidor entero: en otro servidor, sigue
 
 ### Ensayar las copias de seguridad de la Edición Enterprise
 
-Ensaya en una instalación de staging, nunca en producción: una restauración sustituye los datos de la instalación en la que se ejecuta. Una base de datos restaurada también trae los ajustes de copia de seguridad de la instalación que la hizo, así que los pasos de abajo mantienen la instalación de staging lejos de tus copias de producción. Entre ensayos, el [simulacro de restauración](/docs/installation/backups#simulacros-de-restauración) semanal restaura la copia más reciente en bases de datos temporales junto a las activas, y Configuración del servidor muestra cuándo salió bien uno por última vez.
+Ensaya en una instalación de staging, nunca en producción: una restauración sustituye los datos de la instalación en la que se ejecuta. Staging restaura la copia desde un almacenamiento propio, así que conserva sus propios ajustes de copia de seguridad y nunca hace copias en tu almacenamiento de producción. Entre ensayos, el [simulacro de restauración](/docs/installation/backups#simulacros-de-restauración) semanal restaura la copia más reciente en bases de datos temporales junto a las activas, y Configuración del servidor muestra cuándo salió bien uno por última vez.
 
 :::steps
-#### Hacer una copia con la programación desactivada
+#### Copiar una copia de seguridad a un almacenamiento propio
 
-En producción, en **Ajustes → Copias de seguridad**, haz clic en **Desactivar las copias de seguridad programadas** en el menú de la tarjeta de estado y, después, en **Hacer copia ahora**. Cuando haya terminado, haz clic en **Activar**. Una instalación de staging que restaure esta copia no hace copias propias.
-
-#### Copiarla a un almacenamiento propio
-
-Copia la carpeta de la copia, `oneuptime/backups/<backup>/` con todo lo que contiene, desde tu destino a un bucket o contenedor que no se use para nada más, en la misma ruta. Así la instalación de staging lee y escribe allí, nunca en tus copias de producción.
+Elige una copia en producción, por ejemplo la más reciente en **Ajustes → Copias de seguridad**, y copia su carpeta, `oneuptime/backups/<backup>/` con todo lo que contiene, desde tu destino a un bucket o contenedor que no se use para nada más, en la misma ruta. Así la instalación de staging lee y escribe allí, nunca en tus copias de producción.
 
 #### Instalar un OneUptime de staging
 
@@ -144,7 +140,7 @@ En **Ajustes → Copias de seguridad** de staging, configura como destino su pro
 
 #### Comprobar staging y después eliminarlo
 
-Inicia sesión con una cuenta de producción, busca tus monitores y abre **Estado de OneUptime**: no muestra ningún hallazgo **Secreto de cifrado**. No vuelvas a hacer, restaurar ni eliminar copias en staging: sus ajustes de copia de seguridad ahora son los de producción. Desinstálalo y elimina su bucket.
+Inicia sesión con una cuenta de producción, busca tus monitores y abre **Estado de OneUptime**: no muestra ningún hallazgo **Secreto de cifrado**. La restauración conservó los propios ajustes de copia de seguridad de staging, así que staging nunca hizo copias en tu almacenamiento de producción. Desinstálalo y elimina su bucket.
 :::
 
 ### Ensayar en Kubernetes

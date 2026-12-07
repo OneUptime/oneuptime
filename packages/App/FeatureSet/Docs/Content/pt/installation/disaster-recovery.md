@@ -123,16 +123,12 @@ Uma vez por ano, ensaie a perda do servidor inteiro: em outro servidor, siga [Do
 
 ### Ensaiar os backups da Enterprise Edition
 
-Ensaie em uma instalação de staging, nunca em produção: uma restauração substitui os dados da instalação em que roda. Um banco de dados restaurado também traz as configurações de backup da instalação que o fez, então as etapas abaixo mantêm a instalação de staging longe dos seus backups de produção. Entre os ensaios, o [teste de restauração](/docs/installation/backups#testes-de-restauração) semanal restaura o backup mais recente em bancos de dados temporários ao lado dos que estão em uso, e a Configuração do servidor mostra quando um passou pela última vez.
+Ensaie em uma instalação de staging, nunca em produção: uma restauração substitui os dados da instalação em que roda. O staging restaura o backup a partir de um armazenamento próprio, então mantém as próprias configurações de backup e nunca faz backup no seu armazenamento de produção. Entre os ensaios, o [teste de restauração](/docs/installation/backups#testes-de-restauração) semanal restaura o backup mais recente em bancos de dados temporários ao lado dos que estão em uso, e a Configuração do servidor mostra quando um passou pela última vez.
 
 :::steps
-#### Faça um backup com o agendamento desligado
+#### Copie um backup para um armazenamento próprio
 
-Na produção, em **Configurações → Backups**, clique em **Desativar backups agendados** no menu do cartão de status, depois em **Fazer backup agora**. Quando ele terminar, clique em **Ativar**. Uma instalação de staging que restaura esse backup não faz backups próprios.
-
-#### Copie-o para um armazenamento próprio
-
-Copie a pasta do backup, `oneuptime/backups/<backup>/` com tudo o que há nela, do seu destino para um bucket ou contêiner que não é usado para mais nada, no mesmo caminho. A instalação de staging então lê e grava ali, nunca nos seus backups de produção.
+Escolha um backup na produção, como o mais recente em **Configurações → Backups**, e copie a pasta dele, `oneuptime/backups/<backup>/` com tudo o que há nela, do seu destino para um bucket ou contêiner que não é usado para mais nada, no mesmo caminho. A instalação de staging então lê e grava ali, nunca nos seus backups de produção.
 
 #### Instale um OneUptime de staging
 
@@ -144,7 +140,7 @@ Em **Configurações → Backups** no staging, configure o bucket próprio dele 
 
 #### Verifique o staging e depois remova-o
 
-Entre com uma conta da produção, encontre os seus monitores e abra a **Integridade do OneUptime**: ela não lista nenhuma descoberta **Segredo de criptografia**. Não faça mais backup, restauração nem exclusão de backups no staging: as configurações de backup dele agora são as da produção. Desinstale-o e exclua o bucket dele.
+Entre com uma conta da produção, encontre os seus monitores e abra a **Integridade do OneUptime**: ela não lista nenhuma descoberta **Segredo de criptografia**. A restauração manteve as próprias configurações de backup do staging, então o staging nunca fez backup no seu armazenamento de produção. Desinstale-o e exclua o bucket dele.
 :::
 
 ### Ensaiar no Kubernetes

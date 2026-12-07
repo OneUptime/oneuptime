@@ -26,6 +26,9 @@ import RestoreRunner, {
 } from "../../../Server/Backup/RestoreRunner";
 import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import BackupSettingService from "Common/Server/Services/BackupSettingService";
+import { BackupDestinationSettings } from "Common/Server/Utils/Backup/BackupSettings";
+import { BackupFrequency } from "Common/Types/Backup/BackupSchedule";
 import {
   BackupRunKind,
   BackupRunStatus,
@@ -43,9 +46,13 @@ import { setTestBillingEnabled } from "Common/Tests/Server/Enterprise/TestBillin
 import { StoredRow } from "Common/Tests/Server/TestingUtils/InMemoryRepository";
 import {
   ADMIN_USER_ID,
+  BACKUP_SECRET,
   BackupTables,
   FOLDER,
+  MINIO_CONFIG,
+  MINIO_FINGERPRINT,
   runRow,
+  settingRow,
   silenceLogger,
   stepOf,
   stepStatuses,
@@ -74,6 +81,41 @@ import MemoryBackupStorage from "./Fakes/MemoryBackupStorage";
  */
 
 const NOW: Date = new Date("2026-10-24T02:00:00.000Z");
+
+// Where this installation's backup settings (Fakes/BackupTestBed) back up to, as a run's message names it.
+const OWN_LOCATION: string = "10.0.0.5:9000/oneuptime-backups/prod/";
+
+// What a restore of a backup made at this installation's destination says of its backup settings (#13068).
+const KEPT_AS_RESTORED: string = `Kept the backup settings restored with the backup: it was made at this installation's destination, ${OWN_LOCATION}.`;
+
+/*
+ * The backup settings of another installation, production, that backs up to
+ * storage of its own: what a restore of its backup brings back (#13068).
+ */
+const PRODUCTION_SETTING_ID: string = "4ba7b811-9dad-41d1-80b4-00c04fd43199";
+const PRODUCTION_SECRET: string = "production-secret-key-9876543210";
+const PRODUCTION_LOCATION: string =
+  "s3.production.example.com/production-backups/prod/";
+
+function productionSettingRow(overrides: StoredRow = {}): StoredRow {
+  return settingRow({
+    _id: PRODUCTION_SETTING_ID,
+    config: {
+      ...MINIO_CONFIG,
+      endpoint: "https://s3.production.example.com",
+      bucket: "production-backups",
+      accessKeyId: "production-key",
+    },
+    secrets: JSON.stringify({ secretAccessKey: PRODUCTION_SECRET }),
+    frequency: BackupFrequency.EveryHour,
+    timeOfDay: "00:15",
+    retentionInDays: 90,
+    isDrillEnabled: true,
+    nextBackupAt: new Date("2026-10-20T01:15:00.000Z"),
+    nextDrillAt: new Date("2026-10-25T00:15:00.000Z"),
+    ...overrides,
+  });
+}
 
 describe("RestoreRunner", () => {
   let tables: BackupTables;
@@ -272,7 +314,7 @@ describe("RestoreRunner", () => {
         stepOf(tables.runs.get(restore.id!), BackupStepKey.UpgradeRestoredData)
           ?.message,
       ).toBe(
-        "Applied 1 schema migration to PostgreSQL. Cleared 4 cached permissions. ClickHouse's tables and views are up to date.",
+        `Applied 1 schema migration to PostgreSQL. Cleared 4 cached permissions. ${KEPT_AS_RESTORED} ClickHouse's tables and views are up to date.`,
       );
       expect(clearedCaches).toBe(1);
       expect(reconciled).toBe(1);
@@ -289,7 +331,7 @@ describe("RestoreRunner", () => {
         stepOf(tables.runs.get(restore.id!), BackupStepKey.UpgradeRestoredData)
           ?.message,
       ).toBe(
-        `PostgreSQL was up to date. ${CACHES_NOT_CLEARED_MESSAGE} ClickHouse's tables and views are up to date.`,
+        `PostgreSQL was up to date. ${CACHES_NOT_CLEARED_MESSAGE} ${KEPT_AS_RESTORED} ClickHouse's tables and views are up to date.`,
       );
       expect(tables.runs.get(restore.id!)?.["status"]).toBe(
         BackupRunStatus.Succeeded,
@@ -634,6 +676,231 @@ describe("RestoreRunner", () => {
     });
   });
 
+  describe("the backup settings a restore keeps (#13068)", () => {
+    // The restored database is the backup's: so are the backup settings in it.
+    function restoreBrings(setting: StoredRow | null): void {
+      const switchOver: typeof postgres.switchOver =
+        postgres.switchOver.bind(postgres);
+
+      jest
+        .spyOn(postgres, "switchOver")
+        .mockImplementation(async (data: Parameters<typeof switchOver>[0]) => {
+          await switchOver(data);
+          tables.settings.rows.splice(
+            0,
+            tables.settings.rows.length,
+            ...(setting ? [setting] : []),
+          );
+        });
+    }
+
+    async function destinationOf(
+      id: string,
+    ): Promise<BackupDestinationSettings> {
+      return await BackupSettingService.getDestinationSettings(
+        new ObjectID(id),
+      );
+    }
+
+    function upgradeMessage(restore: BackupRun): string | undefined {
+      return stepOf(
+        tables.runs.get(restore.id!),
+        BackupStepKey.UpgradeRestoredData,
+      )?.message;
+    }
+
+    test("a backup made at another destination: this installation keeps its own, credentials, schedule and retention included, and says so", async () => {
+      restoreBrings(productionSettingRow());
+      const restore: BackupRun = queueRestore();
+
+      expect(await restoreRunner.run({ run: restore })).toBe(true);
+
+      // The one row of backup settings, the restored one, holds this installation's.
+      expect(tables.settings.rows).toHaveLength(1);
+
+      const kept: StoredRow = tables.settings.rows[0]!;
+
+      expect(String(kept["_id"])).toBe(PRODUCTION_SETTING_ID);
+      expect(kept["config"]).toEqual(MINIO_CONFIG);
+      expect(kept["isEnabled"]).toBe(true);
+      expect(kept["frequency"]).toBe(BackupFrequency.Daily);
+      expect(kept["timeOfDay"]).toBe("02:00");
+      expect(kept["retentionInDays"]).toBe(30);
+      expect(kept["isDrillEnabled"]).toBe(false);
+      expect(kept["nextDrillAt"]).toBeNull();
+      expect(new Date(String(kept["nextBackupAt"])).toISOString()).toBe(
+        "2026-10-25T02:00:00.000Z",
+      );
+      expect((await destinationOf(PRODUCTION_SETTING_ID)).secrets).toEqual({
+        secretAccessKey: BACKUP_SECRET,
+      });
+      expect(JSON.stringify(kept)).not.toContain(PRODUCTION_SECRET);
+
+      expect(upgradeMessage(restore)).toBe(
+        `PostgreSQL was up to date. Cleared 4 cached permissions. Kept this installation's own backup settings: its backups go on to ${OWN_LOCATION}, on its own schedule and retention. The backup's settings, which back up to ${PRODUCTION_LOCATION}, were not kept. ClickHouse's tables and views are up to date.`,
+      );
+      expect(
+        readRestoreRunnerState(
+          tables.runs.get(restore.id!)!["runnerState"] as JSONObject,
+        ).backupSettingsSettled,
+      ).toBe(true);
+    });
+
+    test("a backup made at this destination keeps the settings restored with it, schedule and credentials included", async () => {
+      restoreBrings(
+        productionSettingRow({
+          config: { ...MINIO_CONFIG },
+          secrets: JSON.stringify({ secretAccessKey: "the-backups-own-key" }),
+        }),
+      );
+      const restore: BackupRun = queueRestore();
+
+      expect(await restoreRunner.run({ run: restore })).toBe(true);
+
+      const kept: StoredRow = tables.settings.rows[0]!;
+
+      expect(kept["frequency"]).toBe(BackupFrequency.EveryHour);
+      expect(kept["retentionInDays"]).toBe(90);
+      expect(kept["isDrillEnabled"]).toBe(true);
+      expect((await destinationOf(PRODUCTION_SETTING_ID)).secrets).toEqual({
+        secretAccessKey: "the-backups-own-key",
+      });
+      expect(upgradeMessage(restore)).toBe(
+        `PostgreSQL was up to date. Cleared 4 cached permissions. ${KEPT_AS_RESTORED} ClickHouse's tables and views are up to date.`,
+      );
+    });
+
+    test("a backup that holds no backup settings: this installation's own are written back", async () => {
+      restoreBrings(null);
+      const restore: BackupRun = queueRestore();
+
+      expect(await restoreRunner.run({ run: restore })).toBe(true);
+      expect(tables.settings.rows).toHaveLength(1);
+
+      const kept: StoredRow = tables.settings.rows[0]!;
+
+      expect(kept["config"]).toEqual(MINIO_CONFIG);
+      expect(kept["frequency"]).toBe(BackupFrequency.Daily);
+      expect((await destinationOf(String(kept["_id"]))).secrets).toEqual({
+        secretAccessKey: BACKUP_SECRET,
+      });
+      expect(upgradeMessage(restore)).toContain(
+        `Kept this installation's own backup settings, as the backup holds none: its backups go on to ${OWN_LOCATION}, on its own schedule and retention.`,
+      );
+    });
+
+    test("when its own cannot be written back: scheduled backups are turned off, and the step says why and what to do", async () => {
+      restoreBrings(productionSettingRow());
+      const update: typeof BackupSettingService.updateOneById =
+        BackupSettingService.updateOneById.bind(BackupSettingService);
+
+      jest
+        .spyOn(BackupSettingService, "updateOneById")
+        .mockImplementation(
+          async (data: Parameters<typeof update>[0]): Promise<number> => {
+            if (
+              (data.data as unknown as JSONObject)["destinationType"] !==
+              undefined
+            ) {
+              throw new Error("Connection terminated unexpectedly.");
+            }
+
+            return await update(data);
+          },
+        );
+
+      const restore: BackupRun = queueRestore();
+
+      expect(await restoreRunner.run({ run: restore })).toBe(true);
+
+      const restored: StoredRow = tables.settings.rows[0]!;
+
+      expect(restored["isEnabled"]).toBe(false);
+      expect(upgradeMessage(restore)).toBe(
+        `PostgreSQL was up to date. Cleared 4 cached permissions. Could not keep this installation's own backup settings: Connection terminated unexpectedly. Scheduled backups are off: the restored backup settings back up to ${PRODUCTION_LOCATION}, the destination of the installation that made the backup. Set this installation's destination in Settings > Backups, then turn them on. ClickHouse's tables and views are up to date.`,
+      );
+    });
+
+    test("a restore that fails after the switch-over turns scheduled backups off when the restored settings back up elsewhere", async () => {
+      restoreBrings(productionSettingRow());
+      const failing: RestoreRunner = new RestoreRunner({
+        backupRunner,
+        migratePostgres: async (): Promise<Array<string>> => {
+          throw new Error("Migration AddSomething1808000000000 failed.");
+        },
+        reconcileClickhouse: async (): Promise<void> => {
+          return undefined;
+        },
+        clearCaches: async (): Promise<number | null> => {
+          return 0;
+        },
+        now: (): Date => {
+          return NOW;
+        },
+      });
+      const restore: BackupRun = queueRestore();
+
+      expect(await failing.run({ run: restore })).toBe(false);
+      expect(tables.settings.rows[0]!["isEnabled"]).toBe(false);
+      expect(tables.runs.get(restore.id!)!["error"]).toBe(
+        `Migration AddSomething1808000000000 failed. Scheduled backups are off: the restored backup settings back up to ${PRODUCTION_LOCATION}, the destination of the installation that made the backup. Set this installation's destination in Settings > Backups, then turn them on.`,
+      );
+    });
+
+    test("a restore that fails after the switch-over leaves settings that back up where the backup was read from as they are", async () => {
+      const failing: RestoreRunner = new RestoreRunner({
+        backupRunner,
+        migratePostgres: async (): Promise<Array<string>> => {
+          throw new Error("Migration AddSomething1808000000000 failed.");
+        },
+        now: (): Date => {
+          return NOW;
+        },
+      });
+      const restore: BackupRun = queueRestore();
+
+      expect(await failing.run({ run: restore })).toBe(false);
+      expect(tables.settings.rows[0]!["isEnabled"]).toBe(true);
+      expect(tables.runs.get(restore.id!)!["error"]).toBe(
+        "Migration AddSomething1808000000000 failed.",
+      );
+    });
+
+    test("a restore whose worker stopped after the switch-over, before it settled them: scheduled backups are turned off when they back up elsewhere", async () => {
+      tables.settings.rows.splice(0, 1, productionSettingRow());
+
+      const run: BackupRun = new BackupRun(ObjectID.generate());
+      run.destinationFingerprint = MINIO_FINGERPRINT;
+      run.runnerState = {
+        postgresSetAsideDatabase: "oneuptimedb_before_restore_abcdef12",
+        postgresSwitched: true,
+      };
+
+      expect(await restoreRunner.recoverInterrupted(run)).toBe(
+        `OneUptime stopped after the restored PostgreSQL was switched in; the rest of the restore did not run. Restart OneUptime so it brings the restored data up to this version. Scheduled backups are off: the restored backup settings back up to ${PRODUCTION_LOCATION}, the destination of the installation that made the backup. Set this installation's destination in Settings > Backups, then turn them on.`,
+      );
+      expect(tables.settings.rows[0]!["isEnabled"]).toBe(false);
+    });
+
+    test("a restore whose worker stopped after it settled them leaves them as they are", async () => {
+      tables.settings.rows.splice(0, 1, productionSettingRow());
+
+      const run: BackupRun = new BackupRun(ObjectID.generate());
+      run.destinationFingerprint = MINIO_FINGERPRINT;
+      run.runnerState = {
+        postgresSetAsideDatabase: "oneuptimedb_before_restore_abcdef12",
+        postgresSwitched: true,
+        backupSettingsSettled: true,
+      };
+
+      expect(await restoreRunner.recoverInterrupted(run)).toBe(
+        "OneUptime stopped after the restored PostgreSQL was switched in; the rest of the restore did not run. Restart OneUptime so it brings the restored data up to this version.",
+      );
+      expect(tables.settings.rows[0]!["isEnabled"]).toBe(true);
+      expect(tables.settings.updates).toEqual([]);
+    });
+  });
+
   describe("a restore whose worker stopped", () => {
     test("is undone as far as it went: the restore database dropped, ClickHouse put back", async () => {
       postgres.databases.set("oneuptimedb_restore_abcdef12", {});
@@ -688,6 +955,7 @@ describe("RestoreRunner", () => {
       postgresSwitched: true,
       clickhouseSetAsideDatabase: "ch_before_restore_1",
       clickhouseRestored: true,
+      backupSettingsSettled: true,
       keptDatabases: ["db_before_restore_1", 7, null],
       unknown: "ignored",
     } as unknown as JSONObject);
@@ -700,6 +968,7 @@ describe("RestoreRunner", () => {
       postgresSwitched: true,
       clickhouseSetAsideDatabase: "ch_before_restore_1",
       clickhouseRestored: true,
+      backupSettingsSettled: true,
       keptDatabases: ["db_before_restore_1"],
     });
     expect(readRestoreRunnerState(null)).toEqual({});

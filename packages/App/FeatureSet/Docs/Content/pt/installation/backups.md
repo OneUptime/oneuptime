@@ -203,10 +203,12 @@ Uma restauração é executada etapa por etapa, e a página mostra cada uma:
 | **Restaurar o PostgreSQL** | O backup é restaurado em um novo banco de dados ao lado do ativo, e verificado. |
 | **Restaurar o ClickHouse** | A telemetria ativa é deixada de lado, e a do backup é restaurada no lugar dela. |
 | **Mudar para os dados restaurados** | O banco de dados restaurado recebe o nome do ativo, em um instante. |
-| **Atualizar os dados restaurados** | As migrações de banco de dados desta versão são executadas nos dados restaurados. |
+| **Atualizar os dados restaurados** | As migrações de banco de dados desta versão são executadas nos dados restaurados, e a etapa diz de quem são as configurações de backup mantidas. |
 | **Limpar** | O que foi deixado de lado é removido. |
 
 O OneUptime continua funcionando com os dados atuais até a troca, e nada do que ele usa muda antes disso. Uma restauração que falha ou é cancelada antes da troca deixa tudo como estava, e uma que falha durante a troca recoloca o que tinha deixado de lado. A telemetria que chega enquanto o ClickHouse é restaurado não é armazenada. Depois que o PostgreSQL é restaurado, você pode ser desconectado: entre com uma conta que esteja no backup.
+
+As configurações de backup também ficam no PostgreSQL. Quando o backup foi feito em outro destino, como um backup da produção restaurado em uma instalação de staging, a restauração mantém as próprias configurações de backup desta instalação: o destino, as credenciais, o agendamento e a retenção dela. Uma restauração que não consegue mantê-las desativa os backups agendados, e diz isso. Um backup feito no destino desta instalação, como na mudança para um novo servidor, traz de volta as configurações de backup com que foi feito.
 
 :::details A restauração diz que o backup foi feito com outro ENCRYPTION_SECRET
 As credenciais que o OneUptime armazena, como a chave de um destino, são criptografadas com `ENCRYPTION_SECRET`. Defina o `ENCRYPTION_SECRET` com que o backup foi feito antes de restaurar, ou essas credenciais não poderão ser lidas depois, os logins com senha falharão, e o OneUptime pode não iniciar de novo até que você o defina. Para restaurá-lo mesmo assim, marque a caixa que diz isso na caixa de diálogo de restauração.

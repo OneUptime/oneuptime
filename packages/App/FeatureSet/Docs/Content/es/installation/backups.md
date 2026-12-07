@@ -203,10 +203,12 @@ Una restauración se ejecuta paso a paso, y la página muestra cada uno:
 | **Restaurar PostgreSQL** | La copia se restaura en una base de datos nueva junto a la activa, y se comprueba. |
 | **Restaurar ClickHouse** | La telemetría activa se aparta, y la de la copia se restaura en su lugar. |
 | **Cambiar a los datos restaurados** | La base de datos restaurada toma el nombre de la activa, en un momento. |
-| **Actualizar los datos restaurados** | Las migraciones de base de datos de esta versión se ejecutan sobre los datos restaurados. |
+| **Actualizar los datos restaurados** | Las migraciones de base de datos de esta versión se ejecutan sobre los datos restaurados, y el paso dice de quién son los ajustes de copia de seguridad que se conservaron. |
 | **Limpiar** | Se elimina lo que se apartó. |
 
 OneUptime sigue funcionando con los datos actuales hasta el cambio, y nada de lo que usa cambia antes. Una restauración que falla o se cancela antes del cambio deja todo como estaba, y una que falla durante el cambio vuelve a poner lo que había apartado. La telemetría que llega mientras se restaura ClickHouse no se almacena. Después de restaurar PostgreSQL, es posible que se cierre tu sesión: inicia sesión con una cuenta que esté en la copia.
+
+Los ajustes de copia de seguridad también están en PostgreSQL. Cuando la copia se hizo en otro destino, por ejemplo una copia de producción restaurada en una instalación de staging, la restauración conserva los propios ajustes de copia de seguridad de esta instalación: su destino, sus credenciales, su programación y su retención. Una restauración que no puede conservarlos desactiva las copias de seguridad programadas, y lo dice. Una copia hecha en el destino de esta instalación, como al trasladarse a un servidor nuevo, trae de vuelta los ajustes de copia de seguridad con los que se hizo.
 
 :::details La restauración dice que la copia se hizo con otro ENCRYPTION_SECRET
 Las credenciales que guarda OneUptime, como la clave de un destino, están cifradas con `ENCRYPTION_SECRET`. Configura el `ENCRYPTION_SECRET` con el que se hizo la copia antes de restaurar, o esas credenciales no se podrán leer después, los inicios de sesión con contraseña fallarán y puede que OneUptime no vuelva a arrancar hasta que lo hagas. Para restaurarla de todos modos, marca la casilla que lo indica en el diálogo de restauración.

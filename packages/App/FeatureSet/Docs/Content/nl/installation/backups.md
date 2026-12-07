@@ -203,10 +203,12 @@ Terugzetten gebeurt stap voor stap, en de pagina toont elke stap:
 | **PostgreSQL terugzetten** | De back-up wordt teruggezet in een nieuwe database naast de actieve, en gecontroleerd. |
 | **ClickHouse terugzetten** | De actieve telemetrie wordt opzijgezet, en die van de back-up wordt op haar plaats teruggezet. |
 | **Overschakelen naar de teruggezette gegevens** | De teruggezette database neemt in een moment de naam van de actieve over. |
-| **De teruggezette gegevens bijwerken** | De databasemigraties van deze versie draaien op de teruggezette gegevens. |
+| **De teruggezette gegevens bijwerken** | De databasemigraties van deze versie draaien op de teruggezette gegevens, en de stap zegt wiens back-upinstellingen zijn gehouden. |
 | **Opruimen** | Wat opzij was gezet, wordt verwijderd. |
 
 OneUptime blijft tot de omschakeling draaien op de huidige gegevens, en niets wat het gebruikt verandert daarvoor. Terugzetten dat mislukt of wordt geannuleerd vóór de omschakeling, laat alles zoals het was, en terugzetten dat tijdens de omschakeling mislukt, zet terug wat het opzij had gezet. Telemetrie die binnenkomt terwijl ClickHouse wordt teruggezet, wordt niet opgeslagen. Nadat PostgreSQL is teruggezet, wordt u mogelijk afgemeld: meld u aan met een account dat in de back-up staat.
+
+Ook de back-upinstellingen staan in PostgreSQL. Als de back-up op een andere bestemming is gemaakt, zoals een back-up van productie die op een staging-installatie wordt teruggezet, houdt het terugzetten de eigen back-upinstellingen van deze installatie: de bestemming, de inloggegevens, het schema en de bewaartermijn. Terugzetten dat ze niet kan houden, schakelt de geplande back-ups uit en zegt dat. Een back-up die op de bestemming van deze installatie is gemaakt, zoals bij een verhuizing naar een nieuwe server, brengt de back-upinstellingen terug waarmee hij is gemaakt.
 
 :::details Het terugzetten meldt dat de back-up met een andere ENCRYPTION_SECRET is gemaakt
 De inloggegevens die OneUptime opslaat, zoals de sleutel van een bestemming, zijn versleuteld met `ENCRYPTION_SECRET`. Stel vóór het terugzetten de `ENCRYPTION_SECRET` in waarmee de back-up is gemaakt, anders kunnen die inloggegevens daarna niet worden gelezen, mislukken aanmeldingen met een wachtwoord en start OneUptime mogelijk pas weer wanneer u dat doet. Wilt u de back-up toch terugzetten, vink dan in het venster voor terugzetten het vakje aan dat dat zegt.

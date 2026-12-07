@@ -123,16 +123,12 @@ Oefen één keer per jaar het verlies van de hele server: volg op een andere ser
 
 ### Terugzetten oefenen met de back-ups van de Enterprise Edition
 
-Oefen op een staging-installatie, nooit op productie: terugzetten vervangt de gegevens van de installatie waarop het draait. Een teruggezette database brengt ook de back-upinstellingen mee van de installatie die hem maakte, dus de stappen hieronder houden de staging-installatie weg van uw productieback-ups. Tussen oefeningen door zet de wekelijkse [hersteloefening](/docs/installation/backups#hersteloefeningen) de nieuwste back-up terug in tijdelijke databases naast de live databases, en Serverinstelling toont wanneer er voor het laatst een slaagde.
+Oefen op een staging-installatie, nooit op productie: terugzetten vervangt de gegevens van de installatie waarop het draait. Staging zet de back-up terug vanuit eigen opslag, dus houdt het zijn eigen back-upinstellingen en maakt het nooit back-ups in uw productieopslag. Tussen oefeningen door zet de wekelijkse [hersteloefening](/docs/installation/backups#hersteloefeningen) de nieuwste back-up terug in tijdelijke databases naast de live databases, en Serverinstelling toont wanneer er voor het laatst een slaagde.
 
 :::steps
-#### Een back-up maken met het schema uit
+#### Een back-up naar eigen opslag kopiëren
 
-Klik op productie in **Instellingen → Back-ups** op **Geplande back-ups uitschakelen** in het menu van de statuskaart, en daarna op **Nu back-up maken**. Klik op **Inschakelen** zodra die klaar is. Een staging-installatie die deze back-up terugzet, maakt zelf geen back-ups.
-
-#### Hem naar eigen opslag kopiëren
-
-Kopieer de map van de back-up, `oneuptime/backups/<backup>/` met alles erin, van uw bestemming naar een bucket of container die voor niets anders wordt gebruikt, op hetzelfde pad. De staging-installatie leest en schrijft dan daar, nooit in uw productieback-ups.
+Kies op productie een back-up, zoals de nieuwste in **Instellingen → Back-ups**, en kopieer de map ervan, `oneuptime/backups/<backup>/` met alles erin, van uw bestemming naar een bucket of container die voor niets anders wordt gebruikt, op hetzelfde pad. De staging-installatie leest en schrijft dan daar, nooit in uw productieback-ups.
 
 #### Een staging-OneUptime installeren
 
@@ -144,7 +140,7 @@ Stel op staging in **Instellingen → Back-ups** de eigen bucket in als bestemmi
 
 #### Staging controleren en daarna verwijderen
 
-Meld u aan met een account van productie, zoek uw monitors en open **OneUptime-gezondheid**: het noemt geen bevinding **Versleutelingsgeheim**. Maak op staging geen back-ups meer, zet er niets meer terug en verwijder er geen back-ups meer: de back-upinstellingen ervan zijn nu die van productie. Deïnstalleer staging en verwijder de bucket ervan.
+Meld u aan met een account van productie, zoek uw monitors en open **OneUptime-gezondheid**: het noemt geen bevinding **Versleutelingsgeheim**. Het terugzetten hield de eigen back-upinstellingen van staging, dus staging maakte nooit back-ups in uw productieopslag. Deïnstalleer staging en verwijder de bucket ervan.
 :::
 
 ### Oefenen bij Kubernetes

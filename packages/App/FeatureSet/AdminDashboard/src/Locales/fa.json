@@ -1599,6 +1599,7 @@
   "While it restores": "در طول بازیابی",
   "OneUptime keeps running on the current data, then switches to the restored data in a moment. Each step shows on this page.": "OneUptime با داده‌های فعلی به کار ادامه می‌دهد و سپس در یک لحظه به داده‌های بازیابی‌شده جابه‌جا می‌شود. هر مرحله در این صفحه نمایش داده می‌شود.",
   "You may be signed out afterwards: sign in with an account that is in the backup.": "ممکن است پس از آن از حساب خارج شوید: با حسابی وارد شوید که در نسخهٔ پشتیبان وجود دارد.",
+  "This installation keeps its own backup settings when the backup was made at another destination. A backup made at this destination brings back the backup settings it was made with.": "وقتی نسخهٔ پشتیبان در مقصد دیگری ساخته شده باشد، این نصب تنظیمات پشتیبان‌گیری خودش را نگه می‌دارد. نسخهٔ پشتیبانی که در همین مقصد ساخته شده، تنظیمات پشتیبان‌گیری‌ای را که با آن ساخته شده برمی‌گرداند.",
   "Choose what to restore.": "انتخاب کنید چه چیزی بازیابی شود.",
   "Needs a valid Enterprise license that includes backups.": "به پروانهٔ معتبر Enterprise که شامل پشتیبان‌گیری باشد نیاز دارد.",
   "Enterprise license required: no new backups are made.": "پروانهٔ Enterprise لازم است: نسخهٔ پشتیبان جدیدی ساخته نمی‌شود.",

@@ -123,16 +123,12 @@ Sæt derefter `DATABASE_RESTORE_NAME` i `config.env` tilbage til `oneuptimedb`, 
 
 ### Øv Enterprise Editions backups
 
-Øv på en staging-installation, aldrig på produktion: en gendannelse erstatter dataene i den installation, den kører på. En gendannet database tager også backupindstillingerne fra den installation, der lavede den, med sig, så trinene nedenfor holder staging-installationen væk fra dine produktionsbackups. Mellem øvelserne gendanner den ugentlige [gendannelsesøvelse](/docs/installation/backups#gendannelsesøvelser) den nyeste backup i midlertidige databaser ved siden af de rigtige, og Serveropsætning viser, hvornår en sidst bestod.
+Øv på en staging-installation, aldrig på produktion: en gendannelse erstatter dataene i den installation, den kører på. Staging gendanner backuppen fra sit eget lager, så den beholder sine egne backupindstillinger og tager aldrig backup til dit produktionslager. Mellem øvelserne gendanner den ugentlige [gendannelsesøvelse](/docs/installation/backups#gendannelsesøvelser) den nyeste backup i midlertidige databaser ved siden af de rigtige, og Serveropsætning viser, hvornår en sidst bestod.
 
 :::steps
-#### Tag en backup med tidsplanen slået fra
+#### Kopiér en backup til sit eget lager
 
-På produktion skal du i **Indstillinger → Sikkerhedskopier** klikke på **Slå planlagte sikkerhedskopier fra** i statuskortets menu og derefter på **Sikkerhedskopiér nu**. Når den er færdig, så klik på **Slå til**. En staging-installation, der gendanner denne backup, tager ingen backups selv.
-
-#### Kopiér den til sit eget lager
-
-Kopiér backuppens mappe, `oneuptime/backups/<backup>/` med alt indhold, fra din destination til en bucket eller container, der ikke bruges til andet, under den samme sti. Staging-installationen læser og skriver så dér, aldrig i dine produktionsbackups.
+Vælg en backup på produktion, for eksempel den nyeste i **Indstillinger → Sikkerhedskopier**, og kopiér dens mappe, `oneuptime/backups/<backup>/` med alt indhold, fra din destination til en bucket eller container, der ikke bruges til andet, under den samme sti. Staging-installationen læser og skriver så dér, aldrig i dine produktionsbackups.
 
 #### Installér en staging-installation af OneUptime
 
@@ -144,7 +140,7 @@ Opsæt på staging-installationen i **Indstillinger → Sikkerhedskopier** dens 
 
 #### Tjek staging-installationen, og fjern den derefter
 
-Log ind med en konto fra produktion, find dine monitorer, og åbn **OneUptime-tilstand**: den viser intet fund **Krypteringshemmelighed**. Tag ikke længere backup, gendan ikke og slet ikke backups på staging-installationen: dens backupindstillinger er nu produktionens. Afinstallér den, og slet dens bucket.
+Log ind med en konto fra produktion, find dine monitorer, og åbn **OneUptime-tilstand**: den viser intet fund **Krypteringshemmelighed**. Gendannelsen beholdt staging-installationens egne backupindstillinger, så den tog aldrig backup til dit produktionslager. Afinstallér den, og slet dens bucket.
 :::
 
 ### Øv på Kubernetes

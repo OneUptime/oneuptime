@@ -203,10 +203,12 @@ En återställning körs steg för steg, och sidan visar vart och ett:
 | **Återställ PostgreSQL** | Säkerhetskopian återställs till en ny databas bredvid den aktiva och kontrolleras. |
 | **Återställ ClickHouse** | Den aktiva telemetrin läggs åt sidan, och säkerhetskopians återställs i dess ställe. |
 | **Byt till de återställda data** | Den återställda databasen tar den aktivas namn på ett ögonblick. |
-| **Uppdatera de återställda data** | Den här versionens databasmigreringar körs på de återställda data. |
+| **Uppdatera de återställda data** | Den här versionens databasmigreringar körs på de återställda data, och steget säger vems säkerhetskopieringsinställningar som behölls. |
 | **Städa upp** | Det som lades åt sidan tas bort. |
 
 OneUptime fortsätter köra på nuvarande data fram till bytet, och inget det använder ändras innan dess. En återställning som misslyckas eller avbryts före bytet lämnar allt som det var, och en som misslyckas under bytet lägger tillbaka det den lade åt sidan. Telemetri som kommer in medan ClickHouse återställs lagras inte. Efter att PostgreSQL har återställts kan du bli utloggad: logga in med ett konto som finns i säkerhetskopian.
+
+Säkerhetskopieringsinställningarna finns också i PostgreSQL. När säkerhetskopian gjordes i ett annat mål, till exempel en säkerhetskopia från produktion som återställs på en testinstallation, behåller återställningen den här installationens egna säkerhetskopieringsinställningar: dess mål, autentiseringsuppgifter, schema och lagringstid. En återställning som inte kan behålla dem stänger av schemalagda säkerhetskopior och säger det. En säkerhetskopia som gjordes i den här installationens mål, som vid en flytt till en ny server, tar tillbaka de säkerhetskopieringsinställningar den gjordes med.
 
 :::details Återställningen säger att säkerhetskopian gjordes med en annan ENCRYPTION_SECRET
 Inloggningsuppgifterna som OneUptime lagrar, som ett måls nyckel, är krypterade med `ENCRYPTION_SECRET`. Ange den `ENCRYPTION_SECRET` som säkerhetskopian gjordes med innan du återställer, annars kan de inloggningsuppgifterna inte läsas efteråt, inloggningar med lösenord misslyckas och OneUptime kanske inte startar igen förrän du gör det. Kryssa i rutan som säger det i återställningsdialogen för att ändå återställa den.

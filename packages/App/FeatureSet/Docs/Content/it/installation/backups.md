@@ -203,10 +203,12 @@ Un ripristino viene eseguito passo per passo, e la pagina mostra ciascun passagg
 | **Ripristina PostgreSQL** | Il backup viene ripristinato in un nuovo database accanto a quello attivo, e verificato. |
 | **Ripristina ClickHouse** | La telemetria attiva viene messa da parte, e quella del backup viene ripristinata al suo posto. |
 | **Passa ai dati ripristinati** | Il database ripristinato prende il nome di quello attivo, in un attimo. |
-| **Aggiorna i dati ripristinati** | Le migrazioni del database di questa versione vengono eseguite sui dati ripristinati. |
+| **Aggiorna i dati ripristinati** | Le migrazioni del database di questa versione vengono eseguite sui dati ripristinati, e il passaggio dice di chi sono le impostazioni di backup mantenute. |
 | **Pulizia** | Ciò che era stato messo da parte viene rimosso. |
 
 OneUptime continua a funzionare con i dati attuali fino al passaggio, e prima di allora nulla di ciò che usa cambia. Un ripristino che fallisce o viene annullato prima del passaggio lascia tutto com'era, e uno che fallisce durante il passaggio rimette a posto ciò che aveva messo da parte. La telemetria che arriva mentre ClickHouse viene ripristinato non viene memorizzata. Dopo il ripristino di PostgreSQL potresti essere disconnesso: accedi con un account presente nel backup.
+
+Anche le impostazioni di backup sono in PostgreSQL. Quando il backup è stato creato in un'altra destinazione, per esempio un backup della produzione ripristinato su un'installazione di staging, il ripristino mantiene le impostazioni di backup proprie di questa installazione: la sua destinazione, le sue credenziali, la sua pianificazione e la sua conservazione. Un ripristino che non può mantenerle disattiva i backup pianificati, e lo dice. Un backup creato nella destinazione di questa installazione, come in un passaggio a un nuovo server, riporta le impostazioni di backup con cui è stato creato.
 
 :::details Il ripristino dice che il backup è stato creato con un altro ENCRYPTION_SECRET
 Le credenziali che OneUptime memorizza, come la chiave di una destinazione, sono crittografate con `ENCRYPTION_SECRET`. Imposta l'`ENCRYPTION_SECRET` con cui è stato creato il backup prima del ripristino, altrimenti quelle credenziali non potranno essere lette in seguito, gli accessi con password non riusciranno e OneUptime potrebbe non ripartire finché non lo fai. Per ripristinarlo comunque, spunta la casella che lo dice nella finestra di ripristino.

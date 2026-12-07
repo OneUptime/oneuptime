@@ -203,10 +203,12 @@ Eine Wiederherstellung läuft Schritt für Schritt, und die Seite zeigt jeden ei
 | **PostgreSQL wiederherstellen** | Das Backup wird in eine neue Datenbank neben der aktiven wiederhergestellt und geprüft. |
 | **ClickHouse wiederherstellen** | Die aktive Telemetrie wird beiseitegelegt, und die des Backups wird an ihrer Stelle wiederhergestellt. |
 | **Zu den wiederhergestellten Daten wechseln** | Die wiederhergestellte Datenbank übernimmt in einem Moment den Namen der aktiven. |
-| **Wiederhergestellte Daten aktualisieren** | Die Datenbankmigrationen dieser Version laufen auf den wiederhergestellten Daten. |
+| **Wiederhergestellte Daten aktualisieren** | Die Datenbankmigrationen dieser Version laufen auf den wiederhergestellten Daten, und der Schritt sagt, wessen Backup-Einstellungen behalten wurden. |
 | **Aufräumen** | Was beiseitegelegt wurde, wird entfernt. |
 
 OneUptime läuft bis zur Umschaltung mit den aktuellen Daten weiter, und vorher ändert sich nichts, was es nutzt. Eine Wiederherstellung, die vor der Umschaltung fehlschlägt oder abgebrochen wird, lässt alles, wie es war, und eine, die während der Umschaltung fehlschlägt, legt zurück, was sie beiseitegelegt hat. Telemetrie, die eintrifft, während ClickHouse wiederhergestellt wird, wird nicht gespeichert. Nachdem PostgreSQL wiederhergestellt ist, werden Sie möglicherweise abgemeldet: Melden Sie sich mit einem Konto an, das im Backup enthalten ist.
+
+Auch die Backup-Einstellungen liegen in PostgreSQL. Wurde das Backup an einem anderen Ziel erstellt, etwa ein Backup der Produktion, das auf einer Staging-Installation wiederhergestellt wird, behält die Wiederherstellung die eigenen Backup-Einstellungen dieser Installation: ihr Ziel, ihre Zugangsdaten, ihren Zeitplan und ihre Aufbewahrung. Eine Wiederherstellung, die sie nicht behalten kann, schaltet die geplanten Backups aus und sagt das. Ein Backup, das am Ziel dieser Installation erstellt wurde, wie beim Umzug auf einen neuen Server, bringt die Backup-Einstellungen zurück, mit denen es erstellt wurde.
 
 :::details Die Wiederherstellung meldet, dass das Backup mit einem anderen ENCRYPTION_SECRET erstellt wurde
 Die Zugangsdaten, die OneUptime speichert, etwa der Schlüssel eines Ziels, sind mit `ENCRYPTION_SECRET` verschlüsselt. Setzen Sie vor der Wiederherstellung das `ENCRYPTION_SECRET`, mit dem das Backup erstellt wurde, sonst lassen sich diese Zugangsdaten danach nicht lesen, Anmeldungen mit Passwort schlagen fehl, und OneUptime startet womöglich erst wieder, wenn Sie es setzen. Um das Backup trotzdem wiederherzustellen, setzen Sie im Wiederherstellungsdialog das Häkchen, das genau das sagt.
