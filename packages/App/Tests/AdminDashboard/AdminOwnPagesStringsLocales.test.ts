@@ -218,6 +218,12 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Italian Dashboard writes these as English too (its same-as-English list).
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   pt: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
