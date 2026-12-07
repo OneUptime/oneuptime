@@ -187,6 +187,83 @@ describe("the app's own diagnosis, asked inside its container", () => {
     },
   );
 
+  /*
+   * #13114: the app reads its key from the file ONEUPTIME_SECRET_FILE names
+   * when it is set, which wins over ONEUPTIME_SECRET (#12881). The script
+   * reads the same file, and its answer names it, so the doctor names it.
+   */
+  describe("with the key in the file ONEUPTIME_SECRET_FILE names", () => {
+    let folder;
+
+    beforeAll(() => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), "app-doctor-key-file-"));
+    });
+
+    afterAll(() => {
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
+
+    test("it presents the key in the file, not ONEUPTIME_SECRET, and names the file", async () => {
+      const file = path.join(folder, "oneuptime-secret");
+      fs.writeFileSync(file, `${KEY}\n`);
+
+      const result = await runNode(appDoctorScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: "another-key",
+        ONEUPTIME_SECRET_FILE: file,
+      });
+
+      expect(
+        seen.map((entry) => {
+          return entry.clusterkey;
+        }),
+      ).toEqual([encodeURIComponent(KEY)]);
+      expect(result.stdout).not.toContain(encodeURIComponent(KEY));
+      expect(appAnswerOf(ok(result.stdout))).toEqual({
+        keyFile: file,
+        status: 200,
+        body: answer.body,
+        json: { findings: [] },
+      });
+    });
+
+    test("a file it cannot read: nothing is sent, and the answer says why", async () => {
+      const missing = path.join(folder, "missing");
+
+      const result = await runNode(appDoctorScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: KEY,
+        ONEUPTIME_SECRET_FILE: missing,
+      });
+
+      expect(seen).toEqual([]);
+      expect(appAnswerOf(ok(result.stdout))).toEqual({
+        skipped: true,
+        keyFile: missing,
+        keyFileError: "ENOENT",
+      });
+    });
+
+    test("a blank ONEUPTIME_SECRET_FILE is none, as the app reads it: ONEUPTIME_SECRET is presented", async () => {
+      const result = await runNode(appDoctorScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: KEY,
+        ONEUPTIME_SECRET_FILE: "  ",
+      });
+
+      expect(
+        seen.map((entry) => {
+          return entry.clusterkey;
+        }),
+      ).toEqual([encodeURIComponent(KEY)]);
+      expect(appAnswerOf(ok(result.stdout))).toEqual({
+        status: 200,
+        body: answer.body,
+        json: { findings: [] },
+      });
+    });
+  });
+
   test("nothing listening on PORT: the error, as a code", async () => {
     const closed = http.createServer();
     await new Promise((resolve) => {

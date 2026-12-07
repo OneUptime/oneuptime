@@ -190,6 +190,7 @@ export default class CodeRequestTaskHandler extends BaseTaskHandler {
         prompt: prompt,
         // No timeoutMs: the agent keeps to the run's time limit, which the server gives it.
         allowQuestions: true,
+        ...(details.memoryBrief ? { memoryBrief: details.memoryBrief } : {}),
       };
 
       const agentResult: CodeAgentResult = await agent.executeTask(agentTask);

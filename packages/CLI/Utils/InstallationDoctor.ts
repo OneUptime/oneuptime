@@ -14,8 +14,8 @@
  * does not take included, which it refuses in its own words - and lists a
  * check of OneUptime's own that could not run without changing its code.
  * --kubernetes, as diagnose.sh, exits 2 when nothing could be checked - an
- * option it does not take included - and when nothing is to fix but one of
- * its own checks could not run.
+ * option it does not take included - and when nothing is to fix but a check
+ * could not run: one of its own, or one of OneUptime's own (#13101).
  */
 
 export type InstallationTarget = "compose" | "kubernetes";

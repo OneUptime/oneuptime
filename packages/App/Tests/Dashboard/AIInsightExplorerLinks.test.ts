@@ -1534,6 +1534,10 @@ describe("buildInsightInvestigationLink — URL-hostile character sweep", () => 
 
           case AIInsightType.TraceLatencyRegression:
           case AIInsightType.DeployRegression:
+          case AIInsightType.LlmBadAnswerSpike:
+          case AIInsightType.LlmToolLoop:
+          case AIInsightType.LlmCostRegression:
+          case AIInsightType.FeatureFlagRegression:
           case AIInsightType.TraceSlowOperation:
           case AIInsightType.TraceFailingOperation:
           case AIInsightType.TraceMissingTracing:

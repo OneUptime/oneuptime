@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET을 그 값으로 되돌리기
 
-Docker Compose에서는 그 값을 `config.env`에 넣고 `npm start`를 실행하세요. Kubernetes에서는 `encryptionSecret`(또는 차트에 넘겨준 Secret)을 그 값으로 설정하고 `helm upgrade`를 실행하세요.
+Docker Compose에서는 그 값을 `config.env`에 넣고 `npm start`를 실행하세요. Kubernetes에서는 `encryptionSecret`(또는 차트에 넘겨준 Secret)을 그 값으로 설정하고 `helm upgrade`를 실행하세요. `ENCRYPTION_SECRET_FILE`이 파일을 지정하면 OneUptime은 대신 그 파일에서 키를 읽으며, 시작할 때만 읽습니다. 그 값을 그 파일이나 파일을 가져오는 시크릿 저장소에 넣은 다음 OneUptime을 다시 시작하세요(`npm start` 또는 `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 그 값이 없으면 저장된 자격 증명을 다시 읽을 수 없습니다. 그래도 지금 있는 키로 OneUptime을 시작하려면 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`를 설정하세요. Docker Compose에서는 `config.env`에, Kubernetes에서는 차트의 `extraEnv`에 설정합니다:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+키가 `ENCRYPTION_SECRET_FILE`이 지정하는 파일에 있다면, 대신 그 파일의 시크릿 저장소에서 값을 가져오세요.
+
 ### 두 키로 파드 실행하기
 
 새 키(`encryptionSecret`, 또는 `externalSecrets.encryptionSecret`이 가리키는 Secret)를 설정하고, 이전 키를 지정한 다음 업그레이드하세요:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 모든 파드가 새 릴리스를 실행할 때까지 기다리세요. 아직 이전 키만으로 실행되는 파드가 쓰는 값은 교체가 다시 찾아야 합니다.
+
+키가 `encryptionSecret`보다 우선하는 파일에 있다면 `encryptionSecret`은 그대로 두세요. 이전 키를 지정하고 업그레이드한 다음, 모든 파드가 새 릴리스를 실행할 때까지 기다리세요. 그런 다음 새 키를 파일의 시크릿 저장소에 넣고 파드를 다시 시작하세요(`kubectl rollout restart deployment -n <namespace>`). 파드는 시작할 때만 파일을 읽기 때문입니다. 교체 Job도 같은 파일을 읽습니다.
 
 ### 교체 Job 실행하기
 

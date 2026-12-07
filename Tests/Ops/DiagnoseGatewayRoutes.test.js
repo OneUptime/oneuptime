@@ -58,7 +58,8 @@ const runRoutes = (cluster) => {
       write(`${base}.backend`, read.backend);
       write(`${base}.status`, read.status);
     }
-    write("hops.txt", cluster.hops === undefined ? "" : String(cluster.hops));
+    // As the read prints it, VALUE|VALUE FROM (#13100).
+    write("hops.txt", cluster.hops === undefined ? "" : `${cluster.hops}|\n`);
     write("service.txt", cluster.service);
 
     const d = directory;
@@ -66,6 +67,7 @@ const runRoutes = (cluster) => {
       `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
       "NAMESPACE=oneuptime",
       "RELEASE=oneuptime",
+      `KUBE_ERR_FILE="${d}/kube-error.txt"`,
       "kc() {",
       `  echo "$@" >> "${d}/kc-args.txt"`,
       '  case "$1 $2" in',
@@ -79,7 +81,7 @@ const runRoutes = (cluster) => {
       "      esac ;;",
       `    "get deployment") cat "${d}/hops.txt" ;;`,
       '    "get service")',
-      `      if [ ! -s "${d}/service.txt" ]; then return 1; fi`,
+      `      if [ ! -s "${d}/service.txt" ]; then echo 'Error from server (NotFound): services "oneuptime-nginx" not found' >&2; return 1; fi`,
       `      cat "${d}/service.txt" ;;`,
       "    *) return 1 ;;",
       "  esac",

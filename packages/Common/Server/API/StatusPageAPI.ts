@@ -157,6 +157,8 @@ import URL from "../../Types/API/URL";
 import SMS from "../../Types/SMS/SMS";
 import SmsService from "../Services/SmsService";
 import ProjectCallSMSConfigService from "../Services/ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import MailService from "../Services/MailService";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import Hostname from "../../Types/API/Hostname";
@@ -4638,6 +4640,10 @@ export default class StatusPageAPI extends BaseAPI<
             projectId: statusPage.projectId,
             customTwilioConfig: ProjectCallSMSConfigService.toTwilioConfig(
               statusPage.callSmsConfig,
+            ),
+            ...CallAndSmsProviderResolver.toCustomProviderOption(
+              statusPage.callSmsConfig,
+              TwilioMessageKind.SMS,
             ),
             statusPageId: statusPage.id!,
           }).catch((err: Error) => {

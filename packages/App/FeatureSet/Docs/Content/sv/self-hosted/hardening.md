@@ -193,6 +193,8 @@ extraEnv:
 
 `extraVolumes`, `extraVolumeMounts` och `extraEnv` på toppnivå når varje tjänst som läser de här hemligheterna, så att var och en läser samma nyckel. Diagrammet anger fortfarande `ENCRYPTION_SECRET` från sitt Secret-objekt: filen vinner, och varje podds logg nämner filen när den startar.
 
+Med `ONEUPTIME_SECRET_FILE` läser `helm test`, doctor-CronJob och CloudNativePG:s rapport om säkerhetskopior klusternyckeln från samma fil, så diagrammet monterar även volymen som innehåller den i deras poddar. De två CronJob-objekten körs som egna tjänstekonton, `<release>-doctor` och `<release>-postgresql-cnpg-backup-report`: ett lager som släpper in tjänstekonton efter namn måste släppa in dem också.
+
 Lägg nyckeln som installationen körs med i ditt lager. En ny nyckel kan inte läsa det som OneUptime har krypterat. Det här skriver ut nyckeln som diagrammet skapade:
 
 ```bash
