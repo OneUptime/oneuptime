@@ -3686,16 +3686,6 @@ export async function getInstallationHealthFacts(
       : Promise.resolve(null),
   ]);
 
-  // Whether the global Runners heartbeat (#12963), in PostgreSQL; read beside the rest.
-  const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
-    isPostgresConnected && readers.globalRunners
-      ? readOr<GlobalRunnerHeartbeats | null>(
-          readers.globalRunners,
-          null,
-          "whether the global Runners heartbeat",
-        )
-      : Promise.resolve(null);
-
   await datastoreErrors.afterPings({
     failedPings: reads.getFailedPings(),
     isPostgresConnected: isPostgresConnected,
@@ -3729,6 +3719,21 @@ export async function getInstallationHealthFacts(
       check: InstallationHealthCheck.GlobalProbes,
       what: "which global probes stopped reporting",
       read: readers.globalProbesDisconnected,
+      fallback: null,
+      needs: [postgres],
+    });
+
+  /*
+   * Whether the global Runners heartbeat (#12963), in PostgreSQL; read
+   * beside the rest, within the read deadline like them (#13094): its
+   * several queries wait on a lock or a full pool, and the answer must not
+   * wait past what npm run doctor waits for.
+   */
+  const globalRunnersRead: Promise<GlobalRunnerHeartbeats | null> =
+    reads.ask<GlobalRunnerHeartbeats | null>({
+      check: InstallationHealthCheck.GlobalRunners,
+      what: "whether the global Runners heartbeat",
+      read: readers.globalRunners,
       fallback: null,
       needs: [postgres],
     });

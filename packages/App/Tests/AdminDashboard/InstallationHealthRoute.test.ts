@@ -76,6 +76,7 @@ import InstallationHealthUtil, {
   InstallationHealthPostgresSnapshot,
   InstallationHealthProbeBehind,
   InstallationHealthUnchecked,
+  InstallationHealthUncheckedFact,
   InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import { InstallationHealthDatastoreErrorKind } from "Common/Types/InstallationHealth/DatastoreErrors";
@@ -1037,10 +1038,11 @@ describe("the facts", () => {
 
   /*
    * #12963: a global Runner that stopped heartbeating is a finding, read
-   * while PostgreSQL answers; a failed read is none, and the check is then
-   * not said to have been made.
+   * while PostgreSQL answers. A failed read is no finding of its own, and
+   * the check is then not said to have been made: it is one that could not
+   * run, with why, as every other read says it (#13094).
    */
-  test("a global Runner that stopped heartbeating is a finding; it is read only while PostgreSQL answers, and a failed read is none", async () => {
+  test("a global Runner that stopped heartbeating is a finding; it is read only while PostgreSQL answers, and a failed read is said as a check that could not run", async () => {
     const silent: GlobalRunnerHeartbeats = {
       runners: [
         {
@@ -1087,6 +1089,11 @@ describe("the facts", () => {
 
     expect(asked).toBe(false);
     expect(down.globalRunners).toBe(null);
+    expect(down.unchecked).toContainEqual({
+      check: InstallationHealthCheck.GlobalRunners,
+      reason: InstallationHealthUncheckedReason.DatastoreDown,
+      datastore: InstallationHealthCheck.Postgres,
+    });
 
     const failed: InstallationHealthFacts = await getInstallationHealthFacts(
       readers({
@@ -1097,7 +1104,17 @@ describe("the facts", () => {
     );
 
     expect(failed.globalRunners).toBe(null);
-    expect(InstallationHealthUtil.evaluate(failed)).toEqual([]);
+    expect(failed.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.GlobalRunners,
+        reason: InstallationHealthUncheckedReason.Failed,
+        error: "relation runner does not exist",
+      },
+    ]);
+    expect(findingIdsOf(failed)).toEqual(["unchecked-global-runners"]);
+    expect(InstallationHealthUtil.evaluate(failed)[0]!.sentence).toBe(
+      "Could not be checked: relation runner does not exist",
+    );
     expect(
       InstallationHealthUtil.getAnswer({
         facts: failed,
@@ -2081,6 +2098,113 @@ describe("every read within its deadline", () => {
         InstallationHealthFindingId.ClockSkewUnchecked,
       ]),
     );
+  });
+
+  /*
+   * #13094: whether the global Runners heartbeat, read by several PostgreSQL
+   * queries in turn, within the read deadline like the rest: one that a lock
+   * or a full pool holds is a check that could not run, said so, and the
+   * answer comes all the same.
+   */
+  test("the global Runners are read within the deadline too: a read that hangs is a check that could not run", async () => {
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts(
+      readers({ globalRunners: never }),
+    ).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS - 1);
+    await settle();
+    expect(read.facts).toBeUndefined();
+
+    jest.advanceTimersByTime(1);
+    await asked;
+
+    expect(read.facts!.globalRunners).toBeNull();
+    expect(read.facts!.unchecked).toEqual([
+      {
+        check: InstallationHealthCheck.GlobalRunners,
+        reason: InstallationHealthUncheckedReason.TimedOut,
+        seconds: 6,
+      },
+    ]);
+    expect(findingIdsOf(read.facts!)).toEqual(["unchecked-global-runners"]);
+  });
+
+  /*
+   * Every read of the answer's (#13094): with each datastore answering its
+   * ping and every other reader hanging, the answer comes at the read
+   * deadline - inside the 10 seconds npm run doctor waits for it - and each
+   * check that hung says it could not run. A read added without the
+   * deadline holds the answer, and this fails.
+   */
+  test("with every reader past the pings hanging, the answer comes at the read deadline, and each check that hung says so", async () => {
+    const answers: () => Promise<boolean> = async (): Promise<boolean> => {
+      return true;
+    };
+    const hanging: InstallationHealthReaders = Object.fromEntries(
+      Object.keys(DEFAULT_INSTALLATION_HEALTH_READERS).map(
+        (name: string): [string, () => Promise<never>] => {
+          return [name, never];
+        },
+      ),
+    ) as unknown as InstallationHealthReaders;
+    const read: { facts?: InstallationHealthFacts } = {};
+    const asked: Promise<void> = getInstallationHealthFacts({
+      ...hanging,
+      // The pings answer at once, the queues' own Valkey's among them.
+      isPostgresConnected: answers,
+      isClickhouseConnected: answers,
+      isValkeyConnected: answers,
+      isQueueValkeyConnected: answers,
+      // The readers of this process's own state answer at once, or are left out.
+      isQueueValkeySeparate: (): boolean => {
+        return true;
+      },
+      queueWorkers: undefined,
+      isEnterpriseEdition: undefined,
+      postgresPool: undefined,
+      valkeyConnectionError: undefined,
+    }).then((facts: InstallationHealthFacts): void => {
+      read.facts = facts;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(INSTALLATION_HEALTH_READ_DEADLINE_IN_MS - 1);
+    await settle();
+    expect(read.facts).toBeUndefined();
+
+    jest.advanceTimersByTime(1);
+    await settle();
+    expect(read.facts).toBeDefined();
+    await asked;
+
+    expect(read.facts!.isPostgresConnected).toBe(true);
+    expect(read.facts!.unchecked).toEqual(
+      expect.arrayContaining([
+        {
+          check: InstallationHealthCheck.GlobalRunners,
+          reason: InstallationHealthUncheckedReason.TimedOut,
+          seconds: 6,
+        },
+        {
+          check: InstallationHealthCheck.Queues,
+          reason: InstallationHealthUncheckedReason.TimedOut,
+          seconds: 6,
+        },
+      ]),
+    );
+    expect(
+      read.facts!.unchecked!.filter(
+        (unchecked: InstallationHealthUncheckedFact): boolean => {
+          return (
+            unchecked.reason !== InstallationHealthUncheckedReason.TimedOut
+          );
+        },
+      ),
+    ).toEqual([]);
   });
 
   test("a datastore that does not answer its ping in time does not answer: said as too slow, and what needs it is not asked", async () => {
