@@ -44,7 +44,7 @@ A chave do ambiente é `azure_container_apps|<subscription id>|eastus`.
 
 ## Escolher como a telemetria sai do app
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Coletor sidecar |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | Contêiner extra | Nenhum | `otel-collector` no app, dividindo a CPU e a memória da réplica |
 | Define os atributos | O SDK e `OTEL_RESOURCE_ATTRIBUTES` no app | O coletor, para tudo o que passa por ele |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 O `OTEL_EXPORTER_OTLP_HEADERS` do SDK precisa do cabeçalho `name=value` completo, então o segredo o contém.
-@tab Sidecar collector
+@tab Coletor sidecar
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ Ou, no portal:
 1. Abra **Application → Containers → Edit and deploy**, selecione seu contêiner na aba **Container** e clique em **Edit**.
 2. Em **Environment variables**, adicione cada variável acima com a origem **Manual entry**, e `OTEL_EXPORTER_OTLP_HEADERS` com a origem **Reference a secret**, apontando para `oneuptime-otlp-headers`.
 3. Clique em **Save**.
-@tab Sidecar collector
+@tab Coletor sidecar
 Um sidecar roda na mesma réplica, então vê as mesmas `CONTAINER_APP_NAME` e `CONTAINER_APP_REPLICA_NAME`. O detector `azurecontainerapps` dele as transforma em `cloud.provider`, `cloud.platform`, `service.name` e `azure.container_app.instance.id`, e o detector `env` dele lê `cloud.region` e `cloud.account.id` de `OTEL_RESOURCE_ATTRIBUTES` no próprio ambiente do coletor. A aplicação só exporta para `http://localhost:4318`.
 
 Exporte a definição do app, adicione o coletor a `template.containers` e aplique-a:

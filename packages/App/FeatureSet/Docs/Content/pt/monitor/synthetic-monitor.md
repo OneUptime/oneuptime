@@ -40,7 +40,7 @@ Os navegadores são Chromium e Firefox.
 
 ## Antes de começar
 
-- Uma **sonda** que alcance seu aplicativo web. Use uma [sonda personalizada](/docs/probe/custom-probe) para um aplicativo dentro da sua rede. A imagem Docker da sonda inclui Chromium e Firefox; uma sonda executada fora do Docker precisa tê-los instalados.
+- Uma **sonda** que alcance seu aplicativo web. Use uma [sonda personalizada](/docs/probe/custom-probe) para um aplicativo dentro da sua rede, com a configuração de rede privada dela ativada: o navegador de um monitor sintético e as requisições HTTP dele alcançam endereços privados só numa sonda cujo operador os permitiu, e nunca endereços de loopback, link-local ou de metadados de nuvem. A imagem Docker da sonda inclui Chromium e Firefox; uma sonda executada fora do Docker precisa tê-los instalados.
 - Toda senha ou token de que a jornada precise, armazenado como [segredo do monitor](/docs/monitor/monitor-secrets).
 
 ## Criar um monitor sintético
@@ -269,7 +269,7 @@ Nos modelos de incidente e de alerta, cada execução está em `{{syntheticRespo
 | `https` | O equivalente HTTPS da fachada `http` só do lado do cliente. |
 | `Buffer`, `setTimeout`, `setInterval` | E as funções `clear` correspondentes. |
 
-O script roda em um worker de navegador, não no Node.js, e não pode abrir conexões de rede próprias: `fetch`, `XMLHttpRequest` e `WebSocket` são bloqueados. Use `axios` para requisições HTTP.
+O script roda em um worker de navegador, não no Node.js, e não pode abrir conexões de rede próprias: `fetch`, `XMLHttpRequest` e `WebSocket` são bloqueados. Use `axios` para requisições HTTP. Tudo o que o navegador carrega e cada requisição HTTP do script passam pela sonda, que os submete à política de rede privada dela, a mesma a que os monitores API e Site estão sujeitos. Uma navegação que ela recusa falha com o motivo como erro do script, e a recusa é citada no registro da execução.
 
 ## Limites
 
