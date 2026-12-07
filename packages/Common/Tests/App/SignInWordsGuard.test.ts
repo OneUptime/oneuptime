@@ -91,6 +91,11 @@ const ALLOWED: Array<Allowed> = [
     reason:
       "A phishing site's own sign-in page, the example of a URL a blocklist blocks (#10346): another site's address, not signing in to OneUptime.",
   },
+  {
+    phrase: /^Login ID$/g,
+    reason:
+      "An SNPP pager gateway's own name for the user OneUptime gives it (RFC 1861's LOGIn command, <loginid>), a field of the SNPP provider's form (#13352): another system's credential, not signing in to OneUptime.",
+  },
 ];
 
 // What is left of a string once its allowed phrases are taken out.
