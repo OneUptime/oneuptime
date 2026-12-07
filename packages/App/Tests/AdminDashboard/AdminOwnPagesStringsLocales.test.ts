@@ -156,6 +156,18 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // OneUptime Health (#12743): words the German Dashboard says as
+    // English too (its sameAsEnglish list), and the Versions card's label
+    // for its Community or Enterprise Edition, which it keeps in English.
+    "Dashboard",
+    "Job",
+    "App",
+    "Ping",
+    "Browser",
+    "Version {{version}}",
+    "Webhook",
+    "SMS",
+    "Edition",
   ],
   fr: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
