@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import {
+  RenderResult,
   cleanup,
   fireEvent,
   render,
@@ -145,9 +146,9 @@ const RESOLVED: Array<ResolvedStackFrame> = FRAMES.map(
 
 const renderCard: (
   props?: Partial<React.ComponentProps<typeof ExceptionCrashPoint>>,
-) => { container: HTMLElement } = (
+) => RenderResult = (
   props: Partial<React.ComponentProps<typeof ExceptionCrashPoint>> = {},
-): { container: HTMLElement } => {
+): RenderResult => {
   return render(
     <MemoryRouter>
       <ExceptionCrashPoint

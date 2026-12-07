@@ -477,18 +477,20 @@ describe("the What happened card", () => {
       },
     } as unknown as ReadableStream<Uint8Array>;
 
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      headers: {
-        get: (name: string) => {
-          return name.toLowerCase() === "content-type"
-            ? `${TELEMETRY_AI_STREAM_CONTENT_TYPE}; charset=utf-8`
-            : null;
+    globalThis.fetch = jest
+      .fn<(...args: Array<unknown>) => Promise<unknown>>()
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => {
+            return name.toLowerCase() === "content-type"
+              ? `${TELEMETRY_AI_STREAM_CONTENT_TYPE}; charset=utf-8`
+              : null;
+          },
         },
-      },
-      body: streamBody,
-    }) as unknown as typeof globalThis.fetch;
+        body: streamBody,
+      }) as unknown as typeof globalThis.fetch;
 
     render(<ExceptionAIExplanation telemetryExceptionId={EXCEPTION_ID} />);
     fireEvent.click(screen.getByTestId("exception-ai-explain"));

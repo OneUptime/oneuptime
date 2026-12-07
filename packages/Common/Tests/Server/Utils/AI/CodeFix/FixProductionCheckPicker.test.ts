@@ -77,6 +77,10 @@ describe("FixProductionCheckPicker.forRun", () => {
       FixProductionCheck.MetricHealth,
     ],
     [AIInsightType.MetricDrift, FixProductionCheck.MetricHealth],
+    // LLM quality, tool-loop, and cost regression insights (#13210)
+    [AIInsightType.LlmBadAnswerSpike, FixProductionCheck.LlmQuality],
+    [AIInsightType.LlmToolLoop, FixProductionCheck.LlmQuality],
+    [AIInsightType.LlmCostRegression, FixProductionCheck.LlmQuality],
     // RUM UX regressions (#13208)
     [AIInsightType.RumFrustrationSpike, FixProductionCheck.RumUx],
     [AIInsightType.RumWebVitalsRegression, FixProductionCheck.RumUx],
@@ -244,6 +248,12 @@ describe("FixProductionCheckPicker.forRun", () => {
         taskType: CodeFixTaskType.FixPerformance,
       }),
     ).toBe(FixProductionCheck.Performance);
+    expect(
+      await FixProductionCheckPicker.forRun({
+        aiRunId: RUN_ID,
+        taskType: CodeFixTaskType.FixLlmQuality,
+      }),
+    ).toBe(FixProductionCheck.LlmQuality);
     expect(
       await FixProductionCheckPicker.forRun({
         aiRunId: RUN_ID,

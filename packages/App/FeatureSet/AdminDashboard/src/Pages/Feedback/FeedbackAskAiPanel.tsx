@@ -160,7 +160,7 @@ const FeedbackAskAiPanel: FunctionComponent<FeedbackAskAiPanelProps> = (
                           </dt>
                           <div className="flex flex-shrink-0 items-center gap-3">
                             <div
-                              className="hidden h-2 w-24 overflow-hidden rounded-full bg-gray-200 sm:block"
+                              className="max-sm:hidden h-2 w-24 overflow-hidden rounded-full bg-gray-200 sm:block"
                               aria-hidden="true"
                             >
                               <div

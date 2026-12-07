@@ -10,6 +10,7 @@ import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLog
 import Probe from "Common/Models/DatabaseModels/Probe";
 import ProbeService from "Common/Server/Services/ProbeService";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import RaisedLogLevelStore from "Common/Server/Utils/RaisedLogLevelStore";
 import {
   RAISED_LOG_LEVEL_ANSWER_FIELD,
@@ -46,7 +47,7 @@ const probeWith: (isGlobal: boolean) => Probe = (isGlobal: boolean): Probe => {
 };
 
 beforeEach(() => {
-  ProbeRaisedLogLevel.forget();
+  GlobalProbeReader.forget();
   raise = RAISE;
   isGlobalProbe = true;
 

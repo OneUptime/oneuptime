@@ -39,8 +39,8 @@ describe("RumUxFixVerdict formatting & subject helpers", () => {
     expect(formatRumUxFrustrationRate(0.004)).toBe("<0.01/session");
     expect(formatRumUxFrustrationRate(0.456)).toBe("0.46/session");
 
-    expect(formatRumUxVitalValue("lcp", 4215.4)).toBe("4,215 ms");
-    expect(formatRumUxVitalValue("inp", 520)).toBe("520 ms");
+    expect(formatRumUxVitalValue("lcp", 4215.4)).toBe("4,215\u00A0ms");
+    expect(formatRumUxVitalValue("inp", 520)).toBe("520\u00A0ms");
     expect(formatRumUxVitalValue("cls", 0.3126)).toBe("0.313");
     expect(formatRumUxVitalValue("cls", Number.NaN)).toBe("0.000");
 
