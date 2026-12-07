@@ -2,11 +2,15 @@ import { Queue as BullQueue } from "bullmq";
 import OneUptimeDate from "../../../../Types/Date";
 import {
   ConnectorPlatformStatus,
+  ConnectorWorkerCountUnknownReason,
   SecurityConnectorCheck,
 } from "../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import { ClickhouseAppInstance } from "../../../Infrastructure/ClickhouseDatabase";
 import Queue, { QueueName } from "../../../Infrastructure/Queue";
 import { CLIENT_LIST_UNSUPPORTED_NAME } from "../../../Infrastructure/QueueHandover";
+import QueueLiveness, {
+  OVERDUE_SCHEDULED_JOB_AFTER_MS,
+} from "../../../Infrastructure/QueueLiveness";
 import logger from "../../Logger";
 import { makeCheck } from "./Types";
 
@@ -95,10 +99,18 @@ interface QueueLike {
   getFailedCount: () => Promise<number>;
 }
 
+// The Worker queue's processes, or why they could not be counted.
+interface WorkerCount {
+  count: number | null;
+  unknownReason: ConnectorWorkerCountUnknownReason | null;
+}
+
 export default class ConnectorPlatformHealth {
   public static async getPlatformStatus(data?: {
     queueOverride?: QueueLike | undefined;
     storageProbeOverride?: (() => Promise<boolean>) | undefined;
+    // The Worker queue's overdue scheduled jobs, read instead of QueueLiveness.
+    overdueProbeOverride?: (() => Promise<number | null>) | undefined;
   }): Promise<ConnectorPlatformStatus> {
     const status: ConnectorPlatformStatus = {
       workerConsumers: null,
@@ -121,8 +133,33 @@ export default class ConnectorPlatformHealth {
       logger.error(error);
     }
 
+    if (!queue) {
+      status.workerConsumersUnknownReason =
+        ConnectorWorkerCountUnknownReason.QueueUnreadable;
+    }
+
     if (queue) {
-      status.workerConsumers = await this.probeWorkerCount(queue);
+      const workers: WorkerCount = await this.probeWorkerCount(queue);
+
+      status.workerConsumers = workers.count;
+
+      if (workers.unknownReason) {
+        status.workerConsumersUnknownReason = workers.unknownReason;
+      }
+
+      /*
+       * A Valkey that does not list its connections (#13043): whether a
+       * process takes the Worker queue's jobs is read from its overdue
+       * scheduled jobs instead, which need no CLIENT LIST.
+       */
+      if (
+        workers.unknownReason ===
+        ConnectorWorkerCountUnknownReason.ClientListRefused
+      ) {
+        status.workerQueueOverdueJobs = await this.probeOverdueJobs(
+          data?.overdueProbeOverride,
+        );
+      }
 
       try {
         if (typeof queue.getJobSchedulers === "function") {
@@ -213,11 +250,12 @@ export default class ConnectorPlatformHealth {
    * Valkey does not know CLIENT (some managed ones), getWorkers answers one
    * made-up client named "GCP does not support client list", which
    * getWorkersCount counts as a worker. Unknown then, never one: as
-   * QueueLiveness and QueueHandover read it (#12927).
+   * QueueLiveness and QueueHandover read it (#12927). And said why: Valkey
+   * answered, and only cannot list who is connected (#13043).
    */
   private static async probeWorkerCount(
     queue: QueueLike,
-  ): Promise<number | null> {
+  ): Promise<WorkerCount> {
     try {
       if (typeof queue.getWorkers === "function") {
         const workers: Array<unknown> = await queue.getWorkers();
@@ -232,21 +270,126 @@ export default class ConnectorPlatformHealth {
             );
           })
         ) {
-          return null;
+          return {
+            count: null,
+            unknownReason: ConnectorWorkerCountUnknownReason.ClientListRefused,
+          };
         }
 
-        return workers.length;
+        return { count: workers.length, unknownReason: null };
       }
 
       if (typeof queue.getWorkersCount === "function") {
-        return await queue.getWorkersCount();
+        return { count: await queue.getWorkersCount(), unknownReason: null };
       }
     } catch (error) {
       logger.error("ConnectorPlatformHealth: worker count probe failed.");
       logger.error(error);
     }
 
-    return null;
+    return {
+      count: null,
+      unknownReason: ConnectorWorkerCountUnknownReason.QueueUnreadable,
+    };
+  }
+
+  // The Worker queue's overdue scheduled jobs; null when they could not be read.
+  private static async probeOverdueJobs(
+    override: (() => Promise<number | null>) | undefined,
+  ): Promise<number | null> {
+    try {
+      if (override) {
+        return await override();
+      }
+
+      const [answer] = await QueueLiveness.read({
+        queueNames: [QueueName.Worker],
+      });
+
+      return answer?.overdue ?? null;
+    } catch (error) {
+      logger.error("ConnectorPlatformHealth: overdue jobs probe failed.");
+      logger.error(error);
+      return null;
+    }
+  }
+
+  /*
+   * The Background workers check when the processes could not be counted
+   * (#13043). Where Valkey does not list its connections, it answered:
+   * reachability is not what is wrong, and nothing about Valkey changes
+   * it. The Worker queue's overdue scheduled jobs say instead whether a
+   * process takes its jobs: one overdue fails, and none passes once the
+   * poll scheduler is registered, so there is a job that would be late.
+   * Where the queue could not be read, Valkey's reachability is the fix.
+   */
+  private static toUncountedWorkersCheck(
+    status: ConnectorPlatformStatus,
+    startedAtMs: number,
+  ): SecurityConnectorCheck {
+    if (
+      status.workerConsumersUnknownReason !==
+      ConnectorWorkerCountUnknownReason.ClientListRefused
+    ) {
+      return makeCheck({
+        key: "worker-consumers",
+        name: "Background workers",
+        status: "warn",
+        startedAtMs,
+        message:
+          "Could not determine how many processes consume the Worker queue: the queue could not be read.",
+        remediation:
+          "Check that Valkey is reachable from the API and worker processes.",
+      });
+    }
+
+    const overdue: number | null | undefined = status.workerQueueOverdueJobs;
+    const overdueAfterMinutes: number = Math.round(
+      OVERDUE_SCHEDULED_JOB_AFTER_MS / 60000,
+    );
+
+    if (typeof overdue === "number" && overdue > 0) {
+      return makeCheck({
+        key: "worker-consumers",
+        name: "Background workers",
+        status: "fail",
+        startedAtMs,
+        message: `${overdue} scheduled job${overdue === 1 ? " of the Worker queue is" : "s of the Worker queue are"} more than ${overdueAfterMinutes} minutes overdue, so no process takes its jobs on time, and scheduled polls, on-demand runs and imports wait. This Valkey does not list its connections, so the processes cannot be counted.`,
+        remediation:
+          "Set DISABLE_QUEUE_WORKERS=false on the app (the config.example.env default) or run the dedicated worker deployment (Helm: worker.enabled: true). If a worker runs, read its logs for jobs that do not finish.",
+        details: { workerQueueOverdueJobs: overdue },
+      });
+    }
+
+    if (overdue === 0 && status.schedulerRegistered === true) {
+      return makeCheck({
+        key: "worker-consumers",
+        name: "Background workers",
+        status: "pass",
+        startedAtMs,
+        message: `No scheduled job of the Worker queue is more than ${overdueAfterMinutes} minutes overdue, so a process takes its jobs. This Valkey does not list its connections, so the processes cannot be counted.`,
+        details: {
+          workerQueueOverdueJobs: 0,
+          ...(status.queueWaiting !== null
+            ? { queueWaiting: status.queueWaiting }
+            : {}),
+          ...(status.queueFailed !== null
+            ? { queueFailed: status.queueFailed }
+            : {}),
+        },
+      });
+    }
+
+    return makeCheck({
+      key: "worker-consumers",
+      name: "Background workers",
+      status: "warn",
+      startedAtMs,
+      message:
+        "This Valkey does not list its connections (CLIENT LIST), as some managed Valkey and Redis services do not, so the processes consuming the Worker queue cannot be counted.",
+      remediation:
+        "Valkey is reachable, and nothing about it needs to change. A saved connection's Scheduled polling check, and the worker logs, show whether a worker takes the jobs.",
+    });
   }
 
   /*
@@ -259,18 +402,7 @@ export default class ConnectorPlatformHealth {
     const checks: Array<SecurityConnectorCheck> = [];
 
     if (status.workerConsumers === null) {
-      checks.push(
-        makeCheck({
-          key: "worker-consumers",
-          name: "Background workers",
-          status: "warn",
-          startedAtMs,
-          message:
-            "Could not determine how many processes consume the Worker queue.",
-          remediation:
-            "Check that Redis is reachable from the API and worker processes.",
-        }),
-      );
+      checks.push(this.toUncountedWorkersCheck(status, startedAtMs));
     } else if (status.workerConsumers === 0) {
       checks.push(
         makeCheck({
