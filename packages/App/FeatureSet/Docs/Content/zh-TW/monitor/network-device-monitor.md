@@ -986,7 +986,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 在 Docker 之外，低於 1024 的連接埠需要提升的權限：以該權限執行探測器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 設為高於 1024 的連接埠，並把裝置的 Trap 傳送到那裡。繫結失敗會被記錄到日誌中，且絕不會影響輪詢。
 
-`probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
+`probe-1` 是自行託管的 OneUptime 以 Docker Compose 執行的探測器，它使用伺服器本身的網路，沒有使用連接埠 162 的權限。請在 `config.env` 中設定 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，執行 `npm start`，並把裝置的 Trap 傳送到連接埠 1162。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 會關閉它的 Trap 接收器。
 
 接著把裝置的 Trap 目的地指向探測器；例如在 Cisco IOS 上：
 
