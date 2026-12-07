@@ -8,7 +8,10 @@ import KubectlJobRunner, {
   KubectlRunState,
 } from "../../../../Server/Utils/AI/ClusterAccess/KubectlJobRunner";
 import KubernetesClusterAiAccessService from "../../../../Server/Services/KubernetesClusterAiAccessService";
-import { AiRemediationRevertWatch } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
+import {
+  AiRemediationRevertWatch,
+  GitOpsController,
+} from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import {
   KubernetesAiRemediationMode,
   KubernetesClusterAiAccessStatus,
@@ -516,5 +519,56 @@ describe("GitOpsInspector on a cluster as it stands now", () => {
       }),
     ).toBeNull();
     expect(run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("GitOpsInspector.isTemporaryGitOpsMutation", () => {
+  it("returns true only for Argo CD or Flux mutations that put back and reconcile on their own", () => {
+    expect(
+      GitOpsInspector.isTemporaryGitOpsMutation({
+        controller: GitOpsController.ArgoCD,
+        ownerKind: "Application",
+        ownerName: "shop",
+        evidence: "annotation argocd.argoproj.io/tracking-id",
+        objectKind: "deployment",
+        objectName: "web",
+        objectNamespace: "shop",
+        putsBack: true,
+        reconcilesOnItsOwn: true,
+        summary: "...",
+      }),
+    ).toBe(true);
+
+    expect(
+      GitOpsInspector.isTemporaryGitOpsMutation({
+        controller: GitOpsController.Flux,
+        ownerKind: "Kustomization",
+        ownerName: "apps",
+        evidence: "label kustomize.toolkit.fluxcd.io/name",
+        objectKind: "deployment",
+        objectName: "web",
+        objectNamespace: "shop",
+        putsBack: true,
+        reconcilesOnItsOwn: true,
+        summary: "...",
+      }),
+    ).toBe(true);
+
+    expect(
+      GitOpsInspector.isTemporaryGitOpsMutation({
+        controller: GitOpsController.Helm,
+        ownerKind: "release",
+        ownerName: "shop",
+        evidence: "annotation meta.helm.sh/release-name",
+        objectKind: "deployment",
+        objectName: "web",
+        objectNamespace: "shop",
+        putsBack: true,
+        reconcilesOnItsOwn: false,
+        summary: "...",
+      }),
+    ).toBe(false);
+
+    expect(GitOpsInspector.isTemporaryGitOpsMutation(undefined)).toBe(false);
   });
 });
