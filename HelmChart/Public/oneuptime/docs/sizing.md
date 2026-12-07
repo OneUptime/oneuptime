@@ -96,8 +96,9 @@ helm install oneuptime oneuptime/oneuptime -f values.yaml \
 ```
 
 `helm install` and `helm upgrade` look at the cluster to tell a new install
-from an existing one. `helm template` (Argo CD, Flux) cannot, so there the
-chart asks for `postgresOperator.cnpg.enabled` and
+from an existing one, and so does Flux, which installs through Helm.
+`helm template` (Argo CD, a pipe into kubectl) cannot, so there the chart asks
+for `postgresOperator.cnpg.enabled` and
 `clickhouseOperator.altinity.enabled` beside `highAvailability`: `true` for a
 new install, `false` for an install whose data is in the built-in databases.
 

@@ -106,10 +106,15 @@ it through.
 
 ### GitOps (Argo CD, Flux)
 
-The steps are values, so `helm template` renders them the same: Argo CD runs the
-switch as a `PreSync` hook in step 2, and the installation joins the desired
-state in step 3. Without a live cluster to look at, the chart cannot refuse a
-switch before the operator runs, so the Job fails with that message instead.
+Argo CD renders the chart with `helm template`. The steps are values, so it
+renders them the same: Argo CD runs the switch as a `PreSync` hook in step 2,
+and the installation joins the desired state in step 3. Without a live cluster
+to look at, the chart cannot refuse a switch before the operator runs, so the
+Job fails with that message instead.
+
+Flux installs the chart through Helm, so each step runs as its `helm upgrade`
+above does, the chart's checks included: set the step's values in Git, and
+give the `HelmRelease` a `timeout` as long as step 2's `--timeout`.
 
 ---
 

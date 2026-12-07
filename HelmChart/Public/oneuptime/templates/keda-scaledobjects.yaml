@@ -223,8 +223,9 @@ KEDA ScaledObjects for various services
 
   Only then: the bundled operator is part of this release, the API server does
   not serve keda.sh/v1alpha1 yet, and the chart is rendered against a real
-  cluster. Under `helm template` (Argo CD, Flux's templating, a pipe into
-  kubectl) lookup cannot reach the cluster, so nothing changes there.
+  cluster. Under `helm template` (Argo CD, a pipe into kubectl) lookup cannot
+  reach the cluster, so nothing changes there. Flux installs through Helm,
+  which renders against the cluster, so its first install takes the hook too.
   Tested in tests/keda-one-pass-install_test.yaml.
 */}}
 {{- $kedaCustomResources := include "oneuptime.keda.customResources" . }}
