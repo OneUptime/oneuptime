@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Trova da sé la release e il suo namespace; indicali con `--namespace` e `--release` quando non ci riesce. Finché OneUptime non risponde, scarica lo script da `https://oneuptime.com/install/diagnose`, quello dell'ultima versione, che controlla anche le versioni precedenti. Esce con `1` quando qualcosa va sistemato, e con `2` quando non è riuscito a eseguire un controllo.
 
-### Check it without bash
+### Controllarla senza bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Su un computer senza bash, Windows compreso, la [CLI di OneUptime](/docs/cli/index) controlla la release con il solo `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Trova la release e il suo namespace come fa `diagnose.sh`, e accetta `--namespace`, `--release`, `--context`, `--logs` e `--json` come lui. Controlla ciò che si guasta per primo, con gli id che `diagnose.sh` dà ai suoi risultati e gli stessi codici di uscita: ogni pod e perché uno non si avvia, i nodi, il Job di migrazione di un aggiornamento, i volumi, l'autoscaling, ciò che il chart ha trovato nei tuoi valori, che cosa OneUptime dice che non va in lui e l'indirizzo che le persone aprono, dal tuo computer. `diagnose.sh` controlla anche i database dall'interno dei loro pod, l'uso delle risorse e l'ingress, e scrive il pacchetto di supporto.
 
 ## Fare il backup dei tuoi dati
 
