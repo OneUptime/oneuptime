@@ -1837,8 +1837,23 @@ const SERVER_WORDS = composeWordsOf({
   answerSeconds: REQUEST_TIMEOUT_MS / 1000,
 });
 
-const serverFindings = (response, publicUrl) => {
-  return renderServerFindings(response, publicUrl, SERVER_WORDS);
+/*
+ * keyFile: the file ONEUPTIME_SECRET_FILE in config.env names, which the
+ * app reads its key from in place of config.env's ONEUPTIME_SECRET that the
+ * doctor presents (#13114): a refused key then names it.
+ */
+const serverFindings = (response, publicUrl, keyFile) => {
+  return renderServerFindings(
+    response,
+    publicUrl,
+    String(keyFile || "").trim()
+      ? composeWordsOf({
+          configFile: CONFIG_FILE,
+          answerSeconds: REQUEST_TIMEOUT_MS / 1000,
+          keyFile: keyFile,
+        })
+      : SERVER_WORDS,
+  );
 };
 
 const productsFindings = (products, publicUrl) => {
@@ -2996,7 +3011,13 @@ const run = async (options) => {
   const answer = await askTheServer(given, settings, ready);
 
   if (answer !== null) {
-    add(serverFindings(withoutFindingsSaid(answer, findings), publicUrl));
+    add(
+      serverFindings(
+        withoutFindingsSaid(answer, findings),
+        publicUrl,
+        settings.get("ONEUPTIME_SECRET_FILE"),
+      ),
+    );
     bundleAnswer = answer;
 
     if (answer && answer.status === 200 && answer.json) {

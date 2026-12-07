@@ -23,7 +23,8 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
  * is true, or null while it is read: the page says what it always said),
  * but for one email that did not go: a pending person whose latest
  * invitation email the mail service refused says Email Not Sent, not
- * Invitation Sent (#9511, Components/User/PendingInvitationPill).
+ * Invitation Sent (#9511, Components/User/PendingInvitationPill) - or Email
+ * Bounced, when their own mail server refused it (#13093).
  */
 
 // The Admin Dashboard's Settings > Emails and Settings > Probes, under ADMIN_DASHBOARD_URL.
@@ -76,6 +77,8 @@ export const SERVER_EMAIL_COPY: {
   emailNotSentForAdmin: string;
   emailNotSentAskAdmin: string;
   emailNotSentCheckAddress: string;
+  emailBouncedPill: string;
+  emailBounced: string;
 } = {
   createMonitorDescription: translationKey(
     "Pick what to monitor and give it a name. When something goes wrong, OneUptime opens an incident or alert. This server cannot send email yet, so nobody is emailed: ask your server's admin to set up email.",
@@ -126,11 +129,18 @@ export const SERVER_EMAIL_COPY: {
   ),
   /*
    * Anybody else, on OneUptime Cloud, which has no server's admin to ask:
-   * its email works, so the address is what to look at first.
+   * its email works, so the address is what to look at first. And every
+   * reader, master admins too, of an invitation email that bounced
+   * (#13093): email works there as well.
    */
-  emailNotSentCheckAddress: translationKey(
-    "Check their email address, then use Resend Invitation.",
-  ),
+  emailNotSentCheckAddress: INVITATION_EMAIL_NOT_SENT_COPY.checkAddress,
+  /*
+   * A pending person's pill, in place of Email Not Sent, when the mail
+   * service took their latest invitation email and their own mail server
+   * then refused it for good (#13093), as the Email Logs' Bounced says it.
+   */
+  emailBouncedPill: INVITATION_EMAIL_NOT_SENT_COPY.bouncedPill,
+  emailBounced: INVITATION_EMAIL_NOT_SENT_COPY.bounced,
 };
 
 export interface ServerEmail {

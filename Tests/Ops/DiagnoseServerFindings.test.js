@@ -409,6 +409,95 @@ describe("the script the app pod runs", () => {
     );
   });
 
+  /*
+   * #13114: the app reads its key from the file ONEUPTIME_SECRET_FILE names
+   * when it is set, which wins over ONEUPTIME_SECRET (#12881), and only as
+   * it starts. The pod script reads the same file: it presents that key,
+   * says a file it cannot read, and, for a key in it that the app refuses,
+   * says to restart OneUptime's pods rather than that they hold different
+   * keys.
+   */
+  describe("with the key in the file ONEUPTIME_SECRET_FILE names", () => {
+    let folder;
+
+    beforeAll(() => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-key-file-"));
+    });
+
+    afterAll(() => {
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
+
+    test("presents the key in the file, not ONEUPTIME_SECRET", async () => {
+      const file = path.join(folder, "oneuptime-secret");
+      // With the line break a secret store's file ends with.
+      fs.writeFileSync(file, `${SECRET}\n`);
+
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: "the-chart-s-own-key",
+        ONEUPTIME_SECRET_FILE: file,
+      });
+
+      expect(
+        seen.map((entry) => {
+          return entry.clusterkey;
+        }),
+      ).toEqual([encodeURIComponent(SECRET)]);
+      expect(output.trim().split("\n")).toEqual(ANSWER_LINES);
+    });
+
+    test("a file it cannot read is said, and ONEUPTIME_SECRET is not presented in its place", async () => {
+      const missing = path.join(folder, "no-such-file");
+
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: SECRET,
+        ONEUPTIME_SECRET_FILE: missing,
+      });
+
+      expect(seen).toEqual([]);
+      expect(output.trim()).toBe(
+        hostLineOf({ skipped: true, keyFile: missing, keyFileError: "ENOENT" }),
+      );
+      expect(output.trim()).toContain(
+        `HOST|warn|server-key-file-unreadable||Could not ask OneUptime how it is: ONEUPTIME_SECRET_FILE names ${missing}, which could not be read where OneUptime runs (ENOENT).|`,
+      );
+    });
+
+    test("a key in it that the app refuses says to restart OneUptime's pods, which read the file only as they start", async () => {
+      const file = path.join(folder, "rotated");
+      fs.writeFileSync(file, "a-key-rotated-in-the-store\n");
+
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: SECRET,
+        ONEUPTIME_SECRET_FILE: file,
+      });
+
+      expect(output.trim()).toBe(hostLineOf({ status: 400, keyFile: file }));
+      expect(output.trim()).toBe(
+        `HOST|warn|server-key-refused||OneUptime did not accept ONEUPTIME_SECRET, read from ${file} (ONEUPTIME_SECRET_FILE) where it runs, so the doctor cannot ask it how it is: OneUptime reads that file only as it starts, and it held another key then.|Restart OneUptime's pods, so that each reads the file again: kubectl -n oneuptime rollout restart deployment. Then run this script again.`,
+      );
+    });
+
+    test("a value OneUptime ships, in the file, is held back and said with the file", async () => {
+      const file = path.join(folder, "shipped");
+      fs.writeFileSync(file, "please-change-this-to-random-value\n");
+
+      const output = await runNode(podScript(), {
+        PORT: String(port),
+        ONEUPTIME_SECRET: SECRET,
+        ONEUPTIME_SECRET_FILE: file,
+      });
+
+      expect(seen).toEqual([]);
+      expect(output.trim()).toBe(
+        `SKIP|Could not ask OneUptime how it is: ONEUPTIME_SECRET, read from ${file} (ONEUPTIME_SECRET_FILE), is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.|Put a long random value, such as the output of openssl rand -hex 32, in the secret store that file comes from, and make it readable by the user OneUptime runs as. Then restart OneUptime's pods, which read the file only as they start: kubectl -n oneuptime rollout restart deployment.`,
+      );
+    });
+  });
+
   test.each([301, 302, 303, 307, 308])(
     "a redirect (HTTP %i) is not followed, so the key reaches no other server",
     async (redirect) => {
@@ -1038,7 +1127,7 @@ describeWithBash("diagnose.sh reads them", () => {
       "CRIT|Email|Not set up yet.|Finish it on the Server setup page.",
       "WARN|Products|SERVER_PRODUCTS names what OneUptime does not know.|Use valid product keys.",
       "WARN|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.|See Admin > OneUptime Health.",
-      "INFO|Queue workers|Could not be checked.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      "SKIP|Queue workers|Could not be checked.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
     expect(linesOf("ID ")).toEqual([
       "ID setup-email|server",
@@ -1098,9 +1187,12 @@ describeWithBash("diagnose.sh reads them", () => {
 
   /*
    * #12759: a check that could not run is never read as a pass. The
-   * passing line is said only when every check ran.
+   * passing line is said only when every check ran. #13101: it is a check
+   * that did not run, as this script's own that could not: SKIP, listed
+   * under COULD NOT CHECK, and the run exits 2 unless something is
+   * critical.
    */
-  test("a check that could not run is an info line and finding naming it, with how many ran, and no passing line", () => {
+  test("a check that could not run is a SKIP line and finding naming it, with how many ran, and no passing line", () => {
     const result = runCheck(
       "oneuptime-app-abc",
       [
@@ -1112,10 +1204,10 @@ describeWithBash("diagnose.sh reads them", () => {
     );
 
     expect(findingsOf(result.stdout)).toEqual([
-      `INFO|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
+      `SKIP|Queue workers|${UNLISTED_CONNECTIONS}|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200`,
     ]);
     expect(result.stdout).toContain(
-      `info  Queue workers: ${UNLISTED_CONNECTIONS}`,
+      `SKIP  Queue workers: ${UNLISTED_CONNECTIONS}`,
     );
     expect(result.stdout).toContain(
       "info  Nothing wrong found in 23 of the server's 24 checks; 1 could not run.",
@@ -1138,7 +1230,7 @@ describeWithBash("diagnose.sh reads them", () => {
     expect(findingsOf(result.stdout)).toEqual([
       "CRIT|PostgreSQL|PostgreSQL does not answer, so OneUptime cannot read or save anything.|Check that PostgreSQL is running.",
       "WARN|ClickHouse disk|Could not be checked: Timeout error.|Read the app's log for the reason, then check again.",
-      "INFO|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+      "SKIP|Database migrations, Version|Could not be checked, as PostgreSQL does not answer.|See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
     ]);
     expect(result.stdout).not.toContain("OK    PostgreSQL");
     expect(result.stdout).not.toContain("Nothing wrong found");
@@ -1361,19 +1453,29 @@ describeWithBash("diagnose.sh reads them", () => {
   });
 
   test("the scripts diagnose.sh hands the pod never name the key's value, and the shell around them never names the key", () => {
-    // Each pod script reads it from the pod's own environment, once: the address check's too (#12976).
+    /*
+     * Each pod script reads it from the pod's own environment, once: the
+     * address check's too (#12976). From the file ONEUPTIME_SECRET_FILE
+     * names when it is set, as the app reads it (#13114).
+     */
     for (const script of [podScript(), addressCheckScript()]) {
-      expect(script.match(/process\.env\.ONEUPTIME_SECRET/g).length).toBe(1);
+      expect(script.match(/process\.env\.ONEUPTIME_SECRET\b/g).length).toBe(1);
+      expect(
+        script.match(/process\.env\.ONEUPTIME_SECRET_FILE\b/g).length,
+      ).toBe(1);
       expect(script).toContain(
-        'const secret = process.env.ONEUPTIME_SECRET || "";',
+        'const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";',
       );
     }
 
     // So does the one --bundle hands it for the support bundle (#12797).
     const bundleScript = /SUPPORT_BUNDLE_SCRIPT='([\s\S]*?)'\n/.exec(SOURCE)[1];
 
-    expect(bundleScript.match(/process\.env\.ONEUPTIME_SECRET/g).length).toBe(
+    expect(bundleScript.match(/process\.env\.ONEUPTIME_SECRET\b/g).length).toBe(
       1,
+    );
+    expect(bundleScript).toContain(
+      'const key = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";',
     );
 
     const shell = SOURCE.replace(podScript(), "")

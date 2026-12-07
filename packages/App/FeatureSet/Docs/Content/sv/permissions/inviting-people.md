@@ -84,7 +84,7 @@ När personen accepterar är den med i projektet direkt, med teamets behörighet
 | --- | --- |
 | **Användare** | Namn och e-postadress. Tills personen accepterar, namnet du skrev för personen, om det finns. |
 | **Team** | Vart och ett av projektets team som personen är med i eller inbjuden till. |
-| **Status** | **Medlem** när personen har gått med, med antalet inbjudningar till andra team som inte har accepterats ännu. **Inbjudan skickad** fram till dess, eller **Mejl inte skickat** när e-posttjänsten avvisade det senaste inbjudningsmejlet. På en egenvärdad server som inte kan skicka e-post ännu visas **Inbjuden** i stället: inbjudan skapas, men inget mejl skickas. |
+| **Status** | **Medlem** när personen har gått med, med antalet inbjudningar till andra team som inte har accepterats ännu. **Inbjudan skickad** fram till dess, **Mejl inte skickat** när e-posttjänsten avvisade det senaste inbjudningsmejlet, eller **Mejl studsat** när personens egen e-postserver avvisade det. På en egenvärdad server som inte kan skicka e-post ännu visas **Inbjuden** i stället: inbjudan skapas, men inget mejl skickas. |
 
 Filtrera listan efter **Användare**, **Status** eller **Team**. Klicka på en rad för att öppna personens sida:
 
@@ -162,6 +162,10 @@ På en egenvärdad server som inte kan skicka e-post ännu kan inte heller regis
 
 :::details En person visar Mejl inte skickat
 E-posttjänsten avvisade det senaste inbjudningsmejlet, så inget nådde personen. Peka på **Mejl inte skickat**, eller tryck på den, för att se varför, så som fliken **E-post** under projektets **Aviseringsloggar** säger det. Kontrollera adressen du bjöd in, och när e-posten fungerar öppnar du personens radmeny under **Användare**, **⋯**, och klickar på **Skicka inbjudan igen**: personen visas som **Inbjudan skickad** igen när mejlet har skickats. På en egenvärdad server kan serverns administratör i stället skicka personen dess inbjudningslänk: en huvudadministratör klickar på **Hämta inbjudningslänk** i samma meny.
+:::
+
+:::details En person visar Mejl studsat
+E-posttjänsten skickade det senaste inbjudningsmejlet, och personens egen e-postserver avvisade det permanent, som den gör för en adress som inte finns eller en brevlåda som är stängd. Peka på **Mejl studsat**, eller tryck på den, för att se serverns svar, så som fliken **E-post** under projektets **Aviseringsloggar** säger det. Kontrollera adressen du bjöd in, och öppna sedan personens radmeny under **Användare**, **⋯**, och klicka på **Skicka inbjudan igen**: personen visas som **Inbjudan skickad** igen när mejlet har skickats. Om adressen är fel klickar du på **Ta bort från projekt** i samma meny och bjuder in rätt adress.
 :::
 
 :::details Bjud in användare säger att användarna hanteras av SCIM Push Groups

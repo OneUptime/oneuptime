@@ -162,6 +162,16 @@ enum CodeFixTaskType {
    */
   FixSensitiveDataInTelemetry = "FixSensitiveDataInTelemetry",
   /*
+   * Fix a frontend UX regression detected in RUM telemetry (#13208): user
+   * frustration spikes (rage/dead/error clicks), Core Web Vitals regressions
+   * (LCP/INP/CLS), or product funnel conversion drops. Its whole context -
+   * route, failing selector/component hint, frustration breakdown, source-
+   * mapped browser JS errors, linked network errors, Web Vitals evidence, and
+   * funnel evidence - is captured into AIRun.taskContext.rumUxFix at trigger
+   * time. Post-deploy verification is handled by FixProductionCheck.RumUx.
+   */
+  FixRumUx = "FixRumUx",
+  /*
    * Right-size over-provisioned Kubernetes pod CPU/memory requests or cloud
    * resource instance types in the infrastructure-as-code repository that
    * declares them (Terraform, Helm, Kustomize, Kubernetes manifests, #13211).
@@ -241,6 +251,7 @@ export class CodeFixTaskTypeHelper {
       case CodeFixTaskType.CodeRequest:
       case CodeFixTaskType.FixInfrastructureCode:
       case CodeFixTaskType.FixSensitiveDataInTelemetry:
+      case CodeFixTaskType.FixRumUx:
       case CodeFixTaskType.FixCostOptimization:
         return CodeFixContextKind.TaskContext;
       default:
@@ -371,6 +382,7 @@ export class CodeFixTaskTypeHelper {
       CodeFixTaskType.FixFromIncident,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixRumUx,
       CodeFixTaskType.FixCostOptimization,
     ];
   }
@@ -420,6 +432,7 @@ export class CodeFixTaskTypeHelper {
           taskType !== CodeFixTaskType.CodeRequest &&
           taskType !== CodeFixTaskType.FixInfrastructureCode &&
           taskType !== CodeFixTaskType.FixSensitiveDataInTelemetry &&
+          taskType !== CodeFixTaskType.FixRumUx &&
           taskType !== CodeFixTaskType.FixCostOptimization
         );
       },

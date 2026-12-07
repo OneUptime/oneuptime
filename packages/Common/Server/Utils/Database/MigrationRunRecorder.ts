@@ -29,7 +29,8 @@ import { scrubMigrationErrorText } from "./MigrationFailureLog";
  * - The migrate Job (Migrate.ts, beginJob): one run for every step it takes,
  *   from the schema migrations to the startup migrations, Done once they are
  *   all through. A step tried again (connect() retries the schema step)
- *   carries on with it.
+ *   carries on with it. An upgrade its check refuses, as it skips a major
+ *   version, is a run that failed before them (refuseUpgrade, #13116).
  * - A process that migrates as it starts (Docker Compose's app): a run for
  *   each step that has migrations to apply - the schema migrations as it
  *   connects, the data migrations once it is up - begun and ended by the
@@ -184,7 +185,8 @@ export class MigrationRunRecorder {
 
   /*
    * The migrate Job, before it connects: one run for every step it takes.
-   * Nothing is written until a step hands over a connection.
+   * Nothing is written until a step hands over a connection, or the check
+   * of the major version refuses the upgrade (refuseUpgrade).
    */
   public beginJob(): void {
     this.run = this.newRun(MigrationRunRunner.MigrateJob, null);
@@ -307,6 +309,34 @@ export class MigrationRunRecorder {
     }
 
     await this.end(run, MigrationRunStatus.Failed, error);
+  }
+
+  /*
+   * The migrate Job refused the upgrade before it migrated anything, as it
+   * skips a major version (MigratedVersion, #12864). Its run is written as
+   * failed in MajorVersionCheck, with the refusal as its error, through
+   * `dataSource`: a connection of the check's own, since no pool is
+   * connected yet. So once the Job and its log are gone, OneUptime Health
+   * still says why the upgrade stopped, as it does for a migration that
+   * failed (#13116).
+   */
+  public async refuseUpgrade(data: {
+    error: unknown;
+    dataSource: DataSource;
+  }): Promise<void> {
+    const run: MigrationRunState | null = this.run;
+
+    if (
+      !run ||
+      run.runner !== MigrationRunRunner.MigrateJob ||
+      run.status !== MigrationRunStatus.Running
+    ) {
+      return;
+    }
+
+    run.phase = MigrationRunPhase.MajorVersionCheck;
+    this.useDataSource(data.dataSource);
+    await this.end(run, MigrationRunStatus.Failed, data.error);
   }
 
   // The migrate Job took every step.

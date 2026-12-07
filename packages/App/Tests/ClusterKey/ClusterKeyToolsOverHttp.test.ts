@@ -306,6 +306,12 @@ function podScript(tool: string): string {
 }
 
 /*
+ * Settings every program run here is given over its own, while a test sets
+ * them: the key in a file (#13114).
+ */
+let toolEnvironment: Record<string, string> = {};
+
+/*
  * Runs a program with only this environment besides PATH: what it printed,
  * when it ends with 0 or one of the exit codes given.
  */
@@ -326,7 +332,11 @@ function runProgram(
         {
           cwd: options.cwd,
           encoding: "utf8",
-          env: { PATH: process.env["PATH"] || "", ...(options.env || {}) },
+          env: {
+            PATH: process.env["PATH"] || "",
+            ...(options.env || {}),
+            ...toolEnvironment,
+          },
           timeout: 30000,
         },
         (error: ExecFileException | null, stdout: string) => {
@@ -1031,4 +1041,89 @@ describe("the key the installation's own tools present is the key the app accept
       );
     },
   );
+
+  /*
+   * #13114: where OneUptime's pods and containers run, the app reads its key
+   * from the file ONEUPTIME_SECRET_FILE names when it is set, which wins over
+   * ONEUPTIME_SECRET (#12881). Each tool that runs there, or in the chart's
+   * pods beside them, reads the same file: given one that holds the key the
+   * app runs with, and an ONEUPTIME_SECRET it does not, each is accepted.
+   */
+  describe("with the key in the file ONEUPTIME_SECRET_FILE names", () => {
+    const keyFileTools: Array<string> = CLUSTER_KEY_ROUTE_TOOL_CALLERS.filter(
+      (entry: ClusterKeyRouteToolCaller): boolean => {
+        return entry.key.startsWith("keyFile ? readKey(keyFile) : ");
+      },
+    ).map(nameOfToolCaller);
+    let folder: string = "";
+
+    beforeAll(() => {
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), "cluster-key-file-"));
+    });
+
+    afterAll(() => {
+      toolEnvironment = {};
+      fs.rmSync(folder, { recursive: true, force: true });
+    });
+
+    test("every tool that runs where OneUptime runs reads it, and none on a Docker Compose host", () => {
+      expect([...keyFileTools].sort()).toEqual(
+        [
+          DIAGNOSE_TOOL,
+          DIAGNOSE_BUNDLE_TOOL,
+          DIAGNOSE_ADDRESS_CHECK,
+          HELM_TEST_TOOL,
+          APP_CONTAINER_DOCTOR_TOOL,
+          APP_CONTAINER_BUNDLE_TOOL,
+          SCHEDULED_DOCTOR_TOOL,
+          INGRESS_TOOL,
+          CHECK_IN_TOOL,
+        ].sort(),
+      );
+    });
+
+    test.each(keyFileTools)(
+      "%s presents the key in the file, not ONEUPTIME_SECRET, and the app accepts it",
+      async (tool: string) => {
+        const key: string = "Ab+c/d=e@f&g%h";
+        const file: string = path.join(folder, "oneuptime-secret");
+
+        // With the line break a secret store's file ends with.
+        fs.writeFileSync(file, `${key}\n`);
+        answered.length = 0;
+        toolEnvironment = {
+          ONEUPTIME_SECRET: "the-chart-s-own-key",
+          ONEUPTIME_SECRET_FILE: file,
+        };
+
+        try {
+          const output: string = await TOOL_RUNS[tool]!.run(
+            port,
+            key,
+            (configured: string): void => {
+              accepts = appAccepting(configured);
+            },
+          );
+
+          expect({ tool, answered }).toEqual({
+            tool,
+            answered: TOOL_RUNS[tool]!.asks.map(
+              (asked: string): { path: string; accepted: boolean } => {
+                return { path: asked, accepted: true };
+              },
+            ),
+          });
+          // The scripts in the app's container name the file in their answer, for the doctor to name.
+          expect(output).toContain(
+            TOOL_RUNS[tool]!.printed.replace(
+              "oneuptime-doctor-answer:{",
+              `oneuptime-doctor-answer:{"keyFile":${JSON.stringify(file)},`,
+            ),
+          );
+        } finally {
+          toolEnvironment = {};
+        }
+      },
+    );
+  });
 });

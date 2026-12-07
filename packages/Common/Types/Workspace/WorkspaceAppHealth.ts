@@ -24,14 +24,21 @@ import { translationKey } from "../Translator";
  *   - Slack's requests (SlackAuthorization): accepted, or refused because
  *     their signature does not match. Refused for 10 minutes or more - three
  *     times at least, and none accepted since the first - says the signing
- *     secret is wrong;
+ *     secret is wrong. Only a refused request that names a Slack workspace
+ *     or Enterprise organization a project on this server is connected to
+ *     counts (#13058): Slack's routes are public, and anyone can send a
+ *     request whose signature does not match;
  *   - Slack's token exchanges, a project connecting Slack and a person
  *     signing in with it: refused with invalid_client_id or
  *     bad_client_secret, the app's own credentials;
  *   - the Teams bot's token requests to Microsoft Entra ID, those every
  *     project's posts make and the server's own check (CheckMicrosoftTeamsApp,
  *     once a day, and once an hour while it fails): Entra's refusal, by its
- *     AADSTS code.
+ *     AADSTS code;
+ *   - the Teams bot's posts (WorkspaceBrokenState): the Bot Framework
+ *     refusing the bot itself, with a 401 or BotNotRegistered, until a post
+ *     goes out (#13054). Every project posts as the one bot, so that is the
+ *     server's to put right, never a project's connection.
  *
  * News is written at once, the same news at most once an hour. Each entry is
  * marked with keyed hashes of the settings it was learned with, so settings
@@ -82,6 +89,8 @@ export enum WorkspaceAppProblem {
   AppDisabled = "app-disabled",
   // or for a reason OneUptime has no words of its own for.
   SignInRefused = "sign-in-refused",
+  // The Bot Framework refuses the Teams bot's posts, every project's: 401, BotNotRegistered (#13054).
+  BotRefused = "bot-refused",
 }
 
 /*
@@ -100,6 +109,12 @@ export interface SlackAppHealthEntry {
   refusedSince: string | null;
   lastRefusedAt: string | null;
   refusedCount: number;
+  /*
+   * Noted since only refusals of requests that name a workspace this server
+   * is connected to count (#13058). A run noted before, which forged
+   * requests could have made, is not read.
+   */
+  refusalsOfConnectedWorkspaces: boolean;
   clientFingerprint: string | null;
   // The last token exchange Slack took, written at most once an hour.
   lastExchangedAt: string | null;
@@ -128,6 +143,14 @@ export interface MicrosoftTeamsAppHealthEntry {
   // The server's own check: when it last asked, and why it could not.
   lastCheckedAt: string | null;
   checkProblem: string | null;
+  /*
+   * Since when the Bot Framework refuses the bot's posts, and its answer:
+   * "401 Unauthorized", "403 BotNotRegistered" (#13054). Entra signed the
+   * bot in, and the Azure Bot the posts go through does not take it.
+   */
+  botRefusedSince: string | null;
+  lastBotRefusedAt: string | null;
+  botRefusal: string | null;
 }
 
 /*
@@ -149,6 +172,14 @@ export interface EntraErrorReading {
 export type MicrosoftTeamsSignInOutcome =
   | { isSignedIn: true }
   | { isSignedIn: false; error: EntraErrorReading };
+
+/*
+ * How the Teams bot's posts of a message went, as the Bot Framework
+ * answered (#13054): one went out, or the bot itself was refused.
+ */
+export type MicrosoftTeamsPostOutcome =
+  | { isPosted: true }
+  | { isPosted: false; refusal: string };
 
 // How a Slack token exchange went.
 export type SlackExchangeOutcome =
@@ -219,6 +250,14 @@ export const SLACK_REFUSALS_GAP_MS: number = 60 * 60 * 1000;
 
 // A refusal that changes nothing is noted at most this often, to count them.
 export const SLACK_REFUSAL_NOTE_INTERVAL_MS: number = 5 * 60 * 1000;
+
+/*
+ * A Slack workspace's or Enterprise organization's id, as Slack writes it
+ * (T0123ABCD, E0123ABCD), and the most a refused request is looked up by:
+ * a workspace and its organization, each once.
+ */
+const SLACK_WORKSPACE_ID: RegExp = /^[A-Z][A-Z0-9]{1,31}$/;
+const MAX_SLACK_WORKSPACE_IDS: number = 4;
 
 // The same news is written again at most once an hour.
 export const WORKSPACE_APP_REWRITE_INTERVAL_MS: number = 60 * 60 * 1000;
@@ -352,6 +391,14 @@ export const WORKSPACE_APP_PROBLEM_WORDS: Readonly<
     ),
     fix: translationKey(
       "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID against the app's registration in Microsoft Entra ID, then restart OneUptime.",
+    ),
+  },
+  [WorkspaceAppProblem.BotRefused]: {
+    words: translationKey(
+      "The Bot Framework has refused the Microsoft Teams bot since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    ),
+    fix: translationKey(
+      "Open the Azure Bot in the Azure portal: its Configuration must show MICROSOFT_TEAMS_APP_CLIENT_ID as its Microsoft App ID and MICROSOFT_TEAMS_APP_TENANT_ID as its App Tenant ID, its type of app must be Single Tenant, and Microsoft Teams must be one of its Channels. The finding clears at the next post that goes out.",
     ),
   },
 };
@@ -497,6 +544,7 @@ const EMPTY_SLACK_ENTRY: SlackAppHealthEntry = {
   refusedSince: null,
   lastRefusedAt: null,
   refusedCount: 0,
+  refusalsOfConnectedWorkspaces: false,
   clientFingerprint: null,
   lastExchangedAt: null,
   exchangeFailingSince: null,
@@ -514,6 +562,9 @@ const EMPTY_TEAMS_ENTRY: MicrosoftTeamsAppHealthEntry = {
   errorDescription: null,
   lastCheckedAt: null,
   checkProblem: null,
+  botRefusedSince: null,
+  lastBotRefusedAt: null,
+  botRefusal: null,
 };
 
 export default class WorkspaceAppHealthUtil {
@@ -523,12 +574,21 @@ export default class WorkspaceAppHealthUtil {
       return { ...EMPTY_SLACK_ENTRY };
     }
 
+    /*
+     * A run of refusals noted before only requests naming a workspace this
+     * server is connected to counted (#13058) is not read: forged requests
+     * could have made it. The next refusal that counts starts one again.
+     */
+    const isRunCounted: boolean =
+      value["refusalsOfConnectedWorkspaces"] === true;
+
     return {
       signingSecretFingerprint: readText(value["signingSecretFingerprint"]),
       lastAcceptedAt: readDate(value["lastAcceptedAt"]),
-      refusedSince: readDate(value["refusedSince"]),
-      lastRefusedAt: readDate(value["lastRefusedAt"]),
-      refusedCount: readCount(value["refusedCount"]),
+      refusedSince: isRunCounted ? readDate(value["refusedSince"]) : null,
+      lastRefusedAt: isRunCounted ? readDate(value["lastRefusedAt"]) : null,
+      refusedCount: isRunCounted ? readCount(value["refusedCount"]) : 0,
+      refusalsOfConnectedWorkspaces: isRunCounted,
       clientFingerprint: readText(value["clientFingerprint"]),
       lastExchangedAt: readDate(value["lastExchangedAt"]),
       exchangeFailingSince: readDate(value["exchangeFailingSince"]),
@@ -555,6 +615,9 @@ export default class WorkspaceAppHealthUtil {
       errorDescription: readText(value["errorDescription"]),
       lastCheckedAt: readDate(value["lastCheckedAt"]),
       checkProblem: readText(value["checkProblem"]),
+      botRefusedSince: readDate(value["botRefusedSince"]),
+      lastBotRefusedAt: readDate(value["lastBotRefusedAt"]),
+      botRefusal: readText(value["botRefusal"]),
     };
   }
 
@@ -581,6 +644,7 @@ export default class WorkspaceAppHealthUtil {
       current.refusedSince = null;
       current.lastRefusedAt = null;
       current.refusedCount = 0;
+      current.refusalsOfConnectedWorkspaces = false;
     }
 
     if (entry.clientFingerprint !== fingerprints.client) {
@@ -604,6 +668,52 @@ export default class WorkspaceAppHealthUtil {
     }
 
     return { ...EMPTY_TEAMS_ENTRY, fingerprint: fingerprint };
+  }
+
+  /*
+   * The Slack workspace and Enterprise organization ids a refused request
+   * names (SlackAuthorization), as Slack writes them - T0123ABCD,
+   * E0123ABCD - each once, and a few at most: anything else names nothing.
+   */
+  public static readSlackWorkspaceIds(value: unknown): Array<string> {
+    if (!Array.isArray(value)) {
+      return [];
+    }
+
+    const ids: Array<string> = [];
+
+    for (const item of value) {
+      const id: string = typeof item === "string" ? item.trim() : "";
+
+      if (SLACK_WORKSPACE_ID.test(id) && !ids.includes(id)) {
+        ids.push(id);
+      }
+
+      if (ids.length >= MAX_SLACK_WORKSPACE_IDS) {
+        break;
+      }
+    }
+
+    return ids;
+  }
+
+  /*
+   * Whether a request refused for its signature counts toward "the signing
+   * secret is wrong" (#13058): only one that names a Slack workspace or
+   * Enterprise organization a project on this server is connected to,
+   * which a stranger would have to know. Its timestamp and signature are
+   * headers anyone can write, and Slack's routes are public, so any other
+   * refusal could be anyone's: noise that says nothing of the secret.
+   */
+  public static isRefusalCounted(data: {
+    workspaceIds: unknown;
+    connectedWorkspaceIds: ReadonlySet<string>;
+  }): boolean {
+    return WorkspaceAppHealthUtil.readSlackWorkspaceIds(data.workspaceIds).some(
+      (id: string): boolean => {
+        return data.connectedWorkspaceIds.has(id);
+      },
+    );
   }
 
   /*
@@ -659,6 +769,7 @@ export default class WorkspaceAppHealthUtil {
         refusedSince: null,
         lastRefusedAt: null,
         refusedCount: 0,
+        refusalsOfConnectedWorkspaces: false,
       };
     }
 
@@ -668,6 +779,7 @@ export default class WorkspaceAppHealthUtil {
         refusedSince: at,
         lastRefusedAt: at,
         refusedCount: 1,
+        refusalsOfConnectedWorkspaces: true,
       };
     }
 
@@ -675,6 +787,7 @@ export default class WorkspaceAppHealthUtil {
       ...entry,
       lastRefusedAt: at,
       refusedCount: Math.min(entry.refusedCount + 1, MAX_COUNT),
+      refusalsOfConnectedWorkspaces: true,
     };
   }
 
@@ -962,6 +1075,62 @@ export default class WorkspaceAppHealthUtil {
     return age === null || age >= WORKSPACE_APP_REWRITE_INTERVAL_MS;
   }
 
+  /*
+   * The Teams entry after the bot's posts of a message went as they did
+   * (#13054): one that went out ends a refusal of the bot; a refusal of the
+   * bot itself is kept with the Bot Framework's answer, since the first.
+   */
+  public static withMicrosoftTeamsPost(
+    entry: MicrosoftTeamsAppHealthEntry,
+    outcome: MicrosoftTeamsPostOutcome,
+    now: Date,
+  ): MicrosoftTeamsAppHealthEntry {
+    const at: string = now.toISOString();
+
+    if (outcome.isPosted) {
+      return {
+        ...entry,
+        botRefusedSince: null,
+        lastBotRefusedAt: null,
+        botRefusal: null,
+      };
+    }
+
+    return {
+      ...entry,
+      botRefusedSince: entry.botRefusedSince || at,
+      lastBotRefusedAt: at,
+      botRefusal: readText(outcome.refusal),
+    };
+  }
+
+  /*
+   * Whether a post is news: one that went out while the bot was refused; a
+   * refusal at first, with another answer, or an hour later. A post that
+   * goes out while nothing is wrong is never news: Entra's sign-ins say
+   * when the app last worked.
+   */
+  public static isMicrosoftTeamsPostNews(
+    entry: MicrosoftTeamsAppHealthEntry,
+    outcome: MicrosoftTeamsPostOutcome,
+    now: Date,
+  ): boolean {
+    if (outcome.isPosted) {
+      return Boolean(entry.botRefusedSince);
+    }
+
+    if (
+      !entry.botRefusedSince ||
+      entry.botRefusal !== readText(outcome.refusal)
+    ) {
+      return true;
+    }
+
+    const age: number | null = ageOf(entry.lastBotRefusedAt, now);
+
+    return age === null || age >= WORKSPACE_APP_REWRITE_INTERVAL_MS;
+  }
+
   // The Teams entry after the server's own check, and why it could not ask, if it could not.
   public static withMicrosoftTeamsCheck(
     entry: MicrosoftTeamsAppHealthEntry,
@@ -1136,9 +1305,10 @@ export default class WorkspaceAppHealthUtil {
 
   /*
    * Where the Teams app stands: not set up while none of its settings is,
-   * failing while one is not or while Entra refuses its sign-in; working
-   * once Entra signed it in with these settings - unless the server's last
-   * check, made since, could not ask, which leaves it not checked.
+   * failing while one is not, while Entra refuses its sign-in, or while the
+   * Bot Framework refuses its posts (#13054); working once Entra signed it
+   * in with these settings - unless the server's last check, made since,
+   * could not ask, which leaves it not checked.
    */
   public static getMicrosoftTeamsStatus(data: {
     settings: Array<WorkspaceAppSetting>;
@@ -1173,6 +1343,16 @@ export default class WorkspaceAppHealthUtil {
           },
         ]
       : [];
+
+    if (entry.botRefusedSince) {
+      failures.push({
+        problem: WorkspaceAppProblem.BotRefused,
+        since: entry.botRefusedSince,
+        code: entry.botRefusal,
+        error: null,
+        setting: null,
+      });
+    }
 
     const checkedSince: number | null =
       entry.checkProblem && entry.lastCheckedAt

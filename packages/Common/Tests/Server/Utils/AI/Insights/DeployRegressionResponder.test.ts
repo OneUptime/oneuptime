@@ -71,6 +71,7 @@ import ProductionReviewHosts, {
   PolledReviewHost,
   ProductionReviewHost,
 } from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewHost";
+import McpEventBroadcaster from "../../../../../Server/Utils/Mcp/McpEventBroadcaster";
 
 /*
  * DeployRegressionResponder: routes DeployRegressionDetector findings to
@@ -786,6 +787,9 @@ describe("DeployRegressionResponder.respond", () => {
       jest
         .spyOn(CodeTaskRuns, "startForOneUptime")
         .mockResolvedValue(createdRun);
+    const publishDeploySpy: SpyInstance<
+      typeof McpEventBroadcaster.publishDeployRegression
+    > = jest.spyOn(McpEventBroadcaster, "publishDeployRegression");
 
     const result: DeployRegressionResponseResult =
       await DeployRegressionResponder.respond({
@@ -793,6 +797,13 @@ describe("DeployRegressionResponder.respond", () => {
         project: makeProject({ enableInsightFixTasks: true }),
       });
 
+    expect(publishDeploySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        insightId: INSIGHT_ID,
+        repositoryFullName: "acme/checkout",
+      }),
+    );
     expect(result.fixAiRunId).toEqual(RUN_ID);
     expect(result.response?.gitRevert?.status).toBe("Queued");
     expect(result.response?.gitRevert?.aiRunId).toBe(RUN_ID.toString());

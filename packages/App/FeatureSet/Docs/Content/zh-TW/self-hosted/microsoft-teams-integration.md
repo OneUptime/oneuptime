@@ -407,6 +407,8 @@ bot 在為任何專案發佈訊息之前，會以 `MICROSOFT_TEAMS_APP_CLIENT_ID
 
 其他任何代碼都會附上 Entra 自己的第一句說明。此問題會在下一次成功登入時清除：下一次發佈，或下一次每小時檢查。
 
+當 OneUptime 健康狀態顯示 Bot Framework 拒絕了 Microsoft Teams 機器人時，表示 Entra 已讓機器人登入，但 Bot Framework 以 `401` 或 `BotNotRegistered` 拒絕了它的訊息：Azure Bot 不接受這些設定所指定的應用程式。請在 Azure 入口網站中開啟該 Azure Bot：其 **Configuration** 必須顯示 `MICROSOFT_TEAMS_APP_CLIENT_ID` 作為 **Microsoft App ID**、`MICROSOFT_TEAMS_APP_TENANT_ID` 作為 **App Tenant ID**，其應用程式類型必須為 **Single Tenant**，如[第 4 步](#第-4-步建立-bot-service)所述；其 **Channels** 必須包含 **Microsoft Teams**，如[第 5 步](#第-5-步為機器人新增-microsoft-teams-頻道)所述。所有專案都以這一個機器人發佈訊息，因此不會為此標記任何專案的 Microsoft Teams 卡片：重新連線也無濟於事。下一則成功發出的訊息會清除這項發現。
+
 當伺服器初始設定顯示 OneUptime 無法檢查 Microsoft Teams 應用程式時，表示沒有收到 Entra 的任何回應：對外代理伺服器或網路拒絕了請求，或 Entra 無法使用。這與認證無關。請檢查伺服器能否連到 `login.microsoftonline.com`（在 US Government 雲端中為 `login.microsoftonline.us`），若有對外代理伺服器則需透過它：bot 會經由代理伺服器的路由要求其權杖。
 
 ### 連接未完成

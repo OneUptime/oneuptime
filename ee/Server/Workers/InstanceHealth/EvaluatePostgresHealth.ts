@@ -528,6 +528,12 @@ export async function evaluatePostgresHealth(): Promise<void> {
           thresholdPercent: settings.storageNotificationThresholdPercent,
         })
       : null,
+    // Not again where the always-on disk capacity email told it (#13091).
+    isToldElsewhere: (): Promise<boolean> => {
+      return InstanceHealthToldElsewhere.isToldElsewhere(
+        InstanceHealthLogEventType.PostgresStorageNotification,
+      );
+    },
   });
 
   await evaluateInstanceHealthNotification({

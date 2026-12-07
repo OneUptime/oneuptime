@@ -26,7 +26,7 @@ Den fulleste disken teller: I en klynge er det den fulleste disken i noen shard 
 | 5 prosentpoeng under terskelen (75 %) | Frisk igjen. Neste gang disken fylles opp, får du beskjed igjen. |
 | Under 85 % etter en varsling om brudd | En varsling om brudd sier at disken har plass igjen. |
 
-Hver e-post sendes én gang. En varsling om brudd sendes høyst én gang i timen.
+Hver e-post sendes én gang. Varslingen om brudd som sier at disken har plass igjen, sendes innen 5 minutter, og enhver annen høyst én gang i timen.
 
 Dette er på for alle servere, nye eller oppgraderte. En server som oppgraderes fra en utgivelse der det var av, slår det på: se [Oppgradering](/docs/installation/upgrading#andre-endringer-i-18).
 

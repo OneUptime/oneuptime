@@ -388,6 +388,7 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
     const codeAgentTask: CodeAgentTask = {
       workingDirectory: cloneResult.repositoryPath,
       prompt,
+      ...(repo.memoryBrief ? { memoryBrief: repo.memoryBrief } : {}),
     };
 
     if (repo.servicePathInRepository) {

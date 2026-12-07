@@ -334,6 +334,53 @@ describe("OneUptime Health, answered by the old release while the upgrade is stu
     );
   });
 
+  /*
+   * #13067: with migrate.enabled: false the chart renders no migrate Job
+   * (getMigrateJob is null), and the app's pods run the migrations as they
+   * start. Restarting them is what runs it again, and their log holds the
+   * error: no Job to delete, and no log of one to read.
+   */
+  test("on Kubernetes without a migrate Job, its fix restarts the app's pods, which run the migration as they start (#13067)", () => {
+    const finding: InstallationHealthFinding = InstallationHealthUtil.evaluate(
+      facts({
+        upgrade: STOPPED,
+        installKind: ServerInstallKind.Kubernetes,
+        migrateJob: null,
+      }),
+    )[0]!;
+
+    expect(finding.id).toBe(InstallationHealthFindingId.UpgradeStuck);
+    expect(finding.fix).toBe(
+      INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetesWithoutMigrateJob,
+    );
+    expect(finding.fixSentence).toBe(
+      "Fix what the error names, then restart the app's pods, which run the migration again as they start (migrate.enabled: false): kubectl rollout restart deployment -n <namespace> <release>-app. Their log: kubectl logs -n <namespace> -l app=<release>-app --prefix --tail=-1.",
+    );
+    expect(finding.fixSentence).not.toContain("Job");
+    expect(finding.fixSentence).not.toContain("-migrate");
+    expect(finding.fixSentence).not.toContain("restarting pods does not");
+
+    // A reader that did not ask is told the Job's, which the chart runs.
+    expect(
+      InstallationHealthUtil.evaluate(
+        facts({
+          upgrade: STOPPED,
+          installKind: ServerInstallKind.Kubernetes,
+        }),
+      )[0]!.fix,
+    ).toBe(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes);
+    // Docker Compose has no migrate Job either way.
+    expect(
+      InstallationHealthUtil.evaluate(
+        facts({
+          upgrade: STOPPED,
+          installKind: ServerInstallKind.DockerCompose,
+          migrateJob: null,
+        }),
+      )[0]!.fix,
+    ).toBe(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose);
+  });
+
   test("a failure without a time says so, in words a terminal reads", () => {
     const finding: InstallationHealthFinding = InstallationHealthUtil.evaluate(
       facts({ upgrade: { ...STOPPED, failedAt: null } }),

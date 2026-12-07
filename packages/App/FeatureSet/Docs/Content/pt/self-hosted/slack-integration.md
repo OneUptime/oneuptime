@@ -263,7 +263,7 @@ As configurações do app do Slack são do servidor, então, quando elas param d
 | O Slack recusa o client ID ou o secret do app do Slack | O Slack respondeu a uma conexão com `invalid_client_id` ou `bad_client_secret`, então nenhum projeto consegue conectar o Slack e ninguém consegue fazer login com ele. Copie de novo o **Client ID** e o **Client Secret** (o novo, se você o gerou de novo), defina `SLACK_APP_CLIENT_ID` e `SLACK_APP_CLIENT_SECRET` e aplique a configuração. A descoberta some na próxima conexão que for concluída. |
 | O app do Slack está configurado só em parte | Algumas das três configurações estão definidas e outras não. Defina as três, como em [Variáveis de ambiente](#variáveis-de-ambiente). |
 
-Até o Slack enviar ao servidor uma solicitação, como o clique em um botão, a Configuração do servidor diz que o app ainda não foi verificado, e mudar as configurações dele recomeça a verificação. Uma solicitação com uma assinatura ausente, malformada ou antiga é recusada como antes e nunca é contada.
+Até o Slack enviar ao servidor uma solicitação, como o clique em um botão, a Configuração do servidor diz que o app ainda não foi verificado, e mudar as configurações dele recomeça a verificação. Uma solicitação com uma assinatura ausente, malformada ou antiga é recusada como antes e nunca é contada. Uma solicitação cuja assinatura não confere só é contada quando é para um workspace ou uma organização do Slack a que um projeto deste servidor está conectado: qualquer pessoa pode enviar ao servidor uma solicitação assim.
 
 ### Outros problemas
 

@@ -1316,6 +1316,8 @@ export default class CodeHostWebhookHandler {
             aiRunId: true,
             pullRequestNumber: true,
             ciStatus: true,
+            productionCheck: true,
+            productionBaseline: true,
           },
           limit: MAX_FIX_PULL_REQUEST_ROWS,
           skip: 0,

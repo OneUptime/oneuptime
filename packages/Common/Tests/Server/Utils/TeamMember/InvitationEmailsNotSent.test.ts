@@ -169,6 +169,8 @@ describe("the read", () => {
             "userId",
             "projectSmtpConfigId",
             "deletedByUserId",
+            // The mail service's own id for the email (#12950): no record.
+            "providerMessageId",
           ].includes(key) &&
           // What created the record and who last modified it (#10290): no notice.
           !RecordActorUtil.isColumn(key)
@@ -297,6 +299,80 @@ describe("each person's latest invitation email decides", () => {
         props: CALLER,
       }),
     ).resolves.toEqual([{ userId: GRACE.toString(), statusMessage: "" }]);
+  });
+
+  /*
+   * #13093: the mail service took the email, and the recipient's mail server
+   * then refused it for good - an address that does not exist, a closed
+   * mailbox. The server's mail service moves the row to Bounced (#12950),
+   * never to Error, with that server's answer. Nothing reached them.
+   */
+  test("a bounced one names them, with the answer of their mail server, as bounced", async () => {
+    findBySpy.mockResolvedValue([
+      logRow(
+        GRACE,
+        MailStatus.Bounced,
+        "550 5.1.1 The email account that you tried to reach does not exist",
+      ),
+      logRow(GRACE, MailStatus.Error, "535 5.7.8 Authentication failed"),
+    ]);
+
+    await expect(
+      InvitationEmailsNotSent.read({
+        projectId: PROJECT_ID,
+        userIds: [GRACE],
+        props: CALLER,
+      }),
+    ).resolves.toEqual([
+      {
+        userId: GRACE.toString(),
+        statusMessage:
+          "550 5.1.1 The email account that you tried to reach does not exist",
+        isBounced: true,
+      },
+    ]);
+  });
+
+  test("one that went, after one that bounced, names nobody: they were invited again at the right address", async () => {
+    findBySpy.mockResolvedValue([
+      logRow(GRACE, MailStatus.Delivered, "Email sent successfully"),
+      logRow(GRACE, MailStatus.Bounced, "550 5.1.1 User unknown"),
+    ]);
+
+    await expect(
+      InvitationEmailsNotSent.read({
+        projectId: PROJECT_ID,
+        userIds: [GRACE],
+        props: CALLER,
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  test("one that was delivered, or marked as spam, went: it arrived", () => {
+    for (const status of [
+      MailStatus.Success,
+      MailStatus.Delivered,
+      MailStatus.Complained,
+    ]) {
+      expect(
+        InvitationEmailsNotSent.getLatestFailures([
+          logRow(GRACE, status, "Email sent successfully"),
+        ]),
+      ).toEqual([]);
+    }
+  });
+
+  test("one that failed is not said to have bounced", () => {
+    const [notSent]: Array<InvitationEmailNotSent> =
+      InvitationEmailsNotSent.getLatestFailures([
+        logRow(GRACE, MailStatus.Error, "Quota exceeded"),
+      ]);
+
+    expect(notSent).toEqual({
+      userId: GRACE.toString(),
+      statusMessage: "Quota exceeded",
+    });
+    expect(notSent).not.toHaveProperty("isBounced");
   });
 
   test("a row that names nobody is passed over", () => {

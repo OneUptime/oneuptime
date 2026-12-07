@@ -29,6 +29,17 @@ export interface RunOptions {
   workflowLogId: ObjectID;
   workflowId: ObjectID;
   /*
+   * Canvas identifier of the step currently executing (for example
+   * "request-approval-1"), so stateful steps can key per-step records inside a
+   * single workflow run even when multiple instances of the same component
+   * appear in one graph.
+   */
+  nodeId?: string | undefined;
+  /*
+   * True when the runner is resuming a previously suspended run.
+   */
+  isResume?: boolean | undefined;
+  /*
    * The workflow's name, for the audit trail of what its steps change
    * (WorkflowPrincipal). Nothing checks it.
    */
@@ -82,6 +93,14 @@ export interface RunReturnType {
    * durable delay that does not block a worker.
    */
   suspendForMs?: number | undefined;
+  /**
+   * When true alongside a positive `suspendForMs`, the workflow runner keeps
+   * the current component at the front of the pending execution stack and does
+   * not mark it executed yet, so resuming re-enters this component to inspect
+   * an external decision (such as human approval) or timeout and choose its
+   * outgoing port dynamically.
+   */
+  reenterCurrentComponentOnResume?: boolean | undefined;
 }
 
 export default class ComponentCode {
