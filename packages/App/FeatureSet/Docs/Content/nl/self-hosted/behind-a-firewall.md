@@ -21,6 +21,7 @@ Versturen heeft nooit inkomende toegang nodig: OneUptime legt zelf uitgaande ver
 | Iemand koppelt een Telegram-account | Telegram | Ja, of poll Telegram en sta niets toe |
 | Iemand klikt op een knop in een Slack- of Microsoft Teams-bericht | Slack of Microsoft | Nee: geen van beide publiceert vaste adressen |
 | WhatsApp meldt dat een bericht is bezorgd of gelezen | Meta | Nee: Meta publiceert geen vaste adressen |
+| De maildienst van de server meldt dat een e-mail onbestelbaar was, als spam is gemarkeerd of is afgeleverd | Amazon SNS, SendGrid, Mailgun, Postmark of Resend | Alleen waar de maildienst de adressen publiceert waarvandaan hij verstuurt |
 
 Een zelf gehoste server praat rechtstreeks met deze providers, nooit via de eigen servers van OneUptime, dus er is geen lijst met OneUptime-adressen om toe te staan.
 
@@ -78,6 +79,10 @@ Wanneer een responder op 1 drukt om een oproep te bevestigen, stuurt Twilio de t
 ### WhatsApp
 
 Meldingen versturen en bevestigen heeft niets inkomends nodig. Meta stuurt ontvangst- en leesbevestigingen naar `/api/notification/whatsapp/webhook`; zonder die bevestigingen kan het WhatsApp-logboek van OneUptime niet tonen of een bericht is bezorgd, gelezen of mislukt nadat Meta het had geaccepteerd. Meta ondertekent elk verzoek en publiceert geen vaste adressen.
+
+### E-mail
+
+E-mail versturen heeft niets inkomends nodig. Om bounces en spamklachten te lezen, stuurt de maildienst van de server ze naar `POST /api/notification/email/events/<mail service>`, zoals `/api/notification/email/events/sendgrid`; zonder die meldingen blijft een e-mail die terugkwam nadat de maildienst hem had aangenomen, in het E-maillogboek op **Succes** staan. Elke maildienst ondertekent zijn gebeurtenissen, en OneUptime weigert elke gebeurtenis die niet is ondertekend met wat u hebt opgeslagen: zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen).
 
 ### Slack en Microsoft Teams
 

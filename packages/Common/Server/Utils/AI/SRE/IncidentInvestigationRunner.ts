@@ -75,6 +75,7 @@ import LinkedInfrastructureContext, {
 } from "./LinkedInfrastructureContext";
 import InvestigationImpactContext from "./InvestigationImpactContext";
 import RecentChangesContext, { RecentChanges } from "./RecentChangesContext";
+import { extractAttributionTargetsFromStackTrace } from "../../CodeRepository/SuspectCommitAttribution";
 import IncidentFollowUpCheck, {
   FollowUpCheckContext,
 } from "./IncidentFollowUpCheck";
@@ -671,6 +672,14 @@ export default class AIIncidentInvestigationRunner {
        * read that fails leaves the context as it was.
        */
       try {
+        const incidentDescription: string =
+          contextData.incident.description || "";
+        const descriptionStackTraces: Array<string> =
+          incidentDescription &&
+          extractAttributionTargetsFromStackTrace(incidentDescription).length >
+            0
+            ? [incidentDescription]
+            : [];
         const recentChanges: RecentChanges | null =
           await RecentChangesContext.read({
             projectId,
@@ -678,6 +687,9 @@ export default class AIIncidentInvestigationRunner {
             subjectId: incidentId,
             linked,
             readAudience,
+            ...(descriptionStackTraces.length > 0
+              ? { stackTraces: descriptionStackTraces }
+              : {}),
           });
         const changesNote: AIRunEventResultSummary | null =
           RecentChangesContext.buildActivityNote(recentChanges);

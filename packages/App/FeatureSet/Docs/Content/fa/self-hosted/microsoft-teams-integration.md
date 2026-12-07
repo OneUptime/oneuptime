@@ -102,6 +102,8 @@ sequenceDiagram
 > [!IMPORTANT]
 > **Value** رمز را کپی کنید، نه **Secret ID** آن را. مقدار، رشتهٔ بلندتر است.
 
+زمان انقضای رمز را یادداشت کنید و پیش از آن رمز بعدی را بسازید: رمز منقضی‌شده جلوی انتشار ربات را در همهٔ پروژه‌ها می‌گیرد. سلامت OneUptime ظرف یک روز این را می‌گوید؛ [وقتی سلامت OneUptime می‌گوید برنامهٔ Microsoft Teams کار نمی‌کند](#وقتی-سلامت-oneuptime-میگوید-برنامهٔ-microsoft-teams-کار-نمیکند) را ببینید.
+
 ### گام ۴: یک Bot Service بسازید
 
 در پورتال Azure یک منبع **Azure Bot** بسازید:
@@ -390,6 +392,22 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 ### "Microsoft Teams App Client ID must be a valid GUID"
 
 وقتی `MICROSOFT_TEAMS_APP_CLIENT_ID` یک GUID نباشد، **دانلود فایل zip مانیفست اپلیکیشن** از ساختن بسته خودداری می‌کند، چون Teams برای شناسهٔ برنامه و ربات یک GUID لازم دارد. **Application (client) ID** را دوباره از صفحهٔ نمای کلی ثبت برنامه کپی کنید، آن را تنظیم کنید و پیکربندی را اعمال کنید.
+
+### وقتی سلامت OneUptime می‌گوید برنامهٔ Microsoft Teams کار نمی‌کند
+
+ربات پیش از آنکه برای هر پروژه‌ای منتشر کند، با `MICROSOFT_TEAMS_APP_CLIENT_ID`، `MICROSOFT_TEAMS_APP_CLIENT_SECRET` و `MICROSOFT_TEAMS_APP_TENANT_ID` به Microsoft Entra ID وارد می‌شود. وقتی Entra این ورود را رد کند، انتشارهای Teams همهٔ پروژه‌ها هم‌زمان شکست می‌خورند. OneUptime با نخستین انتشاری که شکست بخورد متوجه می‌شود، و خود برنامه را روزی یک بار، و تا وقتی شکست می‌خورد ساعتی یک بار، بررسی می‌کند، پس **سلامت OneUptime** و **راه‌اندازی سرور** در داشبورد مدیریت حتی وقتی چیزی منتشر نمی‌شود، ظرف یک روز این را می‌گویند. `npm run doctor` همان یافته را همراه کد Entra چاپ می‌کند.
+
+| کد Entra | معنای آن | چه باید کرد |
+| --- | --- | --- |
+| `AADSTS7000222` | رمز کلاینت منقضی شده است. | در ثبت برنامه، **Certificates & secrets** را باز کنید و یک رمز کلاینت تازه بسازید، مانند [گام ۳](#گام-۳-یک-رمز-کلاینت-بسازید). `MICROSOFT_TEAMS_APP_CLIENT_SECRET` را روی **Value** آن بگذارید و پیکربندی را اعمال کنید، مانند [گام ۶](#گام-۶-متغیرهای-محیطی-oneuptime-را-پیکربندی-کنید). |
+| `AADSTS7000215` | این رمز یکی از رمزهای برنامه نیست: اغلب **Secret ID** آن به‌جای **Value** آن کپی شده است. | `MICROSOFT_TEAMS_APP_CLIENT_SECRET` را روی **Value** رمز بگذارید. |
+| `AADSTS700016` | مستأجر هیچ برنامه‌ای با این شناسهٔ کلاینت ندارد. | `MICROSOFT_TEAMS_APP_CLIENT_ID` را روی **Application (client) ID** و `MICROSOFT_TEAMS_APP_TENANT_ID` را روی **Directory (tenant) ID** بگذارید، هر دو از **Overview** برنامه. |
+| `AADSTS90002` یا `AADSTS900023` | Entra هیچ مستأجری با این شناسه نمی‌شناسد. | `MICROSOFT_TEAMS_APP_TENANT_ID` را روی **Directory (tenant) ID** در **Overview** برنامه بگذارید. |
+| `AADSTS7000112` | برنامه غیرفعال است. | در **Enterprise applications**، **Properties** برنامه را باز کنید و **Enabled for users to sign-in?** را روی Yes بگذارید. |
+
+هر کد دیگری همراه نخستین جملهٔ خود Entra نشان داده می‌شود. این یافته با ورود موفق بعدی پاک می‌شود: انتشار بعدی، یا بررسی ساعتی بعدی.
+
+وقتی راه‌اندازی سرور می‌گوید OneUptime نتوانست برنامهٔ Microsoft Teams را بررسی کند، هیچ پاسخی از Entra نیامده است: پراکسی خروجی یا شبکه درخواست را رد کرده، یا Entra در دسترس نبوده است. این چیزی دربارهٔ اعتبارنامه‌ها نمی‌گوید. بررسی کنید که سرور بتواند به `login.microsoftonline.com` (در یک ابر دولت آمریکا، `login.microsoftonline.us`) برسد، و اگر پراکسی خروجی دارد، از راه آن: ربات توکن‌هایش را از مسیر پراکسی درخواست می‌کند.
 
 ### اتصال کامل نشد
 

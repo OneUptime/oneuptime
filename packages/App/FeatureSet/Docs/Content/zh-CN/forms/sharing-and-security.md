@@ -84,7 +84,7 @@
 点击 **添加自定义域名**。对话框只需要填写一项：
 
 - **域名**：访问者将打开的完整地址，占位文字为 `report.example.com`。也可以粘贴链接：只会保留其中的主机名。要使用某个域名的根，直接输入该域名本身。
-- **更多字段**：已折叠。只有在使用您自己的证书时才打开它：开启 **上传自定义证书**，然后粘贴 **证书** 和它的 **证书私钥**。密钥会加密存储，且不会再次显示。不匹配的证书和密钥会被拒绝，原因会显示在出错的字段下方。
+- **更多字段**：已折叠。只有在使用您自己的证书时才打开它：开启 **上传自定义证书**，然后粘贴 **证书** 和它的 **证书私钥**。密钥会加密存储，且不会再次显示。不匹配的证书和密钥会被拒绝，原因会显示在出错的字段下方。已过期或尚未生效的证书，以及名称不涵盖该域名的证书，也会被拒绝：通配符证书涵盖比它自身低一级的名称。
 
 点击 **继续**。如果项目已在 **项目设置** > **高级** > **域名** 中验证了该地址所在的域名，域名就会被添加，并打开它的 **DNS 设置**。如果尚未验证，OneUptime 会把该域名添加到项目中，打开的 **DNS 设置** 还会包含它的 TXT 记录，让您当场完成验证。域名的名称和它的表单在添加后即固定，因此 **编辑** 只能更改它的证书：要更改其中任何一项，请添加新域名并删除旧域名。对于使用您自己证书的域名， **编辑** 对话框中的 **证书私钥** 为空：留空即保留已存储的密钥，使用同一密钥续期的证书只需如此；也可以粘贴新的密钥。对于使用免费证书的域名，打开 **上传自定义证书** 后会要求提供密钥。
 
@@ -96,7 +96,7 @@
 
 OneUptime 会检查每个未验证的域名，找到记录后，会在同一次检查中为该域名订购免费的 Let's Encrypt 证书。添加域名后的第一个小时内每 15 分钟检查一次，第一天内每小时一次，前 30 天内每天一次，之后每周一次。编辑域名，或 **立即检查** 没有找到记录时，这个节奏会从头开始。要立即检查，请点击 **立即检查**。在域名生效之前，它的行上有一个打开同一对话框的 **DNS 设置** 操作，其中的 **立即检查** 也会重新订购失败或已过期的证书，每个域名每 15 分钟最多一次。续期是自动的，会在证书过期之前很久完成。
 
-**状态** 列显示每个域名在通往 HTTPS 的路上走到了哪一步，状态与状态页的域名相同，共八种：请参阅 [解读域名的状态列](/docs/status-pages/branding-and-domains#解读域名的状态列)。订购失败时，原因显示在下面一行：通常是您域名上不允许 `letsencrypt.org` 的 CAA 记录，或者在自托管安装中，Let's Encrypt 无法通过 80 端口访问的服务器。
+**状态** 列显示每个域名在通往 HTTPS 的路上走到了哪一步，状态与状态页的域名相同，共十种：请参阅 [解读域名的状态列](/docs/status-pages/branding-and-domains#解读域名的状态列)。订购失败时，原因显示在下面一行：通常是您域名上不允许 `letsencrypt.org` 的 CAA 记录，或者在自托管安装中，Let's Encrypt 无法通过 80 端口访问的服务器。如果某个域名将因只有您的项目才能修复的原因而无法再通过 HTTPS 打开，项目所有者会在此之前收到一封相关的电子邮件，与状态页的域名一样。
 
 为某个域名订购了免费证书后，它的行上会显示 **Reissue SSL**，它会在自动续期之前向 Let's Encrypt 申请一个全新的证书，每个域名每 24 小时一次。在此期间，表单继续使用当前证书在线。您上传的证书需要您自己续期：编辑该域名并粘贴新证书。
 
@@ -112,7 +112,7 @@ OneUptime 会检查每个未验证的域名，找到记录后，会在同一次�
 
 表单使用状态页的 CNAME 记录：`config.env` 中的 `STATUS_PAGE_CNAME_RECORD`，或 Helm chart 中的 `statusPage.cnameRecord`。要为表单的域名设置单独的目标，请设置 `FORM_CNAME_RECORD`：Docker Compose 在 `config.env` 中设置，Helm chart 则用整个 chart 的 `extraEnv` 设置。两者都没有时，**自定义域名** 页面不会显示记录，而是提示未启用自定义域名，OneUptime 也不会验证表单的域名或为其订购证书。
 
-服务器必须在 80 端口响应，Let's Encrypt 在那里检查每个域名。没有 Let's Encrypt 账户密钥 `LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中为 `letsEncrypt.accountKey`）的安装不会订购证书：表单的域名在其记录验证后即可生效，并通过您自己代理的 HTTPS 或您上传的证书提供服务。开启验证码时，如果站点密钥列出了它可用的主机名，也必须列出表单的域名。
+服务器必须在 80 端口响应，Let's Encrypt 在那里检查每个域名。使用 `PROVISION_SSL=true`（Helm chart 中为 `ssl.provision`）即可开启免费证书；在您自己的代理后面时，则使用 `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`（`letsEncrypt.enabled: true`）：OneUptime 会生成并保存它的 Let's Encrypt 账户密钥，除非您在 `LETS_ENCRYPT_ACCOUNT_KEY`（Helm chart 中为 `letsEncrypt.accountKey`）中设置了自己的密钥。这些都没有设置的安装不会订购证书：表单的域名在其记录验证后即可生效，并通过您自己代理的 HTTPS 或您上传的证书提供服务。开启验证码时，如果站点密钥列出了它可用的主机名，也必须列出表单的域名。
 
 ### 谁可以管理域名
 
@@ -200,7 +200,7 @@ IPv4 地址必须按 IPv4 的方式书写：如果按 IPv6 的方式书写，例
 | `FORM_SUBMIT_FILE_RATE_LIMIT_WINDOW_SECONDS` | `3600` | 按表单的文件限制的时间窗口，以秒为单位。 |
 | `FORM_SUBMIT_FILE_RATE_LIMIT_MEGABYTES_PER_FORM_PER_WINDOW` | `200` | 一个表单每个时间窗口可以接收的文件兆字节数，所有地址合计。 |
 
-每个变量也会读取其旧名称，即前缀为 `INCIDENT_FORM_` 而不是 `FORM_` 的名称——例如 `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` ——因此调整过事件表单的安装会保留其限制；两者都设置时以新名称为准。 `config.env` 和 Helm chart 的值都不会传递它们：请自行将它们添加到 `app` 容器的环境中——在 Helm chart 中使用 `app.extraEnv` 或 chart 级别的 `extraEnv`，对于 Docker Compose 则使用 `docker-compose.override.yml`。 `TRUSTED_PROXY_HOPS` 决定按地址的限制计算的是哪个地址。
+每个变量也会读取其旧名称，即前缀为 `INCIDENT_FORM_` 而不是 `FORM_` 的名称——例如 `INCIDENT_FORM_SUBMIT_RATE_LIMIT_PER_FORM_PER_WINDOW` ——因此调整过事件表单的安装会保留其限制；两者都设置时以新名称为准。在 Docker Compose 上，请在 `config.env` 中设置它们，然后再次运行 `npm start`。Helm chart 的值不会传递它们：请自行将它们添加到 `app` 容器的环境中，使用 `app.extraEnv` 或 chart 级别的 `extraEnv`。 `TRUSTED_PROXY_HOPS` 决定按地址的限制计算的是哪个地址。
 
 ### 验证码
 

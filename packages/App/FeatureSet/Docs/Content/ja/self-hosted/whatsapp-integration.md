@@ -74,7 +74,7 @@ OneUptime は保存前に両方の認証情報を Meta Graph API でリアルタ
 :::steps
 ### 各プロジェクトで WhatsApp をオンにする
 
-WhatsApp はすべての新規プロジェクトで既定ではオフです。プロジェクトオーナー、**Billing Admin**、または **Manage Billing** 権限を持つユーザーが **プロジェクト設定 → 通知 → 通知チャネル** で **WhatsApp** をオンにします。プロジェクト管理者はこのスイッチを変更できません。
+WhatsApp はすべての新規プロジェクトで既定ではオフです。プロジェクト所有者、**Billing Admin**、または **Manage Billing** 権限を持つユーザーが **プロジェクト設定 → 通知 → 通知チャネル** で **WhatsApp** をオンにします。プロジェクト管理者はこのスイッチを変更できません。
 
 ### 担当者が番号を追加して確認する
 
@@ -112,7 +112,7 @@ Meta WhatsApp Manager で `oneuptime_test_notification`（言語 `en`）を作�
 :::
 
 :::details プロジェクトでチームメンバーが WhatsApp 番号を追加できない
-WhatsApp は各プロジェクトで既定ではオフです。プロジェクトオーナー、**Billing Admin**、または **Manage Billing** 権限を持つユーザーに **プロジェクト設定 → 通知 → 通知チャネル** で **WhatsApp** をオンにしてもらいましょう。
+WhatsApp は各プロジェクトで既定ではオフです。プロジェクト所有者、**Billing Admin**、または **Manage Billing** 権限を持つユーザーに **プロジェクト設定 → 通知 → 通知チャネル** で **WhatsApp** をオンにしてもらいましょう。
 :::
 
 :::details 配信ステータスが「Delivered」や「Read」にならず「Sent」のままになる

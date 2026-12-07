@@ -167,6 +167,19 @@ jest.mock(
   },
 );
 
+// The channel's status card reads the server: it has tests of its own (#12951).
+jest.mock(
+  "../../../../App/FeatureSet/AdminDashboard/src/Components/ServerSetup/ServerMessagingChannelStatusCard",
+  () => {
+    return {
+      __esModule: true,
+      default: (): null => {
+        return null;
+      },
+    };
+  },
+);
+
 // The setup guide, as the markdown it is given.
 jest.mock("../../../UI/Components/Markdown.tsx/LazyMarkdownViewer", () => {
   return {

@@ -978,13 +978,15 @@ El receptor está activado por defecto y escucha en UDP 162. Configúralo en la 
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | Cuántos traps reenvía por minuto antes de descartar el resto. | `300` |
 | `PROBE_SNMP_ENGINE_ID` | El ID de motor SNMPv3 de la sonda, en hexadecimal (de 5 a 32 octetos). Defínelo solo para conservar el ID de motor de un receptor al que esta sonda sustituye. | Derivado del ID de la sonda |
 
-Si la sonda se ejecuta en Docker, publica el puerto UDP para que los traps puedan llegar:
+Con la red del host, que usan todas las configuraciones de la página [Sondas personalizadas](/docs/probe/custom-probe), la sonda recibe los traps en la propia dirección del host. Sin ella, publica el puerto UDP para que los traps puedan llegar a la sonda:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Fuera de Docker, un puerto inferior a 1024 necesita privilegios elevados: ejecuta la sonda con ellos, o pon `PROBE_SNMP_TRAP_RECEIVER_PORT` en un puerto superior a 1024 y envía allí los traps de tus dispositivos. Un fallo al enlazar el puerto se registra y nunca afecta al sondeo.
+
+`probe-1`, la sonda que ejecuta un OneUptime autoalojado con Docker Compose, usa la propia red del servidor y no tiene privilegios para el puerto 162. Pon `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` en `config.env`, ejecuta `npm start` y envía los traps de tus dispositivos al puerto 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` desactiva su receptor de traps.
 
 Después apunta el destino de traps de tus dispositivos a la sonda; en Cisco IOS, por ejemplo:
 

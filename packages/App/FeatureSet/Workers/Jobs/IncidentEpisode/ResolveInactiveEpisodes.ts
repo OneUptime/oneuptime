@@ -67,6 +67,7 @@ RunCron(
       );
     } catch (error) {
       logger.error(`IncidentEpisode:ResolveInactiveEpisodes - Error: ${error}`);
+      throw error;
     }
   },
 );

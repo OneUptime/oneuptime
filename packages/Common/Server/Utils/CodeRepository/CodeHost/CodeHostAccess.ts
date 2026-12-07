@@ -24,18 +24,21 @@ import {
 import ObjectID from "../../../../Types/ObjectID";
 import CodeHostHttp, {
   CodeHostHttpError,
+  CodeHostHttpErrorKind,
   CodeHostTransport,
 } from "./CodeHostHttp";
 import AzureDevOpsApi from "./AzureDevOpsApi";
 import ForgejoApi from "./ForgejoApi";
 import GitLabApi from "./GitLabApi";
 import GitSmartHttp from "./GitSmartHttp";
+import CodeHostText from "./CodeHostText";
 import {
   CodeHostBranch,
   CodeHostBranchNames,
   CodeHostCiSummary,
   CodeHostFileContent,
   CodeHostPullRequestState,
+  CodeHostTreePathsResult,
 } from "./CodeHostTypes";
 import * as crypto from "crypto";
 import { CODE_HOST_REPOSITORY_SELECT } from "./CodeHostRepositorySelect";
@@ -159,10 +162,23 @@ export interface CodeHostReader {
   }): Promise<CodeHostBranchNames>;
   getBranch(branchName: string): Promise<CodeHostBranch | null>;
   getDefaultBranchName(): Promise<string>;
-  getTreePaths(branchName: string): Promise<Array<string>>;
+  getTreePaths(
+    branchName: string,
+    options?: {
+      commitSha?: string | undefined;
+      fallbackToBranch?: boolean | undefined;
+    },
+  ): Promise<Array<string>>;
+  getTreePathsWithRef?(data: {
+    branchName?: string | undefined;
+    commitSha?: string | undefined;
+    fallbackToBranch?: boolean | undefined;
+  }): Promise<CodeHostTreePathsResult>;
   getFileContent(data: {
     filePath: string;
-    branchName: string;
+    branchName?: string | undefined;
+    commitSha?: string | undefined;
+    fallbackToBranch?: boolean | undefined;
   }): Promise<CodeHostFileContent | null>;
   getPullRequestState(data: {
     number: number;
@@ -172,6 +188,7 @@ export interface CodeHostReader {
     path: string;
     lineNumber?: number | undefined;
     branchName?: string | undefined;
+    commitSha?: string | undefined;
   }): string | null;
 }
 
@@ -751,24 +768,62 @@ export default class CodeHostAccess {
           repositoryName,
         });
       },
-      getTreePaths: async (branchName: string): Promise<Array<string>> => {
+      getTreePathsWithRef: async (data: {
+        branchName?: string | undefined;
+        commitSha?: string | undefined;
+        fallbackToBranch?: boolean | undefined;
+      }): Promise<CodeHostTreePathsResult> => {
+        return await GitHubUtil.getRepositoryTreePathsWithRef({
+          installationId,
+          organizationName,
+          repositoryName,
+          branchName: data.branchName || repository.mainBranchName || "main",
+          ...(data.commitSha !== undefined
+            ? { commitSha: data.commitSha }
+            : {}),
+          ...(data.fallbackToBranch !== undefined
+            ? { fallbackToBranch: data.fallbackToBranch }
+            : {}),
+        });
+      },
+      getTreePaths: async (
+        branchName: string,
+        options?: {
+          commitSha?: string | undefined;
+          fallbackToBranch?: boolean | undefined;
+        },
+      ): Promise<Array<string>> => {
         return await GitHubUtil.getRepositoryTreePaths({
           installationId,
           organizationName,
           repositoryName,
-          branchName,
+          branchName: branchName || repository.mainBranchName || "main",
+          ...(options?.commitSha !== undefined
+            ? { commitSha: options.commitSha }
+            : {}),
+          ...(options?.fallbackToBranch !== undefined
+            ? { fallbackToBranch: options.fallbackToBranch }
+            : {}),
         });
       },
       getFileContent: async (data: {
         filePath: string;
-        branchName: string;
+        branchName?: string | undefined;
+        commitSha?: string | undefined;
+        fallbackToBranch?: boolean | undefined;
       }): Promise<CodeHostFileContent | null> => {
         const file: GitHubFileContent | null = await GitHubUtil.getFileContent({
           installationId,
           organizationName,
           repositoryName,
-          branchName: data.branchName,
+          branchName: data.branchName || repository.mainBranchName || "main",
           filePath: data.filePath,
+          ...(data.commitSha !== undefined
+            ? { commitSha: data.commitSha }
+            : {}),
+          ...(data.fallbackToBranch !== undefined
+            ? { fallbackToBranch: data.fallbackToBranch }
+            : {}),
         });
 
         return file;
@@ -791,11 +846,13 @@ export default class CodeHostAccess {
         path: string;
         lineNumber?: number | undefined;
         branchName?: string | undefined;
+        commitSha?: string | undefined;
       }): string | null => {
         return CodeHost.getFileWebUrl({
           type: CodeRepositoryType.GitHub,
           webUrl,
           branchName: data.branchName || repository.mainBranchName || "main",
+          ...(data.commitSha ? { commitSha: data.commitSha } : {}),
           path: data.path,
           lineNumber: data.lineNumber,
         });
@@ -929,6 +986,108 @@ export default class CodeHostAccess {
       );
     };
 
+    const readTreeWithRef: (args: {
+      branchName: string;
+      commitSha?: string | undefined;
+      fallbackToBranch?: boolean | undefined;
+    }) => Promise<CodeHostTreePathsResult> = async (args: {
+      branchName: string;
+      commitSha?: string | undefined;
+      fallbackToBranch?: boolean | undefined;
+    }): Promise<CodeHostTreePathsResult> => {
+      if (!forgejo && !gitLab && !azureDevOps) {
+        return await unsupported("read the files");
+      }
+
+      const readTreeAtRef: (
+        ref: string,
+        isCommitSha: boolean,
+      ) => Promise<Array<string>> = async (
+        ref: string,
+        isCommitSha: boolean,
+      ): Promise<Array<string>> => {
+        const cacheKey: string = `${connection.id?.toString()}:${tokenKey}:${repository.id?.toString()}:${type === CodeRepositoryType.GitLab ? gitLabProject : `${owner}/${name}`}@${isCommitSha ? `commit:${ref}` : ref}`;
+
+        try {
+          const cached: Array<string> | null = await GlobalCache.getStringArray(
+            TREE_CACHE_NAMESPACE,
+            cacheKey,
+          );
+
+          if (cached !== null) {
+            return cached;
+          }
+        } catch (error) {
+          // A cache that is down must not stop the read.
+          logger.debug(error);
+        }
+
+        const paths: Array<string> = azureDevOps
+          ? await readFiles(() => {
+              return azureDevOps.getTreePaths({ ref, isCommitSha });
+            })
+          : await call(() => {
+              return forgejo
+                ? forgejo.getTreePaths({ owner, name, ref })
+                : gitLab!.getTreePaths({
+                    project: gitLabProject,
+                    ref,
+                  });
+            });
+
+        try {
+          await GlobalCache.setStringArray(
+            TREE_CACHE_NAMESPACE,
+            cacheKey,
+            paths,
+            { expiresInSeconds: TREE_CACHE_SECONDS },
+          );
+        } catch (error) {
+          logger.debug(error);
+        }
+
+        return paths;
+      };
+
+      const fallbackBranch: string =
+        args.branchName || repository.mainBranchName || "main";
+      const validatedSha: string | null = CodeHostText.normalizeCommitSha(
+        args.commitSha,
+      );
+      const shouldFallback: boolean = args.fallbackToBranch !== false;
+
+      if (validatedSha) {
+        try {
+          const paths: Array<string> = await readTreeAtRef(validatedSha, true);
+
+          return {
+            paths,
+            ref: validatedSha,
+            isCommitPinned: true,
+          };
+        } catch (error) {
+          if (
+            !shouldFallback ||
+            !CodeHostAccess.isCommitRefFallbackError(error)
+          ) {
+            throw error;
+          }
+
+          logger.debug(
+            `Code host tree lookup for ${repository.id?.toString()}@${validatedSha} failed; falling back to ${fallbackBranch}: ${error}`,
+          );
+        }
+      }
+
+      const paths: Array<string> = await readTreeAtRef(fallbackBranch, false);
+
+      return {
+        paths,
+        ref: fallbackBranch,
+        isCommitPinned: false,
+      };
+    };
+
     return {
       repositoryId: repository.id!.toString(),
       type,
@@ -1058,89 +1217,148 @@ export default class CodeHostAccess {
 
         return await unsupported("read the default branch");
       },
-      getTreePaths: async (branchName: string): Promise<Array<string>> => {
+      getTreePathsWithRef: async (args: {
+        branchName?: string | undefined;
+        commitSha?: string | undefined;
+        fallbackToBranch?: boolean | undefined;
+      }): Promise<CodeHostTreePathsResult> => {
+        return await readTreeWithRef({
+          branchName: args.branchName || repository.mainBranchName || "main",
+          ...(args.commitSha !== undefined
+            ? { commitSha: args.commitSha }
+            : {}),
+          ...(args.fallbackToBranch !== undefined
+            ? { fallbackToBranch: args.fallbackToBranch }
+            : {}),
+        });
+      },
+      getTreePaths: async (
+        branchName: string,
+        options?: {
+          commitSha?: string | undefined;
+          fallbackToBranch?: boolean | undefined;
+        },
+      ): Promise<Array<string>> => {
+        const result: CodeHostTreePathsResult = await readTreeWithRef({
+          branchName,
+          ...(options?.commitSha !== undefined
+            ? { commitSha: options.commitSha }
+            : {}),
+          ...(options?.fallbackToBranch !== undefined
+            ? { fallbackToBranch: options.fallbackToBranch }
+            : {}),
+        });
+
+        return result.paths;
+      },
+      getFileContent: async (args: {
+        filePath: string;
+        branchName?: string | undefined;
+        commitSha?: string | undefined;
+        fallbackToBranch?: boolean | undefined;
+      }): Promise<CodeHostFileContent | null> => {
         if (!forgejo && !gitLab && !azureDevOps) {
           return await unsupported("read the files");
         }
 
-        const cacheKey: string = `${connection.id?.toString()}:${tokenKey}:${repository.id?.toString()}:${type === CodeRepositoryType.GitLab ? gitLabProject : `${owner}/${name}`}@${branchName}`;
+        const fallbackBranch: string =
+          args.branchName || repository.mainBranchName || "main";
 
-        try {
-          const cached: Array<string> | null = await GlobalCache.getStringArray(
-            TREE_CACHE_NAMESPACE,
-            cacheKey,
-          );
-
-          if (cached !== null) {
-            return cached;
+        const readFileAtRef: (
+          ref: string,
+          isCommitSha: boolean,
+        ) => Promise<CodeHostFileContent | null> = async (
+          ref: string,
+          isCommitSha: boolean,
+        ): Promise<CodeHostFileContent | null> => {
+          if (forgejo) {
+            return await call(() => {
+              return forgejo.getFileContent({
+                owner,
+                name,
+                ref,
+                filePath: args.filePath,
+              });
+            });
           }
-        } catch (error) {
-          // A cache that is down must not stop the read.
-          logger.debug(error);
-        }
 
-        const paths: Array<string> = azureDevOps
-          ? await readFiles(() => {
-              return azureDevOps.getTreePaths({ ref: branchName });
-            })
-          : await call(() => {
-              return forgejo
-                ? forgejo.getTreePaths({ owner, name, ref: branchName })
-                : gitLab!.getTreePaths({
-                    project: gitLabProject,
-                    ref: branchName,
-                  });
+          if (gitLab) {
+            return await call(() => {
+              return gitLab.getFileContent({
+                project: gitLabProject,
+                webUrl: webUrl || "",
+                ref,
+                filePath: args.filePath,
+              });
             });
+          }
 
-        try {
-          await GlobalCache.setStringArray(
-            TREE_CACHE_NAMESPACE,
-            cacheKey,
-            paths,
-            { expiresInSeconds: TREE_CACHE_SECONDS },
-          );
-        } catch (error) {
-          logger.debug(error);
-        }
-
-        return paths;
-      },
-      getFileContent: async (args: {
-        filePath: string;
-        branchName: string;
-      }): Promise<CodeHostFileContent | null> => {
-        if (forgejo) {
-          return await call(() => {
-            return forgejo.getFileContent({
-              owner,
-              name,
-              ref: args.branchName,
-              filePath: args.filePath,
-            });
-          });
-        }
-
-        if (gitLab) {
-          return await call(() => {
-            return gitLab.getFileContent({
-              project: gitLabProject,
-              webUrl: webUrl || "",
-              ref: args.branchName,
-              filePath: args.filePath,
-            });
-          });
-        }
-
-        if (azureDevOps) {
           return await readFiles(() => {
-            return azureDevOps.getFileContent({
-              ref: args.branchName,
+            return azureDevOps!.getFileContent({
+              ref,
               filePath: args.filePath,
+              isCommitSha,
             });
           });
+        };
+
+        if (args.commitSha === undefined) {
+          return await readFileAtRef(fallbackBranch, false);
         }
 
-        return await unsupported("read the files");
+        const validatedSha: string | null = CodeHostText.normalizeCommitSha(
+          args.commitSha,
+        );
+        const shouldFallback: boolean = args.fallbackToBranch !== false;
+
+        if (validatedSha) {
+          try {
+            const pinned: CodeHostFileContent | null = await readFileAtRef(
+              validatedSha,
+              true,
+            );
+
+            if (pinned) {
+              return {
+                ...pinned,
+                ref: validatedSha,
+                isCommitPinned: true,
+              };
+            }
+
+            if (!shouldFallback) {
+              return null;
+            }
+          } catch (error) {
+            if (
+              !shouldFallback ||
+              !CodeHostAccess.isCommitRefFallbackError(error)
+            ) {
+              throw error;
+            }
+
+            logger.debug(
+              `Code host file lookup for ${repository.id?.toString()}:${args.filePath}@${validatedSha} failed; falling back to ${fallbackBranch}: ${error}`,
+            );
+          }
+        } else if (!shouldFallback) {
+          return null;
+        }
+
+        const fallback: CodeHostFileContent | null = await readFileAtRef(
+          fallbackBranch,
+          false,
+        );
+
+        if (!fallback) {
+          return null;
+        }
+
+        return {
+          ...fallback,
+          ref: fallbackBranch,
+          isCommitPinned: false,
+        };
       },
       getPullRequestState: async (args: {
         number: number;
@@ -1191,16 +1409,39 @@ export default class CodeHostAccess {
         path: string;
         lineNumber?: number | undefined;
         branchName?: string | undefined;
+        commitSha?: string | undefined;
       }): string | null => {
         return CodeHost.getFileWebUrl({
           type,
           webUrl,
           branchName: args.branchName || repository.mainBranchName || "main",
+          ...(args.commitSha ? { commitSha: args.commitSha } : {}),
           path: args.path,
           lineNumber: args.lineNumber,
         });
       },
     };
+  }
+
+  /*
+   * Whether an error from a commit-pinned lookup means the commit ref is
+   * absent or rejected by the host (404/400/409/422) so falling back to
+   * mainBranchName is safe — never masking credential refusals or outages.
+   */
+  public static isCommitRefFallbackError(error: unknown): boolean {
+    if (!(error instanceof CodeHostHttpError)) {
+      return false;
+    }
+
+    if (error.isCredentialRefusal()) {
+      return false;
+    }
+
+    return (
+      error.kind === CodeHostHttpErrorKind.NotFound ||
+      error.kind === CodeHostHttpErrorKind.Rejected ||
+      error.kind === CodeHostHttpErrorKind.Conflict
+    );
   }
 
   // A Git repository's page: its clone address without .git, when it has one.

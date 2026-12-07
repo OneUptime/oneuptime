@@ -12,6 +12,10 @@
  *   4. Certificate sweeps (CustomDomainOrders.orderForVerifiedDomainsWithoutOne
  *      and GreenlockUtil.orderCert) stop cleanly when their JobDeadline passes
  *      instead of tripping QueueWorker's hard timeout.
+ *   5. An order that runs out of time while its trace (CertificateOrderTrace)
+ *      holds a request that got no answer, or Let's Encrypt's problem, is
+ *      recorded with the cause and words that trace gives, after the time
+ *      limit's own sentence (#13247); with nothing in its trace, as Other.
  */
 
 import GreenlockUtil from "../../../../Server/Utils/Greenlock/Greenlock";
@@ -21,12 +25,21 @@ import CertificateOrderFailures, {
   CertificateOrderFailure,
 } from "../../../../Server/Utils/Greenlock/CertificateOrderFailures";
 import { CertificateOrderOutcome } from "../../../../Server/Utils/Greenlock/CertificateOrderOutcome";
+import CertificateOrderTrace from "../../../../Server/Utils/Greenlock/CertificateOrderTrace";
 import AcmeCertificateService from "../../../../Server/Services/AcmeCertificateService";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import QueueJobContext from "../../../../Server/Utils/QueueJobContext";
 import ObjectID from "../../../../Types/ObjectID";
 import TimeoutException from "../../../../Types/Exception/TimeoutException";
+import { CertificateOrderFailureCause } from "../../../../Types/CustomDomain/CertificateOrderFailureCause";
 import acme from "acme-client";
+import {
+  AxiosAdapter,
+  AxiosError,
+  AxiosHeaders,
+  AxiosResponse,
+  InternalAxiosRequestConfig,
+} from "axios";
 import { InMemoryRedis, useInMemoryRedis } from "./InMemoryRedis";
 import {
   afterEach,
@@ -105,9 +118,82 @@ jest.mock("../../../../Server/EnvironmentConfig", () => {
   };
 });
 
+// What afterEach needs of a spy: to put the method back.
+interface RestorableSpy {
+  mockRestore: () => void;
+}
+
+// What an order that ran out of time threw, and what it left recorded.
+interface TimedOutOrder {
+  thrown: unknown;
+  recorded: CertificateOrderFailure | undefined;
+}
+
+/*
+ * The time limit's own sentence for an HTTP-01 order the job's deadline
+ * leaves 150 ms: the limit is never under a second (resolveOrderTimeoutMs).
+ */
+const timeLimitSentenceOf: (domain: string) => string = (
+  domain: string,
+): string => {
+  return `Ordering SSL certificate for ${domain} timed out after ${QueueJobContext.formatDuration(1000)}. Verify that port 80 (HTTP) reaches OneUptime for HTTP-01 validation.`;
+};
+
+// A request of the order, and the adapter that answers it, or does not.
+interface OrderRequest {
+  url: string;
+  adapter: AxiosAdapter;
+}
+
+/*
+ * Orders `domain` with a deadline that leaves it a second. The CA's order
+ * first sends `request` - through the trace's adapter, as acme-client's
+ * requests go - then never ends. Without `request`, it sends none.
+ */
+async function orderTimingOut(
+  domain: string,
+  request?: OrderRequest | undefined,
+): Promise<TimedOutOrder> {
+  mockAutoImpl = async (): Promise<string> => {
+    if (request) {
+      try {
+        await CertificateOrderTrace.wrapAdapter(request.adapter)({
+          url: request.url,
+          method: "get",
+          headers: new AxiosHeaders(),
+        });
+      } catch {
+        // acme-client retries it, and waits.
+      }
+    }
+
+    return new Promise<string>(() => {
+      // Never ends: the time limit does.
+    });
+  };
+
+  let thrown: unknown = null;
+
+  try {
+    await GreenlockUtil.orderCert({
+      domain: domain,
+      reason: CertificateOrderReason.FirstCertificate,
+      validateCname: null,
+      deadline: new JobDeadline({ endsAt: new Date(Date.now() + 150) }),
+    });
+  } catch (err: unknown) {
+    thrown = err;
+  }
+
+  return {
+    thrown: thrown,
+    recorded: (await CertificateOrderFailures.get([domain])).get(domain),
+  };
+}
+
 describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)", () => {
   let redis: InMemoryRedis;
-  let spies: Array<SpyInstance> = [];
+  let spies: Array<RestorableSpy> = [];
 
   beforeEach(() => {
     redis = useInMemoryRedis();
@@ -116,15 +202,16 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
       return "-----BEGIN CERTIFICATE-----\nissued\n-----END CERTIFICATE-----";
     };
 
-    const findOneSpy: SpyInstance = jest
-      .spyOn(AcmeCertificateService, "findOneBy")
-      .mockResolvedValue(null as never);
+    const findOneSpy: SpyInstance<typeof AcmeCertificateService.findOneBy> =
+      jest
+        .spyOn(AcmeCertificateService, "findOneBy")
+        .mockResolvedValue(null as never);
 
-    const updateSpy: SpyInstance = jest
+    const updateSpy: SpyInstance<typeof AcmeCertificateService.updateBy> = jest
       .spyOn(AcmeCertificateService, "updateBy")
       .mockResolvedValue(0 as never);
 
-    const createSpy: SpyInstance = jest
+    const createSpy: SpyInstance<typeof AcmeCertificateService.create> = jest
       .spyOn(AcmeCertificateService, "create")
       .mockImplementation((async (createBy: { data: unknown }) => {
         return createBy.data;
@@ -146,7 +233,7 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
   test("bounds acme.axios HTTP timeout/retries and acme.Client backoff attempts", async () => {
     const outcome: CertificateOrderOutcome = await GreenlockUtil.orderCert({
       domain: "status.fast.example.com",
-      reason: CertificateOrderReason.NewCertificate,
+      reason: CertificateOrderReason.FirstCertificate,
       validateCname: async (): Promise<boolean> => {
         return true;
       },
@@ -216,7 +303,7 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
         try {
           await GreenlockUtil.orderCert({
             domain: "blackhole.example.com",
-            reason: CertificateOrderReason.NewCertificate,
+            reason: CertificateOrderReason.FirstCertificate,
             validateCname: async (): Promise<boolean> => {
               return true;
             },
@@ -249,6 +336,84 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
     ).toBe(true);
   });
 
+  test("an order that runs out of time after its own fetch of the challenge got no answer says so, as SelfCheck", async () => {
+    const domain: string = "selfcheck.example.com";
+
+    const { thrown, recorded } = await orderTimingOut(domain, {
+      url: `http://${domain}/.well-known/acme-challenge/token-1`,
+      adapter: (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        return Promise.reject(
+          new AxiosError("timeout of 20000ms exceeded", "ECONNABORTED", config),
+        );
+      },
+    });
+
+    expect(thrown).toBeInstanceOf(TimeoutException);
+    expect((thrown as Error).message).toBe(
+      `${timeLimitSentenceOf(domain)} OneUptime could not fetch its own challenge at http://${domain}/.well-known/acme-challenge/ from inside its network, so it did not ask Let's Encrypt to check the domain: the connection timed out (ECONNABORTED). Check that ${domain} resolves to this server and answers on port 80 from inside the network too: hairpin NAT, split DNS or the outbound proxy can stop it.`,
+    );
+    expect(recorded).toEqual(
+      expect.objectContaining({
+        error: (thrown as Error).message,
+        cause: CertificateOrderFailureCause.SelfCheck,
+        failures: 1,
+      }),
+    );
+  });
+
+  test("an order that runs out of time after Let's Encrypt's problem gives that problem's cause and next step", async () => {
+    const domain: string = "nxdomain.example.com";
+    const detail: string = `DNS problem: NXDOMAIN looking up A for ${domain} - check that a DNS record exists for this domain`;
+
+    const { thrown, recorded } = await orderTimingOut(domain, {
+      url: "https://acme-v02.api.letsencrypt.org/acme/chall/1/2/3",
+      adapter: async (
+        config: InternalAxiosRequestConfig,
+      ): Promise<AxiosResponse> => {
+        // A challenge Let's Encrypt found invalid.
+        return {
+          status: 200,
+          statusText: "",
+          headers: {},
+          config: config,
+          data: {
+            type: "http-01",
+            status: "invalid",
+            error: { type: "urn:ietf:params:acme:error:dns", detail: detail },
+          },
+        };
+      },
+    });
+
+    expect(thrown).toBeInstanceOf(TimeoutException);
+    expect((thrown as Error).message).toBe(
+      `${timeLimitSentenceOf(domain)} Let's Encrypt refused the certificate for ${domain}: ${detail}. Check the DNS records of ${domain}: its CNAME record must point at OneUptime, as its DNS Setup shows.`,
+    );
+    expect(recorded).toEqual(
+      expect.objectContaining({
+        error: (thrown as Error).message,
+        cause: CertificateOrderFailureCause.Dns,
+        failures: 1,
+      }),
+    );
+  });
+
+  test("an order that runs out of time with nothing in its trace says the time limit's sentence alone, as Other", async () => {
+    const domain: string = "silent.example.com";
+
+    const { thrown, recorded } = await orderTimingOut(domain);
+
+    expect(thrown).toBeInstanceOf(TimeoutException);
+    expect((thrown as Error).message).toBe(timeLimitSentenceOf(domain));
+    expect(recorded).toEqual(
+      expect.objectContaining({
+        error: timeLimitSentenceOf(domain),
+        cause: CertificateOrderFailureCause.Other,
+        failures: 1,
+      }),
+    );
+  });
+
   test("orderCert skips immediately without calling ACME when deadline has already passed", async () => {
     const deadline: JobDeadline = new JobDeadline({
       endsAt: new Date(Date.now()),
@@ -257,7 +422,7 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
 
     const outcome: CertificateOrderOutcome = await GreenlockUtil.orderCert({
       domain: "skipped.example.com",
-      reason: CertificateOrderReason.NewCertificate,
+      reason: CertificateOrderReason.FirstCertificate,
       validateCname: async (): Promise<boolean> => {
         return true;
       },
@@ -274,7 +439,9 @@ describe("GreenlockUtil ACME timeout bounds and JobDeadline cooperation (#13007)
     });
     const orderedDomains: Array<string> = [];
 
-    const findCertsSpy: SpyInstance = jest
+    const findCertsSpy: SpyInstance<
+      typeof GreenlockUtil.findCertificatesByDomain
+    > = jest
       .spyOn(GreenlockUtil, "findCertificatesByDomain")
       .mockResolvedValue(new Map());
     spies.push(findCertsSpy);

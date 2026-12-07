@@ -4,6 +4,7 @@ import QueryTooLargeException, {
   QueryReadLimit,
 } from "../../../Types/Exception/QueryTooLargeException";
 import ServerException from "../../../Types/Exception/ServerException";
+import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "../../../Types/JSON";
 import { NO_BREAK_SPACE } from "../../../Types/NoBreakSpaces";
 import { EventLoopBudget } from "../EventLoop";
@@ -56,6 +57,31 @@ const TIME_LIMIT_ERROR_TYPES: ReadonlyArray<string> = [
   "TIMEOUT_EXCEEDED",
   "TOO_SLOW",
 ];
+
+/*
+ * A ClickHouse that does not answer at all (#12798): stopped, restarting or
+ * gone from the network, so the read never reached it, or it dropped the
+ * connection before it answered. The read is answered 503 with Retry-After
+ * (Response.setRetryAfterOf), which probes, OpenTelemetry collectors and any
+ * other client that reads Retry-After try again after, in words that name no
+ * datastore: a project member reads them, and the server's admin is told
+ * which one on OneUptime Health. They were a 500 "Server Error", which
+ * nothing tries again.
+ */
+const CLICKHOUSE_AWAY_ERROR_CODES: ReadonlyArray<string> = [
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+];
+
+// As often as the App tries ClickHouse again (ClickhouseReconnect).
+export const CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS: number = 10;
+
+export const CLICKHOUSE_AWAY_MESSAGE: string =
+  "Telemetry storage is not answering right now. Try again in a few seconds.";
 
 /*
  * A read refused for its size (issue #12263). TOO_MANY_ROWS (158) and
@@ -376,9 +402,44 @@ export default class ClickhouseReadResult {
   }
 
   /*
+   * Whether a read failed because ClickHouse did not answer at all: its
+   * error, or one it was caused by or made of (a connection tried on each
+   * address), carries a code of CLICKHOUSE_AWAY_ERROR_CODES.
+   */
+  public static isClickhouseAway(error: unknown, depth: number = 0): boolean {
+    if (!error || typeof error !== "object" || depth > 3) {
+      return false;
+    }
+
+    const failure: { code?: unknown; cause?: unknown; errors?: unknown } =
+      error as { code?: unknown; cause?: unknown; errors?: unknown };
+
+    if (
+      typeof failure.code === "string" &&
+      CLICKHOUSE_AWAY_ERROR_CODES.includes(failure.code)
+    ) {
+      return true;
+    }
+
+    if (
+      Array.isArray(failure.errors) &&
+      failure.errors.length > 0 &&
+      failure.errors.every((each: unknown): boolean => {
+        return ClickhouseReadResult.isClickhouseAway(each, depth + 1);
+      })
+    ) {
+      return true;
+    }
+
+    return ClickhouseReadResult.isClickhouseAway(failure.cause, depth + 1);
+  }
+
+  /*
    * What a failed read is rethrown as: a stop at the time limit becomes a
    * QueryTimeoutException, a read refused for its size a
-   * QueryTooLargeException (issue #12263), everything else is left as it is.
+   * QueryTooLargeException (issue #12263), a ClickHouse that did not answer
+   * a ServiceUnavailableException with Retry-After (#12798), everything
+   * else is left as it is.
    */
   public static toReadError(
     error: unknown,
@@ -404,6 +465,13 @@ export default class ClickhouseReadResult {
       return ClickhouseReadResult.toReadLimitException(
         readLimit,
         options.readLimits,
+      );
+    }
+
+    if (ClickhouseReadResult.isClickhouseAway(error)) {
+      return new ServiceUnavailableException(
+        CLICKHOUSE_AWAY_MESSAGE,
+        CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
       );
     }
 

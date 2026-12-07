@@ -91,7 +91,7 @@ export default class BackupRun extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(BackupRunKind),
     title: "Kind",
-    description: "backup, or restore.",
+    description: "backup, restore, or drill (a restore drill).",
   })
   @Column({
     nullable: false,
@@ -354,7 +354,7 @@ export default class BackupRun extends BaseModel {
     type: TableColumnType.ObjectID,
     required: false,
     title: "Restored Backup ID",
-    description: "For a restore: the backup it restores.",
+    description: "For a restore or a restore drill: the backup it restores.",
   })
   @Column({
     type: ColumnType.ObjectID,

@@ -15,7 +15,7 @@
 
 - **一次只升级一个主要版本**（例如 6 → 7 → 8）。不要跳过任何主要版本。
 - **次要版本和补丁版本可以随意跳过**（例如 8.1 → 8.4），只要遵循它们的发行说明即可。
-- **每次升级前都要备份**，并确认你能够恢复它。
+- **每次升级前都要备份**，并[确认你能够恢复它](/docs/installation/disaster-recovery#演练恢复)。
 
 ```mermaid title="一次一个主要版本"
 flowchart TB
@@ -47,22 +47,23 @@ curl http://localhost/version
 
 说明在 [下表](#查找你的版本的说明) 中。升级前请先完成说明中要求的事项：有些步骤（例如重命名 Helm 值）必须先做。
 
+次要版本也会带有破坏性变更：[版本之间的破坏性变更](#版本之间的破坏性变更)说明了 OneUptime 在哪里列出你运行的版本与你要升级到的版本之间的破坏性变更。
+
 ### 运行升级
 
 :::tabs
 @tab Docker Compose
 ```bash
 git checkout release
-git pull
 npm run update
 ```
-`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，拉取新镜像并重启 OneUptime。
+`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并重启 OneUptime。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。
 @tab Kubernetes
 ```bash
 helm repo update
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
-请使用你自己的发布名称和 values 文件。chart 会在新 Pod 处理流量之前，在一个单独的 Job 中运行数据库迁移。
+请使用你自己的发布名称和 values 文件。chart 会在新 Pod 处理流量之前，在一个单独的 Job 中运行数据库迁移。`helm upgrade` 会拒绝跳过主要版本的升级，迁移 Job 也会拒绝：请用 `--version` 依次升级到每个主要版本的最新 chart。如果仍要跳过，请先准备一份你已确认能够恢复的备份，并只为那一次升级设置 `migrate.allowMajorSkip: true`。
 :::
 
 ### 检查新版本
@@ -74,7 +75,52 @@ kubectl get pods -n <namespace>
 ```
 
 然后像第一步那样再次检查你的版本。如果还没有到达目标版本，请回到 [备份数据](#备份数据)，继续下一个主要版本。
+
+如果之后又运行了较旧的版本（回滚，或 `config.env` 中留下了旧的 `APP_TAG`），**管理员仪表板 → OneUptime 健康状况** 会显示数据库已被较新的版本迁移：较旧版本不认识多少个迁移，以及在较新版本有记录时，哪个版本从何时起运行过。如果发行说明说该回滚是安全的，则无需任何操作。否则，请再次运行较新的版本，或恢复你在升级前做的备份。
 :::
+
+### 再次运行迁移
+
+新版本通过迁移让你的数据库保持最新。当某个迁移失败或迁移没有完成时，**管理员仪表板 → OneUptime 健康状况** 会说明这一点，并给出错误。修复错误指出的问题，然后再次运行迁移：
+
+:::tabs
+@tab Docker Compose
+应用会在启动时运行迁移。读取它的日志，然后重启 OneUptime：
+```bash
+npm run logs --services=app
+npm stop
+npm start
+```
+@tab Kubernetes
+迁移由 chart 的一个 Job 运行，每次 `helm upgrade` 运行一次，因此重启 Pod 不会再次运行它们。读取该 Job 的日志，删除该 Job，然后使用该发布正在运行的 values 和 chart 版本再次升级它：
+```bash
+kubectl logs -n <namespace> -l app=<release>-migrate --prefix --tail=-1
+kubectl delete job -n <namespace> -l app=<release>-migrate
+helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart version> --reset-then-reuse-values
+```
+`helm list -n <namespace>` 会显示该发布及其 chart，例如版本 `18.4.0` 对应 `oneuptime-18.4.0`。在 Argo CD 下，删除该 Job 并同步。设置了 `migrate.enabled: false` 时，Pod 会在启动时运行迁移：请改为重启它们。
+:::
+
+### 用一条命令升级
+
+在 Docker Compose 上，`npm run upgrade` 会一步一步地运行整个升级，在第一个失败的步骤处停下，并说明它让哪些内容保持原样：
+
+1. **在做出任何更改之前，它会先检查**：正在运行的版本和要升级到的版本、是否跳过了主要版本、磁盘上是否有容纳新镜像的空间、两个版本之间的破坏性变更（在终端中，它会询问是否继续），以及 `npm run doctor`。`npm run doctor` 指出需要修复的每一项都会使升级停止，并指明是哪一项。要带着它发现的问题升级，请运行 `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`。它还会说明新版本将应用多少个数据库迁移。
+2. **它会备份 PostgreSQL**：如果设置了 Enterprise Edition 的备份，就由正在运行的应用进行备份，如[升级前的备份](#升级前的备份)所述；否则运行 `npm run backup`。`ONEUPTIME_SKIP_BACKUP=true` 会跳过备份。
+3. **它会把此文件夹迁移到新版本**，与 `npm run update` 的做法相同，并拉取新镜像，或从 `ONEUPTIME_UPDATE_BUNDLE` 指定的发布包中加载它们。
+4. **它会应用新版本的迁移**，迁移在单独的容器中运行，同时正在运行的版本仍继续提供服务，状态页也照常可用。
+5. **它会启动新版本。** 应用先重启，此时已没有要运行的迁移。在它响应之前，ingress 会从其缓存中提供状态页。然后 `npm start` 会检查启动了什么。
+6. **它会再次运行 `npm run doctor`**，说明自升级以来新出现和已消失的问题，以及在新版本带来需要修复的问题时如何回退（`npm run rollback`）。
+
+```bash
+npm run upgrade
+```
+
+`npm run update`，以及先 `docker compose pull` 再 `npm start`，仍然可用。使用它们时，应用会在启动时应用迁移，在迁移完成之前状态页不会响应。
+
+### 升级报告
+
+每次升级，无论以哪种方式运行，都会在新版本启动 15 分钟后在 **管理员仪表板 → OneUptime 健康状况 → 健康日志** 中留下一份报告。它给出升级前的版本和升级后的版本，以及升级用了多长时间：从升级前的备份或迁移开始，到新版本启动为止。它列出新版本应用的数据库迁移，以及自升级以来 OneUptime 健康状况中新出现或已消失的发现。主管理员也会通过电子邮件收到它。回退到较旧的版本同样会留下一份报告。
 
 ### 查找你的版本的说明
 
@@ -91,6 +137,199 @@ kubectl get pods -n <namespace>
 | [9 → 10](#从-oneuptime-9-10-升级) | 无。 |
 | [8 → 9](#从-oneuptime-8-9-升级) | 使用 Helm 时，从你的 values 中移除 `oneuptimeIngress` 覆盖。 |
 | [7 → 8](#从-oneuptime-7-8-升级) | 使用 Helm 时，改用 Postgres、Redis 和 ClickHouse 的新 values 结构。请先备份。 |
+
+### 版本之间的破坏性变更
+
+不只是主要版本，次要版本也可能带有破坏性变更。每个版本的发行说明都会在 Breaking changes 下列出它们，每个标题都会说明该怎么做。升级之前，请阅读你运行的版本与你要升级到的版本之间的破坏性变更。OneUptime 会列出它们，最新的版本在前：
+
+| 位置 | 时机 | 来源 |
+| --- | --- | --- |
+| `npm run update` | 在它备份任何内容、拉取镜像或移动此文件夹中的文件之前。在终端中，它会询问是否继续，输入 `n` 会让它停止，不做任何更改。没有人在终端前时，它会继续。 | 它要更新到的版本随附的列表 |
+| `helm upgrade` | 在 Helm 于升级结束时打印的说明中。使用相同的 values 运行 `helm upgrade --dry-run=server`，会在发生任何更改之前打印它们。 | chart 随附的列表，从应用运行过的版本起 |
+| 管理员仪表板中的版本标签和 OneUptime 健康状况 | 有更新的版本发布时 | GitHub 上每个版本的发行说明，由每日的[更新检查](/docs/self-hosted/update-checks)读取 |
+
+`npm run update` 和 `helm upgrade` 不需要能访问 GitHub。这些列表是新增的：如果你从不会打印它们的版本更新，请在 [GitHub](https://github.com/OneUptime/oneuptime/releases) 上阅读中间每个版本的发行说明。
+
+### 默认值已更改的设置
+
+你的 `config.env` 最初是 `config.example.env` 的副本，因此它保存的是你安装的那个版本的默认值。当后来的版本有意更改某个默认值时，`npm run update` 会保留你设置的值，并按此表处理仍为旧默认值的设置：设置新的默认值；或者在新的默认值会改变 OneUptime 的行为时，说明这一点并保留该设置。无论哪种情况，它都会打印该设置、它的旧值和新值以及原因。它会在它更改的设置上方写一条注释说明这一点，并且只更改该设置一次。它从不更改任何版本都未随附过的值。`npm run doctor` 会列出仍为旧默认值的每个设置。
+
+| 设置 | 旧默认值 | 新默认值 | 原因 | `npm run update` 的处理 |
+| --- | --- | --- | --- | --- |
+| `TELEMETRY_WAIT_FOR_ASYNC_INSERT` | `false`，直到 18.0.0 | `true` | ClickHouse 在存储遥测、审计日志条目和指标之后才确认它们，因此被它拒绝的写入会重试，而不会丢失。 | 设置新的默认值 |
+| `LOG_LEVEL` | `ERROR`，直到 18.4.0 | `INFO` | OneUptime 的警告也会写入它的日志，例如它无法存储的遥测。 | 设置新的默认值 |
+| `VAPID_SUBJECT` | `mailto:support@oneuptime.com`，直到 18.4.0 | 空 | 为空时，投递浏览器通知的推送服务会得到你服务器自己的地址（`https://` 加上 `HOST`），用来联系你。 | 设置新的默认值 |
+| `DATABASE_BACKUP_PASSWORD`、`DATABASE_RESTORE_PASSWORD` | `${DATABASE_PASSWORD}`，直到 18.0.0 | 空 | 为空时，`backup.sh` 和 `restore.sh` 使用 `DATABASE_PASSWORD`。 | 设置新的默认值 |
+| `SESSION_REPLAY_ENABLED_BY_DEFAULT` | `true`，直到 18.0.0 | `false` | 在你开启会话回放之前，它对每个项目都是关闭的，因此录制内容不会先把 ClickHouse 的磁盘填满。 | 说明这一点，并保留它 |
+| `DATABASE_BACKUP_DIRECTORY`、`DATABASE_RESTORE_DIRECTORY` | `/Backups`，直到 18.0.0 | `./Backups` | `./Backups` 是 `config.env` 旁边的 `Backups` 文件夹；除非服务器根目录下存在 `/Backups` 文件夹，否则 `/Backups` 指的也是它。 | 说明这一点，并保留它们 |
+| `DATABASE_RESTORE_FILENAME` | `db-31.backup`，直到 18.4.0 | 空 | 为空时，`npm run restore` 会恢复最新的备份，并在询问之前显示它的创建时间。 | 设置新的默认值 |
+| `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，直到 18.4.0 | 空 | `probe-1` 会按照它的内存上限调整其合成检查；在内存少于 16 GB 的服务器上，当这两项都为空时，`npm start` 会为它设置该上限。 | 说明这一点，并保留它们 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，直到 18.4.0 | 空 | `probe-2` 会按照你为它设置的内存上限调整其合成检查，没有设置上限时则像以前一样运行。 | 设置新的默认值 |
+
+要保留某个旧默认值，请在 `config.env` 的 `ONEUPTIME_KEEP_OLD_DEFAULTS` 中写上它的设置名，多个设置之间用逗号分隔，例如 `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`；或者把它设为 `true` 以保留所有旧默认值。之后 `npm run update` 会保留这些设置，`npm run doctor` 也不再列出它们。要只在某一次更新中保留所有旧默认值，请运行 `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`。
+
+只要 OneUptime 在 `TELEMETRY_WAIT_FOR_ASYNC_INSERT` 设为 `false` 的情况下运行，无论这是否是有意保留的，OneUptime 健康状况都会发出警告。在 Kubernetes 上，chart 的默认值适用于你的 values 文件中没有写明的内容，但从 18.1.0 之前的 chart 复制而来的 values 文件包含 `telemetryWaitForAsyncInsert: false`：请把它设为 `true` 或删除它，然后运行 `helm upgrade`。
+
+### 数据存储的版本
+
+除非你把 OneUptime 指向你自己的数据存储，否则它会运行自己的 PostgreSQL、ClickHouse 和 Valkey。当某个版本把其中之一更换到另一个版本时，它的发行说明顶部会说明这一点，并给出旧版本和新版本。这些镜像是 `postgres`（使用 CloudNativePG 时为 `ghcr.io/cloudnative-pg/postgresql`）、`clickhouse/clickhouse-server`，以及在 13.0.0 中取代了 `redis` 的 `valkey/valkey`。以下版本更换过其中之一：
+
+| 版本 | 数据存储 | 安装方式 | 原版本 | 新版本 |
+| --- | --- | --- | --- | --- |
+| 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
+| 18.1.0 | PostgreSQL | Helm（使用 CloudNativePG） | `latest` | `17` |
+| 17.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7` | `26.7.38.18` |
+| 13.0.0 | Valkey | Docker Compose | `redis:7.0.12` | `valkey/valkey:9.1-alpine` |
+| 13.0.0 | Valkey | Helm | `redis:alpine` | `valkey/valkey:9.1-alpine` |
+| 11.6.1 | ClickHouse | Docker Compose | `25.7` | `26.7` |
+| 11.6.1 | ClickHouse | Helm | `latest` | `26.7` |
+| 11.0.2 | Redis | Helm | `redis:latest` | `redis:alpine` |
+| 8.0.5438 | ClickHouse | Docker Compose | `23.7` | `25.7` |
+| 8.0.5124 | PostgreSQL、ClickHouse 和 Redis | Helm | Bitnami 的 chart | `latest` |
+| 7.0.738 | PostgreSQL | Docker Compose | `latest` | `15` |
+| 7.0.452 | ClickHouse | Docker Compose | `23.2` | `23.7` |
+| 7.0.452 | Redis | Docker Compose | `redis:7.0.3` | `redis:7.0.12` |
+
+在 Helm 上，Altinity operator 的 ClickHouse 与 chart 自带的 ClickHouse 一起更换版本：从引入它的 10.5.36 起直到 11.6.1，它运行的都是 `latest`。CloudNativePG 同样是在 10.5.36 引入的，版本为 `latest`。
+
+更换版本对升级以及回滚意味着什么：
+
+- PostgreSQL 不会在另一个主要版本（无论更旧还是更新）生成的数据上启动。更换它的主要版本需要转储和恢复，没有任何版本会替你完成，因此跨越这样的更换回滚，需要使用更换之前的备份。Docker Compose 从 7.0.738 起一直运行 15。
+- ClickHouse 能读取较旧的 ClickHouse 写入的内容，但较旧的 ClickHouse 可能无法读取较新的 ClickHouse 写入的内容。跨越一次到较新版本的更换回滚（例如从 11.6.1 回滚到它之前的版本），可能需要使用升级前的 ClickHouse 备份。从 `26.7.38.18` 回滚到 `26.7` 仍在同一个版本之内。
+- Valkey 保存的是队列和缓存的值，而不是记录，它在引擎更换时会以空数据启动，如[从 OneUptime 12 → 13 升级](#从-oneuptime-12-13-升级)所述。回滚到较旧的引擎只会丢失它保存的任务，仅此而已。
+
+`npm run rollback` 和 `helm rollback` 会把数据存储的镜像与其余部分一起回滚，因此跨越表中某一行回滚时，会在较新镜像留下的数据上启动较旧的镜像。
+
+#### 18.1.0 之前 Helm 上的 PostgreSQL
+
+在 18.1.0 之前，chart 运行的是 `postgres:latest`，使用 CloudNativePG 时则是 `ghcr.io/cloudnative-pg/postgresql:latest`，因此一个安装的数据采用的是该安装开始时最新的 PostgreSQL 的格式：对于从 8.0.5124 或更高版本开始的安装，是 17 或更新的版本。18.1.0 指定的是 15，使用 CloudNativePG 时是 17，而 PostgreSQL 不会在更新的主要版本生成的数据上启动。在把运行 `latest` 的安装升级到 18.1.0 或更高版本之前，请读取其数据的主要版本：
+
+```bash
+kubectl exec -n <namespace> my-oneuptime-postgresql-0 -c postgresql -- cat /var/lib/postgresql/data/data/PG_VERSION
+```
+
+如果它不是 `15`，请在你的 values 文件中保留该版本，例如：
+
+```yaml
+postgresql:
+  image:
+    tag: "17"
+```
+
+使用 CloudNativePG 时，在集群主节点上的 `psql` 中运行 `SHOW server_version;` 可以查看版本，并用 `postgresOperator.cnpg.imageName` 保留它，例如 `ghcr.io/cloudnative-pg/postgresql:18`。如果你已经先升级了，而 PostgreSQL 无法启动，它的日志会指出生成这些数据的版本：把标签设为该版本，然后再次运行 `helm upgrade`。PostgreSQL 不会更改它无法在其上启动的数据。
+
+#### 你自己的数据存储
+
+外部的 PostgreSQL、ClickHouse 或 Valkey，即 OneUptime 连接的、而不是它自己运行的数据存储（在 Helm 上为 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不会随 OneUptime 一起更换版本。请运行表中最新几行指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.7.38.18` 或更高的 26.7 版本，以及 Valkey 9.1，或者按[如果你运行自己的缓存](#如果你运行自己的缓存)所述使用 Redis 或托管缓存。当某次升级更换了自带的数据存储时，请在升级之前更换你自己的。
+
+#### 支持的版本
+
+对于 OneUptime 自己的数据存储和你自己的数据存储，OneUptime 健康状况都会把每个数据存储报告的版本与 OneUptime 支持运行的版本进行比较：
+
+| 数据存储 | OneUptime 支持的最旧版本 | 经过测试的最新版本 | 新安装运行的版本 |
+| --- | --- | --- | --- |
+| PostgreSQL | 15 | 17 | 17 |
+| ClickHouse | 26.7 | 26.7 | 26.7 |
+| Valkey | 7.2 | 9.1 | 9.1 |
+
+- 比最旧版本还旧的版本是需要修复的问题：OneUptime 健康状况会指出它，以及 OneUptime 支持的最旧版本。
+- 从某个版本生命周期结束（即其项目停止修复它的那一天）之前六个月起，OneUptime 健康状况会发出警告，并给出那一天以及应更换到的版本；过了那一天也会继续警告。按照 [PostgreSQL 的版本策略](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命周期于 2027 年 11 月 11 日结束，16 于 2028 年 11 月 9 日结束，17 于 2029 年 11 月 8 日结束。
+- 比经过测试的最新版本还新的版本值得了解，但无需修复：就目前所知，OneUptime 可以在它上面运行。
+
+代替 Valkey 的 Redis 或托管缓存不会报告 Valkey 版本，OneUptime 健康状况也不会对此作出任何说明。
+
+要把 PostgreSQL 升级到更新的主要版本（这需要转储和恢复）：
+
+- 在 Docker Compose 上，`npm run upgrade-postgres` 会把 OneUptime 自己的 PostgreSQL 从 15 升级到 17，并保留旧数据，如[将 PostgreSQL 升级到更新的主要版本](/docs/installation/docker-compose#将-postgresql-升级到更新的主要版本)所述。新安装从一开始就运行 17：`npm start` 会在 PostgreSQL 首次启动之前在 `config.env` 中设置 `POSTGRES_VERSION=17`。
+- 在 Kubernetes 上，对于已有数据的安装，chart 自带的 PostgreSQL 会保持在 15，因为 PostgreSQL 17 无法在这些数据上启动。使用 `postgresOperator.cnpg.migrateFrom: standalone` 把它转到运行 17 的 CloudNativePG 时，会通过转储和恢复来复制数据，因此也可以跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)所述。新安装可以在首次启动之前设置 `postgresql.image.tag: "17"`。
+- 你自己的 PostgreSQL 按其提供商的说明升级。请先备份。
+
+### 发布通道
+
+OneUptime 发布频繁，次要版本也可能带有破坏性变更。请选择你的安装要跟随的通道：
+
+| 通道 | 运行的版本 | Docker Compose | Kubernetes |
+| --- | --- | --- | --- |
+| `release` | 每个版本，一发布就运行。这是默认通道。 | `APP_TAG=release`，或 `enterprise-release` | 最新的 chart |
+| `stable` | 已发布一周且没有修复版本的最新版本。更新更少，每一次都经过验证。 | `APP_TAG=stable`，或 `enterprise-stable` | 最新稳定版本的 chart，并设置 `updateCheck.channel: stable` |
+
+稳定通道每天一次移动到已发布 7 天、且其主要版本和次要版本没有修复版本的最新版本。它从不跳过主要版本，并且只有在本页上该主要版本的说明写明你需要为它做什么之后，才会移动到新的主要版本。之后，该版本在 [GitHub](https://github.com/OneUptime/oneuptime/releases) 上的发行说明会以“Stable channel”开头，`stable` 分支以及镜像的 `stable` 和 `enterprise-stable` 标签会指向它。`release` 始终是最新版本，而固定的版本（例如 `APP_TAG=18.3.0`）会保持不变。
+
+- 在 Docker Compose 上，在 `config.env` 中设置 `APP_TAG=stable`，然后运行 `npm run update`。它会把此文件夹切换到 `stable` 分支，并从此跟随该分支，就像在 `APP_TAG=release` 时跟随 `release` 一样。如果正在运行的版本比最新的稳定版本还新，它会在做出任何更改之前停止：请把 `APP_TAG` 设为正在运行的版本，直到稳定通道超过它。
+- 在 Kubernetes 上，使用 `helm upgrade my-oneuptime oneuptime/oneuptime --version <stable release> -f values.yaml` 升级到最新稳定版本的 chart（chart 的版本号就是该版本的版本号），并在你的 values 文件中设置 `updateCheck.channel: stable`。
+
+在稳定通道上，[更新检查](/docs/self-hosted/update-checks)只提供稳定版本，版本标签和页脚的徽标会说明该安装跟随稳定通道。
+
+### 回滚
+
+回滚到升级前运行的版本只会让 OneUptime 的代码回退，而不会让它的数据回退。数据库迁移都不会反向运行：较旧的版本会在较新版本留下的数据库上运行，其中包含较新的架构以及升级以来写入的所有内容。架构迁移的编写方式保证了上一个主要版本的各个版本能在这些迁移生成的架构上继续运行，并且 `npm run rollback` 会在做出任何更改之前，读取自它要回滚到的版本以来的迁移。如果较旧的版本无法在较新的数据库上运行，请改为恢复你在升级前做的备份：自该备份以来写入的内容会丢失。有些主要版本的说明写明了跨越它们回滚还需要做什么，如[跨主要版本回滚](#跨主要版本回滚)所列。回滚还会把 PostgreSQL、ClickHouse 和 Valkey 回退到较旧版本的镜像：[数据存储的版本](#数据存储的版本)说明了其中哪些更换可以在相同的数据上回退。
+
+| 安装方式 | 要运行的命令 | 保留的内容 | 何时改为恢复备份 |
+| --- | --- | --- | --- |
+| Docker Compose | `npm run rollback` | 数据库，包括较新的架构和升级以来写入的内容。包含你的值的 `config.env`，以及 ClickHouse 中的遥测。 | 当 `npm run rollback` 停止并指出较旧版本做的某个备份时，或者某个主要版本的说明要求这样做时：`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
+| 使用 Helm 的 Kubernetes | `helm rollback my-oneuptime` | 数据库（保持较新版本的迁移 Job 留下的状态），以及每个持久卷。 | 当某个主要版本的说明要求这样做时：恢复你在升级前做的卷快照或 PostgreSQL 备份。 |
+| 使用 Helm 和 CloudNativePG 的 Kubernetes | `helm rollback my-oneuptime` | CloudNativePG 集群及其数据：chart 从不删除它的 `Cluster`。 | 当某个主要版本的说明要求这样做时：CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`）。 |
+
+#### 在 Docker Compose 上回滚
+
+```bash
+npm run rollback
+```
+
+`npm run rollback` 会回滚到当前版本之前运行的版本，该版本由 `npm start` 和 `npm run update` 记录。要回滚到其他版本，请指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它会检出该版本的标签，并把 `config.env` 中的 `APP_TAG` 设为该版本（在 Enterprise Edition 上带有 `enterprise-` 前缀），然后拉取该版本的镜像，并用该版本自己的 compose 文件启动它们。在做出任何更改之前，它会读取自该版本以来的架构迁移：如果其中某个迁移删除或更改了该版本使用的内容，它不会做出任何更改，并会指出该版本做的最新备份。
+
+要在较旧版本做的某个备份上回滚，请指定该备份：
+
+```bash
+ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
+```
+
+备份的名称以创建它的版本结尾，`npm run restore` 会在恢复之前显示该版本。`npm run rollback` 会用 `restore.sh --rollback` 以该备份替换数据库：它会先保存被替换的数据库，并保持备份中的架构不变，然后在其上启动创建该备份的版本。自该备份以来写入的内容会丢失。
+
+`npm run rollback` 最多只能回滚到 14.0.94。要回滚到更旧的版本，请检出它的标签，把 `APP_TAG` 设为该版本，然后运行 `npm run pull` 和 `npm start`。
+
+`APP_TAG` 会停留在你回滚到的版本，因此 `npm run update` 会让 OneUptime 留在该版本，而 `ONEUPTIME_UPDATE_TO=<version> npm run update` 会把它移到另一个版本。要重新跟随最新版本，请把 `APP_TAG` 改回 `release`（在 Enterprise Edition 上为 `enterprise-release`），然后更新：
+
+```bash
+git checkout release
+node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG release
+npm run update
+```
+
+#### 在 Kubernetes 上回滚
+
+```bash
+helm rollback my-oneuptime
+```
+
+`helm rollback` 会把 chart、你的 values 和镜像回退到上一个修订版本。`helm history my-oneuptime` 会列出各个修订版本，`helm rollback my-oneuptime <revision>` 会回滚到其中之一。只要 `image.tag` 指定的是一个版本（已发布的 chart 就是这样设置的），镜像就会回退：`release` 会跟随每个版本，因此 Pod 会再次拉取最新版本。数据库会保持较新版本的迁移 Job 留下的状态，较旧版本的 Pod 会在其上运行。
+
+使用 CloudNativePG 时，`helm.sh/resource-policy: keep` 会让 chart 的 `Cluster` 及其卷在 `helm rollback` 和 `helm uninstall` 之后仍保留在原处。CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`），如 chart 的 [PostgreSQL 说明](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)所述。
+
+#### 升级前的备份
+
+如果设置了 Enterprise Edition 的[备份](/docs/installation/backups)并开启了计划备份，需要运行数据库迁移的升级会先备份 PostgreSQL，在该备份成功之前不运行任何迁移。备份由正在运行的版本进行，因此 OneUptime 在此期间会继续提供服务。**设置 → 备份** 会把它列为 **升级之前**。当较旧的版本无法在较新的数据库上运行时，要恢复的就是这份备份：像恢复其他备份一样恢复它，此后写入的内容会丢失。无论它有多旧都会保留，直到下一次升级的备份成功为止。
+
+没有迁移要运行的升级不会进行这种备份。如果备份失败、被取消，或未在 `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES`（60）分钟内完成，则不会运行任何迁移，升级会因备份的错误而停止。要在不做这种备份的情况下升级一次（你的数据已用其他方式备份），请为那一次升级设置 `SKIP_PRE_UPGRADE_BACKUP=true`。
+
+:::tabs
+@tab Docker Compose
+`npm run update` 会在做出任何更改之前让正在运行的应用进行这次备份，应用在此期间仍继续提供服务，它每 30 秒报告一次进度。新版本启动时会找到这份备份，并立即进行迁移。不使用它时（例如使用 `docker compose pull` 和 `npm start` 时），新版本启动时没有正在运行的版本来进行备份：新版本会等待备份三分钟，然后在没有备份的情况下进行迁移，并在日志中说明这一点。
+@tab Kubernetes
+迁移 Job 会等待备份，备份由正在运行的版本的 Pod 进行。使用 `migrate.hook: true` 时，该 Job 是一个 pre-upgrade 钩子，因此 `helm upgrade` 也会等待备份：请为它设置足够长的 `--timeout`。如果你为该 Job 设置了 `activeDeadlineSeconds`，它会延长 `migrate.preUpgradeBackup.timeoutMinutes`（60）。`migrate.preUpgradeBackup.skip: true` 会在不做备份的情况下升级一次。
+:::
+
+#### 跨主要版本回滚
+
+以下主要版本的说明写明了除上述内容之外，跨越它们回滚还需要做什么：
+
+| 回滚 | 需要做什么 |
+| --- | --- |
+| 从 16 回滚到 15 | 在升级后一天之内回滚：之后，15 无法读取 16 加密的密钥和凭据。请参阅[你需要为 16 做什么](#你需要为-16-做什么)。 |
+| 从 14 回滚到 13 | 请参阅[回滚到 13](#回滚到-13)。Kubernetes 代理 chart 用 `helm rollback` 回滚，在升级后一周之内，它的集群内 Runner 也会随之恢复：请参阅[Kubernetes 代理 chart：Kubernetes AI 代理](#kubernetes-代理-chartkubernetes-ai-代理)。 |
+| 从 13 回滚到 12 | 在确定要留在 13 之前，保留旧的缓存 Secret 和 `REDIS_*` 设置。请参阅[回滚到 12](#回滚到-12)。 |
+| 从 12 回滚到 11 | 恢复你在升级前做的备份。请参阅[从 OneUptime 11 → 12 升级](#从-oneuptime-11-12-升级)。 |
+| 从 11 回滚到 10 | 如果你重命名过旧的 ClickHouse 表，请先把它们改回原名。请参阅[升级前，重命名旧表](#升级前重命名旧表)。 |
 
 ## Community Edition 与 Enterprise Edition 镜像
 
@@ -139,9 +378,10 @@ OneUptime 18 可以监控 XCP-ng：在 Xen Orchestra 旁运行的代理会添加
 
 ### 18 中的其他变更
 
-这些变更会改变升级后 OneUptime 的行为。如果你的自托管服务器需要将通知日志或运行日志保留超过 30 天或 90 天、将事件和警报背后的完整检查保留超过 90 天、有合成监视器检查私有地址、有人使用 OpenID Connect 登录或在记录中粘贴图片，或者 API 密钥、Terraform 或工作流会写入运行手册、代码存储库、Runner 或项目的机密，请阅读它们。
+这些变更会改变升级后 OneUptime 的行为。如果你的自托管服务器需要将通知日志或运行日志保留超过 30 天或 90 天、将事件和警报背后的完整检查保留超过 90 天、有合成监视器检查私有地址、有人使用 OpenID Connect 登录或在记录中粘贴图片、API 密钥、Terraform 或工作流会写入运行手册、代码存储库、Runner 或项目的机密，或者有主管理员关闭了 ClickHouse 的磁盘通知，请阅读它们。
 
 :::details 阅读 18 中的其他变更
+- **从 18.4.0 之后的版本起，ClickHouse 的磁盘会在快满时通知主管理员，每台自托管服务器都是如此，现有的服务器也不例外。** 它的通知，即 OneUptime 健康状况 ClickHouse 页面上的 **容量过高时通知**，以前除非主管理员开启，否则是关闭的。现在它默认开启，并且 **升级会在它关闭的地方把它开启**：OneUptime 无法区分是管理员关闭了它，还是管理员从未打开过该页面。当 ClickHouse 磁盘达到该页面的阈值（除非更改，否则为 80%）时，主管理员会收到一封电子邮件，达到 90% 时会再收到一封，并在 90% 时通过推送和短信收到故障通知，这些都通过 **管理员仪表板 → 设置 → 通知 → 电子邮件** 下选择的渠道发送。ClickHouse 的磁盘会与其他限制一起列在 **管理员仪表板 → OneUptime 健康状况 → 容量** 下，并显示它最近 30 天的情况以及何时会写满。当某个磁盘预计在 14 天内写满时，无论它已用了多少，他们也会收到这封电子邮件，预计在 3 天内写满时则会收到第二封。如果不想收到通知，请在升级后再次关闭 **容量过高时通知**：这会关闭电子邮件和故障通知，磁盘仍会显示在容量页面上。除非你开启，否则自动清理保持关闭。新服务器可以在启动时就设置好这些：请参阅 [ClickHouse 磁盘](/docs/self-hosted/clickhouse-disk)。
 - **自托管服务器会在 30 天后删除通知日志、在 90 天后删除运行日志，除非其管理员将它们保留更久。** 在 18 之前，自托管服务器会永久保留其项目发送和运行的每一项内容的日志，PostgreSQL 也随之不断增长。通知日志是电子邮件、短信、电话、推送通知、Webhook，以及 WhatsApp、Telegram 和工作区消息；运行日志是工作流运行、值班策略运行及其发出的呼叫、数据管道运行和 AI 日志。现在，每日清理会删除超过 30 天的通知日志和超过 90 天的运行日志，大量积压会在随后几天内删完；仍在进行中的工作流运行或值班策略运行，无论多旧都会保留。要保留更久或永久保留，请在升级后立即在 **管理员仪表板 > 设置 > 数据保留** 中选择更长的时长或“永久”。OneUptime Cloud 仍像以前一样保留自己的时长。参见 [数据保留](/docs/telemetry/data-retention)。
 - **事件、警报和监视器状态变更会将其背后的完整检查保留 90 天，之后保留其摘要，除非自托管服务器的管理员将其保留更久。** 在 18 之前，它们各自会在记录保留期间一直保留完整检查，包括响应正文，网站监视器的每次检查都会占用 PostgreSQL 数十 KB。现在，每小时运行的作业会将超过 90 天的检查缩减为其摘要：状态码、响应时间和它匹配的条件。本来就很小的检查（例如大多数 API 检查）会保持原样，大量积压会在最初几天内处理完。之后，**查看日志** 会显示摘要，并附有说明原因的提示；**查看原因** 与以前一样。要更久或永久地保留完整检查，请在升级后立即在 **管理员仪表板 > 设置 > 数据保留** 中选择更长的时长或“永久”。PostgreSQL 会重用缩减后的检查释放的空间，但不会将其归还给磁盘：如需归还，请运行 pg_repack，或运行会在执行期间锁定每张表的 `VACUUM FULL`，作用于 `MonitorStatusTimeline`、`IncidentStateTimeline`、`AlertStateTimeline`、`Incident` 和 `Alert`。OneUptime Cloud 会将完整检查保留 90 天。参见 [数据保留](/docs/telemetry/data-retention)。
 - **合成监视器的浏览器只在允许它的探测器上才能访问私有地址，并且永远不能访问环回、链路本地或云元数据地址。** 在 18 之前，合成监视器的浏览器会加载其探测器能够访问的任何地址，其中包括会发放云虚拟机凭据的云元数据端点。现在，浏览器加载的所有内容和其脚本的每个 HTTP 请求都会经过探测器，探测器会对它们执行与 API 和 Website 监视器相同的私有网络策略：只有在 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` 为 `true` 的地方才允许私有地址，而环回、链路本地和云元数据地址始终不允许。被探测器拒绝的导航会失败，并以其原因作为脚本的错误，运行日志也会记下这次拒绝。请参阅 [私有网络访问](/docs/self-hosted/private-network-access)。
@@ -231,7 +471,7 @@ OneUptime 15 让它存储的机密对读取数据库转储或备份的人毫无�
 
 ## 从 OneUptime 13 → 14 升级
 
-OneUptime 14 将应用程序分为两个版本，你拉取的镜像决定你运行哪一个。**Community Edition**（Apache-2.0，标签 `release` 和 `<version>`）包含 SAML SSO、OpenID Connect、全局 SSO 和“Require SSO to sign in”。它不包含仓库的 `ee/` 目录，因此 SCIM 预配、团队合规设置、审计日志、管理员仪表板的 **Health** 仪表板以及管理员仪表板的 **Query Console** 根本不在该镜像中。**Enterprise Edition**（标签 `enterprise-release` 和 `enterprise-<version>`）包含它们，并在运行时检查 Enterprise 许可证，这是 OneUptime 13 从未做过的。单点登录不依赖该许可证。
+OneUptime 14 将应用程序分为两个版本，你拉取的镜像决定你运行哪一个。**Community Edition**（Apache-2.0，标签 `release` 和 `<version>`）包含 SAML SSO、OpenID Connect、全局 SSO 和“Require SSO to sign in”。它不包含仓库的 `ee/` 目录，因此 SCIM 预配、团队合规设置、审计日志、管理员仪表板的 **健康状况** 仪表板以及管理员仪表板的 **查询控制台** 根本不在该镜像中。**Enterprise Edition**（标签 `enterprise-release` 和 `enterprise-<version>`）包含它们，并在运行时检查 Enterprise 许可证，这是 OneUptime 13 从未做过的。单点登录不依赖该许可证。
 
 上面的 [Community Edition 与 Enterprise Edition 镜像](#community-edition-与-enterprise-edition-镜像) 是此变更的参考：每个版本包含什么、每种部署方式要设置什么，以及许可证起什么作用。本节是升级本身。请从 13 升级——如果你仍在 12，请先完成 12 → 13。
 
@@ -239,7 +479,7 @@ OneUptime 14 将应用程序分为两个版本，你拉取的镜像决定你运�
 
 ### 你需要做什么
 
-1. **决定此安装运行哪个版本。** 如果你使用 SCIM 预配、团队合规设置或审计日志，或者需要管理员仪表板的 **Health** 仪表板，那就是 Enterprise Edition。否则无需决定：Community Edition 就是你现在使用的版本，它包含 SAML SSO 和 OpenID Connect。
+1. **决定此安装运行哪个版本。** 如果你使用 SCIM 预配、团队合规设置或审计日志，或者需要管理员仪表板的 **健康状况** 仪表板，那就是 Enterprise Edition。否则无需决定：Community Edition 就是你现在使用的版本，它包含 SAML SSO 和 OpenID Connect。
 2. **使用 Helm 时，在 values 文件中设置版本:** `image.type: enterprise-edition`（默认值为 `community-edition`）。不要改动 `image.tag`——chart 会自行添加 `enterprise-` 前缀，因此 `image.tag: release` 会拉取 `oneuptime/app:enterprise-release`。这个值不是新的。如果你已经在使用 `enterprise-edition`，则无需更改：你已经拉取的标签现在包含 `ee/`。
 3. **使用 Docker Compose 时，在 `config.env` 中设置 `APP_TAG=enterprise-release`**（或用 `enterprise-<version>` 固定版本）。`APP_TAG=release` 是 Community 镜像。这是唯一会让 13 上的安装停下来的一项：在 13 上，使用 Compose 的 Enterprise 安装是 `APP_TAG=release` 加上 `IS_ENTERPRISE_EDITION=true`，而现在这种组合会 **拒绝启动**，而不是以 SCIM 预配和审计日志记录被悄悄停止的 Community Edition 身份启动。只要 `IS_ENTERPRISE_EDITION=true`，`npm run update` 就会替你重写 `APP_TAG`（`release` 变为 `enterprise-release`，固定的 `13.0.8` 变为 `enterprise-13.0.8`），并输出它所做的更改。如果你改为手动拉取镜像，请先自己设置 `APP_TAG`。
 4. **在 Enterprise Edition 上激活许可证。** 没有许可证的安装从其首次启动 Enterprise Edition 起获得 14 天的试用期——对升级来说，这一天是你升级的那天，而不是你第一次安装 OneUptime 的那天。主管理员可以在管理员仪表板的 设置 > 许可证 中激活它；与网络隔离的安装则使用签名令牌激活。请参阅 [许可](/docs/self-hosted/enterprise#许可)。
@@ -619,7 +859,7 @@ API 客户端和 Terraform 配置：AI 规则是位于 `/api/auto-remediation-ru
 ### 回滚到 13
 
 - 两个版本和两个发行版读取相同的数据，唯一的 schema 更改是 13 会忽略的一个可为空的列，因此回滚镜像不需要任何数据库操作。
-- **Docker Compose:** 把 `APP_TAG` 改回你运行过的 13 标签（`13.0.8` 或 `enterprise-13.0.8`），然后运行 `npm run update`。在 13 上，开启企业功能的是 `IS_ENTERPRISE_EDITION=true`，因此如果你曾设置过它，请把它加回去。
+- **Docker Compose:** 检出你运行过的 13 版本（`git checkout 13.0.8`），把 `APP_TAG` 设为该版本（`13.0.8` 或 `enterprise-13.0.8`），然后运行 `npm run pull` 和 `npm start`：`npm run rollback` 最多只能回退到 14.0.94。在 13 上，开启企业功能的是 `IS_ENTERPRISE_EDITION=true`，因此如果你曾设置过它，请把它加回去。
 - **Helm:** `helm rollback my-oneuptime`，或把 `image.tag` 固定为 `13.0.8`。
 - 运行 14 不会改动你的企业配置，因此回滚后会看到它原来的样子。
 

@@ -83,6 +83,7 @@ const ownerTemplates: Array<EmailTemplateType> = [
   EmailTemplateType.MonitorsAffectedByProbeStatus,
   EmailTemplateType.ProbeConnectionStatusChange,
   EmailTemplateType.ProbeMajorReleaseBehind,
+  EmailTemplateType.RunnerConnectionStatusChange,
   EmailTemplateType.ScheduledMaintenanceOwnerNotePosted,
   EmailTemplateType.ScheduledMaintenanceOwnerResourceCreated,
   EmailTemplateType.ScheduledMaintenanceOwnerStateChanged,

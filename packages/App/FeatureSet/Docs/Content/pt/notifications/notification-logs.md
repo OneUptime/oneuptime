@@ -7,7 +7,7 @@ Os logs de notificação listam cada mensagem que o OneUptime enviou para o seu 
 - [SMS](#sms): Enviando, depois Enviado, depois Entregues, conforme a operadora informa.
 - [Chamadas](#chamadas): Chamando, depois como a chamada terminou.
 - [WhatsApp e Telegram](#whatsapp-e-telegram): O que cada aplicativo informa depois de aceitar uma mensagem.
-- [E-mail, push, webhooks e espaços de trabalho](#e-mail-push-webhooks-e-espaços-de-trabalho): Sucesso, ou Erro e por quê.
+- [E-mail, push, webhooks e espaços de trabalho](#e-mail-push-webhooks-e-espaços-de-trabalho): Sucesso, ou Erro e por quê, e se um e-mail foi devolvido.
 - [Quando um SMS fica em Enviado](#quando-um-sms-fica-em-enviado): Operadoras que nunca respondem, e relatórios que nunca chegam.
 :::
 
@@ -23,7 +23,7 @@ Cada status é uma etiqueta cuja cor diz onde a mensagem está:
 | Amarelo | Chegou ao telefone e ninguém atendeu, como **Chamada perdida**, ou saiu com um aviso. |
 | Vermelho | Não chegou à pessoa, como **Não entregue**, **Falhou**, **Erro** ou **Saldo insuficiente**. |
 
-Aponte para um status, toque nele ou chegue até ele com a tecla Tab, e ele diz o que significa e o que vem depois. **Ver mensagem de status**, no menu da linha, mostra o que o provedor respondeu, como o ID da mensagem ou o motivo da falha. O filtro **Status** de cada aba lista todos os status que a aba pode mostrar, na ordem em que uma mensagem passa por eles.
+Aponte para um status, toque nele ou chegue até ele com a tecla Tab, e ele diz o que significa e o que vem depois. **Ver mensagem de status**, no menu da linha, mostra o que o provedor respondeu, como o ID da mensagem ou o motivo da falha. O filtro **Status** de cada aba lista todos os status que a aba pode mostrar, na ordem em que uma mensagem passa por eles. As abas de SMS, chamadas, WhatsApp, Telegram e webhooks também podem mostrar uma coluna **Tentativas**: quantas tentativas foram necessárias para entregar a mensagem ao provedor. Uma tentativa que nunca chegou ao provedor, porque o nome dele não resolveu ou ele recusou a conexão, é feita de novo um ou dois segundos depois. Uma tentativa que pode ter chegado a ele nunca é feita de novo, para que nenhuma mensagem seja enviada duas vezes.
 
 O cartão **Quem foi avisado**, na visão geral de um incidente ou de um alerta, o resultado de uma chamada de teste e os seus **Registros de plantão** mostram o status de cada mensagem da mesma forma, nas mesmas cores: uma chamada que ainda está tocando aparece como **Chamando** lá também, nunca como **Enviado**, um SMS que a operadora entregou aparece como **Entregues**, e uma mensagem do WhatsApp que foi aberta aparece como **Lido**. Abaixo de uma mensagem que falhou ou não foi atendida, o cartão "Quem foi avisado" e o resultado de uma chamada de teste dizem por quê no seu idioma: o que o código de erro significa e o que fazer, com o código vinculado à página do Twilio, ou como a chamada terminou.
 
@@ -99,7 +99,11 @@ O Telegram não informa mais nada depois de aceitar uma mensagem, então o statu
 
 ## E-mail, push, webhooks e espaços de trabalho
 
-Estas abas dizem **Sucesso** ou **Erro**. **Sucesso** é o último status: o servidor de e-mail aceitou o e-mail, o serviço de push aceitou a notificação, o endereço do webhook respondeu que recebeu a solicitação, ou o espaço de trabalho fez o que foi pedido. O OneUptime não acompanha um e-mail depois que o servidor de e-mail o aceita, e uma notificação push muda para **Erro** se o serviço de push informar depois que ela não foi entregue. **Ver mensagem de status** informa por que uma mensagem está em **Erro**, assim como **Motivo** na aba **Espaço de trabalho**.
+Estas abas dizem **Sucesso** ou **Erro**, e um e-mail pode dizer mais, como abaixo. **Sucesso** significa que o servidor de e-mail aceitou o e-mail, o serviço de push aceitou a notificação, o endereço do webhook respondeu que recebeu a solicitação, ou o espaço de trabalho fez o que foi pedido, e uma notificação push muda para **Erro** se o serviço de push informar depois que ela não foi entregue.
+
+Onde o servidor lê as devoluções e as denúncias de spam do serviço de e-mail dele (veja [Ler devoluções e denúncias de spam](/docs/emails/email-providers#ler-devoluções-e-denúncias-de-spam)), um e-mail enviado pelas configurações do próprio servidor passa de **Sucesso**: para **Entregues** assim que o servidor de e-mail do destinatário o aceita, para **Devolvido** se esse servidor o recusou de vez, ou para **Marcado como spam** se o destinatário o marcou assim. Em outros casos, e para um e-mail enviado pelo servidor de e-mail próprio do seu projeto, **Sucesso** é o último status dele.
+
+**Ver mensagem de status** informa por que uma mensagem está em **Erro** ou **Devolvido**, assim como **Motivo** na aba **Espaço de trabalho**.
 
 ## Quando um SMS fica em Enviado
 

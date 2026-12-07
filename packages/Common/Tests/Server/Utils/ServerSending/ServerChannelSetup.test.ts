@@ -875,7 +875,22 @@ describe("which channels a settings save starts again", () => {
     },
   );
 
-  test("every email setting GlobalConfig holds is one that starts email again", () => {
+  /*
+   * What the mail service reports back with, not what email is sent with
+   * (#12950): the secrets its delivery reports are checked against, and the
+   * topics Amazon SES reports to. Like Telegram's inbound webhook secret,
+   * writing one starts nothing again.
+   */
+  const EMAIL_DELIVERY_REPORT_COLUMNS: ReadonlyArray<string> = [
+    "amazonSesEventTopicArns",
+    "mailgunWebhookSigningKey",
+    "postmarkWebhookPassword",
+    "postmarkWebhookUsername",
+    "resendWebhookSigningSecret",
+    "sendgridEventWebhookVerificationKey",
+  ];
+
+  test("every email setting GlobalConfig holds is one that starts email again, but what delivery reports are checked with", () => {
     const model: string = fs.readFileSync(
       path.resolve(
         __dirname,
@@ -884,7 +899,7 @@ describe("which channels a settings save starts again", () => {
       "utf8",
     );
 
-    const emailColumns: Array<string> = Array.from(
+    const columns: Array<string> = Array.from(
       model.matchAll(
         /public ((?:smtp|isSMTP|sendgrid|amazonSes|mailgun|postmark|resend|emailServer)[A-Za-z]*)\?:/g,
       ),
@@ -892,11 +907,30 @@ describe("which channels a settings save starts again", () => {
       return match[1]!;
     });
 
+    for (const column of EMAIL_DELIVERY_REPORT_COLUMNS) {
+      expect(columns).toContain(column);
+    }
+
+    const emailColumns: Array<string> = columns.filter(
+      (column: string): boolean => {
+        return !EMAIL_DELIVERY_REPORT_COLUMNS.includes(column);
+      },
+    );
+
     expect(emailColumns.length).toBeGreaterThan(25);
     expect(
       [...SERVER_CHANNEL_SETTING_COLUMNS[ServerSendingChannel.Email]].sort(),
     ).toEqual(emailColumns.sort());
   });
+
+  test.each([...EMAIL_DELIVERY_REPORT_COLUMNS])(
+    "a write of %s starts no channel again",
+    (column: string) => {
+      expect(
+        ServerChannelSetup.getChannelsWrittenBy({ [column]: "a secret" }),
+      ).toEqual([]);
+    },
+  );
 
   test("every column the answers and the settings' fingerprints read is in the select", () => {
     for (const column of [

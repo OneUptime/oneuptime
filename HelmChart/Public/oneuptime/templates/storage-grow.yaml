@@ -17,7 +17,9 @@
   Rendered only when a claim is smaller than an explicitly set size: never on
   a new install (there is no claim yet), never under `helm template` (lookup
   returns nothing), and never for a scale profile's size alone (see
-  oneuptime.persistence.state).
+  oneuptime.persistence.state). Under gitops: argocd, which renders with
+  `helm template`, templates/storage-sync-job.yaml grows the claims in the
+  cluster instead (#12861).
 */}}
 {{- $grow := list }}
 {{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) }}
@@ -112,6 +114,7 @@ spec:
     spec:
       serviceAccountName: {{ $name }}
       restartPolicy: Never
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "kubectl" "Indent" 6) }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
       {{- if .Values.imagePullSecrets }}
@@ -120,8 +123,11 @@ spec:
       {{- end }}
       containers:
         - name: grow
-          image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          image: {{ include "oneuptime.kubectlImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Indent" 10) }}
+          resources:
+            {{- include "oneuptime.kubectlResources" . | nindent 12 }}
           command:
             - /bin/bash
             - -c

@@ -1,0 +1,43 @@
+# What templates/NOTES.txt says of diagnose.sh (#12817): helm install and
+# helm upgrade print how to check the installation with the script that
+# checks a Helm install, downloaded from the OneUptime it checks, which serves
+# the one of its own release at /install/diagnose, or from OneUptime Cloud
+# while that one does not answer. Never from GitHub's main branch, which is
+# newer than the release, and which an air-gapped cluster cannot reach.
+suite: the notes on diagnose.sh
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/NOTES.txt
+tests:
+  - it: downloads the release's own diagnose.sh from this OneUptime, and runs it against this release
+    set:
+      host: oneuptime.example.com
+      httpProtocol: https
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nIf something does not work, diagnose\.sh checks the pods, the databases, the address people open and the logs with your kubectl, and says what to fix\. OneUptime serves the one of this release:\n\n  curl -fsSL https://oneuptime\.example\.com/install/diagnose -o diagnose\.sh\n  bash diagnose\.sh --namespace oneuptime --release ou\n\nWhile OneUptime does not answer, download it from https://oneuptime\.com/install/diagnose instead\. Add --logs for the errors each pod logged in the last hour\.'
+      - notMatchRegexRaw:
+          pattern: 'githubusercontent'
+
+  - it: names the address the chart serves OneUptime at, over HTTP by default
+    set:
+      host: 10.0.0.5
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n  curl -fsSL http://10\.0\.0\.5/install/diagnose -o diagnose\.sh\n'
+
+  - it: says so after helm test, which checks from inside the cluster
+    asserts:
+      - matchRegexRaw:
+          pattern: 'helm test ou --namespace oneuptime --logs\n\nIf something does not work, diagnose\.sh'
+
+  - it: says so with the test hook off too
+    set:
+      testHook.enabled: false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'helm test'
+      - matchRegexRaw:
+          pattern: '\n  bash diagnose\.sh --namespace oneuptime --release ou\n'

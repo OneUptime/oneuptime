@@ -29,7 +29,7 @@ Cada mensagem conta em `notification.send.count`, em todos os canais, não só o
 
 ## Ativá-las
 
-Nada é registrado até que o OneUptime tenha um exportador OpenTelemetry: sem ele, as métricas não custam nada e não ficam guardadas em lugar nenhum. Aponte-o para um projeto do OneUptime, com uma [chave de ingestão](/docs/telemetry/ingestion-keys) do tipo Server desse projeto, ou para qualquer backend que aceite OTLP via HTTP.
+Nada é registrado até que o OneUptime tenha um exportador OpenTelemetry: sem ele, as métricas não custam nada e não ficam guardadas em lugar nenhum. Aponte-o para um projeto do OneUptime, com uma [chave de ingestão](/docs/telemetry/ingestion-keys) do tipo Server desse projeto, ou para qualquer backend que aceite OTLP via HTTP. Com ou sem um exportador, a página Entrega em Integridade do OneUptime, no Admin Dashboard, conta as mensagens de todos os projetos do último dia, e por que falharam.
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ Uma mensagem para o webhook próprio de um assinante de uma página de status co
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Até a chamada ser atendida, ou senão terminar |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Não cronometrado: um recibo diz se a Apple ou o Google aceitou o push, não quando |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Até a Meta informar o status |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Até o serviço de e-mail informar o status |
 
-Uma chamada que tocou sem resposta, deu ocupado ou foi recusada é `not_answered`. Um push para um app que não existe mais é `undelivered`, e uma mensagem do WhatsApp lida conta como entregue. `notification.provider.config` é `project` somente para SMS e chamadas na conta do Twilio de um projeto.
+Uma chamada que tocou sem resposta, deu ocupado ou foi recusada é `not_answered`. Um push para um app que não existe mais é `undelivered`, uma mensagem do WhatsApp lida conta como entregue, e um e-mail devolvido de vez é `undelivered`. Um e-mail marcado como spam conta só para a taxa de denúncias: ele chegou. `notification.provider.config` é `project` somente para SMS e chamadas na conta do Twilio de um projeto.
 
 Os status só chegam onde o provedor consegue informá-los:
 
 - SMS e chamadas: pelo Twilio, quando o Twilio consegue alcançar o seu servidor no `HOST` dele (veja [Integração do Twilio](/docs/self-hosted/twilio-integration#3-configure-o-acesso-à-rede)). O gateway de SMS e chamadas não informa nenhum.
 - WhatsApp: quando o webhook da Meta está configurado para a sua instalação.
 - Push: a partir dos recibos do Expo, que o OneUptime lê cerca de 15 minutos depois do push, também pelo relay de push. A instalação que enviou o push o conta.
-- E-mail, Telegram, webhooks, chat e canais personalizados não informam nenhum status final.
+- E-mail: para um e-mail enviado pelas configurações do próprio servidor, quando o servidor lê os eventos do serviço de e-mail dele (veja [Ler devoluções e denúncias de spam](/docs/emails/email-providers#ler-devoluções-e-denúncias-de-spam)).
+- Telegram, webhooks, chat e canais personalizados não informam nenhum status final.
 
 ## Como um acionamento é cronometrado
 

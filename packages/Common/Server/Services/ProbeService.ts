@@ -54,6 +54,7 @@ import ShippedKeyTakeover from "../Utils/ShippedKeyTakeover";
 import PresentedKey from "../Utils/PresentedKey/PresentedKey";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ComponentKeyWrite from "../Utils/ComponentKeyWrite";
+import ProbeKeyRefusals from "../Utils/Probe/ProbeKeyRefusals";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil";
@@ -1040,7 +1041,35 @@ export class Service extends ProjectReferencesService<Model> {
 
     const carryForward: any = {
       probesToNotifyOwners: [],
+      previousKeys: [],
     };
+
+    /*
+     * Reset Probe Key: the key each probe had, so a probe still sending it
+     * is told apart from a mistyped key on its page (#12958). Read before
+     * the update, and remembered once it is done (ProbeKeyRefusals). A read
+     * that fails costs the page that one sentence, never the reset.
+     */
+    if (updateBy.data.key !== undefined) {
+      try {
+        carryForward.previousKeys = await this.findBy({
+          query: updateBy.query,
+          select: {
+            _id: true,
+            key: true,
+          },
+          props: {
+            isRoot: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+        });
+      } catch (err) {
+        logger.debug(
+          `Could not read the keys probes had before their key was reset: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
 
     if (updateBy.data.connectionStatus) {
       const probes: Array<Model> = await this.findRowsAndHoldUpdateToThem(
@@ -1079,6 +1108,33 @@ export class Service extends ProjectReferencesService<Model> {
      */
     if (onUpdate.updateBy.data.key !== undefined) {
       await this.invalidateProbeAuthCache(updatedItemIds);
+
+      /*
+       * The key is reset whether or not it is remembered, and a Valkey that
+       * stalls holds the reset up no longer than the invalidation above.
+       */
+      for (const probe of (onUpdate.carryForward?.previousKeys ||
+        []) as Array<Model>) {
+        if (
+          probe.id &&
+          probe.key &&
+          probe.key.toString() !== String(onUpdate.updateBy.data.key)
+        ) {
+          try {
+            await this.boundedCacheOperation(
+              "Probe key reset note",
+              ProbeKeyRefusals.rememberKeyReset({
+                probeId: probe.id,
+                previousKey: probe.key,
+              }),
+            );
+          } catch (err) {
+            logger.debug(
+              `Could not remember the key reset of probe ${probe.id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+      }
     }
 
     if (

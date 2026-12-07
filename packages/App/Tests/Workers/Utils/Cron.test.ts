@@ -153,6 +153,9 @@ import {
   CRON_LOCK_KEEP_EVERY_MS,
   CRON_LOCK_LEASE_MS,
 } from "../../../FeatureSet/Workers/Utils/CronLock";
+import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import JobDictionary, {
   WorkerJobFunction,
 } from "../../../FeatureSet/Workers/Utils/JobDictionary";
@@ -290,6 +293,135 @@ describe("a run of a scheduled job", () => {
 
     await runAsQueueJob(job);
     expect(runFunction).toHaveBeenCalledTimes(2);
+  });
+
+  describe("that reports a failure and goes on (#12930)", () => {
+    let outcomes: Array<string> = [];
+
+    beforeEach(() => {
+      outcomes = [];
+      jest.spyOn(Telemetry, "isMetricsEnabled").mockReturnValue(true);
+      jest.spyOn(AppMetrics, "getCronRunCounter").mockReturnValue({
+        add: (_value: number, attributes?: Record<string, unknown>): void => {
+          outcomes.push(String(attributes?.["outcome"]));
+        },
+      } as unknown as ReturnType<typeof AppMetrics.getCronRunCounter>);
+      jest.spyOn(AppMetrics, "getCronRunDuration").mockReturnValue({
+        record: (): void => {},
+      } as unknown as ReturnType<typeof AppMetrics.getCronRunDuration>);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("does the rest of its work, gives its lock back, and then fails the job with the error it reported", async () => {
+      const failure: Error = new Error(
+        "markDisconnected: database unreachable",
+      );
+      const done: Array<string> = [];
+      let leasesWhenTheRunReturned: number = -1;
+
+      const job: WorkerJobFunction = buildCronJobFunction({
+        jobName: JOB_NAME,
+        options: {},
+        runFunction: async (
+          _deadline: JobDeadline = JobDeadline.none(),
+          report: CronRunReport = new CronRunReport(),
+        ): Promise<void> => {
+          report.failed(failure);
+          done.push("the next step");
+          leasesWhenTheRunReturned = mockLeases.size;
+        },
+      });
+
+      await expect(runAsQueueJob(job)).rejects.toBe(failure);
+
+      expect(done).toEqual(["the next step"]);
+      // The lock was held while the run went on, and given back before it failed.
+      expect(leasesWhenTheRunReturned).toBe(1);
+      expect(mockLeases.size).toBe(0);
+      expect(outcomes).toEqual(["error"]);
+    });
+
+    test("fails the job with how many of its items failed", async () => {
+      const job: WorkerJobFunction = buildCronJobFunction({
+        jobName: JOB_NAME,
+        options: {},
+        runFunction: async (
+          _deadline: JobDeadline = JobDeadline.none(),
+          report: CronRunReport = new CronRunReport(),
+        ): Promise<void> => {
+          report.partial({ failed: 3, done: 117, what: "tables" });
+        },
+      });
+
+      await expect(runAsQueueJob(job)).rejects.toThrow(
+        "3 of 120 tables failed",
+      );
+      expect(mockLeases.size).toBe(0);
+      expect(outcomes).toEqual(["error"]);
+    });
+
+    test("fails a job that allows overlap too", async () => {
+      const failure: Error = new Error("one step failed");
+      const job: WorkerJobFunction = buildCronJobFunction({
+        jobName: JOB_NAME,
+        options: { allowOverlap: true },
+        runFunction: async (
+          _deadline: JobDeadline = JobDeadline.none(),
+          report: CronRunReport = new CronRunReport(),
+        ): Promise<void> => {
+          report.failed(failure);
+        },
+      });
+
+      await expect(runAsQueueJob(job)).rejects.toBe(failure);
+      expect(outcomes).toEqual(["error"]);
+    });
+
+    test("succeeds when nothing failed, and each run starts with a report of its own", async () => {
+      let runs: number = 0;
+      const job: WorkerJobFunction = buildCronJobFunction({
+        jobName: JOB_NAME,
+        options: {},
+        runFunction: async (
+          _deadline: JobDeadline = JobDeadline.none(),
+          report: CronRunReport = new CronRunReport(),
+        ): Promise<void> => {
+          runs += 1;
+
+          if (runs === 1) {
+            report.failed(new Error("the first run failed"));
+          }
+
+          report.partial({ failed: 0, done: 40, what: "tables" });
+        },
+      });
+
+      await expect(runAsQueueJob(job)).rejects.toThrow("the first run failed");
+      await expect(runAsQueueJob(job)).resolves.toBeUndefined();
+      expect(outcomes).toEqual(["error", "success"]);
+    });
+
+    test("fails the job with the error it threw, when it also reported one", async () => {
+      const thrown: Error = new Error("the page read failed");
+      const job: WorkerJobFunction = buildCronJobFunction({
+        jobName: JOB_NAME,
+        options: {},
+        runFunction: async (
+          _deadline: JobDeadline = JobDeadline.none(),
+          report: CronRunReport = new CronRunReport(),
+        ): Promise<void> => {
+          report.failed(new Error("a step failed"));
+          throw thrown;
+        },
+      });
+
+      await expect(runAsQueueJob(job)).rejects.toBe(thrown);
+      expect(mockLeases.size).toBe(0);
+      expect(outcomes).toEqual(["error"]);
+    });
   });
 
   test("hands the run its deadline, which passes at the time limit and stops its loop, and records the run as finished", async () => {

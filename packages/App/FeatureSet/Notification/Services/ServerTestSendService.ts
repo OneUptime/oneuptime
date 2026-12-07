@@ -1,10 +1,10 @@
 import CallService from "./CallService";
 import MailService from "./MailService";
 import SmsService from "./SmsService";
-import {
-  VapidPrivateKey,
-  VapidPublicKey,
-} from "Common/Server/EnvironmentConfig";
+import ServerTestSmsDelivery, {
+  TwilioAcceptedSms,
+} from "../Utils/ServerTestSmsDelivery";
+import VapidKeys from "Common/Server/Utils/VapidKeys";
 import PushNotificationService from "Common/Server/Services/PushNotificationService";
 import UserPushService from "Common/Server/Services/UserPushService";
 import ProductBrandingText from "Common/Server/Utils/ProductBrandingText";
@@ -184,12 +184,18 @@ export default class ServerTestSendService {
       return ServerTestSendService.notSetUp(answer, problem);
     }
 
+    // What Twilio took, to ask how it ended (#12936).
+    const taken: { sms: TwilioAcceptedSms | null } = { sms: null };
+
     try {
       await SmsService.sendSms(to, SERVER_TEST_SMS_TEXT, {
         // The server's own Twilio account: no project's config is tested.
         customTwilioConfig: undefined,
         // Throw rather than return quietly when it is not sent.
         failIfNotSent: true,
+        onAccepted: (sms: TwilioAcceptedSms): void => {
+          taken.sms = sms;
+        },
       });
     } catch (err) {
       logger.warn("A test SMS through this server's settings was refused.");
@@ -200,6 +206,19 @@ export default class ServerTestSendService {
         result: ServerTestSendResult.Refused,
         message: refusedBecause(err),
       };
+    }
+
+    /*
+     * Twilio took it: how it ended, as Twilio says within a few seconds -
+     * delivered, or not and why, a US number not registered for A2P 10DLC
+     * included - rather than that it was accepted (#12936). A gateway
+     * says nothing more.
+     */
+    if (taken.sms) {
+      return await ServerTestSmsDelivery.answer({
+        answer: answer,
+        accepted: taken.sms,
+      });
     }
 
     return answer;
@@ -364,10 +383,11 @@ export default class ServerTestSendService {
       };
     }
 
-    // A browser takes a push signed with the server's VAPID keys alone.
-    const canPushToBrowsers: boolean = Boolean(
-      VapidPublicKey && VapidPrivateKey,
-    );
+    /*
+     * A browser takes a push signed with the server's VAPID keys alone: the
+     * environment's, or the installation's own (VapidKeys, #12843).
+     */
+    const canPushToBrowsers: boolean = VapidKeys.isSetUp();
     const reachable: Array<ServerTestPushDevice> = devices.filter(
       (device: ServerTestPushDevice): boolean => {
         return canPushToBrowsers || device.deviceType !== PushDeviceType.Web;

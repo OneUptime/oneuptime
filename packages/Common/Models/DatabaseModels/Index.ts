@@ -165,6 +165,8 @@ import CallLog from "./CallLog";
 // Date migration
 import DataMigration from "./DataMigration";
 import MigrationFailure from "./MigrationFailure";
+import MigrationRun from "./MigrationRun";
+import ClickhouseSchemaSync from "./ClickhouseSchemaSync";
 import Domain from "./Domain";
 import EmailLog from "./EmailLog";
 import EmailVerificationToken from "./EmailVerificationToken";
@@ -172,12 +174,19 @@ import File from "./File";
 import ShownImage from "./ShownImage";
 import GlobalConfig from "./GlobalConfig";
 import InstanceHealthLog from "./InstanceHealthLog";
+import InstanceCapacitySample from "./InstanceCapacitySample";
+import InstanceHealthFindingPeriod from "./InstanceHealthFindingPeriod";
+import InstanceHealthCheckRun from "./InstanceHealthCheckRun";
+import InstanceChangeEvent from "./InstanceChangeEvent";
 import ServerEmailLog from "./ServerEmailLog";
 import ProductFeedback from "./ProductFeedback";
 import InstanceReceivingPeriod from "./InstanceReceivingPeriod";
 import InstanceIngestLossPeriod from "./InstanceIngestLossPeriod";
 import InstanceTokenSigningKey from "./InstanceTokenSigningKey";
 import InstanceSamlSigningKey from "./InstanceSamlSigningKey";
+import InstanceVapidKey from "./InstanceVapidKey";
+import InstanceEncryptionKeyCheck from "./InstanceEncryptionKeyCheck";
+import EncryptionSecretPendingRehash from "./EncryptionSecretPendingRehash";
 // Incidents
 import Incident from "./Incident";
 import IncidentFeed from "./IncidentFeed";
@@ -1167,6 +1176,8 @@ const AllModelTypes: Array<{
   DataMigration,
 
   MigrationFailure,
+  MigrationRun,
+  ClickhouseSchemaSync,
 
   ShortLink,
 
@@ -1187,12 +1198,19 @@ const AllModelTypes: Array<{
 
   GlobalConfig,
   InstanceHealthLog,
+  InstanceCapacitySample,
+  InstanceHealthFindingPeriod,
+  InstanceHealthCheckRun,
+  InstanceChangeEvent,
   ServerEmailLog,
   ProductFeedback,
   InstanceReceivingPeriod,
   InstanceIngestLossPeriod,
   InstanceTokenSigningKey,
   InstanceSamlSigningKey,
+  InstanceVapidKey,
+  InstanceEncryptionKeyCheck,
+  EncryptionSecretPendingRehash,
 
   MonitorGroup,
   MonitorGroupOwnerTeam,

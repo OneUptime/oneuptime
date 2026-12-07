@@ -3,12 +3,6 @@ import InstanceHealthLog, {
   InstanceHealthLogEventType,
   InstanceHealthLogStatus,
 } from "Common/Models/DatabaseModels/InstanceHealthLog";
-import User from "Common/Models/DatabaseModels/User";
-import {
-  AdminDashboardClientURL,
-  HomeClientUrl,
-  Host,
-} from "Common/Server/EnvironmentConfig";
 import {
   runWithInstanceHealthLease,
   INSTANCE_HEALTH_JOB_TIMEOUT_IN_MINUTES,
@@ -16,8 +10,6 @@ import {
 } from "./InstanceHealthLock";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
-import MailService from "Common/Server/Services/MailService";
-import UserService from "Common/Server/Services/UserService";
 import {
   buildClickhousePruningPlan,
   ClickhouseDiskSnapshot,
@@ -32,38 +24,36 @@ import {
   getMaxClickhouseDiskUtilization,
 } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
 import logger from "Common/Server/Utils/Logger";
-import Route from "Common/Types/API/Route";
-import URL from "Common/Types/API/URL";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
-import LIMIT_MAX from "Common/Types/Database/LimitMax";
-import Dictionary from "Common/Types/Dictionary";
-import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+
+/*
+ * AUTOMATIC PRUNING OF CLICKHOUSE'S OLDEST TELEMETRY, WHEN A MASTER ADMIN
+ * TURNS IT ON.
+ *
+ * Telling the master admins that ClickHouse's disk is filling is the
+ * capacity check's now (#12783): EvaluateInstanceCapacity emails them at
+ * the ClickHouse page's threshold, and again at 90%, on every server unless
+ * Notify on high capacity is turned off, and ServerAlerts sends the Master
+ * Admin Alert. It keeps the stream this job's notification kept
+ * (ClickHouseCapacityNotification), so a notification open on upgrade is
+ * not sent again. This job prunes, and only once pruning is turned on.
+ */
 
 const JOB_NAME: string = "InstanceHealth:EvaluateClickhouseCapacity";
 const LEASE_KEY: string = "oneuptime:instance-health:clickhouse-capacity";
 const MAX_PARTITIONS_PER_BATCH: number = 25;
 const RECLAIM_CHECK_DELAY_IN_MINUTES: number = 10;
 const RETRY_COOLDOWN_IN_MINUTES: number = 60;
-// Above this the disk is close enough to full that ingestion loss is imminent.
-const CRITICAL_CAPACITY_PERCENT: number = 90;
 
 export interface ClickhouseCapacitySettings {
-  notificationEnabled: boolean;
-  notificationThresholdPercent: number;
   pruningEnabled: boolean;
   pruningThresholdPercent: number;
   pruningTargetPercent: number;
-}
-
-interface NotificationDeliverySummary {
-  attempted: number;
-  succeeded: number;
-  failed: number;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -87,37 +77,6 @@ function mergeMetadata(
   return Object.assign({}, current || {}, additions);
 }
 
-function bytesToReadable(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "0 B";
-  }
-
-  const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
-  const exponent: number = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  const scaled: number = bytes / Math.pow(1024, exponent);
-  const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
-
-  return `${scaled.toFixed(decimals)} ${units[exponent]}`;
-}
-
-function getAdminDashboardClickhouseLink(): string {
-  if (!Host) {
-    return "";
-  }
-
-  /*
-   * addRoute mutates the URL it is called on, so this must build from a copy.
-   * Appending to the AdminDashboardClientURL singleton would compound the route
-   * on every send.
-   */
-  return URL.fromString(AdminDashboardClientURL.toString())
-    .addRoute(new Route("/health/clickhouse"))
-    .toString();
-}
-
 function getWorstDisk(
   disks: Array<ClickhouseDiskSnapshot>,
 ): ClickhouseDiskSnapshot | null {
@@ -139,8 +98,6 @@ async function getSettings(): Promise<ClickhouseCapacitySettings> {
   const config: GlobalConfig | null = await GlobalConfigService.findOneById({
     id: ObjectID.getZeroObjectID(),
     select: {
-      clickhouseCapacityNotificationEnabled: true,
-      clickhouseCapacityNotificationThresholdPercent: true,
       clickhouseDataPruningEnabled: true,
       clickhouseDataPruningThresholdPercent: true,
       clickhouseDataPruningTargetPercent: true,
@@ -151,9 +108,6 @@ async function getSettings(): Promise<ClickhouseCapacitySettings> {
   });
 
   return {
-    notificationEnabled: config?.clickhouseCapacityNotificationEnabled ?? false,
-    notificationThresholdPercent:
-      config?.clickhouseCapacityNotificationThresholdPercent ?? 80,
     pruningEnabled: config?.clickhouseDataPruningEnabled ?? false,
     pruningThresholdPercent:
       config?.clickhouseDataPruningThresholdPercent ?? 90,
@@ -249,260 +203,6 @@ async function updateInstanceHealthLog(data: {
   props: { isRoot: boolean };
 }): Promise<void> {
   await InstanceHealthLogService.updateOneById(data as never);
-}
-
-async function sendCapacityNotificationToMasterAdmins(data: {
-  capacityPercent: number;
-  thresholdPercent: number;
-  worstDisk: ClickhouseDiskSnapshot;
-}): Promise<NotificationDeliverySummary> {
-  const summary: NotificationDeliverySummary = {
-    attempted: 0,
-    succeeded: 0,
-    failed: 0,
-  };
-  const capacityPercent: string = data.capacityPercent.toFixed(2);
-  const isCritical: boolean = data.capacityPercent >= CRITICAL_CAPACITY_PERCENT;
-  const subject: string = Host
-    ? `ACTION REQUIRED: ClickHouse is ${capacityPercent}% full on ${Host}`
-    : `ACTION REQUIRED: ClickHouse is ${capacityPercent}% full`;
-  const vars: Dictionary<string> = {
-    subject,
-    badgeType: isCritical ? "critical" : "warning",
-    badgeText: isCritical ? "Capacity Critical" : "Capacity Warning",
-    oneuptimeHost: Host,
-    homeURL: Host ? HomeClientUrl.toString() : "",
-    capacityPageLink: getAdminDashboardClickhouseLink(),
-    capacityUsed: `${capacityPercent}% used`,
-    notificationThreshold: `${data.thresholdPercent}%`,
-    clickhouseHost: data.worstDisk.host,
-    shard: data.worstDisk.shardNum.toString(),
-    disk: `${data.worstDisk.diskName} (${data.worstDisk.path})`,
-    diskUsage:
-      `${bytesToReadable(data.worstDisk.usedInBytes)} used of ` +
-      `${bytesToReadable(data.worstDisk.totalInBytes)}`,
-    freeSpace: `${bytesToReadable(data.worstDisk.freeInBytes)} free`,
-  };
-  let skip: number = 0;
-
-  for (;;) {
-    const users: Array<User> = await UserService.findBy({
-      query: {
-        isMasterAdmin: true,
-        isDisabled: false,
-        isBlocked: false,
-      },
-      select: {
-        _id: true,
-        email: true,
-      },
-      skip,
-      limit: LIMIT_MAX,
-      props: {
-        isRoot: true,
-      },
-    });
-
-    for (const user of users) {
-      if (!user.email) {
-        continue;
-      }
-
-      summary.attempted++;
-
-      try {
-        const response: Awaited<ReturnType<typeof MailService.sendMail>> =
-          await MailService.sendMail(
-            {
-              toEmail: user.email,
-              templateType: EmailTemplateType.ClickhouseCapacityWarning,
-              subject,
-              isSubjectLiteral: true,
-              vars,
-            },
-            {
-              userId: user.id || undefined,
-            },
-          );
-
-        if (response.isSuccess()) {
-          summary.succeeded++;
-        } else {
-          summary.failed++;
-        }
-      } catch (error) {
-        summary.failed++;
-        logger.error(
-          `${JOB_NAME}: Failed to email a ClickHouse capacity warning: ${getErrorMessage(error)}`,
-        );
-      }
-    }
-
-    if (users.length < LIMIT_MAX) {
-      break;
-    }
-
-    skip += users.length;
-  }
-
-  return summary;
-}
-
-export async function evaluateNotification(data: {
-  settings: ClickhouseCapacitySettings;
-  latestLog: InstanceHealthLog | null;
-  capacityPercent?: number | undefined;
-  worstDisk?: ClickhouseDiskSnapshot | undefined;
-}): Promise<void> {
-  const isActive: boolean =
-    data.latestLog?.status === InstanceHealthLogStatus.NotificationActive;
-  const isRetryableFailure: boolean =
-    data.latestLog?.status === InstanceHealthLogStatus.Failed;
-  const isPendingDelivery: boolean =
-    data.latestLog?.status === InstanceHealthLogStatus.Running;
-
-  if (!data.settings.notificationEnabled) {
-    if (isActive || isRetryableFailure || isPendingDelivery) {
-      await createLog({
-        eventType: InstanceHealthLogEventType.ClickHouseCapacityNotification,
-        status: InstanceHealthLogStatus.Resolved,
-        message:
-          "ClickHouse capacity notification state was resolved because notifications were disabled.",
-        completedAt: OneUptimeDate.getCurrentDate(),
-        thresholdPercent: data.settings.notificationThresholdPercent,
-        metadata: {
-          resolutionReason: "NotificationsDisabled",
-        },
-      });
-    }
-
-    return;
-  }
-
-  if (data.capacityPercent === undefined || data.worstDisk === undefined) {
-    return;
-  }
-
-  if (
-    (isRetryableFailure || isPendingDelivery) &&
-    data.latestLog?.nextCheckAt &&
-    data.latestLog.nextCheckAt.getTime() >
-      OneUptimeDate.getCurrentDate().getTime() &&
-    data.capacityPercent >= data.settings.notificationThresholdPercent
-  ) {
-    return;
-  }
-
-  if (
-    data.capacityPercent >= data.settings.notificationThresholdPercent &&
-    !isActive
-  ) {
-    /*
-     * Persist pending delivery before sending mail. If this worker dies while
-     * delivering, the durable cooldown prevents an immediate duplicate burst;
-     * after it expires, delivery is safe to retry instead of staying silently
-     * suppressed forever.
-     */
-    const activeLog: InstanceHealthLog = await createLog({
-      eventType: InstanceHealthLogEventType.ClickHouseCapacityNotification,
-      status: InstanceHealthLogStatus.Running,
-      message:
-        `ClickHouse capacity reached ${data.capacityPercent.toFixed(2)}%, ` +
-        `meeting the ${data.settings.notificationThresholdPercent}% notification threshold. Notification delivery is pending.`,
-      nextCheckAt: OneUptimeDate.getSomeMinutesAfter(RETRY_COOLDOWN_IN_MINUTES),
-      capacityBeforePercent: data.capacityPercent,
-      thresholdPercent: data.settings.notificationThresholdPercent,
-      metadata: {
-        worstDisk: serializeForMetadata(data.worstDisk),
-      },
-    });
-
-    try {
-      const delivery: NotificationDeliverySummary =
-        await sendCapacityNotificationToMasterAdmins({
-          capacityPercent: data.capacityPercent,
-          thresholdPercent: data.settings.notificationThresholdPercent,
-          worstDisk: data.worstDisk,
-        });
-
-      if (activeLog.id) {
-        const noSuccessfulDelivery: boolean = delivery.succeeded === 0;
-        const metadata: JSONObject = mergeMetadata(activeLog.metadata, {
-          notificationDelivery: serializeForMetadata(delivery),
-        });
-        const updateData: InstanceHealthLog = new InstanceHealthLog();
-        updateData.status = noSuccessfulDelivery
-          ? InstanceHealthLogStatus.Failed
-          : InstanceHealthLogStatus.NotificationActive;
-        updateData.completedAt = noSuccessfulDelivery
-          ? OneUptimeDate.getCurrentDate()
-          : (null as unknown as Date);
-        updateData.nextCheckAt = noSuccessfulDelivery
-          ? OneUptimeDate.getSomeMinutesAfter(RETRY_COOLDOWN_IN_MINUTES)
-          : (null as unknown as Date);
-        updateData.metadata = metadata;
-        updateData.message = noSuccessfulDelivery
-          ? `${activeLog.message} No notification email was delivered; retrying after a cooldown.`
-          : `${activeLog.message} Notification email delivery: ` +
-            `${delivery.succeeded} succeeded, ${delivery.failed} failed.`;
-
-        await updateInstanceHealthLog({
-          id: activeLog.id,
-          data: updateData,
-          props: {
-            isRoot: true,
-          },
-        });
-      }
-    } catch (error) {
-      if (activeLog.id) {
-        const updateData: InstanceHealthLog = new InstanceHealthLog();
-        updateData.status = InstanceHealthLogStatus.Failed;
-        updateData.message =
-          `${activeLog.message} Notification delivery failed before any confirmed email: ` +
-          getErrorMessage(error);
-        updateData.completedAt = OneUptimeDate.getCurrentDate();
-        updateData.nextCheckAt = OneUptimeDate.getSomeMinutesAfter(
-          RETRY_COOLDOWN_IN_MINUTES,
-        );
-        updateData.metadata = mergeMetadata(activeLog.metadata, {
-          notificationDeliveryError: getErrorMessage(error),
-        });
-
-        await updateInstanceHealthLog({
-          id: activeLog.id,
-          data: updateData,
-          props: {
-            isRoot: true,
-          },
-        });
-      }
-
-      throw error;
-    }
-
-    return;
-  }
-
-  if (
-    data.capacityPercent < data.settings.notificationThresholdPercent &&
-    (isActive || isRetryableFailure || isPendingDelivery)
-  ) {
-    await createLog({
-      eventType: InstanceHealthLogEventType.ClickHouseCapacityNotification,
-      status: InstanceHealthLogStatus.Resolved,
-      message:
-        `ClickHouse capacity returned to ${data.capacityPercent.toFixed(2)}%, ` +
-        `below the ${data.settings.notificationThresholdPercent}% notification threshold.`,
-      completedAt: OneUptimeDate.getCurrentDate(),
-      capacityAfterPercent: data.capacityPercent,
-      thresholdPercent: data.settings.notificationThresholdPercent,
-      metadata: {
-        worstDisk: serializeForMetadata(data.worstDisk),
-        resolutionReason: "CapacityBelowThreshold",
-      },
-    });
-  }
 }
 
 async function markWaitingLogComplete(data: {
@@ -1078,20 +778,9 @@ export async function evaluatePruning(data: {
 
 export async function evaluateClickhouseCapacity(): Promise<void> {
   const settings: ClickhouseCapacitySettings = await getSettings();
-  const [latestNotificationLog, latestPruningLog]: [
-    InstanceHealthLog | null,
-    InstanceHealthLog | null,
-  ] = await Promise.all([
-    getLatestLog(InstanceHealthLogEventType.ClickHouseCapacityNotification),
-    getLatestLog(InstanceHealthLogEventType.ClickHouseDataPruning),
-  ]);
-
-  if (!settings.notificationEnabled) {
-    await evaluateNotification({
-      settings,
-      latestLog: latestNotificationLog,
-    });
-  }
+  const latestPruningLog: InstanceHealthLog | null = await getLatestLog(
+    InstanceHealthLogEventType.ClickHouseDataPruning,
+  );
 
   if (
     !settings.pruningEnabled &&
@@ -1120,11 +809,7 @@ export async function evaluateClickhouseCapacity(): Promise<void> {
     latestPruningLog?.status === InstanceHealthLogStatus.Running ||
     latestPruningLog?.status === InstanceHealthLogStatus.WaitingForReclaim;
 
-  if (
-    !settings.notificationEnabled &&
-    !settings.pruningEnabled &&
-    !hasOutstandingPruningWork
-  ) {
+  if (!settings.pruningEnabled && !hasOutstandingPruningWork) {
     return;
   }
 
@@ -1140,15 +825,6 @@ export async function evaluateClickhouseCapacity(): Promise<void> {
     return;
   }
 
-  if (settings.notificationEnabled) {
-    await evaluateNotification({
-      settings,
-      latestLog: latestNotificationLog,
-      capacityPercent,
-      worstDisk,
-    });
-  }
-
   await evaluatePruning({
     settings,
     latestLog: latestPruningLog,
@@ -1159,11 +835,11 @@ export async function evaluateClickhouseCapacity(): Promise<void> {
 }
 
 /*
- * Runs on every edition. ClickHouse capacity alerts and automatic pruning are
- * Community Edition features: a self-hosted instance whose ClickHouse disk
- * fills stops ingesting telemetry whatever edition it runs, so the safety net
- * must not depend on the edition or a license. Both halves stay opt-in - the
- * notification and pruning toggles in the global config default to off.
+ * Runs on every edition. Automatic pruning is a Community Edition feature: a
+ * self-hosted instance whose ClickHouse disk fills stops ingesting telemetry
+ * whatever edition it runs, so the safety net must not depend on the edition
+ * or a license. It stays opt-in: the pruning toggle in the global config
+ * defaults to off.
  */
 export async function runEvaluateClickhouseCapacityWithLock(): Promise<void> {
   /*
@@ -1195,6 +871,7 @@ RunCron(
       await runEvaluateClickhouseCapacityWithLock();
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
+      throw error;
     }
   },
 );

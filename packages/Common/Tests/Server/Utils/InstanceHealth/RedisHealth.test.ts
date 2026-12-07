@@ -181,6 +181,49 @@ describe("RedisHealth", () => {
         }).usedMemoryInBytes,
       ).toBe(0);
     });
+
+    /*
+     * The support bundle says Valkey's release (#12796). Valkey keeps
+     * redis_version at the Redis release it forked from, so its own is
+     * valkey_version; a Redis server says only redis_version.
+     */
+    test("says which server answers, and its own release", () => {
+      const valkey: RedisInfoSnapshot = buildRedisInfoSnapshot({
+        info: parseRedisInfo(
+          "# Server\r\nredis_version:7.2.4\r\nserver_name:valkey\r\nvalkey_version:8.1.10",
+        ),
+        maxClients: null,
+      });
+
+      expect([valkey.engine, valkey.version]).toEqual(["valkey", "8.1.10"]);
+
+      // A Valkey too old to say server_name still says valkey_version.
+      const olderValkey: RedisInfoSnapshot = buildRedisInfoSnapshot({
+        info: parseRedisInfo("redis_version:7.2.4\r\nvalkey_version:7.2.5"),
+        maxClients: null,
+      });
+
+      expect([olderValkey.engine, olderValkey.version]).toEqual([
+        "valkey",
+        "7.2.5",
+      ]);
+
+      const redis: RedisInfoSnapshot = buildRedisInfoSnapshot({
+        info: parseRedisInfo(INFO_FIXTURE),
+        maxClients: null,
+      });
+
+      expect([redis.engine, redis.version]).toEqual(["redis", "7.2.4"]);
+
+      // No release said: neither is there.
+      const silent: RedisInfoSnapshot = buildRedisInfoSnapshot({
+        info: parseRedisInfo("used_memory:1"),
+        maxClients: null,
+      });
+
+      expect(silent).not.toHaveProperty("engine");
+      expect(silent).not.toHaveProperty("version");
+    });
   });
 
   describe("getRedisInfoSnapshot", () => {

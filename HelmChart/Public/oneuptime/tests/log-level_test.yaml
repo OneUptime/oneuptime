@@ -1,0 +1,236 @@
+# A service's own logLevel (#12835): app.logLevel, worker.logLevel,
+# telemetryWriter.logLevel, ingest.logLevel, globalRunner.logLevel and each
+# probe's logLevel set that service's LOG_LEVEL, and an empty one follows the
+# chart-wide logLevel. One LOG_LEVEL entry a container: before these, the way
+# to give one service its own level was a LOG_LEVEL in its extraEnv, which
+# rendered a second entry ('INFO', then 'DEBUG') that Kubernetes resolved with
+# a "hides previous definition" warning. The others keep the chart-wide level,
+# so DEBUG for the worker rolls the worker alone.
+suite: log level
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: the worker logs at worker.logLevel, in its one LOG_LEVEL
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  - it: the app keeps the chart-wide level while the worker's is DEBUG
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: INFO
+
+  - it: so does each probe
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: INFO
+
+  - it: so does the bundled global Runner
+    templates:
+      - templates/global-runner.yaml
+    set:
+      worker.enabled: true
+      worker.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: INFO
+
+  - it: so does the migrate Job
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      worker.enabled: true
+      worker.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: INFO
+
+  - it: an empty worker.logLevel follows logLevel
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      worker.logLevel: ""
+      logLevel: WARN
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: WARN
+
+  - it: the app logs at app.logLevel
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      app.logLevel: WARN
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: WARN
+
+  - it: the telemetry writer logs at telemetryWriter.logLevel
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+      telemetryWriter.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  - it: the ingest pods log at ingest.logLevel
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      ingest.logLevel: ERROR
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: ERROR
+
+  - it: a probe logs at its own logLevel
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  - it: the bundled global Runner logs at globalRunner.logLevel
+    templates:
+      - templates/global-runner.yaml
+    set:
+      globalRunner.logLevel: DEBUG
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: DEBUG
+
+  # --- The schema -------------------------------------------------------------
+  - it: rejects a service logLevel that names no level
+    templates:
+      - templates/worker.yaml
+    set:
+      worker.enabled: true
+      worker.logLevel: verbose
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/worker/logLevel': value must be one of <nil>, '', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'OFF'

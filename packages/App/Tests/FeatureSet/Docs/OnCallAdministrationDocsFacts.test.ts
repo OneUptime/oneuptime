@@ -948,6 +948,24 @@ describe("a policy's pages", () => {
     const tabs: string = readDashboardSource(
       "Components/NotificationLogs/NotificationLogsTabs.tsx",
     );
+    /*
+     * The tabs take their names from one list, which a link to a tab reads
+     * too (?tab=sms, #7374): a tab for each channel of NotificationLogsTab,
+     * named by NOTIFICATION_LOGS_TAB_NAMES.
+     */
+    const tabQuery: string = readDashboardSource(
+      "Components/NotificationLogs/NotificationLogsTabQuery.ts",
+    );
+    const channelEnum: string = tabQuery.slice(
+      tabQuery.indexOf("export enum NotificationLogsTab {"),
+    );
+    const channels: Array<string> = Array.from(
+      channelEnum
+        .slice(0, channelEnum.indexOf("}"))
+        .matchAll(/^\s+([A-Za-z]+) = "[a-z]+",$/gm),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
 
     expect(
       readDashboardSource(
@@ -955,14 +973,26 @@ describe("a policy's pages", () => {
       ),
     ).toContain("<NotificationLogsTabs");
 
+    expect(channels).toEqual(
+      expect.arrayContaining(["Email", "SMS", "Call", "Push"]),
+    );
+
+    for (const channel of channels) {
+      expect(tabs).toContain(
+        `name: NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.${channel}],`,
+      );
+    }
+
     // A phone call and a push notification, by keys of their own (#11418).
-    for (const channel of [
-      "Email",
-      "SMS",
-      "Call (phone call)",
-      "Push (push notification)",
-    ]) {
-      expect(tabs).toContain(`name: "${channel}"`);
+    for (const [channel, name] of Object.entries({
+      Email: "Email",
+      SMS: "SMS",
+      Call: "Call (phone call)",
+      Push: "Push (push notification)",
+    })) {
+      expect(tabQuery).toContain(
+        `[NotificationLogsTab.${channel}]: "${name}",`,
+      );
     }
 
     expect(english(ON_CALL_POLICIES)).toContain(
@@ -3211,11 +3241,15 @@ describe("readiness", () => {
       ),
     );
 
+    /*
+     * Usable methods whose last pages were all not delivered reach nobody
+     * (#12946): with no other, Unreachable; with another, Needs setup.
+     */
     expect(logic.slice(0, 400)).toContain(
-      "if (!isProjectMember || usableMethods.length === 0) {\n      status = ReadinessStatus.NotReachable;",
+      "if (!isProjectMember || delivery.reachingMethods.length === 0) {\n      status = ReadinessStatus.NotReachable;",
     );
     expect(logic.slice(0, 400)).toContain(
-      "} else if (uncoveredCells.length > 0) {\n      status = ReadinessStatus.PartiallyReady;",
+      "} else if (\n      uncoveredCells.length > 0 ||\n      delivery.undeliveredMethods.length > 0\n    ) {\n      status = ReadinessStatus.PartiallyReady;",
     );
     // A cell with no rule that is muted on purpose is not a gap.
     expect(READINESS_SERVICE).toContain(

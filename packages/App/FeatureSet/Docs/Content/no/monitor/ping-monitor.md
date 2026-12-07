@@ -139,6 +139,8 @@ For bare å varsle når forsinkelsen holder seg høy, slår du på **Evaluer dis
 
 :::details Verten er oppe, men monitoren sier offline
 Verten, eller en brannmur foran den, svarer ikke på ICMP-ekkoforespørsler fra sonden. Mange servere og skynettverk dropper ping som standard. Tillat ICMP-ekkoforespørsler fra sondene, eller overvåk heller en tjeneste på verten med en [port-monitor](/docs/monitor/port-monitor). **Nettverksbane på feiltidspunktet** på den mislykkede sjekken viser hvor langt ruten kom.
+
+Hvis resultatet av sjekken viser **Sjekket med**, kunne ikke sonden sende ping og sjekket TCP-port `80` i stedet, så en vert som svarer på ping, men ikke har noe på port `80`, for eksempel en ruter, vises som offline. Kjør monitoren på en sonde som kan sende ping.
 :::
 
 :::details Sjekken feiler med "This probe could not resolve" for verten
@@ -147,6 +149,8 @@ Sondens DNS-server kjenner ikke vertsnavnet. Sjekk navnet, eller angi heller IP-
 
 :::details Pakketap og jitter er tomme
 Sonden som kjørte sjekken, kan ikke sende ping, så den sjekket i stedet TCP-port `80`, som ikke måler noen av dem. Kjør monitoren på en sonde som får sende ICMP.
+
+Resultatet av sjekken sier det under **Sjekket med**, med sondens årsak. For å gi en [egendefinert sonde](/docs/probe/custom-probe) tilbake pingene sine gir du containeren dens `CAP_NET_RAW` eller setter `net.ipv4.ping_group_range`, og starter den deretter på nytt; der nettverket blokkerer ICMP, tillater du utgående ICMP fra den. Sondens side viser under **Selvsjekker** om den kan sende ping.
 :::
 
 ## Neste steg

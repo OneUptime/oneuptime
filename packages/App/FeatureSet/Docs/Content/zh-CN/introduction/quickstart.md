@@ -16,7 +16,7 @@ flowchart TB
 
 ## 开始之前
 
-- **一个账户。** 在 OneUptime Cloud 上，前往 [oneuptime.com](https://oneuptime.com/accounts/register) 注册，并打开发给你的邮件中的链接。在你自己的安装上，在浏览器中打开它并注册：第一个账户会成为主管理员。要安装 OneUptime，请参阅 [Docker Compose](/docs/installation/docker-compose)。
+- **一个账户。** 在 OneUptime Cloud 上，前往 [oneuptime.com](https://oneuptime.com/accounts/register) 注册，并打开发给你的邮件中的链接。在你自己的安装上，第一个账户会成为主管理员，并且只有包含该安装设置令牌的注册链接才能创建它：`npm start` 会打印这个链接。要安装 OneUptime，请参阅 [Docker Compose](/docs/installation/docker-compose)。
 - **一个要监控的网站。** 任何通过 HTTP 或 HTTPS 应答的地址都可以，例如你公司的主页。
 
 ## 创建项目

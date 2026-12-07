@@ -51,6 +51,7 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixContextKind.IncidentOrAlertSubject,
       ],
       [CodeFixTaskType.FixPerformance, CodeFixContextKind.TaskContext],
+      [CodeFixTaskType.FixCostOptimization, CodeFixContextKind.TaskContext],
     ])(
       "maps %s to %s",
       (taskType: CodeFixTaskType, expected: CodeFixContextKind) => {
@@ -283,6 +284,8 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixTaskType.FixInfrastructureCode,
         // A service's telemetry leaks, fixed in its code in one pull request (#10367).
         CodeFixTaskType.FixSensitiveDataInTelemetry,
+        // FinOps-to-Code IaC / Kubernetes right-sizing pull request (#13211).
+        CodeFixTaskType.FixCostOptimization,
       ]);
     });
 

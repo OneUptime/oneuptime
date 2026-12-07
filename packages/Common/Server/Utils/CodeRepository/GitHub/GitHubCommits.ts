@@ -4,6 +4,7 @@ import URL from "../../../../Types/API/URL";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import API from "../../../../Utils/API";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import { CodeHostChangedFile } from "../CodeHost/CodeHostTypes";
 
 /*
  * What a deploy shipped, from GitHub: the commits between two commits, one
@@ -31,11 +32,33 @@ export interface GitHubCommitSummary {
   pullRequestNumbers: Array<number>;
 }
 
+export interface GitHubPullRequestCommit extends GitHubCommitSummary {
+  authorEmail?: string | undefined;
+  isBot?: boolean | undefined;
+}
+
 export interface GitHubChangedFile {
   path: string;
   status: string;
   additions: number;
   deletions: number;
+}
+
+export interface GitHubChangedFileWithPatch extends GitHubChangedFile {
+  previousPath?: string | undefined;
+  patch?: string | undefined;
+}
+
+export interface GitHubPullRequestComment {
+  id: number;
+  body: string;
+  authorLogin: string;
+  isBot: boolean;
+  filePath?: string | undefined;
+  line?: number | undefined;
+  createdAt: string;
+  isReviewSummary?: boolean | undefined;
+  reviewState?: string | undefined;
 }
 
 export interface GitHubCommitRange {
@@ -170,6 +193,51 @@ export default class GitHubCommits {
       });
   }
 
+  // Commit files with their unified diff patches when GitHub includes them.
+  public static parseCommitFilesWithPatches(
+    files: unknown,
+  ): Array<CodeHostChangedFile> {
+    if (!Array.isArray(files)) {
+      return [];
+    }
+
+    return (files as JSONArray)
+      .filter((file: unknown): file is JSONObject => {
+        return typeof file === "object" && file !== null;
+      })
+      .map((file: JSONObject): CodeHostChangedFile => {
+        const previousFilename: string = asString(file["previous_filename"]);
+        const patch: string = asString(file["patch"]);
+
+        return {
+          filename: asString(file["filename"]),
+          ...(previousFilename ? { previousFilename } : {}),
+          status: asString(file["status"]) || "modified",
+          additions: asNumber(file["additions"]),
+          deletions: asNumber(file["deletions"]),
+          patch: patch || null,
+        };
+      })
+      .filter((file: CodeHostChangedFile): boolean => {
+        return Boolean(file.filename);
+      });
+  }
+
+  public static parseCommitList(json: unknown): Array<GitHubCommitSummary> {
+    if (!Array.isArray(json)) {
+      return [];
+    }
+
+    return (json as JSONArray)
+      .filter((commit: unknown): commit is JSONObject => {
+        return typeof commit === "object" && commit !== null;
+      })
+      .map(GitHubCommits.parseCommit)
+      .filter((commit: GitHubCommitSummary): boolean => {
+        return Boolean(commit.sha);
+      });
+  }
+
   // GitHub's compare reply, newest commit first and capped.
   public static parseCompare(json: JSONObject): GitHubCommitRange {
     const commits: Array<GitHubCommitSummary> = (
@@ -292,6 +360,62 @@ export default class GitHubCommits {
     };
   }
 
+  // One commit, and the files it changed with unified diff patches when available.
+  @CaptureSpan()
+  public static async getCommitWithPatches(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    sha: string;
+  }): Promise<{
+    commit: GitHubCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }> {
+    const json: JSONObject = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/commits/${encodeURIComponent(data.sha)}`,
+    );
+
+    return {
+      commit: GitHubCommits.parseCommit(json),
+      files: GitHubCommits.parseCommitFilesWithPatches(json["files"]).slice(
+        0,
+        MAX_FILES,
+      ),
+    };
+  }
+
+  // Recent commits touching a specific repository file path, newest first.
+  @CaptureSpan()
+  public static async listCommitsForFile(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<GitHubCommitSummary>> {
+    const perPage: number = Math.max(
+      1,
+      Math.min(MAX_COMMITS, Math.floor(data.limit ?? 10)),
+    );
+    const params: Array<string> = [
+      `path=${encodeURIComponent(data.filePath)}`,
+      `per_page=${perPage}`,
+    ];
+
+    if (data.ref && data.ref.trim()) {
+      params.push(`sha=${encodeURIComponent(data.ref.trim())}`);
+    }
+
+    const json: unknown = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/commits?${params.join("&")}`,
+    );
+
+    return GitHubCommits.parseCommitList(json).slice(0, perPage);
+  }
+
   // The pull requests a commit belongs to.
   @CaptureSpan()
   public static async listPullRequestsForCommit(data: {
@@ -343,6 +467,272 @@ export default class GitHubCommits {
     }
 
     return { files, isTruncated: true };
+  }
+
+  /*
+   * Chronological commits on a pull request (up to 100), including author
+   * email and bot metadata for distinguishing OneUptime AI commits from
+   * subsequent human follow-up commits. Needs pull_requests: read.
+   */
+  @CaptureSpan()
+  public static async listPullRequestCommits(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    pullRequestNumber: number;
+  }): Promise<Array<GitHubPullRequestCommit>> {
+    const json: unknown = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/pulls/${encodeURIComponent(String(data.pullRequestNumber))}/commits?per_page=100`,
+    );
+
+    return GitHubCommits.parsePullRequestCommits(json);
+  }
+
+  public static parsePullRequestCommits(
+    json: unknown,
+  ): Array<GitHubPullRequestCommit> {
+    if (!Array.isArray(json)) {
+      return [];
+    }
+
+    return (json as JSONArray)
+      .filter((entry: unknown): entry is JSONObject => {
+        return typeof entry === "object" && entry !== null;
+      })
+      .map((entry: JSONObject): GitHubPullRequestCommit => {
+        const base: GitHubCommitSummary = GitHubCommits.parseCommit(entry);
+        const commitObj: JSONObject = (entry["commit"] as JSONObject) || {};
+        const commitAuthor: JSONObject =
+          (commitObj["author"] as JSONObject) || {};
+        const userObj: JSONObject = (entry["author"] as JSONObject) || {};
+        const authorEmail: string = asString(commitAuthor["email"]);
+        const userType: string = asString(userObj["type"]);
+        const login: string = base.authorLogin || "";
+        const isBot: boolean =
+          userType === "Bot" || login.toLowerCase().endsWith("[bot]");
+
+        return {
+          ...base,
+          ...(authorEmail ? { authorEmail } : {}),
+          ...(isBot ? { isBot: true } : {}),
+        };
+      })
+      .filter((commit: GitHubPullRequestCommit): boolean => {
+        return Boolean(commit.sha);
+      });
+  }
+
+  public static parseFilesWithPatches(
+    files: unknown,
+  ): Array<GitHubChangedFileWithPatch> {
+    if (!Array.isArray(files)) {
+      return [];
+    }
+
+    return (files as JSONArray)
+      .filter((file: unknown): file is JSONObject => {
+        return typeof file === "object" && file !== null;
+      })
+      .map((file: JSONObject): GitHubChangedFileWithPatch => {
+        const patch: string = asString(file["patch"]);
+        const previousPath: string = asString(file["previous_filename"]);
+
+        return {
+          path: asString(file["filename"]),
+          status: asString(file["status"]),
+          additions: asNumber(file["additions"]),
+          deletions: asNumber(file["deletions"]),
+          ...(previousPath ? { previousPath } : {}),
+          ...(patch ? { patch } : {}),
+        };
+      })
+      .filter((file: GitHubChangedFileWithPatch): boolean => {
+        return Boolean(file.path);
+      });
+  }
+
+  /*
+   * Compares two commits and preserves per-file unified diff patches (up to
+   * MAX_FILES). Needs contents: read.
+   */
+  @CaptureSpan()
+  public static async compareWithPatches(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    base: string;
+    head: string;
+  }): Promise<{
+    status: string;
+    files: Array<GitHubChangedFileWithPatch>;
+  }> {
+    const json: JSONObject = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/compare/${encodeURIComponent(data.base)}...${encodeURIComponent(data.head)}`,
+    );
+
+    return {
+      status: asString(json["status"]),
+      files: GitHubCommits.parseFilesWithPatches(json["files"]).slice(
+        0,
+        MAX_FILES,
+      ),
+    };
+  }
+
+  /*
+   * Reads a single commit with per-file unified diff patches (up to MAX_FILES).
+   * Needs contents: read.
+   */
+  @CaptureSpan()
+  public static async getCommitFilesWithPatches(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    sha: string;
+  }): Promise<{
+    commit: GitHubCommitSummary;
+    files: Array<GitHubChangedFileWithPatch>;
+  }> {
+    const json: JSONObject = await GitHubCommits.get(
+      data.token,
+      `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}/commits/${encodeURIComponent(data.sha)}`,
+    );
+
+    return {
+      commit: GitHubCommits.parseCommit(json),
+      files: GitHubCommits.parseFilesWithPatches(json["files"]).slice(
+        0,
+        MAX_FILES,
+      ),
+    };
+  }
+
+  /*
+   * Lists recent inline review comments, review summaries, and conversation
+   * comments on a pull request. Each sub-read is individually guarded so a
+   * missing issues:read permission still returns pull_requests:read review
+   * comments.
+   */
+  @CaptureSpan()
+  public static async listPullRequestReviewComments(data: {
+    token: string;
+    owner: string;
+    repository: string;
+    pullRequestNumber: number;
+    maxComments?: number | undefined;
+  }): Promise<Array<GitHubPullRequestComment>> {
+    const limit: number = Math.min(Math.max(data.maxComments ?? 50, 1), 100);
+    const repoPrefix: string = `repos/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.repository)}`;
+    const prNum: string = encodeURIComponent(String(data.pullRequestNumber));
+    const comments: Array<GitHubPullRequestComment> = [];
+
+    const readList: (path: string) => Promise<JSONArray> = async (
+      path: string,
+    ): Promise<JSONArray> => {
+      try {
+        const res: unknown = await GitHubCommits.get(data.token, path);
+        return Array.isArray(res) ? (res as JSONArray) : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const [inlineRaw, reviewsRaw, issueRaw]: [JSONArray, JSONArray, JSONArray] =
+      await Promise.all([
+        readList(`${repoPrefix}/pulls/${prNum}/comments?per_page=${limit}`),
+        readList(`${repoPrefix}/pulls/${prNum}/reviews?per_page=${limit}`),
+        readList(
+          `${repoPrefix}/issues/${prNum}/comments?sort=created&direction=desc&per_page=${Math.min(limit, 30)}`,
+        ),
+      ]);
+
+    for (const entry of inlineRaw) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const authorLogin: string = asString(user["login"]);
+      const body: string = asString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const filePath: string = asString(obj["path"]);
+      const line: number = asNumber(obj["line"] ?? obj["original_line"]);
+
+      comments.push({
+        id: asNumber(obj["id"]),
+        body,
+        authorLogin,
+        isBot:
+          asString(user["type"]) === "Bot" ||
+          authorLogin.toLowerCase().endsWith("[bot]"),
+        ...(filePath ? { filePath } : {}),
+        ...(line > 0 ? { line } : {}),
+        createdAt: asString(obj["created_at"]),
+      });
+    }
+
+    for (const entry of reviewsRaw) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const authorLogin: string = asString(user["login"]);
+      const body: string = asString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      const reviewState: string = asString(obj["state"]);
+
+      comments.push({
+        id: asNumber(obj["id"]),
+        body,
+        authorLogin,
+        isBot:
+          asString(user["type"]) === "Bot" ||
+          authorLogin.toLowerCase().endsWith("[bot]"),
+        createdAt: asString(obj["submitted_at"]),
+        isReviewSummary: true,
+        ...(reviewState ? { reviewState } : {}),
+      });
+    }
+
+    for (const entry of [...issueRaw].reverse()) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+
+      const obj: JSONObject = entry as JSONObject;
+      const user: JSONObject = (obj["user"] as JSONObject) || {};
+      const authorLogin: string = asString(user["login"]);
+      const body: string = asString(obj["body"]).trim();
+
+      if (!body) {
+        continue;
+      }
+
+      comments.push({
+        id: asNumber(obj["id"]),
+        body,
+        authorLogin,
+        isBot:
+          asString(user["type"]) === "Bot" ||
+          authorLogin.toLowerCase().endsWith("[bot]"),
+        createdAt: asString(obj["created_at"]),
+      });
+    }
+
+    return comments.slice(0, limit);
   }
 
   private static async get(token: string, path: string): Promise<JSONObject> {

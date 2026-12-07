@@ -49,6 +49,8 @@ const {
   primaryServerNameEnvironment,
   readNginxConf,
   readTemplate,
+  withoutOtlpGrpcPort,
+  withoutProxyProtocol,
 } = require("./NginxConfigParser");
 const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
@@ -336,7 +338,7 @@ function renderModelled(host, listens, overrides = {}) {
     ...overrides,
   };
   // The script's own removals, for the settings left unset here.
-  const source = template
+  const source = withoutProxyProtocol(withoutOtlpGrpcPort(template))
     .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
     .replace(
       /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,

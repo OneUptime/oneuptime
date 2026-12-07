@@ -419,12 +419,34 @@ describe("every other log", () => {
     );
   });
 
-  test("email: Success is the mail server's, the last word, and says delivery is not tracked", () => {
+  test("email: Success is the mail server's, and the last word unless the server reads its mail service's events", () => {
     expect(toneOf(NotificationLogKind.Email, MailStatus.Success)).toBe(
       PillTone.Success,
     );
     expect(explanationOf(NotificationLogKind.Email, MailStatus.Success)).toBe(
-      "The mail server accepted the email. OneUptime does not track it further, so this is its last status.",
+      "The mail server accepted the email. Where the server reads its mail service's events, it moves to Delivered, Bounced or Marked as Spam; otherwise this is its last status.",
+    );
+  });
+
+  test("email: what the mail service said later - delivered, bounced for good, marked as spam (#12950)", () => {
+    expect(toneOf(NotificationLogKind.Email, MailStatus.Delivered)).toBe(
+      PillTone.Success,
+    );
+    expect(wordsOf(NotificationLogKind.Email, MailStatus.Bounced).text).toBe(
+      "Bounced",
+    );
+    expect(toneOf(NotificationLogKind.Email, MailStatus.Bounced)).toBe(
+      PillTone.Danger,
+    );
+    expect(
+      explanationOf(NotificationLogKind.Email, MailStatus.Bounced),
+    ).toContain("refused the email for good");
+    expect(wordsOf(NotificationLogKind.Email, MailStatus.Complained).text).toBe(
+      "Marked as Spam",
+    );
+    // It arrived: not a failure, but worth a look.
+    expect(toneOf(NotificationLogKind.Email, MailStatus.Complained)).toBe(
+      PillTone.Warning,
     );
   });
 
@@ -618,7 +640,13 @@ describe("every status says what it means", () => {
 
 describe("each log's Status filter", () => {
   const ORDER: Readonly<Record<NotificationLogKind, ReadonlyArray<string>>> = {
-    [NotificationLogKind.Email]: ["Success", "Error"],
+    [NotificationLogKind.Email]: [
+      "Success",
+      "Delivered",
+      "Marked as Spam",
+      "Bounced",
+      "Error",
+    ],
     [NotificationLogKind.SMS]: [
       "Sending",
       "Sent",

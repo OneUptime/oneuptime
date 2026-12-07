@@ -139,6 +139,8 @@ For kun at advare, når latensen forbliver høj, slår du **Evaluér disse krite
 
 :::details Værten kører, men monitoren siger offline
 Værten, eller en firewall foran den, svarer ikke på ICMP-ekkoanmodninger fra sonden. Mange servere og cloudnetværk dropper ping som standard. Tillad ICMP-ekkoanmodninger fra sonderne, eller overvåg i stedet en tjeneste på værten med en [port-monitor](/docs/monitor/port-monitor). **Netværkssti på fejltidspunktet** på det mislykkede tjek viser, hvor langt ruten nåede.
+
+Hvis tjekkets resultat viser **Tjekket med**, kunne sonden ikke sende ping og tjekkede i stedet TCP-port `80`, så en vært, der svarer på ping, men intet har på port `80`, f.eks. en router, står som offline. Kør monitoren på en sonde, der kan sende ping.
 :::
 
 :::details Tjekket fejler med "This probe could not resolve" for værten
@@ -147,6 +149,8 @@ Sondens DNS-server kender ikke værtsnavnet. Tjek navnet, eller angiv i stedet I
 
 :::details Pakketab og jitter er tomme
 Sonden, der kørte tjekket, kan ikke sende ping, så den tjekkede i stedet TCP-port `80`, som ikke måler nogen af dem. Kør monitoren på en sonde, der må sende ICMP.
+
+Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping.
 :::
 
 ## Næste skridt

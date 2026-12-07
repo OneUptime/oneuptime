@@ -1,0 +1,102 @@
+{
+  "through": "18.4.0",
+  "releases": [
+    {
+      "version": "18.4.0",
+      "breakingChanges": [
+        "Helm: A stock install's pods request CPU and memory, and its Node.js services get a memory limit (#12133) (120b977)",
+        "Helm: The small scale profile no longer runs the telemetry writer, saving a pod and 512 MiB of requested memory (#12141) (abf116e)",
+        "Retention: A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer (48cce9c)",
+        "Retention: Incidents, alerts and monitor status changes keep the check behind them whole for 90 days, then its summary, unless a self-hosted server's admin keeps it longer (b278bcf)",
+        "Deploy: On a server under 16 GB, npm start sizes each service's memory limit, and asks you to empty VALKEY_MAX_MEMORY=2gb (#12131) (18022d3)",
+        "Terraform: Stop plans and drift checks reporting OneUptime's own activity as changes (#12475)"
+      ]
+    },
+    {
+      "version": "18.1.0",
+      "breakingChanges": [
+        "Forms: Require incident and scheduled maintenance create permissions to configure those forms (#11833)"
+      ]
+    },
+    {
+      "version": "18.0.0",
+      "breakingChanges": [
+        "Security: OpenID Connect sign-in refuses an email address the identity provider says it has not verified (GHSA-8gwc-w386-fh6w) (#11077)",
+        "Security: Synthetic monitors no longer reach cloud metadata, loopback or private networks a probe does not allow (GHSA-9rx7-vwfj-whp7) (#11102)",
+        "Security: List your internal proxies under Trusted Proxies to keep automatic blocks behind them; a TCP proxy can't choose who is blamed, new projects trust no unlisted private address, and Google's front ends are never blocked (#11465)",
+        "Cloud: A OneUptime label no longer makes a resource non-production for off-hours schedules and AI rules that act without asking (#11364)",
+        "Helm: Valkey refuses writes at a memory cap instead of growing until it is killed, and a busy Valkey is no longer restarted (#11421)"
+      ]
+    },
+    {
+      "version": "17.3.0",
+      "breakingChanges": [
+        "Security: An attack is blamed only on an address its sender could not have written, and rules never count addressless events as one address (#10416, #10415, #10486, #10485) (#10511)",
+        "Security: An audit-log security event names a record only to readers who may read it, and the audit log's changes read related records by their names (#10679)",
+        "Accounts: Confirm It's You before a master admin deletes someone's account or turns the master API key back on, Sign in with Vercel says it cannot confirm, and the SSO docs say what Sign In Again asks (#10330, #10331, #10332) (#10501)",
+        "Audit Logs: A change's values and a resource's name show only to readers who may read them on the resource (#10658)",
+        "Rum: A Browser key writes only its page's browser RUM, a Mobile key sends its own app's session replays, and the Overview tiles name their range in your language (#10563)",
+        "Status Pages: The audit log, its export and the API tell a subscriber notification template from its link to a status page (#10674)"
+      ]
+    },
+    {
+      "version": "17.2.0",
+      "breakingChanges": [
+        "Accounts: Changing how you sign in asks you to confirm it's you, a status page private user's old address is told when it changes, and the emails to a new address are in its reader's language (#10155, #10156, #10157) (#10171)",
+        "Accounts: Confirm It's You in the Admin Dashboard and before deleting your account, a Sign In Again the identity provider must answer, two security emails, and the docs (#10216-#10221) (#10252)",
+        "Crossplane: What OneUptime keeps up to date is never copied into spec.forProvider or put back, spec.initProvider is left to the dashboard, and Terraform makes what only OneUptime writes read-only (#9985) (#10020)",
+        "Crossplane: Fields people and OneUptime both change are never put back, and the API takes no value for a field only OneUptime writes (#10052, #10053) (#10095)",
+        "Invitations: Invitees sort by the name typed for them, invitations come in the invitee's language, SSO invitees confirm once on Cloud, and SCIM on Cloud invites every address alike (#9895, #9897, #9898, #9899) (#10160)",
+        "Invitations: A project sees only the address it invited and counts only its own invitations, a person is mailed once an hour and signs in through SSO in one trip, and no list is filtered by a colleague's own records (#10192)",
+        "On-Call: Opening a link no longer acknowledges a page, only its Acknowledge button does, with the page's own token: self-hosted proxies must let POST /api/user-notification-log-timeline/acknowledge/* through (#10029)",
+        "On-Call: A person, team or schedule is on an escalation rule once (#10420)",
+        "API: A request body is counted before it is parsed, and most routes take up to 1 MB of it (#10190)",
+        "Cloud: Refuse an AWS role that does not require your project's external ID (#10410)",
+        "Developer: The audit log's Run As giver fields are renamed workflowRunAsGiver*, and a custom role's Delete it step says what its workflows run as instead (#10031) (#10119)",
+        "Scheduled Maintenance: Recurring templates keep their time zone's time of day and day of the month - existing ones read UTC, so pick the zone of those meant on a local clock - and the event page says what its status pages will do (#10037, #9974, #9975) (#10054)",
+        "Security: Name the attacker's address when IP addresses are hashed out of logs and traces, kept 30 days for Security Events alone (#10496)",
+        "Telemetry: IP Address scrub rules hide IPv6 and keep private addresses, and Hash tokens are keyed per project and differ from older ones (#10443)",
+        "Terraform: A configuration's labels keep the ones a rule adds, an update adds or takes off single entries, and a create names the fields it left out (#10166)"
+      ]
+    },
+    {
+      "version": "17.1.0",
+      "breakingChanges": [
+        "Invitations: No one can learn whether an email address has a OneUptime account, and a self-hosted server can suggest every account when inviting (#9797)",
+        "Invitations: Invitations, single sign-on and SCIM stop revealing whether an address has an account, and SSO projects invite people to sign in with SSO (#9871)",
+        "On-Call: On-call policies and schedules each have a name of their own, SCIM adopts the team whose name reads the same, and lists mark records that share a name (#9742, #9743, #9746) (#9834)",
+        "On-Call: SMS delivery, call outcome and keypad callbacks refuse requests Twilio did not sign: self-hosted proxies must pass their URL, body and X-Twilio-Signature unchanged (#10003)",
+        "API: Writing the number of a severity, state, monitor status, custom field or other drag-ordered row sets only its place, so Terraform applies converge; to move a row, call its move request (#9650)",
+        "Auth: Sign-up, changing your email and security-key sign-in say nothing about which addresses have an account (#9816, #9821, #9822) (#9869)",
+        "Cloud: An AWS stream carries every key metric, so reads stop paying CloudWatch for them - run the streaming command again - and nine more AWS services report key metrics (#9673)",
+        "Helm: Kubernetes cost monitoring is on by default, on the cluster overview, and alertable as metrics (#9641)"
+      ]
+    },
+    {
+      "version": "17.0.0",
+      "breakingChanges": [
+        "API: Writing order on status page groups and resources, escalation rules and schedule layers sets only that row's place, so Terraform applies converge; to move a row, call its new move request (#9611)"
+      ]
+    },
+    {
+      "version": "16.0.0",
+      "breakingChanges": [
+        "Security: Keep the keys presented to OneUptime encrypted, and show SCIM bearer tokens once (#9281)",
+        "Security: Webhook addresses and SNMP credentials are encrypted at rest, and webhook logs keep only an address's host (#9282)",
+        "On-Call: On-call rules made through the API or Terraform start on Key updates only, and the rule editor switches a policy name to the picker and shows deleted values (#9308)"
+      ]
+    },
+    {
+      "version": "15.0.0",
+      "breakingChanges": [
+        "Security: Require SSO can sign out everyone who signed in without SSO, uploaded files can be scanned for malware, and custom domain keys are write-only (#8933)",
+        "Security: A project's SMTP, Slack, Teams, Mattermost and webhook credentials are encrypted at rest, and its SMTP credentials are write-only (#9065)",
+        "API Keys: Project API keys are stored hashed and shown once, and every API key page says how its key ends (#8987)",
+        "Monitors: Answer Slack, Microsoft Graph, Okta and Azure Event Grid checks of a webhook URL, and read plain-text request bodies as text (#8954)",
+        "Permissions: Paging, runbook runs and fixes about a private incident follow its owners, and workflows don't act on private records (#9101)",
+        "Self-Hosted: Single sign-on, external calendars, MCP servers and backups go through the outbound proxy, every IPv6 address form is a valid host, and LLM answers are read up to 16 MB (#8978)",
+        "Settings: The master API key is stored hashed, and shown only once, when it is created or reset (#8901)"
+      ]
+    }
+  ]
+}

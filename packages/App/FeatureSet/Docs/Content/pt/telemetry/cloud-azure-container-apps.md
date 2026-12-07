@@ -275,7 +275,7 @@ az containerapp env telemetry otlp add \
   --enable-open-telemetry-metrics true
 ```
 
-- **Auto-hospedado:** use `YOUR-ONEUPTIME-HOST:443`. Um OneUptime auto-hospedado só aceita OTLP/gRPC sobre TLS: veja [OTLP sobre gRPC](/docs/telemetry/open-telemetry#otlp-sobre-grpc).
+- **Auto-hospedado:** use `YOUR-ONEUPTIME-HOST:443` quando o seu OneUptime serve HTTPS ele mesmo, ou `YOUR-ONEUPTIME-HOST:4317` com `--insecure true`, onde ele recebe OTLP/gRPC sem TLS: veja [OTLP sobre gRPC](/docs/telemetry/open-telemetry#otlp-sobre-grpc).
 - **Os apps ainda definem os atributos.** O agente coloca o próprio `OTEL_EXPORTER_OTLP_ENDPOINT` e `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` em todos os apps, então deixe esses dois de fora do app e mantenha `OTEL_SERVICE_NAME` e `OTEL_RESOURCE_ATTRIBUTES`. O agente encaminha o que os apps enviam, então `cloud.*` e o ID da réplica ainda vêm de cada app.
 - **O seu `OTEL_RESOURCE_ATTRIBUTES` prevalece.** O agente também define `OTEL_RESOURCE_ATTRIBUTES`, e um valor definido no app o substitui: inclua no seu o nome do Container App e o ID da réplica, ou defina-os no código.
 

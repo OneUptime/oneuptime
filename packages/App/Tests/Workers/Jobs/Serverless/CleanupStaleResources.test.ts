@@ -24,7 +24,8 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *      function with no lastSeenAt yet falls back to the clock;
  *   4. a page of functions is pruned in one statement (#12362), and one
  *      page's failure is logged while the next page is still pruned;
- *   5. the handler never throws, whatever fails underneath it;
+ *   5. a step that fails is logged and the other steps still run, and
+ *      a run whose scan fails is logged and ends as failed (#12930);
  *   6. the worker Index actually imports the job — a job file that is not
  *      imported never registers, which is the exact latent bug this fixes.
  *
@@ -424,10 +425,10 @@ describe("resilience", () => {
     );
   });
 
-  test("a failing connected-function scan is logged and never thrown", async () => {
+  test("a failing connected-function scan is logged, and fails the run", async () => {
     functionService.findBy.mockRejectedValue(new Error("postgres down"));
 
-    await expect(runTick()).resolves.toBeUndefined();
+    await expect(runTick()).rejects.toThrow("postgres down");
 
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("cron failed"),
@@ -438,7 +439,7 @@ describe("resilience", () => {
     expect(instanceService.deleteStaleForFunctions).not.toHaveBeenCalled();
   });
 
-  test("a failing disconnect sweep AND a failing prune together still never throw", async () => {
+  test("a failing disconnect sweep AND a failing prune together are both logged, and the other steps still run", async () => {
     functionService.markDisconnectedFunctions.mockRejectedValue(
       new Error("redis exploded"),
     );

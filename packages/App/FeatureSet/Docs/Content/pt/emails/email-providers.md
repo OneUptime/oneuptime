@@ -232,17 +232,126 @@ Em um servidor auto-hospedado, **Configurações > Notificações > E-mails** no
 - O registro nunca guarda a mensagem em si, porque uma redefinição de senha ou um link de login deixa entrar quem o tiver. Um link no assunto é guardado como `[link]`.
 - Só os administradores master podem lê-lo. Cada e-mail é mantido por 30 dias.
 
+## Ler devoluções e denúncias de spam
+
+Um serviço de e-mail aceitar um e-mail não é o e-mail chegar: uma caixa de correio excluída depois que o dono saiu o devolve mais tarde, e um assinante que não quer mais os e-mails da página de status marca um como spam. Aponte o serviço de e-mail do servidor para o OneUptime e ele lê os dois:
+
+- A linha do e-mail no **E-mail Log** do projeto dele passa de **Sucesso** para **Entregues**, **Devolvido**, com o que o servidor de e-mail do destinatário respondeu, ou **Marcado como spam**.
+- Um endereço devolvido entra em **Endereços recusados pelo servidor de e-mail** em **Configurações > Notificações > E-mails**, e sai dali assim que um e-mail para ele é entregue.
+- **Integridade do OneUptime > Entrega** conta cada devolução como um e-mail que não foi entregue, com o código de resposta SMTP dela.
+- O cartão **Devoluções e denúncias de spam** em **Configurações > Notificações > E-mails** mostra as taxas de devolução e de denúncia das últimas 24 horas. A Integridade do OneUptime avisa quando a taxa de denúncias passa de 0,1% ou a taxa de devoluções chega a 5% (pelo menos cinco devoluções), as taxas com que o Amazon SES revisa uma conta, e manda corrigir a 0,5% e a 10%, quando o SES pode pausar a conta e todo e-mail falha.
+
+Só o serviço de e-mail do próprio servidor é lido. Um e-mail enviado pelo servidor de e-mail próprio de um projeto, pelo Microsoft Graph, ou antes de isto ser configurado continua como **Sucesso**. Uma devolução temporária, como uma caixa de correio cheia, não é lida: o serviço de e-mail tenta de novo.
+
+Para configurar, copie o endereço do serviço de e-mail em **URLs de eventos** no cartão, como `https://oneuptime.example.com/api/notification/email/events/sendgrid`, e depois:
+
+| Serviço de e-mail | No serviço de e-mail | Salve em **Editar eventos de e-mail** |
+| --- | --- | --- |
+| Amazon SES | Crie um tópico do SNS e envie para ele as notificações de devolução, de denúncia e de entrega da identidade ou do conjunto de configuração. Salve o ARN dele aqui primeiro e depois inscreva o endereço no tópico por HTTPS: o OneUptime confirma a inscrição. | O ARN do tópico, em **ARNs de tópicos do Amazon SNS**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: o endereço como a Post URL, com Delivered, Bounced e Spam Reports, e **Signed Event Webhook Requests** ativado. | A **Verification Key** que o SendGrid mostra. |
+| Mailgun | **Sending > Webhooks**: o endereço para Delivered Messages, Permanent Failure e Spam Complaints. | A **HTTP webhook signing key**. |
+| Postmark | Os **Webhooks** do servidor: o endereço com um nome de usuário e uma senha seus nele, como `https://name:password@oneuptime.example.com/...`, para Delivery, Bounce e Spam Complaint. | O mesmo nome de usuário e a mesma senha. |
+| Resend | **Webhooks**: o endereço, para `email.delivered`, `email.bounced` e `email.complained`. | O **Signing Secret** do webhook, que começa com `whsec_`. |
+
+Um evento que não está assinado com o que você salvou é recusado, assim como todo evento de um serviço de e-mail sem nada salvo: o log do servidor diz por quê, uma vez por minuto. A chave de assinatura do Mailgun, o segredo de assinatura do Resend e a senha do Postmark são armazenados criptografados. A chave de verificação do SendGrid é uma chave pública, e o ARN de um tópico não é um segredo.
+
 ## Ser avisado quando o e-mail ou as sondas param
 
 Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, uma sonda global fica atrasada (seus monitores são verificados, ou seus dispositivos de rede consultados, com menos frequência do que o configurado), ou as réplicas do App deixam de entregar o trabalho às sondas (recusam a maioria dos pedidos de trabalho delas por minutos), o OneUptime avisa os administradores master, e mais uma vez quando tudo volta ao normal. Um servidor cujas sondas são todas personalizadas também é avisado das réplicas do App. Escolha onde no cartão **Notificações de interrupção** da mesma página:
 
 - **Push para os dispositivos dos administradores principais** envia uma notificação push a cada dispositivo em que um administrador master entrou no app do OneUptime. Fica ativado até você desativá-lo.
 - **Enviar SMS para este número** envia um SMS pelas configurações de SMS do próprio servidor.
-- O **E-mail de notificação do admin** também é avisado sobre as sondas.
+- O **E-mail de notificação do admin** fica sabendo de tudo, menos do próprio e-mail.
+- Quando nenhum desses aceita uma mensagem, como em um servidor novo cujo push ainda não alcança nenhum dispositivo, o endereço de e-mail de cada administrador mestre a recebe, a menos que ela seja sobre o e-mail.
 
-Um aviso nunca passa pelo canal que parou, então um aviso sobre o e-mail nunca vai por e-mail, nem por um canal pelo qual o servidor não consegue enviar agora. Só uma mudança é avisada, no máximo uma vez por hora para cada uma, e os membros dos projetos nunca são avisados.
+Uma mensagem nunca passa pelo canal que parou, então uma mensagem sobre o e-mail nunca vai por e-mail, e nunca por um canal pelo qual o servidor não consegue enviar agora. Uma mudança é avisada no máximo uma vez por hora para cada um, e algo que continua quebrado, uma vez por dia, com há quanto tempo. Os membros dos projetos nunca são avisados.
 
 Um aviso sobre as réplicas do App diz quais são, há quanto tempo recusam o trabalho às sondas e a quantas sondas. Só se avisa que voltaram a distribuir o trabalho depois que nenhuma recusou por meia hora, então uma réplica que para e volta sem parar é avisada uma vez só. A Integridade do OneUptime no Painel do administrador as lista em **Distribuição de trabalho às sondas**, com quando começou, no seu fuso horário e no seu formato de hora.
+
+Um [canal de notificação personalizado](/docs/self-hosted/custom-notification-channels#quando-um-canal-para-de-entregar) que está ativado e para de entregar acionamentos também é avisado, inclusive pelo **E-mail de notificação do admin**, e mais uma vez quando os canais voltam a entregar. A mensagem nomeia o canal e o motivo, como HTTP 503, nunca a URL dele.
+
+O OneUptime também os avisa, da mesma forma, quando um Runner global para de enviar heartbeats. A mensagem nomeia o que ficou offline, ou diz quantos ficaram, e se as etapas de runbook ainda rodam em outro Runner global. Um Runner global conta como offline quando não envia heartbeat há 5 minutos, nunca pelos minutos em que o próprio OneUptime ficou fora do ar, e como de volta quando envia heartbeat de novo, no mínimo 6 minutos depois de ficar offline, então um que fica parando e voltando é avisado uma vez. Veja [Quando um Runner global para de enviar heartbeats](/docs/runbooks/agents#quando-um-runner-global-para-de-enviar-heartbeats).
+
+O OneUptime também os avisa, da mesma forma, quando uma sonda global para de reportar enquanto outra ainda reporta, e mais uma vez quando todas voltam a reportar. A mensagem nomeia a sonda, diz há quanto tempo ela não reporta e quantos dos monitores dela nenhuma outra sonda verifica. Uma sonda global conta como parada quando não reporta há 3 minutos, nunca pelos minutos em que o próprio OneUptime ficou fora do ar, e cada uma é nomeada uma vez quando para, e depois uma vez por dia enquanto continua parada. Uma que nenhum monitor usa e que parou há mais de 30 dias não é avisada. A Integridade do OneUptime no Admin Dashboard nomeia cada uma, com quando ela reportou pela última vez, no seu fuso horário e no seu formato de hora. Veja [Diagnosticar uma sonda desconectada](/docs/probe/custom-probe#diagnosticar-uma-sonda-desconectada).
+
+O SMS, as chamadas telefônicas, as notificações push, o WhatsApp e o Telegram do próprio servidor também são avisados quando deixam de sair, nunca pelo que parou. Uma mensagem sobre SMS ou chamadas dá o código de erro do Twilio e o que ele significa.
+
+Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz a **Configuração do servidor** no Admin Dashboard, assim como qualquer outra coisa que a Integridade do OneUptime encontre para corrigir: depois que duas verificações a viram, uma vez por dia enquanto continuar, e uma vez quando for corrigida, com quanto tempo durou. O que um e-mail de capacidade já disse a todos os administradores mestres não é enviado a eles de novo por e-mail.
+
+Abaixo das escolhas, o cartão lista tudo o que ele avisa, quando avisou pela última vez e para onde vai a próxima mensagem dele. Ele diz quantos dispositivos o push alcança, e avisa quando ninguém seria avisado de que o e-mail parou. **Enviar teste** envia um teste por cada forma escolhida e diz o que cada uma fez.
+
+### Um resumo semanal
+
+Nas manhãs de segunda-feira, entre 08:00 e 09:00 no horário do servidor, cada administrador mestre e o **E-mail de notificação do admin** recebem um e-mail que resume a semana da Integridade do OneUptime:
+
+- a pontuação de integridade de cada dia: a parcela das verificações dele sem nada a corrigir;
+- o que ainda está aberto, e o que abriu e foi resolvido na semana, primeiro o que precisa de correção e depois o que dura mais: cinco deles, cada um com um link para a página onde é corrigido, e um link para a Integridade do OneUptime para o resto;
+- o que se esgota em até 30 dias no ritmo atual, como um disco do ClickHouse ou a memória do Valkey;
+- uma versão mais nova do OneUptime, quando houver uma.
+
+Ele só é enviado quando há algo a dizer: uma semana sem nada aberto, nada que abriu ou foi resolvido e nada se esgotando não envia nada. Para pará-lo, desative **Resumo semanal de integridade** no cartão **Notificações de interrupção**. Até que um administrador mestre escolha, ele fica ativado num servidor auto-hospedado e desativado no OneUptime Cloud.
+
+### Enviá-las também para outro lugar
+
+Em **Destinos de alerta**, abaixo do cartão **Notificações de interrupção**, adicione até 10 lugares para onde cada notificação de interrupção também vai, para que as pessoas que cuidam do OneUptime fiquem sabendo onde já trabalham:
+
+- **Webhook**: cada evento é enviado por POST como JSON para a URL, assinado com um segredo compartilhado. Veja [Os eventos de um webhook](#os-eventos-de-um-webhook).
+- **Slack** e **Microsoft Teams**: o webhook de entrada de um canal, ou a URL de um fluxo de trabalho do Teams que publica em um. A mensagem diz o que o e-mail diz, com links para a Integridade do OneUptime e para o guia.
+- **PagerDuty**: a chave de integração da Events API v2 de um serviço, na região US ou EU. Cada ocorrência abre um incidente, resolvido quando ela termina.
+- **Opsgenie**: a chave da integração de API de uma equipe, na região US ou EU. Cada ocorrência abre um alerta, fechado quando ela termina.
+- **Outro OneUptime ou o OneUptime Cloud**: a URL dele e uma chave de API do projeto em que os alertas são abertos.
+- **Um projeto neste servidor**.
+
+Prefira outro OneUptime ou o OneUptime Cloud a um projeto neste servidor. Quando este servidor cai, um projeto nele cai junto, e ele aciona o plantão dele pelo próprio e-mail, SMS, chamadas e push deste servidor. Por isso, um projeto neste servidor nunca recebe uma mensagem sobre o que o impediria de acionar: o e-mail, o SMS, as chamadas, o push, o WhatsApp, o Telegram, os canais de notificação personalizados, o trabalho em segundo plano, o Valkey ou as conexões do PostgreSQL deste servidor.
+
+Um projeto do OneUptime recebe um alerta para cada ocorrência, com a severidade de alerta mais alta do projeto e o rótulo `oneuptime-server`, para que as regras de plantão de alerta do projeto possam acionar quem elas indicam para esse rótulo. Informe o ID de uma política de plantão para acionar essa política também. O alerta é resolvido quando a ocorrência termina.
+
+Um destino que não aceita uma mensagem não impede nenhum outro de recebê-la. Quando um destino a aceitou, o próprio e-mail dos administradores mestres não a recebe. Uma resolução que um destino não aceita é enviada de novo 5 minutos depois. **Enviar teste**, na linha de um destino, envia a ele um teste, resolvido na hora onde ele abre um incidente ou um alerta, e diz se ele chegou e, se não, o que o receptor respondeu.
+
+#### Os eventos de um webhook
+
+Cada evento é um `POST` de JSON:
+
+```json
+{
+  "event": "opened",
+  "findingKey": "clickhouse-disk-default",
+  "level": "fix",
+  "title": "ClickHouse disk",
+  "words": "The disk default is 93% full.",
+  "fix": "Give the disk more space, or turn on automatic pruning.",
+  "adminUrl": "https://oneuptime.example.com/admin/health/clickhouse",
+  "guideUrl": null,
+  "server": "oneuptime.example.com",
+  "at": "2026-12-05T10:00:00.000Z",
+  "openedAt": "2026-12-05T09:50:00.000Z"
+}
+```
+
+- `event` é `opened`, `reminder` (uma vez por dia enquanto a ocorrência durar), `cleared` ou `test`.
+- `findingKey` nomeia a ocorrência: uma descoberta da Integridade do OneUptime, ou `outage:` e o que parou, como `outage:email`.
+- `level` é `fix` ou `warn`. `fix` diz o que fazer, e fica vazio quando `words` já o diz.
+- `adminUrl` abre a página onde a ocorrência é corrigida, ou a Integridade do OneUptime. `guideUrl` abre o guia dela, ou é `null`.
+- O cabeçalho `X-OneUptime-Event` também nomeia o evento, como `server-alert.opened`.
+- O cabeçalho `X-OneUptime-Signature` é `sha256=` e o HMAC-SHA256 do corpo, em hexadecimal, com o segredo compartilhado como chave. Confira-o com o corpo tal como chegou antes de agir sobre o evento:
+
+```javascript
+const crypto = require("crypto");
+
+function isFromOneUptime(rawBody, signatureHeader, secret) {
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+
+  return (
+    typeof signatureHeader === "string" &&
+    signatureHeader.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected))
+  );
+}
+```
+
+Responda com um 2xx assim que tiver o evento. Um receptor que responde 429 ou um 5xx recebe o evento de novo, no máximo duas vezes, depois de 1 segundo e depois de 2, ou depois do `Retry-After` dele, quando ele informa um, até 5 segundos.
 
 ## Solução de problemas
 

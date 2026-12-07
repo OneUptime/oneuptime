@@ -87,6 +87,20 @@ Runner 只保存自己的 ID 和密钥。其余一切都随它领取的任务一
 
 要关闭内置的全局 Runner，请在 Docker Compose 的 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中将 `globalRunner.enabled` 设为 `false`。完全没有全局 Runner 时， **运行手册 → Runbook 代理** 只列出你自己的 Runner，每个 JavaScript 步骤和每个代码存储库都要选择其中一个。
 
+### 全局 Runner 停止发送心跳时
+
+全局 Runner 没有可以通知的所有者，因此当某个全局 Runner 停止发送心跳时，OneUptime 会通知主管理员：
+
+- Admin Dashboard 中的 **OneUptime 健康状况** 会列出 5 分钟没有发送心跳的每个全局 Runner，以及从何时开始。没有其他全局 Runner 发送心跳时，这是需要修复的问题，因为使用全局 Runner 的 Runbook 步骤会先等待，然后失败。该 Runner 一旦再次发送心跳，这一项就会消失。
+- **故障通知** 会在某个全局 Runner 离线时通知一次，在没有任何全局 Runner 离线时再通知一次，就像电子邮件或全局探测器停止时那样。请参阅[在邮件或探测器停止时收到通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知)。
+- 存在全局 Runner 时，`/admin/setup` 上的检查清单会说明它是否在发送心跳。
+
+从未发送过心跳的全局 Runner 不会被报告为离线，因为还没有人启动它；OneUptime 自身宕机的那几分钟也不计算在内。服务器上的运行手册和代码都已关闭时，不会报告任何关于全局 Runner 的情况。
+
+要让它恢复，请在其主机上再次启动它的容器，并查看其日志了解原因。对于安装自带的全局 Runner，请检查 Docker Compose 中的 `global-runner` 服务，或 Helm chart 中的 `globalRunner` 部署。你添加的全局 Runner 如果已永久停用，请在 **全局 Runner** 页面上删除它。
+
+**全局 Runner** 页面还会在每个 Runner 的状态下方显示它的版本，并在它比服务器的版本旧时提示：再次拉取它的镜像并重启它。
+
 ## 开始之前
 
 - 你基础设施中的 **一台装有 Docker 的主机** ，能通过 HTTPS 访问你的 OneUptime URL，并能访问步骤要操作的系统。
@@ -243,6 +257,8 @@ Runner 领取作业时会获得一个短租约（默认 30 秒）。步骤运行
 ### 没有在线的代理
 
 如果步骤运行时所选 Runner 处于离线状态，作业会以 `Pending` 等待到 claim timeout 结束，然后步骤失败，消息为“No runbook agent picked up this step before the wait window expired.”在正式运行 Runbook 之前，可以在 **Runbook 代理** 页面上检查覆盖情况。 全局 Runner 上的步骤则会失败，消息为“No global Runner picked up this step before the wait window expired.”
+
+为了让你在 Runbook 因此失败之前就得知，Runner 页面上列出的所有者会在它 5 分钟没有心跳而离线时收到一次通知，恢复时再收到一次。没有所有者的 Runner 会通知项目所有者。每个人可以在 **用户设置 → 通知设置** 下的 **Runner 状态已变更** 中选择接收方式：它默认通过电子邮件开启。
 
 ### 输出上限
 

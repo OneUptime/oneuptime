@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
+import {
+  levelOfPrintedLine,
+  messageOfPrintedLine,
+} from "Common/Tests/Helpers/PrintedLogLine";
 import { JSONObject } from "Common/Types/JSON";
 import PrivateNetworkMonitorPolicy, {
   PRIVATE_NETWORK_MONITORS_ENV_VAR,
@@ -1088,7 +1092,12 @@ describe("logStartupMessage", () => {
         PrivateNetworkMonitorPolicy.logStartupMessage(policy);
 
         expect(consoleSpies.warn).toHaveBeenCalledTimes(1);
-        expect(consoleSpies.warn).toHaveBeenCalledWith(
+
+        const printed: unknown = consoleSpies.warn.mock.calls[0]![0];
+
+        // After the time and the level the line starts with (#12829).
+        expect(levelOfPrintedLine(printed)).toBe("WARN");
+        expect(messageOfPrintedLine(printed)).toBe(
           PrivateNetworkMonitorPolicy.getStartupMessage(policy).message,
         );
         expect(consoleSpies.error).not.toHaveBeenCalled();

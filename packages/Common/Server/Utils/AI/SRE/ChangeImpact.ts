@@ -73,6 +73,8 @@ export interface NewExceptionType {
   exceptionType: string;
   message: string;
   occurrenceCount: number;
+  // Raw stack trace of the exception type when available, used for suspect-commit attribution.
+  stackTrace?: string | undefined;
 }
 
 export enum ChangeImpactVerdict {

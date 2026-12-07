@@ -26,6 +26,13 @@ import {
   extractCandidatePathsFromStackTrace,
   findPathsWithLineNumber,
 } from "../StackTraceRepoResolver";
+import { CodeHostCommitReader } from "../CodeHost/CodeHostCommits";
+import SuspectCommitAttribution, {
+  AttributionTarget,
+  CodeHostAttributionResult,
+  MatchedTargetFrame,
+  RankedSuspectCommit,
+} from "../SuspectCommitAttribution";
 import {
   ChangedCode,
   ChangedCodeFile,
@@ -58,6 +65,7 @@ import {
   ProductionReviewOperationMatch,
   ProductionReviewSection,
   ProductionReviewServiceJSON,
+  ProductionReviewSuspectCommitJSON,
   ProductionReviewWhere,
 } from "../../../../Types/CodeRepository/ProductionReview";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
@@ -147,6 +155,8 @@ const MAX_INCIDENT_TEXT_READ: number = 20000;
 const MIN_MATCHED_NAME_LENGTH: number = 4;
 // How long the occurrence counts may take before the totals are shown instead.
 const OCCURRENCE_COUNT_TIMEOUT_MS: number = 20 * 1000;
+const MAX_SUSPECT_COMMITS_IN_REVIEW: number = 3;
+const SUSPECT_COMMIT_ATTRIBUTION_BUDGET_MS: number = 4 * 1000;
 
 export interface ProductionReviewFindingsInput {
   projectId: ObjectID;
@@ -157,6 +167,11 @@ export interface ProductionReviewFindingsInput {
   touched: Array<CodeAgentScopedService>;
   profile: RepositoryProductionProfile;
   now: Date;
+  // Optional commit history reader for suspect-commit attribution.
+  commitReader?: CodeHostCommitReader | null | undefined;
+  // Optional base commit SHA / branch ref to pin commit history lookups against.
+  baseCommitSha?: string | undefined;
+  baseRefName?: string | undefined;
 }
 
 export interface ProductionReviewFindingsResult {
@@ -166,6 +181,7 @@ export interface ProductionReviewFindingsResult {
   hotFunctions: Array<ProductionReviewHotFunctionJSON>;
   incidents: ProductionReviewIncidentsJSON;
   suspectDeploys: Array<ProductionReviewDeployJSON>;
+  suspectCommits?: Array<ProductionReviewSuspectCommitJSON> | undefined;
   unreadSections: Array<ProductionReviewSection>;
 }
 
@@ -627,13 +643,29 @@ export default class ProductionReviewFindings {
       unreadSections.push(ProductionReviewSection.Incidents);
     }
 
+    const finalExceptions: Array<ProductionReviewExceptionJSON> =
+      exceptions || [];
+
+    const suspectCommits: Array<ProductionReviewSuspectCommitJSON> =
+      input.commitReader &&
+      (finalExceptions.length > 0 || hotFunctions.length > 0)
+        ? await ProductionReviewFindings.attributeSuspectCommits({
+            reader: input.commitReader,
+            exceptions: finalExceptions,
+            hotFunctions,
+            baseCommitSha: input.baseCommitSha,
+            baseRefName: input.baseRefName,
+            now: input.now,
+          })
+        : [];
+
     return {
       services: ProductionReviewFindings.describeServices({
         serviceIds: runIn,
         servicesById,
         traffic: input.profile.traffic,
       }),
-      exceptions: exceptions || [],
+      exceptions: finalExceptions,
       operations,
       hotFunctions,
       incidents: incidents || { total: 0, open: 0, items: [] },
@@ -642,8 +674,153 @@ export default class ProductionReviewFindings {
         serviceIds: runIn,
         servicesById,
       }),
+      ...(suspectCommits.length > 0 ? { suspectCommits } : {}),
       unreadSections,
     };
+  }
+
+  /*
+   * Deterministically attributes production exceptions and hot functions in
+   * the changed code to the most recent commits touching those files/lines.
+   * Never throws: a failed commit-history read leaves the review intact.
+   */
+  public static async attributeSuspectCommits(data: {
+    reader: CodeHostCommitReader;
+    exceptions: Array<ProductionReviewExceptionJSON>;
+    hotFunctions: Array<ProductionReviewHotFunctionJSON>;
+    baseCommitSha?: string | undefined;
+    baseRefName?: string | undefined;
+    now: Date;
+  }): Promise<Array<ProductionReviewSuspectCommitJSON>> {
+    const targets: Array<AttributionTarget> = [];
+
+    for (let index: number = 0; index < data.exceptions.length; index++) {
+      const exception: ProductionReviewExceptionJSON = data.exceptions[index]!;
+
+      if (!exception.path) {
+        continue;
+      }
+
+      targets.push({
+        filePath: exception.path,
+        ...(exception.line !== undefined ? { lineNumber: exception.line } : {}),
+        ...(exception.functionName
+          ? { functionName: exception.functionName }
+          : {}),
+        frameIndex: index,
+      });
+    }
+
+    for (const hot of data.hotFunctions) {
+      if (!hot.path) {
+        continue;
+      }
+
+      targets.push({
+        filePath: hot.path,
+        ...(hot.functionName ? { functionName: hot.functionName } : {}),
+      });
+    }
+
+    if (targets.length === 0) {
+      return [];
+    }
+
+    let result: CodeHostAttributionResult;
+
+    try {
+      result = await SuspectCommitAttribution.attributeFromCodeHost({
+        targets,
+        reader: data.reader,
+        commitSha: data.baseCommitSha,
+        fallbackRef: data.baseRefName,
+        referenceTime: data.now,
+        maxResults: MAX_SUSPECT_COMMITS_IN_REVIEW,
+        budgetMs: SUSPECT_COMMIT_ATTRIBUTION_BUDGET_MS,
+      });
+    } catch (error) {
+      logger.warn(
+        `Production review: could not attribute suspect commits: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return [];
+    }
+
+    if (result.suspectCommits.length === 0) {
+      return [];
+    }
+
+    // Annotate each matched exception with the top ranked commit touching its file/line.
+    for (const exception of data.exceptions) {
+      const normalizedPath: string = exception.path.toLowerCase();
+      const matching: RankedSuspectCommit | undefined =
+        result.suspectCommits.find((commit: RankedSuspectCommit): boolean => {
+          return commit.matchedFrames.some(
+            (frame: MatchedTargetFrame): boolean => {
+              return (
+                frame.filePath.toLowerCase() === normalizedPath &&
+                (exception.line === undefined ||
+                  frame.lineNumber === undefined ||
+                  frame.lineNumber === exception.line)
+              );
+            },
+          );
+        }) ||
+        result.suspectCommits.find((commit: RankedSuspectCommit): boolean => {
+          return commit.matchedFrames.some(
+            (frame: MatchedTargetFrame): boolean => {
+              return frame.filePath.toLowerCase() === normalizedPath;
+            },
+          );
+        });
+
+      if (matching) {
+        const matchedFrame: MatchedTargetFrame | undefined =
+          matching.matchedFrames.find((frame: MatchedTargetFrame): boolean => {
+            return frame.filePath.toLowerCase() === normalizedPath;
+          });
+
+        exception.suspectCommit = {
+          sha: matching.sha,
+          shortSha: matching.shortSha,
+          author: matching.author,
+          subject: matching.subject,
+          ...(matching.pullRequestNumbers[0] !== undefined
+            ? { pullRequestNumber: matching.pullRequestNumbers[0] }
+            : {}),
+          precision: matchedFrame?.precision || matching.bestPrecision,
+        };
+      }
+    }
+
+    return result.suspectCommits.map(
+      (commit: RankedSuspectCommit): ProductionReviewSuspectCommitJSON => {
+        const matchedFiles: Array<string> = [];
+
+        for (const frame of commit.matchedFrames) {
+          const label: string =
+            frame.lineNumber !== undefined
+              ? `${frame.filePath}:${frame.lineNumber}`
+              : frame.filePath;
+
+          if (!matchedFiles.includes(label)) {
+            matchedFiles.push(label);
+          }
+        }
+
+        return {
+          sha: commit.sha,
+          shortSha: commit.shortSha,
+          subject: commit.subject,
+          author: commit.author,
+          ...(commit.authorLogin ? { authorLogin: commit.authorLogin } : {}),
+          ...(commit.committedAt ? { committedAt: commit.committedAt } : {}),
+          pullRequestNumbers: commit.pullRequestNumbers,
+          bestPrecision: commit.bestPrecision,
+          matchedFiles,
+          reasons: commit.reasons,
+        };
+      },
+    );
   }
 
   public static describeServices(data: {

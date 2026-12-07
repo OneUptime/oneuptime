@@ -16,7 +16,22 @@ import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
 import AppRole, { AppRoleSettings } from "./Utils/AppRole";
 import AppMetricsAPI from "./API/Metrics";
 import AdminHealthAPI from "./API/AdminHealth";
+import StatusHealthAPI from "./API/StatusHealth";
+import AdminLogLevelAPI from "./API/AdminLogLevel";
+// Settings > Configuration: every setting and the value it runs with (#12880).
+import AdminConfigurationAPI from "./API/AdminConfiguration";
+import RaisedLogLevelStore, {
+  raisedLogLevelServicesOf,
+} from "Common/Server/Utils/RaisedLogLevelStore";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
+import { fleetRoleOfAppRole } from "Common/Types/Fleet/FleetRole";
+import os from "os";
+import AdminSelfMonitoringAPI from "./API/AdminSelfMonitoring";
+import SelfMonitoringWatcher from "Common/Server/Utils/SelfMonitoring/SelfMonitoringWatcher";
 import IngressCertificatesAPI from "./API/IngressCertificates";
+// Whether a name is a verified custom domain, for a proxy's on-demand certificates (#12981).
+import CustomDomainAllowedAPI from "./API/CustomDomainAllowed";
 import EnterpriseLoader from "./Utils/EnterpriseLoader";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import RelaxedScimTeamLocksReport from "Common/Server/Utils/RelaxedScimTeamLocksReport";
@@ -31,11 +46,16 @@ import {
   ClickhouseIngestInstance,
   ClickhouseMigrationInstance,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import ClickhouseReconnect from "Common/Server/Infrastructure/ClickhouseReconnect";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import { Datastore } from "Common/Server/Infrastructure/DatastoreWait";
+import InstanceEncryptionKeyCheckService from "Common/Server/Services/InstanceEncryptionKeyCheckService";
 import InstanceTokenSigningKeyService from "Common/Server/Services/InstanceTokenSigningKeyService";
+import InstanceVapidKeyService from "Common/Server/Services/InstanceVapidKeyService";
 import Queue from "Common/Server/Infrastructure/Queue";
 import QueueHandover from "Common/Server/Infrastructure/QueueHandover";
 import Redis from "Common/Server/Infrastructure/Redis";
+import ProcessRegistry from "Common/Server/Utils/InstanceHealth/ProcessRegistry";
 import { QUEUE_JOB_DATA_KEY_PREFIXES } from "./Utils/QueueJobDataKeyPrefixes";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
@@ -56,18 +76,23 @@ import ServerEmailEnvironment, {
 } from "Common/Types/Email/ServerEmailEnvironment";
 import Realtime from "Common/Server/Utils/Realtime";
 import App from "Common/Server/Utils/StartServer";
+import BootStatus from "Common/Server/Utils/BootStatus";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import Profiling from "Common/Server/Utils/Profiling";
 import StartupGate from "Common/Server/Utils/StartupGate";
+import InstanceChangeRecorder from "Common/Server/Utils/InstanceHealth/InstanceChangeRecorder";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
+import WorkerQueues from "Common/Server/Infrastructure/WorkerQueues";
 import InstanceReceivingHeartbeat from "Common/Server/Utils/Telemetry/InstanceReceivingHeartbeat";
 import WorkspaceCreatedMessageFirst from "Common/Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
 import WorkspaceNotificationRuleService from "Common/Server/Services/WorkspaceNotificationRuleService";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  AppVersion,
   ClusterKeyWarning,
   DatastorePasswordWarning,
   DisableQueueWorkers,
+  GitSha,
   InboundEmailWebhookSecretWarning,
   ReceivesIngressTraffic,
   RegisterProbeKeyWarning,
@@ -104,8 +129,8 @@ if (isTelemetryWriterForwardingEnabled()) {
 
 /*
  * Which feature sets this process starts: its APP_ROLE (all, ingest,
- * telemetry-writer, status-page or worker), or the ones ENABLED_FEATURES
- * names. Utils/AppRole.ts says what each role starts.
+ * telemetry-writer, status-page, worker or critical-worker), or the ones
+ * ENABLED_FEATURES names. Utils/AppRole.ts says what each role starts.
  */
 const APP_ROLE_SETTINGS: AppRoleSettings = AppRole.read(process.env);
 const APP_ROLE: string = APP_ROLE_SETTINGS.role;
@@ -121,9 +146,14 @@ const isClickhouseConnectNonFatal: boolean =
 
 const init: PromiseVoidFunction = async (): Promise<void> => {
   try {
-    // Initialize telemetry
+    /*
+     * Initialize telemetry. Every App process may send its own to the
+     * project that watches this OneUptime, once a master admin turns that
+     * on (Admin Dashboard > Settings > Monitor This OneUptime, #12833).
+     */
     Telemetry.init({
       serviceName: APP_NAME,
+      selfMonitoring: true,
     });
 
     // Initialize profiling (opt-in via ENABLE_PROFILING env var)
@@ -152,8 +182,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
        * an hour took the whole product down with it. While it is away those
        * routes fail on their own and its client reconnects, and everything
        * else keeps being served. A pod that cannot reach it still never
-       * starts (ClickhouseAppInstance.connect below fails init, which exits),
-       * so a release that cannot reach ClickHouse still never becomes ready.
+       * starts: it waits for it below (BootStatus), not ready, so a release
+       * that cannot reach ClickHouse still never becomes ready.
        * GET /status/analytics-database reports it.
        */
       return await InfrastructureStatus.checkStatusWithRetry({
@@ -195,8 +225,34 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       });
     };
 
+    /*
+     * Listen now, and answer the status routes while the datastores are
+     * connected below: /status/live answers 200, and /status/ready 503 with
+     * the datastore it waits for and why (BootStatus). Each is waited for
+     * until it answers, with a line in the log each round that says why it
+     * did not and what to check, instead of exiting after about 15 seconds
+     * into a crash loop (#12920). ClickHouse is not waited for where this
+     * role starts without it (CLICKHOUSE_CONNECT_NON_FATAL).
+     */
+    await BootStatus.start({
+      appName: APP_NAME,
+      waitFor: isClickhouseConnectNonFatal
+        ? [Datastore.Postgres, Datastore.Valkey]
+        : [Datastore.Postgres, Datastore.Valkey, Datastore.ClickHouse],
+    });
+
     // Connect to Postgres database
     await PostgresAppInstance.connect();
+
+    /*
+     * Before anything reads or writes a stored credential: whether
+     * ENCRYPTION_SECRET is the key this database was encrypted with (#12874,
+     * EncryptionKeyCheck) - one query and one decrypt. When the database's
+     * key check says it is not, the boot stops here with a line naming
+     * ENCRYPTION_SECRET, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true, so
+     * nothing is written with the wrong key.
+     */
+    await InstanceEncryptionKeyCheckService.checkAtBoot();
 
     /*
      * Before anything signs or checks a token: an installation whose
@@ -206,6 +262,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * and it refuses a token signed with it.
      */
     await InstanceTokenSigningKeyService.loadTokenSigningKey();
+
+    /*
+     * Before anything pushes to a browser or serves env.js: an installation
+     * whose environment sets neither VAPID key pushes to browsers with a key
+     * pair of its own, kept in Postgres and shared by every app and worker
+     * process (VapidKeys, #12843). Never stops the boot: without a pair,
+     * browser push is off and the setup checklist says so.
+     */
+    await InstanceVapidKeyService.loadVapidKeys();
 
     /*
      * An installation whose ONEUPTIME_SECRET is unset or a value the
@@ -336,6 +401,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     await Redis.connect();
 
     /*
+     * This process's version, memory and event loop, and how each of its
+     * boots ended, for OneUptime Health > Processes and its restart
+     * findings (#12763): written to Valkey every 10 seconds, in the
+     * background, never holding the boot up.
+     */
+    ProcessRegistry.start({ role: APP_ROLE_SETTINGS.role });
+
+    /*
      * Reset stale completed/failed job counts left over from prior runs. Run
      * on worker-enabled pods so API and TelemetryWriter pods do not eagerly
      * open every BullMQ queue on startup.
@@ -357,7 +430,72 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       QueueHandover.start({
         jobDataKeyPrefixes: QUEUE_JOB_DATA_KEY_PREFIXES,
       });
+
+      /*
+       * The queues this process takes jobs from, when WORKER_QUEUES or its
+       * role leaves some to other processes - the critical workers, or the
+       * workers beside them (#12914) - and what WORKER_QUEUES names that is
+       * no queue.
+       */
+      const workerQueuesWords: {
+        info: string | null;
+        warning: string | null;
+      } = WorkerQueues.getStartupWords();
+
+      if (workerQueuesWords.info) {
+        logger.info(workerQueuesWords.info);
+      }
+
+      if (workerQueuesWords.warning) {
+        logger.warn(workerQueuesWords.warning);
+      }
     }
+
+    /*
+     * The log level a master admin raised for a while for this kind of
+     * service, in OneUptime Health > Diagnostic Logs (#12835): read now and
+     * every 10 seconds, so it takes effect without a restart and goes back
+     * by itself.
+     */
+    RaisedLogLevelStore.start(
+      raisedLogLevelServicesOf({
+        appRole: APP_ROLE_SETTINGS.role,
+        runsQueueWorkers: !DisableQueueWorkers,
+      }),
+    );
+
+    /*
+     * This process's warnings and errors, from its start on, kept in Valkey
+     * for a day with its role and hostname: OneUptime Health > Diagnostic
+     * Logs and the support bundle show every process's, and they outlive
+     * the process (#12827).
+     */
+    FleetLogStream.start({
+      role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
+      replica: os.hostname(),
+    });
+
+    /*
+     * That this process runs, with its role, its hostname and its release,
+     * said every minute in Valkey: OneUptime Health > Support Bundle and
+     * the support bundle list every running process, and say when they do
+     * not all run one release (#12796).
+     */
+    FleetProcessRegistry.start({
+      role: fleetRoleOfAppRole(APP_ROLE_SETTINGS.role),
+      hostname: os.hostname(),
+      version: AppVersion,
+      gitSha: GitSha,
+    });
+
+    /*
+     * Whether this OneUptime monitors itself (Admin Dashboard > Settings >
+     * Monitor This OneUptime, #12833): read now and every minute, so this
+     * process starts or stops sending its own telemetry without a restart,
+     * and answers the global probes' /alive with the key to send theirs
+     * with.
+     */
+    SelfMonitoringWatcher.start();
 
     /*
      * Connect to Clickhouse database.
@@ -365,7 +503,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * pods, or pods with CLICKHOUSE_CONNECT_NON_FATAL=true) log a warning and
      * continue booting when ClickHouse is unavailable so ingestion keeps
      * buffering into Valkey and status pages stay online during ClickHouse
-     * restarts or maintenance.
+     * restarts or maintenance. They connect it in the background as soon as
+     * it answers (ClickhouseReconnect, #12925).
      */
     try {
       await ClickhouseAppInstance.connect(
@@ -391,11 +530,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       );
     } catch (clickhouseErr) {
       if (isClickhouseConnectNonFatal) {
-        logger.warn(
-          `ClickHouse connection failed during startup for APP_ROLE="${APP_ROLE}"; continuing because ClickHouse is non-fatal for this role.`,
-          { service: "api" },
-        );
-        logger.warn(clickhouseErr, { service: "api" });
+        /*
+         * Says once why, and what answers 503 until it connects, then tries
+         * the pools that did not connect every 10 seconds (#12925).
+         */
+        ClickhouseReconnect.start({
+          pools: [
+            ClickhouseAppInstance,
+            ClickhouseIngestInstance,
+            ClickhouseMigrationInstance,
+          ],
+          error: clickhouseErr,
+          role: APP_ROLE,
+        });
       } else {
         throw clickhouseErr;
       }
@@ -467,11 +614,47 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     expressApp.use("/api/admin/health", AdminHealthAPI);
 
     /*
+     * GET /status/health: 200 while OneUptime Health has nothing to fix, 503
+     * while it has, for a monitor outside OneUptime (#12784). It takes no
+     * token and says nothing more (App/API/StatusHealth.ts).
+     */
+    expressApp.use("/", StatusHealthAPI);
+
+    /*
+     * Raise one kind of service's log level for a while: master admins, in
+     * OneUptime Health > Diagnostic Logs (App/API/AdminLogLevel.ts, #12835).
+     */
+    expressApp.use("/api/admin/log-level", AdminLogLevelAPI);
+
+    /*
+     * Every setting and the value it runs with, where it comes from and the
+     * line that changes it: master admins, in Settings > Configuration
+     * (App/API/AdminConfiguration.ts, #12880).
+     */
+    expressApp.use("/api/admin/configuration", AdminConfigurationAPI);
+
+    /*
+     * Monitor This OneUptime: master admins turn on, in Admin Dashboard >
+     * Settings, a project that watches this OneUptime
+     * (App/API/AdminSelfMonitoring.ts, #12833).
+     */
+    expressApp.use("/api/admin/self-monitoring", AdminSelfMonitoringAPI);
+
+    /*
      * The TLS certificates nginx serves, for the ingress's certificate fetch
      * (Nginx/CertificateFetch.js), which takes the cluster key
      * (App/API/IngressCertificates.ts, #12140).
      */
     expressApp.use("/api/ingress", IngressCertificatesAPI);
+
+    /*
+     * GET /status-page-api/custom-domain-allowed: 200 for a verified status
+     * page's, dashboard's or form's domain, 404 for any other name, so a
+     * proxy of your own orders certificates for them alone (Caddy's
+     * on_demand_tls ask). It takes no token (App/API/CustomDomainAllowed.ts,
+     * #12981).
+     */
+    expressApp.use("/api/status-page", CustomDomainAllowedAPI);
 
     /*
      * Start the feature sets this process's role starts (APP_ROLE /
@@ -606,6 +789,18 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         "./FeatureSet/Runbook/Index"
       );
       await RunbookRoutes.init();
+    } else if (AppRole.needsRunbookHooks(APP_ROLE_SETTINGS)) {
+      /*
+       * A critical worker, without the Runbook feature set (#12914): its
+       * jobs create incidents and alerts, which start the runbooks their
+       * rules name, and those runs are queued only through these hooks,
+       * which that feature set's init would install
+       * (Runbook/ProcessHooks.ts).
+       */
+      const { default: RunbookProcessHooks } = await import(
+        "./FeatureSet/Runbook/ProcessHooks"
+      );
+      RunbookProcessHooks.start();
     }
 
     // Add default routes to the app
@@ -613,6 +808,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 
     // Every route is mounted: serve requests, and say so to readiness.
     StartupGate.open();
+
+    /*
+     * That this process started, with its role, host and version, and that
+     * the version changed when it runs another than the last one recorded:
+     * OneUptime Health shows them beside what needed attention (#12800).
+     * Never throws, and nothing waits for it.
+     */
+    void InstanceChangeRecorder.recordProcessStarted({ role: APP_ROLE });
 
     /*
      * Connected to every datastore, with the schema this code needs, and
@@ -682,8 +885,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
 };
 
 // Call the initialization function and handle errors
-init().catch((err: Error) => {
+init().catch(async (err: Error) => {
   logger.error(err, { service: "api" });
+
+  /*
+   * The failed boot, with its error's first line, for OneUptime Health
+   * (#12763): once the cause is fixed, the Processes page still shows why
+   * the boots before failed. At most two seconds; it never throws.
+   */
+  await ProcessRegistry.recordFailedStart({
+    role: APP_ROLE_SETTINGS.role,
+    error: err,
+  });
+
   logger.error("Exiting node process", { service: "api" });
   process.exit(1);
 });

@@ -213,7 +213,11 @@ import PaymentRequiredException from "../../Types/Exception/PaymentRequiredExcep
 import SubscriptionPlan, {
   PlanType,
 } from "../../Types/Billing/SubscriptionPlan";
-import { IsBillingEnabled, getAllEnvVars } from "../EnvironmentConfig";
+import {
+  IsBillingEnabled,
+  getAllEnvVars,
+  parseIntEnvVar,
+} from "../EnvironmentConfig";
 import RumSession from "../../Models/AnalyticsModels/RumSession";
 import ObjectID from "../../Types/ObjectID";
 import OneUptimeDate from "../../Types/Date";
@@ -11109,15 +11113,10 @@ router.post(
        * (App Telemetry Config). The default is a shared constant so the
        * number shown here cannot drift from the number enforced there.
        */
-      const dailyCapEnv: number = parseInt(
-        process.env["SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY"] || "",
-        10,
+      const dailyByteLimit: number = parseIntEnvVar(
+        "SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY",
+        DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
       );
-
-      const dailyByteLimit: number =
-        !isNaN(dailyCapEnv) && dailyCapEnv > 0
-          ? dailyCapEnv
-          : DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY;
 
       const applicationView: JSONObject = application as unknown as JSONObject;
 

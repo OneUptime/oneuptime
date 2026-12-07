@@ -192,7 +192,7 @@ const NOT_DRAWN: Record<string, string> = {
   "packages/App/FeatureSet/Dashboard/src/Components/Rum/SetupCheck/RumSignalFacts.ts":
     "Selects the SDK version only for RumInstrumentation's replay-only check, which tells the setup check whether only Session Replay reports; it draws nothing.",
   "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/GlobalRunners/Index.tsx":
-    "Reads a global Runner's release only to tell whether it takes AI code fixes (Common/Types/Runner/RunnerCodeFixes); it draws why it takes none, not the version.",
+    "Reads a global Runner's release to tell whether it takes AI code fixes (Common/Types/Runner/RunnerCodeFixes), and draws it as a line of words under its status, against this server's own release rather than the newest (Common/Types/Runner/GlobalRunnerRelease, #12963): AgentVersion is the Dashboard's own component, which the Admin Dashboard does not share, and it compares with the newest release.",
   "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts":
     "Reads agentVersion from each runtime model to feed FleetConsoleView, which draws every agent version through AgentVersion.",
 };

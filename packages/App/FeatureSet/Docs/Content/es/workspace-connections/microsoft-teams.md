@@ -314,6 +314,12 @@ Cuando las notas públicas de tu proyecto necesitan aprobación y activas Micros
 Microsoft rechazó la publicación porque el bot no está en ese equipo. Añade la app al equipo (consulta [Conectar Microsoft Teams](#conectar-microsoft-teams)) o, para un canal privado, al propio canal. Añadirla a un equipo no hace nada por los demás.
 :::
 
+:::details La tarjeta de Microsoft Teams o una regla dice «No funciona»
+La tarjeta de Microsoft Teams del proyecto dice **No funciona**, desde cuándo y qué respondió Microsoft Teams, cuando rechaza todas las publicaciones que OneUptime hace para el proyecto: un administrador de Teams bloqueó la app (`403 BotDisabledByAdmin`), o la conexión perdió su acceso (`401`, `403`). OneUptime se entera con la primera publicación que Microsoft rechaza. Los Propietarios del proyecto y los Administradores del proyecto reciben un correo una vez cada vez que ocurre, y **Salud de la configuración** lo enumera. Desbloquea la app en el centro de administración de Teams si se bloqueó y, después, pulsa **Volver a conectar** en la tarjeta, que vuelve a pedir el consentimiento de un administrador de Microsoft 365: las reglas de notificación se conservan.
+
+Una regla cuyo equipo o canal rechaza sus publicaciones, porque la app no está en el equipo o porque se eliminó el canal, dice **No funciona** en su tarjeta y en **Reglas de notificación**, con lo que respondió Microsoft. Añade la app al equipo, o elige otro canal en la regla. La siguiente publicación que sale allí lo resuelve, y también editar la regla. Que Microsoft esté ocupado (`429`, `503`) no marca nada.
+:::
+
 :::details Microsoft Teams no se conectó
 Cuando Microsoft te devuelve sin conexión, la página desde la que empezaste dice **Microsoft Teams no se conectó**, y una frase dice por qué: te falta el permiso, el enlace ya se usó o caducó, iniciaste sesión en otra organización de Microsoft 365, o tu organización todavía no tiene equipos. Consulta [La conexión no terminó](/docs/self-hosted/microsoft-teams-integration#la-conexión-no-terminó) para cada frase y qué hacer.
 :::

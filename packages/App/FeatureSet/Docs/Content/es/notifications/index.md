@@ -69,7 +69,7 @@ Cada método que verifiques después recibe las mismas reglas: una regla para ca
 
 | Sección | Lo que comprueba |
 | --- | --- |
-| **Para que podamos contactarte** | Tienes un método, cada método que añadiste está verificado, y al menos uno está en un canal que el proyecto ha activado |
+| **Para que podamos contactarte** | Tienes un método, cada método que añadiste está verificado, al menos uno está en un canal que el proyecto ha activado, y ninguno es un número cuyos últimos avisos no se entregaron |
 | **Cómo quieres que te avisen** | Cada gravedad tiene una regla, en cada una de las cuatro pestañas de **Cómo contactarme** |
 | **Mantenerse informado** | Te enteras de cuándo empieza un turno, y cada canal que activaste en **Ajustes de notificaciones** tiene detrás un método verificado |
 | **Deseable** | Un número para llamadas entrantes, tus cuentas de Slack y Microsoft Teams, un enlace de calendario y tus campos de perfil |
@@ -82,12 +82,12 @@ Cada método que verifiques después recibe las mismas reglas: una regla para ca
 | --- | --- |
 | **Ya está todo listo** | Los avisos te llegan, y no queda nada por hacer |
 | **Todavía quedan algunas cosas por configurar** | Una gravedad no tiene regla, o un paso aún no está hecho |
-| **Todavía nada puede contactarte** | Ninguno de tus métodos se puede usar: ninguno está verificado, o cada uno verificado está en un canal que este proyecto ha desactivado |
+| **Todavía nada puede contactarte** | Ninguno de tus métodos se puede usar: ninguno está verificado, o cada uno verificado está en un canal que este proyecto ha desactivado o es un número cuyos últimos avisos no se entregaron |
 | **Ya lo tienes todo configurado y ahora no estás de guardia** | Todo está listo para el día en que una política te nombre |
 
 Mientras quede un paso, los **Ajustes de usuario** se abren en esta lista, y en **Métodos de notificación** cuando ya no queda nada esencial. Un enlace a cualquier otra página de los **Ajustes de usuario** sigue abriendo esa página.
 
-Cuando estás en una política de guardia y tu configuración no está terminada, la campana de la parte superior de cada página muestra **Termina de configurar tus notificaciones**, y por qué: nada puede contactarte, una gravedad no tiene regla, o tu proyecto pide un método telefónico que no has verificado. Abre esta lista, o **Cómo contactarme** para el teléfono. **Ocultar durante una semana** la oculta en este navegador, y desaparece sola en cuanto tu configuración está terminada.
+Cuando estás en una política de guardia y tu configuración no está terminada, la campana de la parte superior de cada página muestra **Termina de configurar tus notificaciones**, y por qué: tus últimos avisos no se entregaron, nada puede contactarte, una gravedad no tiene regla, o tu proyecto pide un método telefónico que no has verificado. Abre esta lista, o **Cómo contactarme** para el teléfono. **Ocultar durante una semana** la oculta en este navegador, y desaparece sola en cuanto tu configuración está terminada.
 
 ## Cuando ninguna regla coincide
 

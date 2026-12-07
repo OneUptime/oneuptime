@@ -276,6 +276,9 @@ describe("the project's default Twilio config", () => {
       [
         "_id",
         "usedFor",
+        "providerType",
+        "providerConfig",
+        "providerSecrets",
         "twilioAccountSID",
         "twilioAuthToken",
         "twilioPrimaryPhoneNumber",

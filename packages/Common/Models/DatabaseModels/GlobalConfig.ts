@@ -32,6 +32,11 @@ import {
   CallAndSmsProvider,
   DEFAULT_CALL_AND_SMS_PROVIDER,
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
+import {
+  CALL_CAPABLE_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+  SMS_CAPABLE_PROVIDER_TYPES,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import { Column, Entity } from "typeorm";
 
 /*
@@ -884,6 +889,120 @@ export default class GlobalConfig extends GlobalConfigModel {
     update: [],
   })
   @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: [...SMS_CAPABLE_PROVIDER_TYPES],
+    title: "SMS Provider",
+    description:
+      "Independent provider used to send server SMS messages. When unset, falls back to Send SMS and Calls Through.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public smsProvider?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: [...CALL_CAPABLE_PROVIDER_TYPES],
+    title: "Call Provider",
+    description:
+      "Independent provider used to place server voice calls. When unset, falls back to Send SMS and Calls Through.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+    unique: false,
+  })
+  public callProvider?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "SMS Provider Configuration",
+    description:
+      "Non-secret settings for the configured server SMS providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public smsProviderConfig?: JSONObject = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "SMS Provider Secrets",
+    description:
+      "Encrypted credentials for the configured server SMS providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public smsProviderSecrets?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Call Provider Configuration",
+    description:
+      "Non-secret settings for the configured server voice call providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public callProviderConfig?: JSONObject = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Call Provider Secrets",
+    description:
+      "Encrypted credentials for the configured server voice call providers, keyed by provider type.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public callProviderSecrets?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
     type: TableColumnType.VeryLongText,
     encrypted: true,
     title: "Meta WhatsApp Access Token",
@@ -1452,6 +1571,120 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public resendFromName?: string = undefined;
 
+  /*
+   * WHAT THE MAIL SERVICE'S EVENTS ARE SIGNED WITH (#12950): bounces, spam
+   * complaints and deliveries, posted to /notification/email/events/<mail
+   * service> (EmailEvents). An event that is not signed with what is saved
+   * here is refused, and a mail service with nothing saved has its events
+   * refused. Each secret is encrypted at rest; SendGrid's verification key
+   * is a public key, and an SNS topic's ARN names a topic.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "SendGrid Event Webhook Verification Key",
+    description:
+      "The public key SendGrid signs its Event Webhook's events with, from its Mail Settings.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public sendgridEventWebhookVerificationKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Mailgun Webhook Signing Key",
+    description:
+      "The HTTP webhook signing key Mailgun signs its events with. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public mailgunWebhookSigningKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Postmark Webhook Username",
+    description:
+      "The username of the basic auth Postmark sends with its webhooks' events.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public postmarkWebhookUsername?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Postmark Webhook Password",
+    description:
+      "The password of the basic auth Postmark sends with its webhooks' events. Encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public postmarkWebhookPassword?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Resend Webhook Signing Secret",
+    description:
+      'The signing secret of the Resend webhook, starting with "whsec_". Encrypted at rest.',
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public resendWebhookSigningSecret?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    title: "Amazon SNS Topic ARNs",
+    description:
+      "The Amazon SNS topics Amazon SES sends bounces, complaints and deliveries to, one a line.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public amazonSesEventTopicArns?: string = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -1596,7 +1829,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Email,
     title: "Admin Notification Email",
     description:
-      "Email to send admin notifications to (when probes are offline, etc.)",
+      "Where OneUptime emails about this server, such as a probe that goes offline, a new version, or an outage notification about anything but email.",
   })
   @Column({
     type: ColumnType.Email,
@@ -1608,10 +1841,12 @@ export default class GlobalConfig extends GlobalConfigModel {
   public adminNotificationEmail?: Email = undefined;
 
   /*
-   * Where OneUptime texts the master admins when the server's email stops
-   * working or every global probe stops reporting, and when they work again
-   * (#6879, Types/ServerSending/ServerAlerts). Null: no SMS. A master
-   * admin's choice, on Settings > Emails.
+   * Where OneUptime texts the master admins when something on the server
+   * stops working - each subject of Types/ServerSending/ServerAlerts: its
+   * email, its other channels, its probes, its background work, its
+   * datastores, its backups, what OneUptime Health finds to fix - and when
+   * it works again (#6879, #12804). Null: no SMS. A master admin's choice,
+   * on Settings > Emails.
    */
   @ColumnAccessControl({
     create: [],
@@ -1622,7 +1857,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Phone,
     title: "Server Alert Phone Number",
     description:
-      "Where OneUptime texts master admins when this server's email stops working or its global probes stop reporting, and when they work again.",
+      "Where OneUptime texts master admins when something on this server stops working, such as its email, probes or backups, and when it works again.",
   })
   @Column({
     type: ColumnType.Phone,
@@ -1647,7 +1882,7 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.Boolean,
     title: "Server Alerts by Push",
     description:
-      "Whether master admins get push notifications on their own devices when this server's email stops working or its global probes stop reporting.",
+      "Whether master admins get a push on their own devices when something on this server stops working, such as its email, probes or backups.",
   })
   @Column({
     type: ColumnType.Boolean,
@@ -1669,13 +1904,63 @@ export default class GlobalConfig extends GlobalConfigModel {
     type: TableColumnType.JSON,
     title: "Server Alert State",
     description:
-      "What OneUptime last told master admins about this server's email and global probes, and when.",
+      "What OneUptime last told master admins about each thing on this server that can stop working, and when.",
   })
   @Column({
     type: ColumnType.JSON,
     nullable: true,
   })
   public serverAlertState?: JSONObject = undefined;
+
+  /*
+   * Where those alerts go beside the master admins (#12789, Types/
+   * ServerSending/ServerAlertDestinations): webhooks, Slack, Microsoft
+   * Teams, PagerDuty, Opsgenie and OneUptime projects, with the secrets
+   * and keys each is sent with. Stored encrypted as a whole, as every
+   * credential column of this row is, and written only by the routes that
+   * check each (ROOT_ONLY_SERVER_ALERT_DESTINATION_COLUMNS).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.VeryLongText,
+    encrypted: true,
+    title: "Server Alert Destinations",
+    description:
+      "Where OneUptime sends its alerts about this server beside the master admins: webhooks, Slack, Microsoft Teams, PagerDuty, Opsgenie and OneUptime projects.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    nullable: true,
+  })
+  public serverAlertDestinations?: string = undefined;
+
+  /*
+   * Whether the master admins and the Admin Notification Email are emailed
+   * the week of OneUptime Health on Monday mornings (#12801, Workers'
+   * InstanceHealth:WeeklyHealthDigest). Null, as on every server until a
+   * master admin chooses: yes on a self-hosted server, no on OneUptime
+   * Cloud (isWeeklyHealthDigestOnByDefault).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Weekly Health Digest",
+    description:
+      "Whether master admins and the Admin Notification Email are emailed the week of OneUptime Health on Monday mornings, when there is something to say.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+  })
+  public isWeeklyHealthDigestOn?: boolean = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -2086,6 +2371,82 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public latestReleaseCheckedAt?: Date = undefined;
+
+  /*
+   * The release channel latestReleaseVersion is the newest release of
+   * (#12895, Types/UpdateCheck/ReleaseChannel.ts): "stable" on an
+   * installation that follows the stable channel (UPDATE_CHANNEL), else
+   * "release". A version read for the other channel - the channel changed
+   * since - is no answer, and the check reads it again. Null, as for a
+   * version read before there were channels, is the release channel.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Latest Release Channel",
+    description:
+      "The release channel the latest release version is the newest release of: release or stable. Null for the release channel.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public latestReleaseChannel?: string = undefined;
+
+  /*
+   * The releases above the version this installation ran when the update
+   * check last read them, with the breaking changes each one's notes list
+   * (#12885, Types/UpdateCheck/NewerReleases.ts): a cache, like the
+   * latestRelease* columns, written only by the worker
+   * (GlobalConfigService.ROOT_ONLY_UPDATE_CHECK_COLUMNS). What lies between
+   * the version that runs and the latest is worked out when it is read, so
+   * an upgrade shortens the list at once.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Newer Releases",
+    description:
+      "The OneUptime releases newer than the version this installation ran at the last update check, as GitHub listed them: each one's version, when it came out and the breaking changes its release notes list.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public newerReleases?: JSONObject = undefined;
+
+  /*
+   * The newest version whose migrations completed here (#12864), written by
+   * OneUptime itself once the data migrations are done; an older version
+   * finishing them later leaves it. The migrate Job refuses an upgrade that
+   * skips a major version from it (Server/Utils/Database/MigratedVersion.ts).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    title: "Last Migrated Version",
+    description:
+      "The newest OneUptime version whose database migrations completed on this installation, for example 18.3.0. An upgrade that skips a major version from it is refused. Null until a version that records it has migrated.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    nullable: true,
+  })
+  public lastMigratedVersion?: string = undefined;
 
   /*
    * The security advisories OneUptime published on GitHub, as of the last
@@ -2514,19 +2875,24 @@ export default class GlobalConfig extends GlobalConfigModel {
     read: [],
     update: [],
   })
+  /*
+   * On by default, as every other capacity check is (#12783): a server says
+   * it is running out of room unasked. Turned off, ClickHouse's disk sends
+   * no email and no Master Admin Alert.
+   */
   @TableColumn({
     type: TableColumnType.Boolean,
     title: "ClickHouse Capacity Notifications",
     description:
       "Notify master administrators when ClickHouse capacity rises above the configured threshold.",
-    defaultValue: false,
+    defaultValue: true,
     isDefaultValueColumn: true,
     required: true,
   })
   @Column({
     type: ColumnType.Boolean,
     nullable: false,
-    default: false,
+    default: true,
   })
   public clickhouseCapacityNotificationEnabled?: boolean = undefined;
 
@@ -3261,6 +3627,55 @@ export default class GlobalConfig extends GlobalConfigModel {
   public serverSendingHealth?: JSONObject = undefined;
 
   /*
+   * What the server remembers of the Slack app it runs with (#12944, Types/
+   * Workspace/WorkspaceAppHealth): when Slack's last request was accepted,
+   * since when its requests are refused for their signature, and how the
+   * last token exchanges with the app's client ID and secret went. Written
+   * by OneUptime only (isRoot), as Slack is used: GlobalConfigService
+   * refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Slack App Health",
+    description:
+      "What this server remembers of the Slack app it runs with: when Slack's last request was accepted, since when its requests are refused for their signature, and how its last token exchanges went.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public slackAppHealth?: JSONObject = undefined;
+
+  /*
+   * What the server remembers of the Microsoft Teams app it runs with
+   * (#12944): when Microsoft Entra ID last gave the bot a token, since when
+   * it refuses the app's sign-in and its error (an expired client secret:
+   * AADSTS7000222), and the server's own last check. Written by OneUptime
+   * only (isRoot), as the bot signs in.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Microsoft Teams App Health",
+    description:
+      "What this server remembers of the Microsoft Teams app it runs with: when Microsoft Entra ID last signed it in, since when it refuses the app's sign-in and why, and when the server last checked it.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public microsoftTeamsAppHealth?: JSONObject = undefined;
+
+  /*
    * What the server's admins chose on its setup checklist (Types/ServerSetup/
    * ServerSetupChecklist): a check the server does without ("We will use
    * email and push only"), one done some way the server cannot see ("This
@@ -3312,6 +3727,34 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public backupScriptLastRun?: JSONObject = undefined;
+
+  /*
+   * What the scheduled doctor last reported (Types/InstallationHealth/
+   * HostChecks, issue #12820): the last report of `npm run doctor` on the
+   * Docker Compose server ("host") and of the Helm chart's doctor CronJob
+   * ("cluster"), each with when it came - the findings' ids, levels,
+   * words and fixes, never a log line. Null until a doctor first reports.
+   * Written by OneUptime only (isRoot), from POST
+   * /api/admin/health/host-checks, which takes the server's cluster key:
+   * GlobalConfigService refuses a write through the CRUD API, so no session
+   * can clear what the host or the cluster said.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Host Checks",
+    description:
+      "The last report of the scheduled doctor from the host and from the cluster: what each found, and when it reported.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public hostChecks?: JSONObject = undefined;
 
   /*
    * Whether OneUptime asks people how things went (issue #6832): the
@@ -3423,6 +3866,34 @@ export default class GlobalConfig extends GlobalConfigModel {
     nullable: true,
   })
   public helpAndSupport?: JSONObject = undefined;
+
+  /*
+   * Whether this OneUptime sends its own metrics, traces and logs to a
+   * project of its own (issue #12833, Types/SelfMonitoring/SelfMonitoring):
+   * { enabled, projectId, telemetryIngestionKeyId, dashboardId, monitorIds,
+   * changedAt, changedByUserId }. Null until a master admin turns on Admin
+   * Dashboard > Settings > Monitor This OneUptime; what was made is kept
+   * while it is off. The App's services read it every minute, and tell the
+   * global probes. Written by OneUptime only (isRoot), through the page's
+   * own route, which makes the project, its key, dashboard and monitors:
+   * GlobalConfigService refuses a write through the CRUD API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    title: "Self Monitoring",
+    description:
+      "Whether this OneUptime sends its own metrics, traces and logs to a project of its own, which project, and who turned it on or off.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public selfMonitoring?: JSONObject = undefined;
 
   /*
    * Self-hosted opt-in (issue #11265): whether SMS and voice call notifications

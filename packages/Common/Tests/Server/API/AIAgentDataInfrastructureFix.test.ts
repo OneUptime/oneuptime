@@ -16,6 +16,8 @@ import CodeRepository from "../../../Models/DatabaseModels/CodeRepository";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../Types/AI/AIRunType";
 import CodeFixTaskContext, {
+  CostOptimizationFixTaskContext,
+  CostOptimizationTargetKind,
   InfrastructureFixTaskContext,
   getInfrastructureFixFolder,
   getInfrastructureFixTaskContext,
@@ -281,5 +283,164 @@ describe("reading an infrastructure fix's context", () => {
     ).toBeNull();
     expect(getInfrastructureFixFolder(["main.tf"])).toBeNull();
     expect(getInfrastructureFixFolder(undefined)).toBeNull();
+  });
+});
+
+describe("a cost optimization fix's task details", () => {
+  let projectId: ObjectID;
+  let taskId: ObjectID;
+  let workerId: ObjectID;
+  let repositoryId: ObjectID;
+
+  const COST_FIX: CostOptimizationFixTaskContext = {
+    targetKind: CostOptimizationTargetKind.KubernetesWorkload,
+    title: "Right-size checkout-api (api) requests in production",
+    request: "Reduce CPU request from 2 to 500m with 25% headroom.",
+    resourceName: "checkout-api",
+    namespace: "production",
+    controllerKind: "Deployment",
+    controllerName: "checkout-api",
+    containerName: "api",
+    serviceName: "checkout-api",
+    codeKind: "gitops",
+    managedAs: "Helm",
+    paths: [
+      "charts/checkout-api/values-prod.yaml",
+      "charts/checkout-api/templates/deployment.yaml",
+    ],
+    sizing: {
+      currentCpuCores: 2,
+      recommendedCpuCores: 0.5,
+      observedCpuP95Cores: 0.4,
+      safetyFloorCpuCores: 0.5,
+      headroomPercent: 25,
+    },
+    estimatedMonthlySavingsUsd: 180,
+    expectedSavingsPercent: 45,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    projectId = ObjectID.generate();
+    taskId = ObjectID.generate();
+    workerId = ObjectID.generate();
+    repositoryId = ObjectID.generate();
+
+    jest.spyOn(CodeFixAgentAuth, "checkCredential").mockResolvedValue(
+      credentialCheckProving({
+        id: workerId,
+        projectId,
+        source: CodeFixAgentSource.AIAgent,
+      }),
+    );
+    jest
+      .spyOn(CodeFixAgentAuth, "deniesAccessToProject")
+      .mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function costRun(taskContext: CodeFixTaskContext | undefined): AIRun {
+    return {
+      id: taskId,
+      projectId,
+      runType: AIRunType.CodeFix,
+      status: AIRunStatus.Running,
+      aiAgentId: workerId,
+      codeFixTaskType: CodeFixTaskType.FixCostOptimization,
+      codeRepositoryId: repositoryId,
+      taskContext,
+    } as unknown as AIRun;
+  }
+
+  async function callCostRoute(): Promise<void> {
+    const req: ExpressRequest = {
+      params: {},
+      query: {},
+      body: {
+        aiAgentId: ObjectID.generate().toString(),
+        aiAgentKey: "agent-key",
+        taskId: taskId.toString(),
+      },
+      headers: {},
+    } as unknown as ExpressRequest;
+
+    await mockRouter
+      .match("POST", DETAILS_ROUTE)
+      .handlerFunction(
+        req,
+        {} as ExpressResponse,
+        jest.fn() as unknown as NextFunction,
+      );
+  }
+
+  test("serves costOptimizationFix context and pinned project-scoped repository", async () => {
+    jest
+      .spyOn(AIRunService, "findOneById")
+      .mockResolvedValue(costRun({ costOptimizationFix: COST_FIX }));
+    const repositoryRead: SpyInstance<typeof CodeRepositoryService.findOneBy> =
+      jest.spyOn(CodeRepositoryService, "findOneBy").mockResolvedValue({
+        id: repositoryId,
+        name: "gitops-infra",
+        organizationName: "acme",
+        repositoryName: "gitops-infra",
+        mainBranchName: "main",
+      } as unknown as CodeRepository);
+
+    await callCostRoute();
+
+    expect(thrownError()).toBeUndefined();
+    const answer: JSONObject = jsonResponse()!;
+
+    expect(answer).toEqual(
+      expect.objectContaining({
+        subjectType: "infrastructure",
+        subjectTitle: COST_FIX.title,
+        serviceName: "checkout-api",
+        costOptimizationFix: expect.objectContaining({
+          resourceName: "checkout-api",
+          expectedSavingsPercent: 45,
+        }),
+      }),
+    );
+    expect(answer["repositories"]).toEqual([
+      expect.objectContaining({
+        id: repositoryId.toString(),
+        servicePathInRepository: "charts/checkout-api",
+      }),
+    ]);
+    expect(repositoryRead.mock.calls[0]![0].query).toEqual(
+      expect.objectContaining({
+        _id: repositoryId.toString(),
+        projectId,
+      }),
+    );
+  });
+
+  test("returns resolutionError when pinned repository is disconnected", async () => {
+    jest
+      .spyOn(AIRunService, "findOneById")
+      .mockResolvedValue(costRun({ costOptimizationFix: COST_FIX }));
+    jest.spyOn(CodeRepositoryService, "findOneBy").mockResolvedValue(null);
+
+    await callCostRoute();
+
+    expect(jsonResponse()).toEqual(
+      expect.objectContaining({
+        repositories: [],
+        resolutionError: expect.stringContaining("no longer connected"),
+      }),
+    );
+  });
+
+  test("fails closed with BadDataException when costOptimizationFix context is missing", async () => {
+    jest.spyOn(AIRunService, "findOneById").mockResolvedValue(costRun({}));
+
+    await callCostRoute();
+
+    expect(jsonResponse()).toBeUndefined();
+    expect(thrownError()).toBeInstanceOf(BadDataException);
   });
 });

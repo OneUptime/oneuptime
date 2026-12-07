@@ -1681,6 +1681,43 @@ describe("isPreventiveInsightAboutScope", () => {
     }
   });
 
+  test("RUM UX regressions are matched by the RUM application id prefix in their fingerprints", () => {
+    const cases: Array<[AIInsightType, string, string]> = [
+      [
+        AIInsightType.RumFrustrationSpike,
+        `rum-frustration:${scopeId}:/checkout`,
+        "rum-frustration:other-app:/checkout",
+      ],
+      [
+        AIInsightType.RumWebVitalsRegression,
+        `rum-web-vitals:${scopeId}:lcp:/products/:id`,
+        "rum-web-vitals:other-app:lcp:/products/:id",
+      ],
+      [
+        AIInsightType.ProductFunnelDrop,
+        `product-funnel:${scopeId}:view-123:step-2`,
+        "product-funnel:other-app:view-123:step-2",
+      ],
+    ];
+
+    for (const [insightType, ownFingerprint, otherFingerprint] of cases) {
+      expect(
+        isPreventiveInsightAboutScope({
+          insight: { insightType, fingerprint: ownFingerprint } as AIInsight,
+          scopeId,
+          exceptionOwners: owners,
+        }),
+      ).toBe(true);
+      expect(
+        isPreventiveInsightAboutScope({
+          insight: { insightType, fingerprint: otherFingerprint } as AIInsight,
+          scopeId,
+          exceptionOwners: owners,
+        }),
+      ).toBe(false);
+    }
+  });
+
   test("an insight type a newer server added is never claimed", () => {
     expect(
       isPreventiveInsightAboutScope({
