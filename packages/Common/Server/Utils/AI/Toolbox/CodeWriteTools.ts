@@ -407,6 +407,7 @@ async function evaluateCodeWritePolicy(data: {
   isBranchProtected: boolean;
   changes: Array<CodeHostFileWrite>;
   includeActorApproval: boolean;
+  pullRequestTitle?: string | undefined;
 }): Promise<PolicyGatewayEvaluationResult> {
   const actorUserId: string | undefined = data.ctx.props.userId?.toString();
 
@@ -434,6 +435,9 @@ async function evaluateCodeWritePolicy(data: {
         return change.filePath;
       }),
     },
+    ...(data.pullRequestTitle
+      ? { metadata: { pullRequestTitle: data.pullRequestTitle } }
+      : {}),
     ...(data.ctx.conversationId
       ? { correlationId: data.ctx.conversationId.toString() }
       : {}),
@@ -1233,6 +1237,7 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
         isBranchProtected: false,
         changes,
         includeActorApproval: true,
+        pullRequestTitle: title,
       });
 
     if (!prPolicy.decision.allowed) {
