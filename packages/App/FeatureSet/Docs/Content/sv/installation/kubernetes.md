@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Det hittar själv Helm-releasen och dess namnrymd; ange dem med `--namespace` och `--release` när det inte kan. Medan OneUptime inte svarar laddar du ned skriptet från `https://oneuptime.com/install/diagnose`, den senaste versionens, som även kontrollerar tidigare versioner. Det avslutas med `1` när något behöver åtgärdas, och med `2` när det inte kunde köra en kontroll.
 
-### Check it without bash
+### Kontrollera den utan bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+På en dator utan bash, Windows inräknat, kontrollerar [OneUptime CLI](/docs/cli/index) releasen med enbart `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Det hittar releasen och dess namnrymd som `diagnose.sh` gör, och tar `--namespace`, `--release`, `--context`, `--logs` och `--json` som det gör. Det kontrollerar det som går fel först, med de id:n som `diagnose.sh` ger sina fynd och samma slutkoder: varje podd och varför en inte startar, noderna, migrate-jobbet vid en uppgradering, volymerna, autoskalningen, vad diagrammet hittade i dina värden, vad OneUptime säger är fel med sig självt, och adressen som användarna öppnar, från din dator. `diagnose.sh` kontrollerar också databaserna inifrån deras poddar, resursanvändningen och ingressen, och skriver supportpaketet.
 
 ## Säkerhetskopiera dina data
 

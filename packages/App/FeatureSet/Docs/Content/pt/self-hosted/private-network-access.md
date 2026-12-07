@@ -170,7 +170,7 @@ Os próprios serviços do OneUptime são sempre alcançados diretamente, diga o 
 
 Para ver o que o servidor usa, abra o Pacote de suporte no Admin Dashboard. O `outboundProxy` dele nomeia o proxy pelo host e pela porta, nunca pelo nome de usuário ou pela senha, e lista os hosts alcançados diretamente, diga o `NO_PROXY` o que disser.
 
-To see what gets through, open **Network & domains** under **Integridade do OneUptime** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+Para ver o que passa, abra **Rede e domínios** em **Integridade do OneUptime** no Admin Dashboard e escolha **Executar novamente**. O cartão **Saída** dessa página se conecta a cada serviço que as suas configurações usam, como as próprias requisições do OneUptime fazem, e diz, para cada um, se a conexão foi direta ou pelo proxy, e o que a impediu: um nome que não resolve, um firewall que recusa ou descarta a conexão, o proxy recusando o túnel (`407` quando ele não aceitou o nome de usuário e a senha) ou um certificado assinado por uma autoridade em que o servidor não confia.
 
 ## Confiar na sua própria autoridade certificadora
 
@@ -196,7 +196,7 @@ No Docker Compose, o arquivo fica no servidor, e o Docker Compose o monta em tod
 
 ## Sondas e monitores
 
-Quatro tipos de monitor são afetados: **API**, **Site**, **Página de status externa** e **Código JavaScript personalizado**. Numa sonda padrão, eles podem alcançar destinos HTTP(S) públicos, mas recusam o espaço de endereços privado. Os monitores API, Website e Página de status externa validam e fixam os resultados de DNS em cada conexão e revalidam cada redirecionamento; o Código JavaScript personalizado aplica a mesma política de endereços na ponte da sua sandbox.
+Cinco tipos de monitor são afetados: **API**, **Site**, **Página de status externa**, **Código JavaScript personalizado** e **Monitor sintético**. Numa sonda padrão, eles podem alcançar destinos HTTP(S) públicos, mas recusam o espaço de endereços privado. Os monitores API, Website e Página de status externa validam e fixam os resultados de DNS em cada conexão e revalidam cada redirecionamento; o Código JavaScript personalizado aplica a mesma política de endereços na ponte da sua sandbox; o navegador de um monitor sintético e as requisições HTTP do script dele saem todos por um proxy na sonda que aplica essa política a cada página, requisição, WebSocket e redirecionamento, conectando-se só ao endereço que verificou; uma navegação que ele recusa falha com o motivo como erro do script e é citada no registro da execução.
 
 A chave é lida pelo **processo da sonda a partir do seu próprio ambiente**, não do ambiente do servidor de API, e toda sonda a lê: as incluídas no Docker Compose, as que o chart do Helm implanta e qualquer [sonda personalizada](/docs/probe/custom-probe) que você mesmo execute. Quem implanta uma sonda controla o ambiente dela, e é quem sabe qual rede essa sonda consegue ver – uma sonda personalizada costuma ser outra máquina, muitas vezes operada por outra pessoa, e nunca lê a configuração do servidor de API.
 
