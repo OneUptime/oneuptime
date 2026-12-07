@@ -33,6 +33,7 @@ const {
   tlsSettingInConfigFindings,
   trustedCaFileFindings,
 } = require("./TrustedCaCertificates");
+const { ownCertificateFindings } = require("./OwnCertificate");
 const {
   makePrivate,
   sharedFindingOf,
@@ -2075,6 +2076,23 @@ const run = async (options) => {
               : finding.message,
           };
         }),
+    );
+    /*
+     * Your own certificate for HOST: the files SSL_CERTIFICATE_FILE and
+     * SSL_CERTIFICATE_KEY_FILE name, checked as the ingress checks them
+     * before it serves them (OwnCertificate.js, #12971).
+     */
+    report(
+      ownCertificateFindings({ settings: settings, cwd: cwd }).map(
+        (finding) => {
+          return {
+            level: finding.level,
+            message: finding.fix
+              ? `${finding.message} ${finding.fix}`
+              : finding.message,
+          };
+        },
+      ),
     );
     // A name in config.env that reaches no part of OneUptime (ConfigSettings.js).
     report(

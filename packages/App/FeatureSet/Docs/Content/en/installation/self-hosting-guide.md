@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Already running a reverse proxy, such as Caddy, Nginx or a load balancer? Keep `PROVISION_SSL=false`, set `HTTP_PROTOCOL=https` and `TRUSTED_PROXY_HOPS=2`, and see [Use your own reverse proxy](/docs/installation/docker-compose#use-your-own-reverse-proxy).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Set these in `values.yaml`, then apply them:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 To end TLS at an ingress controller of your own instead, keep `ssl.provision` off, set `httpProtocol: https`, and set `ingress.enabled: true` with your controller's `ingress.className`. The chart then makes its gateway's Service internal and sets `trustedProxyHops`, so OneUptime sees each visitor's own address.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **It worked when** `https://oneuptime.example.com` opens with no certificate warning. The first certificate usually arrives within a few minutes. Trying OneUptime on `localhost`? Skip this step: a certificate needs a domain name. From then on, OneUptime Health in the Admin Dashboard checks the certificate people get at this address, whoever serves it, and emails the master admins when browsers refuse it or it is about to expire. A server that cannot open its own address, behind hairpin NAT or split DNS, says it could not check: an SSL Certificate monitor on the address, in any project, watches the certificate from outside instead.

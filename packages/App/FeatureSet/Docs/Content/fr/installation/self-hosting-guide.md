@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Vous avez déjà un reverse proxy, comme Caddy, Nginx ou un répartiteur de charge ? Gardez `PROVISION_SSL=false`, réglez `HTTP_PROTOCOL=https` et `TRUSTED_PROXY_HOPS=2`, et lisez [Utiliser votre propre reverse proxy](/docs/installation/docker-compose#utiliser-votre-propre-reverse-proxy).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Réglez ces valeurs dans `values.yaml`, puis appliquez-les :
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 Pour terminer TLS sur un contrôleur d'ingress à vous à la place, laissez `ssl.provision` désactivé, définissez `httpProtocol: https`, et définissez `ingress.enabled: true` avec la `ingress.className` de votre contrôleur. Le chart rend alors interne le Service de sa passerelle et définit `trustedProxyHops`, pour que OneUptime voie l'adresse propre de chaque visiteur.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Cela a fonctionné quand** `https://oneuptime.example.com` s'ouvre sans avertissement de certificat. Le premier certificat arrive en général en quelques minutes. Vous essayez OneUptime sur `localhost` ? Sautez cette étape : un certificat demande un nom de domaine. Dès lors, Santé OneUptime, dans l'Admin Dashboard, vérifie le certificat que les gens obtiennent à cette adresse, quel que soit celui qui le sert, et prévient les administrateurs principaux par e-mail quand les navigateurs le refusent ou qu'il est sur le point d'expirer. Un serveur qui ne peut pas ouvrir sa propre adresse, derrière un NAT en épingle (hairpin NAT) ou un DNS scindé (split DNS), indique qu'il n'a pas pu vérifier : un moniteur de certificat SSL sur l'adresse, dans n'importe quel projet, surveille alors le certificat depuis l'extérieur.

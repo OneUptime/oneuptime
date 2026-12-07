@@ -3361,6 +3361,43 @@ export const INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS: Readonly<
   [ServedCertificateState.Ok]: null,
 };
 
+/*
+ * The same, when the ingress serves your own certificate for HOST
+ * (SSL_CERTIFICATE_FILE, #12971): its temporary one means yours cannot be
+ * served, and a renewed one goes where its files or Secret are. A state
+ * left out says what INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS says.
+ */
+const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX: string =
+  translationKey(
+    "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.",
+  );
+
+export const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS: Readonly<
+  Partial<
+    Record<ServedCertificateState, { words?: string | undefined; fix: string }>
+  >
+> = {
+  [ServedCertificateState.Placeholder]: {
+    words: translationKey(
+      "People who open https://{{address}} get a temporary certificate, which browsers refuse: the ingress cannot serve your own certificate.",
+    ),
+    fix: translationKey(
+      "The ingress's log says why, as npm run doctor (Docker Compose) and diagnose.sh (Kubernetes) do: a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read. Fix that, and the ingress serves your certificate within a minute or two, with no restart.",
+    ),
+  },
+  [ServedCertificateState.Untrusted]: {
+    fix: translationKey(
+      "Put your certificate, followed by its whole chain, in the file SSL_CERTIFICATE_FILE names (Docker Compose) or the Secret ssl.certificate.existingSecret names (Kubernetes). If your own certificate authority issued it, have OneUptime trust that authority too: TRUSTED_CA_CERTIFICATES_FILE, or ssl.trustedCaBundle.",
+    ),
+  },
+  [ServedCertificateState.Expired]: {
+    fix: INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX,
+  },
+  [ServedCertificateState.ExpiringSoon]: {
+    fix: INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX,
+  },
+};
+
 // An issuer that does not name itself, as a TLS finding names it.
 const SERVED_CERTIFICATE_UNNAMED_ISSUER: string = "an unnamed issuer";
 
@@ -7145,6 +7182,12 @@ export default class InstallationHealthUtil {
       return [];
     }
 
+    // Your own certificate for HOST (#12971): where its fix is.
+    const own: { words?: string | undefined; fix: string } | undefined =
+      served.isOwnCertificate
+        ? INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS[served.state]
+        : undefined;
+
     const hasHostFinding: boolean = (facts.tlsCertificateIssues || []).some(
       (cert: InstallationHealthTlsCertificateIssue): boolean => {
         return cert.isPrimaryHost === true;
@@ -7181,8 +7224,8 @@ export default class InstallationHealthUtil {
           INSTALLATION_HEALTH_WORDS[
             InstallationHealthFindingId.TlsServedCertificate
           ].title,
-        words: variant.words,
-        fix: variant.fix,
+        words: own?.words || variant.words,
+        fix: own?.fix || variant.fix,
         values: values,
         plurals:
           served.state === ServedCertificateState.ExpiringSoon

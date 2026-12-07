@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 68861,
-    "untranslated": 7120
+    "keys": 69246,
+    "untranslated": 7113
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -69,6 +69,7 @@
     "Hello world",
     "HostProcess",
     "Hypervisor",
+    "ICMP Ping",
     "INP 120 ms",
     "INP 168 ms",
     "INP 190 ms",

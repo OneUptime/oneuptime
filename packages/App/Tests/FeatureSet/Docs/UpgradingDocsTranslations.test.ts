@@ -499,7 +499,7 @@ const PROSE_LEADS: Array<string> = [
   "A new on-call rule made through the API or with Terraform starts on Key updates only.",
   "The background check of Incoming Request monitors reads only the request as it came.",
   // Other changes in 18.
-  "From the release after 18.3.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.",
+  "From the release after 18.4.0, ClickHouse's disk tells the master admins when it is filling, on every self-hosted server, existing ones too.",
   "the upgrade turns it on where it was off",
   "A self-hosted server deletes notification logs after 30 days and run logs after 90 days, unless its admin keeps them longer.",
   "Incidents, alerts and monitor status changes keep the whole check behind them for 90 days, then its summary, unless a self-hosted server's admin keeps it longer.",

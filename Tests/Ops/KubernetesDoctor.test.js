@@ -1129,14 +1129,17 @@ describe("its options", () => {
     expect(optionsOf(argv).problem).toBe(problem);
   });
 
-  test("--bundle points at diagnose.sh, which writes it on Kubernetes, and exits 2", async () => {
+  test("--bundle points at diagnose.sh from the OneUptime it checks, which writes it on Kubernetes, and exits 2", async () => {
     const { code, report } = await reportOf(clusterOf(), ["--bundle"]);
 
     expect(code).toBe(2);
     expect(report.findings[0].id).toBe("doctor-option-invalid");
+    // As the Kubernetes guide says: the reader's own OneUptime serves the script of its release.
     expect(report.findings[0].fix).toContain(
-      "diagnose.sh | bash -s -- --bundle",
+      "https://<your OneUptime>/install/diagnose -o diagnose.sh",
     );
+    expect(report.findings[0].fix).toContain("bash diagnose.sh --bundle");
+    expect(report.findings[0].fix).not.toMatch(/github/i);
   });
 });
 

@@ -299,7 +299,8 @@ const optionsOf = (argv) => {
       return {
         problem:
           "--bundle is diagnose.sh's on Kubernetes: it gathers the pods' logs and descriptions, the Helm values and OneUptime's own report into one archive.",
-        fix: "Run curl -sSL https://raw.githubusercontent.com/OneUptime/oneuptime/master/HelmChart/Public/diagnose.sh | bash -s -- --bundle, with -n and -r as here, and attach the archive it writes.",
+        // From the OneUptime it checks, as the Kubernetes guide says: GitHub's copy names neither its host nor its release.
+        fix: "Download diagnose.sh from your OneUptime, curl -fsSL https://<your OneUptime>/install/diagnose -o diagnose.sh (from https://oneuptime.com/install/diagnose while yours does not answer), run bash diagnose.sh --bundle, with -n and -r as here, and attach the archive it writes.",
       };
     } else if (COMPOSE_OPTIONS.indexOf(name) !== -1) {
       return {
@@ -1412,7 +1413,8 @@ const defaultRequest = (url) => {
 };
 
 // A line that starts with its own date and time, which --logs then shows as written.
-const DATED_LINE = /^[0-9]{4}[^0-9][0-9]{2}[^0-9][0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}/;
+const DATED_LINE =
+  /^[0-9]{4}[^0-9][0-9]{2}[^0-9][0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}/;
 
 /*
  * Pure: the errors of a log read with --timestamps, as --logs shows them,

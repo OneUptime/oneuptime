@@ -21,6 +21,7 @@
 | 有人关联自己的 Telegram 账户 | Telegram | 可以；也可以轮询 Telegram，什么都不放行 |
 | 有人点击 Slack 或 Microsoft Teams 消息上的按钮 | Slack 或 Microsoft | 否：两者都不公布固定地址 |
 | WhatsApp 报告消息已送达或已读 | Meta | 否：Meta 不公布固定地址 |
+| 服务器的邮件服务报告电子邮件被退信、被标记为垃圾邮件或已送达 | Amazon SNS、SendGrid、Mailgun、Postmark 或 Resend | 仅当邮件服务公布其发送请求所用的地址时可以 |
 
 自托管服务器直接与这些提供商通信，从不经过 OneUptime 自己的服务器，因此不存在需要放行的 OneUptime 地址列表。
 
@@ -79,9 +80,9 @@
 
 警报和确认都不需要任何入站访问。Meta 会把送达回执和已读回执 POST 到 `/api/notification/whatsapp/webhook`；没有这些回执，OneUptime 的 WhatsApp 日志就无法显示消息在被 Meta 接受之后是已送达、已读还是失败了。Meta 会为每个请求签名，并且不公布固定地址。
 
-### Email
+### 电子邮件
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+发送电子邮件不需要任何入站访问。要读取退信和垃圾邮件投诉，服务器的邮件服务会把它们发送到 `POST /api/notification/email/events/<mail service>`，例如 `/api/notification/email/events/sendgrid`；没有这些事件，在邮件服务接受之后才被退信的电子邮件，在电子邮件日志中会一直显示为 **成功**。每个邮件服务都会为其事件签名，OneUptime 会拒绝任何没有用你保存的内容签名的事件：请参阅[读取退信和垃圾邮件投诉](/docs/emails/email-providers#读取退信和垃圾邮件投诉)。
 
 ### Slack 和 Microsoft Teams
 

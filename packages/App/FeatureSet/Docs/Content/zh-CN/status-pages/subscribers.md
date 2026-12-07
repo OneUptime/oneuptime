@@ -118,7 +118,7 @@ flowchart TB
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | 每个窗口内从一个项目发往一个地址的邀请数，该项目的私有状态页和团队合计。 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | 每个窗口内发往一个地址的邀请数，所有项目合计。 |
 
-`config.env` 和 Helm chart 的值都不会传递它们：请自行将它们添加到 `app` 容器的环境中——在 Helm chart 中使用 `app.extraEnv` 或 chart 级别的 `extraEnv`，对于 Docker Compose 则使用 `docker-compose.override.yml`。 `TRUSTED_PROXY_HOPS` 决定按网络的限制计算的是哪个地址。
+在 Docker Compose 上，请在 `config.env` 中设置它们，然后再次运行 `npm start`。Helm chart 的值不会传递它们：请自行将它们添加到 `app` 容器的环境中，使用 `app.extraEnv` 或 chart 级别的 `extraEnv`。 `TRUSTED_PROXY_HOPS` 决定按网络的限制计算的是哪个地址。
 
 ## 让订阅者自己选资源和事件类型
 
@@ -467,7 +467,7 @@ OneUptime 自己的文字使用该语言：主题、标题、标签和按钮、�
 - **自定义 SMTP**：**自定义 SMTP 配置** 让订阅者邮件通过你自己的邮件服务器发送，而不是默认服务器。
 - **Twilio 配置**：**Twilio 配置** 是用于短信订阅者的 Twilio 账户。
 
-When a page's Custom SMTP Config or Twilio Config stops sending, for example because its password or Auth Token changed, its subscribers' messages do not arrive. The **状态** column of its table, under **更多设置** in **项目设置 > 通知 > 通知渠道**, then says **失败** and since when, with what the mail server or Twilio said under **详情**; **配置健康** lists it under **呼叫无法送达**; and the 项目所有者 get one email each time it starts failing. A refusal of one address or number leaves the config as it is. The next message that goes out through it, or saving its settings, clears this.
+当某个页面的自定义 SMTP 配置或 Twilio 配置停止发送时（例如因为其密码或 Auth Token 已更改），其订阅者的消息将无法送达。此时，**项目设置 > 通知 > 通知渠道** 中 **更多设置** 下其表格的 **状态** 列会显示 **失败** 以及开始时间，并在 **详情** 下显示邮件服务器或 Twilio 的回复；**配置健康** 会在 **呼叫无法送达** 下列出它；每次它开始失败时，项目所有者都会收到一封电子邮件。单个地址或号码被拒绝不会改变配置的状态。通过它发出的下一条消息，或保存其设置，都会清除此状态。
 
 如果你有电子邮件订阅者，值得尽早设置自定义 SMTP：来自你自己域名的邮件被过滤的可能性要低得多，在凌晨 2 点阅读它的客户也更有可能信任它。
 

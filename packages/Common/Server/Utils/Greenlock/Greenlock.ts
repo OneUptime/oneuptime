@@ -43,6 +43,11 @@ import CertificateOrderError, {
 import CertificateOrderTrace, {
   CertificateOrderTraceData,
 } from "./CertificateOrderTrace";
+// Your own ACME server, and DNS-01 for HOST (#12984).
+import AcmeServer, { AcmeServerSettings } from "./AcmeServer";
+import AcmeDnsChallenge from "./Dns01/AcmeDnsChallenge";
+import CertificateLifetime from "./CertificateLifetime";
+import { AcmeDnsProvider, AcmeDnsRecord } from "./Dns01/AcmeDnsProvider";
 import { CertificateOrderFailureCause } from "../../../Types/CustomDomain/CertificateOrderFailureCause";
 
 export type TlsCertificateHealthStatus =
@@ -441,8 +446,15 @@ export default class GreenlockUtil {
       },
     );
 
-    // Deduplicate by normalized domain, keeping the certificate that expires latest.
+    /*
+     * Deduplicate by normalized domain, keeping the certificate that expires
+     * latest, with the date it was issued (#12984).
+     */
     const latestByDomain: Map<string, Date> = new Map<string, Date>();
+    const issuedAtByDomain: Map<string, Date | null> = new Map<
+      string,
+      Date | null
+    >();
 
     for (const row of rows) {
       const normalizedDomain: string = (row.domain || "").trim().toLowerCase();
@@ -465,6 +477,7 @@ export default class GreenlockUtil {
       const existing: Date | undefined = latestByDomain.get(normalizedDomain);
       if (!existing || expiresAt.getTime() > existing.getTime()) {
         latestByDomain.set(normalizedDomain, expiresAt);
+        issuedAtByDomain.set(normalizedDomain, row.issuedAt || null);
       }
     }
 
@@ -497,10 +510,16 @@ export default class GreenlockUtil {
         const expiresAt: Date = latestByDomain.get(domain)!;
         const msUntilExpiry: number = expiresAt.getTime() - now.getTime();
         const daysUntilExpiry: number = Math.floor(msUntilExpiry / MS_PER_DAY);
+        // The same share of a shorter life (an ACME server of your own, #12984).
+        const domainWarningWindowMs: number = CertificateLifetime.leadTimeInMs({
+          leadTimeInMs: warningWindowMs,
+          issuedAt: issuedAtByDomain.get(domain),
+          expiresAt: expiresAt,
+        });
         const status: TlsCertificateHealthStatus =
           msUntilExpiry <= 0
             ? "expired"
-            : msUntilExpiry <= warningWindowMs
+            : msUntilExpiry <= domainWarningWindowMs
               ? "expiring_soon"
               : "healthy";
 
@@ -720,19 +739,31 @@ export default class GreenlockUtil {
 
   /*
    * Whether this certificate has reached its own renewal lead time. Expired
-   * certificates are due too.
+   * certificates are due too. One that lives less than 90 days - from an
+   * ACME server of your own, #12984 - is due after the same share of its
+   * life (CertificateLifetime), not on every run.
    */
   public static isDueForRenewal(
-    certificate: { domain?: string | undefined; expiresAt?: Date | undefined },
+    certificate: {
+      domain?: string | undefined;
+      expiresAt?: Date | undefined;
+      issuedAt?: Date | undefined;
+    },
     now: Date,
   ): boolean {
     if (!certificate.domain || !certificate.expiresAt) {
       return false;
     }
 
-    const renewAt: Date = OneUptimeDate.addRemoveDurationInDays(
-      certificate.expiresAt,
-      -GreenlockUtil.getRenewalLeadTimeInDays(certificate.domain),
+    const renewAt: Date = new Date(
+      new Date(certificate.expiresAt).getTime() -
+        CertificateLifetime.leadTimeInMs({
+          leadTimeInMs:
+            GreenlockUtil.getRenewalLeadTimeInDays(certificate.domain) *
+            MS_PER_DAY,
+          issuedAt: certificate.issuedAt,
+          expiresAt: certificate.expiresAt,
+        }),
     );
 
     return !OneUptimeDate.isAfter(renewAt, now);
@@ -851,6 +882,7 @@ export default class GreenlockUtil {
         select: {
           domain: true,
           expiresAt: true,
+          issuedAt: true,
         },
         limit: LIMIT_MAX,
         skip: 0,
@@ -962,6 +994,7 @@ export default class GreenlockUtil {
           select: {
             domain: true,
             expiresAt: true,
+            issuedAt: true,
           },
           sort: {
             expiresAt: SortOrder.Ascending,
@@ -1514,7 +1547,9 @@ export default class GreenlockUtil {
       const acmeAccountKeyInBase64: string =
         await GreenlockUtil.getOrCreateAcmeAccountKeyInBase64();
 
+      // The budget is Let's Encrypt's limits: another ACME server's orders take none of it (#12984).
       if (
+        AcmeServer.isLetsEncrypt() &&
         !(await CertificateOrderBudget.takeSlot({
           reason: data.reason,
           now: OneUptimeDate.getCurrentDate(),
@@ -1576,11 +1611,20 @@ export default class GreenlockUtil {
       return { error: e, cause: CertificateOrderFailureCause.Other };
     }
 
+    const isPrimaryHost: boolean = GreenlockUtil.isPrimaryHost(domain);
+    // Another ACME server than Let's Encrypt, which the words then name (#12984).
+    let acmeServer: AcmeServerSettings | null = null;
+
+    try {
+      acmeServer = AcmeServer.read();
+    } catch {
+      acmeServer = null;
+    }
+
     const answer: CertificateOrderErrorAnswer = CertificateOrderError.describe({
       domain: domain,
       error: e,
-      isPrimaryHost:
-        domain === HostAddressUtil.stripPort(Host.trim().toLowerCase()).trim(),
+      isPrimaryHost: isPrimaryHost,
       isBillingEnabled: IsBillingEnabled,
       networkFailure: trace.networkFailure,
       problem: trace.problem,
@@ -1588,12 +1632,26 @@ export default class GreenlockUtil {
         // Its host and port: never the user name or password it holds.
         return OutboundProxyAgents.getProxyFor(url)?.host || null;
       },
+      certificateAuthority:
+        acmeServer && !acmeServer.isLetsEncrypt
+          ? { host: acmeServer.host, directoryUrl: acmeServer.directoryUrl }
+          : undefined,
+      dnsChallengeProvider: isPrimaryHost
+        ? AcmeDnsChallenge.providerTitle()
+        : undefined,
     });
 
     return {
       error: new ServerException(answer.message),
       cause: answer.cause,
     };
+  }
+
+  // HOST without its port, as CertificateOwners names the primary host.
+  private static isPrimaryHost(domain: string): boolean {
+    return (
+      domain === HostAddressUtil.stripPort(Host.trim().toLowerCase()).trim()
+    );
   }
 
   private static async orderAndStoreCertificate(data: {
@@ -1612,10 +1670,28 @@ export default class GreenlockUtil {
 
     GreenlockUtil.routeAcmeRequests();
 
+    // Let's Encrypt, or the ACME server ACME_DIRECTORY_URL names (#12984).
+    const acmeServer: AcmeServerSettings = AcmeServer.read();
+
     const client: acme.Client = new acme.Client({
-      directoryUrl: acme.directory.letsencrypt.production,
+      directoryUrl: acmeServer.directoryUrl,
       accountKey: acmeAccountKey,
+      ...(acmeServer.externalAccountBinding
+        ? { externalAccountBinding: acmeServer.externalAccountBinding }
+        : {}),
     });
+
+    /*
+     * HOST's name proved with a TXT record through the DNS provider
+     * ACME_DNS_PROVIDER names (DNS-01, #12984), so port 80 can stay closed
+     * to the internet. Custom domains stay on HTTP-01: their zones are their
+     * owners'.
+     */
+    const dnsProvider: AcmeDnsProvider | null = GreenlockUtil.isPrimaryHost(
+      domain,
+    )
+      ? await AcmeDnsChallenge.readProvider()
+      : null;
 
     const [certificateKey, certificateRequest] = await acme.crypto.createCsr({
       commonName: domain,
@@ -1633,12 +1709,38 @@ export default class GreenlockUtil {
       csr: certificateRequest,
       ...(notificationEmail ? { email: notificationEmail } : {}),
       termsOfServiceAgreed: true,
-      challengePriority: ["http-01"], // only http-01 challenge is supported by oneuptime
+      // http-01, or dns-01 for HOST with ACME_DNS_PROVIDER (#12984).
+      challengePriority: dnsProvider ? ["dns-01"] : ["http-01"],
       challengeCreateFn: async (
         authz: acme.Authorization,
         challenge: Challenge,
         keyAuthorization: string,
       ) => {
+        /*
+         * dns-01: the TXT record's value is what acme-client hands in, the
+         * key authorization's digest already.
+         */
+        if (challenge.type === "dns-01" && dnsProvider) {
+          const record: AcmeDnsRecord = {
+            name: AcmeDnsChallenge.recordNameFor(authz.identifier.value),
+            value: keyAuthorization,
+          };
+
+          logger.debug(
+            `Adding the TXT record ${record.name} through ${dnsProvider.title}`,
+            orderLogAttributes,
+          );
+
+          await dnsProvider.addTxtRecord(record);
+
+          logger.debug(
+            `TXT record ${record.name} added through ${dnsProvider.title}`,
+            orderLogAttributes,
+          );
+
+          return;
+        }
+
         // Satisfy challenge here
         /* http-01 */
         if (challenge.type === "http-01") {
@@ -1668,6 +1770,7 @@ export default class GreenlockUtil {
       challengeRemoveFn: async (
         authz: acme.Authorization,
         challenge: Challenge,
+        keyAuthorization: string,
       ) => {
         // Clean up challenge here
 
@@ -1675,6 +1778,34 @@ export default class GreenlockUtil {
           `Removing challenge for domain: ${authz.identifier.value}`,
           orderLogAttributes,
         );
+
+        /*
+         * acme-client goes on whatever this throws, and says nothing: a
+         * record left behind is said here, and does no harm.
+         */
+        if (challenge.type === "dns-01" && dnsProvider) {
+          const recordName: string = AcmeDnsChallenge.recordNameFor(
+            authz.identifier.value,
+          );
+
+          try {
+            await dnsProvider.removeTxtRecord({
+              name: recordName,
+              value: keyAuthorization,
+            });
+          } catch (err) {
+            const reason: string = (
+              err instanceof Error ? err.message : String(err)
+            ).trim();
+
+            logger.warn(
+              `Could not remove the TXT record ${recordName} through ${dnsProvider.title} after the order: ${reason.replace(/\.?$/, ".")} It does no harm: remove it by hand when you like.`,
+              orderLogAttributes,
+            );
+          }
+
+          return;
+        }
 
         if (challenge.type === "http-01") {
           await AcmeChallengeService.deleteBy({

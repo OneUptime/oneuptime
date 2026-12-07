@@ -72,6 +72,31 @@ export interface CertificateOrderErrorFacts {
    * port, never its user name or password), or null for directly.
    */
   proxyOf: (url: URL) => string | null;
+  /*
+   * The ACME server the order went to when it is not Let's Encrypt
+   * (ACME_DIRECTORY_URL, #12984): the words name it in Let's Encrypt's place.
+   */
+  certificateAuthority?: CertificateOrderAuthority | undefined;
+  /*
+   * The DNS provider that added HOST's TXT record, when HOST's name is
+   * proved over DNS (ACME_DNS_PROVIDER, #12984): "Cloudflare".
+   */
+  dnsChallengeProvider?: string | undefined;
+}
+
+// An ACME server other than Let's Encrypt: its host, and its directory.
+export interface CertificateOrderAuthority {
+  host: string;
+  directoryUrl: string;
+}
+
+// What the words call the ACME server, at the start of a sentence and within one.
+interface CertificateOrderAuthorityWords {
+  name: string;
+  inSentence: string;
+  host: string;
+  directoryUrl: string;
+  isLetsEncrypt: boolean;
 }
 
 export interface CertificateOrderErrorAnswer {
@@ -103,13 +128,35 @@ const ACCOUNT_LIMIT_PATTERN: RegExp =
   /new orders|from this account|registrations|this IP address|temporarily prevented|currently pending/i;
 // acme-client's own check of the challenge, before Let's Encrypt is asked.
 const SELF_CHECK_PATTERN: RegExp = /Authorization not found in HTTP response/i;
+// The same check of a DNS-01 challenge's TXT record (#12984).
+const DNS_SELF_CHECK_PATTERN: RegExp =
+  /Authorization not found in DNS TXT record|No TXT records found for name/i;
 const SENTENCE_END_PATTERN: RegExp = /[.!?]$/;
+/*
+ * Node's codes for an HTTPS certificate whose issuer it does not trust: an
+ * ACME server of your own whose certificate authority OneUptime is not told
+ * to trust yet (#12984).
+ */
+const UNTRUSTED_ISSUER_CODES: ReadonlyArray<string> = [
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "CERT_UNTRUSTED",
+];
 
 export default class CertificateOrderError {
   public static describe(
     facts: CertificateOrderErrorFacts,
   ): CertificateOrderErrorAnswer {
     const domain: string = facts.domain;
+
+    if (
+      DNS_SELF_CHECK_PATTERN.test(CertificateOrderError.messageOf(facts.error))
+    ) {
+      return CertificateOrderError.dnsSelfCheckFailed(facts);
+    }
 
     if (CertificateOrderError.isSelfCheckError(facts.error)) {
       return CertificateOrderError.selfCheckFailed(facts, facts.error);
@@ -130,6 +177,7 @@ export default class CertificateOrderError {
         facts,
         unanswered.url,
         CertificateOrderError.networkReason(unanswered),
+        unanswered.code,
       );
     }
 
@@ -142,7 +190,7 @@ export default class CertificateOrderError {
     if (directory) {
       return CertificateOrderError.letsEncryptUnreachable(
         facts,
-        `https://${LETS_ENCRYPT_API_HOST}/directory`,
+        CertificateOrderError.authorityOf(facts).directoryUrl,
         directory[1]
           ? CertificateOrderError.statusReason(Number(directory[1]))
           : "it answered with nothing",
@@ -185,14 +233,19 @@ export default class CertificateOrderError {
       };
     }
 
+    const authority: CertificateOrderAuthorityWords =
+      CertificateOrderError.authorityOf(facts);
+
     return {
       cause: cause,
-      message: `Let's Encrypt refused the certificate for ${domain}: ${CertificateOrderError.sentenceOf(message)} ${CertificateOrderError.nextStepOf(
+      message: `${authority.name} refused the certificate for ${domain}: ${CertificateOrderError.sentenceOf(message)} ${CertificateOrderError.nextStepOf(
         {
           cause: cause,
           domain: domain,
           isPrimaryHost: facts.isPrimaryHost,
           retryAfter: CertificateOrderError.readRetryAfter(message),
+          authority: authority,
+          dnsChallengeProvider: facts.dnsChallengeProvider,
         },
       )}`,
     };
@@ -339,7 +392,53 @@ export default class CertificateOrderError {
 
     return {
       cause: CertificateOrderFailureCause.SelfCheck,
-      message: `OneUptime could not fetch its own challenge at ${challengeUrl} from inside its network${proxy ? ` (through the outbound proxy ${proxy})` : ""}, so it did not ask Let's Encrypt to check the domain: ${CertificateOrderError.selfCheckReason(error, facts.networkFailure)}. Check that ${domain} resolves to this server and answers on port 80 from inside the network too: hairpin NAT, split DNS or the outbound proxy can stop it.`,
+      message: `OneUptime could not fetch its own challenge at ${challengeUrl} from inside its network${proxy ? ` (through the outbound proxy ${proxy})` : ""}, so it did not ask ${CertificateOrderError.authorityOf(facts).inSentence} to check the domain: ${CertificateOrderError.selfCheckReason(error, facts.networkFailure)}. Check that ${domain} resolves to this server and answers on port 80 from inside the network too: hairpin NAT, split DNS or the outbound proxy can stop it.`,
+    };
+  }
+
+  /*
+   * acme-client's own look-up of HOST's TXT record, after the DNS provider
+   * added it (DNS-01, #12984): with the default resolver, then with the
+   * zone's own name servers, for a few minutes.
+   */
+  private static dnsSelfCheckFailed(
+    facts: CertificateOrderErrorFacts,
+  ): CertificateOrderErrorAnswer {
+    const recordName: string = `_acme-challenge.${facts.domain}`;
+    const provider: string = facts.dnsChallengeProvider || "your DNS provider";
+
+    return {
+      cause: CertificateOrderFailureCause.SelfCheck,
+      message: `OneUptime added the TXT record ${recordName} through ${provider}, but could not find it in DNS from this server, so it did not ask ${CertificateOrderError.authorityOf(facts).inSentence} to check the name. Check that ${provider} serves the zone of ${facts.domain}, as the NS records at its registrar say, and that ${recordName} has no CNAME record. OneUptime orders again by itself.`,
+    };
+  }
+
+  /*
+   * The ACME server, as the words name it: Let's Encrypt, or the one
+   * ACME_DIRECTORY_URL names (#12984).
+   */
+  private static authorityOf(
+    facts: CertificateOrderErrorFacts,
+  ): CertificateOrderAuthorityWords {
+    const authority: CertificateOrderAuthority | undefined =
+      facts.certificateAuthority;
+
+    if (!authority) {
+      return {
+        name: "Let's Encrypt",
+        inSentence: "Let's Encrypt",
+        host: LETS_ENCRYPT_API_HOST,
+        directoryUrl: `https://${LETS_ENCRYPT_API_HOST}/directory`,
+        isLetsEncrypt: true,
+      };
+    }
+
+    return {
+      name: `The ACME server ${authority.host}`,
+      inSentence: `the ACME server ${authority.host}`,
+      host: authority.host,
+      directoryUrl: authority.directoryUrl,
+      isLetsEncrypt: false,
     };
   }
 
@@ -373,6 +472,7 @@ export default class CertificateOrderError {
     facts: CertificateOrderErrorFacts,
     url: string,
     reason: string,
+    code?: string | undefined,
   ): CertificateOrderErrorAnswer {
     if (facts.isBillingEnabled) {
       return {
@@ -382,6 +482,24 @@ export default class CertificateOrderError {
     }
 
     const proxy: string | null = CertificateOrderError.proxyOf(facts, url);
+    const authority: CertificateOrderAuthorityWords =
+      CertificateOrderError.authorityOf(facts);
+
+    if (!authority.isLetsEncrypt) {
+      if (UNTRUSTED_ISSUER_CODES.includes((code || "").toUpperCase())) {
+        return {
+          cause: CertificateOrderFailureCause.LetsEncryptUnreachable,
+          message: `OneUptime does not trust the HTTPS certificate of ${authority.inSentence}: ${reason}. Have OneUptime trust the certificate authority that issued it - its root certificate in the file TRUSTED_CA_CERTIFICATES_FILE names on Docker Compose, or in ssl.trustedCaBundle on Kubernetes - then restart OneUptime.`,
+        };
+      }
+
+      return {
+        cause: CertificateOrderFailureCause.LetsEncryptUnreachable,
+        message: proxy
+          ? `OneUptime could not reach ${authority.inSentence} through the outbound proxy ${proxy}: ${reason}. Check that the proxy lets this server reach ${authority.host} over HTTPS, or add ${authority.host} to NO_PROXY when it is inside your network.`
+          : `OneUptime could not reach ${authority.inSentence} directly, without a proxy: ${reason}. Check ACME_DIRECTORY_URL (${authority.directoryUrl}), and let this server make HTTPS requests to ${authority.host}.`,
+      };
+    }
 
     return {
       cause: CertificateOrderFailureCause.LetsEncryptUnreachable,
@@ -396,29 +514,53 @@ export default class CertificateOrderError {
     domain: string;
     isPrimaryHost: boolean;
     retryAfter: Date | null;
+    authority: CertificateOrderAuthorityWords;
+    dnsChallengeProvider?: string | undefined;
   }): string {
-    const { domain } = data;
+    const { domain, authority } = data;
+    // HOST's name proved with its TXT record (#12984), not on port 80.
+    const dnsProvider: string | undefined = data.isPrimaryHost
+      ? data.dnsChallengeProvider
+      : undefined;
 
     switch (data.cause) {
       case CertificateOrderFailureCause.Dns:
+        if (dnsProvider) {
+          return `Check that ${dnsProvider} serves the zone of ${domain}, as the NS records at its registrar say: ${authority.inSentence} reads the TXT record _acme-challenge.${domain} from the zone's name servers.`;
+        }
+
         return data.isPrimaryHost
           ? `Point the A or AAAA record of ${domain} at this server.`
           : `Check the DNS records of ${domain}: its CNAME record must point at OneUptime, as its DNS Setup shows.`;
       case CertificateOrderFailureCause.Caa:
-        return `Add letsencrypt.org to that CAA record (0 issue "letsencrypt.org"), or remove the record.`;
+        return authority.isLetsEncrypt
+          ? `Add letsencrypt.org to that CAA record (0 issue "letsencrypt.org"), or remove the record.`
+          : `Allow the certificate authority of ${authority.inSentence} in that CAA record, or remove the record.`;
       case CertificateOrderFailureCause.NameRateLimit:
         return data.retryAfter
-          ? `Nothing to change: Let's Encrypt allows another order after ${CertificateOrderError.formatTime(data.retryAfter)}, and OneUptime orders again by itself.`
+          ? `Nothing to change: ${authority.inSentence} allows another order after ${CertificateOrderError.formatTime(data.retryAfter)}, and OneUptime orders again by itself.`
           : "Nothing to change: OneUptime orders again by itself once the limit has passed.";
       case CertificateOrderFailureCause.AccountRateLimit:
+        if (!authority.isLetsEncrypt) {
+          return data.retryAfter
+            ? `Nothing to change on the domain: this installation's account on ${authority.inSentence} may order again after ${CertificateOrderError.formatTime(data.retryAfter)}, and OneUptime orders again by itself.`
+            : `Nothing to change on the domain: OneUptime orders again by itself once this installation's account on ${authority.inSentence} may order again.`;
+        }
+
         return data.retryAfter
           ? `Nothing to change on the domain: this installation's Let's Encrypt account may order again after ${CertificateOrderError.formatTime(data.retryAfter)}, and OneUptime orders again by itself.`
           : "Nothing to change on the domain: OneUptime orders again by itself once this installation's Let's Encrypt account may order again.";
       case CertificateOrderFailureCause.Connection:
-        return `Let's Encrypt must reach ${domain} on port 80: open port 80 of this server to the internet, and check that the domain's DNS record points at it.`;
+        return authority.isLetsEncrypt
+          ? `Let's Encrypt must reach ${domain} on port 80: open port 80 of this server to the internet, and check that the domain's DNS record points at it.`
+          : `${authority.name} must reach ${domain} on port 80: let it reach port 80 of this server, and check that the domain's DNS record points at it.`;
       case CertificateOrderFailureCause.IncorrectResponse:
         return `Port 80 of ${domain} reaches another server, or a proxy that does not pass /.well-known/acme-challenge/ on to OneUptime: point the domain at OneUptime, or have the proxy pass that path on.`;
       case CertificateOrderFailureCause.RejectedName:
+        if (!authority.isLetsEncrypt) {
+          return `${authority.name} does not issue certificates for ${domain}: check which names it may issue certificates for.`;
+        }
+
         return data.isPrimaryHost
           ? "Let's Encrypt issues certificates only for public domain names: set HOST to one."
           : "Let's Encrypt issues certificates only for public domain names it allows: use another domain.";

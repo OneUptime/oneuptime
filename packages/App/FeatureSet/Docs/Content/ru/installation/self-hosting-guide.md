@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Уже используете обратный прокси, например Caddy, Nginx или балансировщик нагрузки? Оставьте `PROVISION_SSL=false`, задайте `HTTP_PROTOCOL=https` и `TRUSTED_PROXY_HOPS=2` и прочитайте [Ваш собственный обратный прокси](/docs/installation/docker-compose#ваш-собственный-обратный-прокси).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Задайте эти значения в `values.yaml`, затем примените их:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 Чтобы вместо этого завершать TLS на своём ingress-контроллере, оставьте `ssl.provision` выключенным, задайте `httpProtocol: https` и задайте `ingress.enabled: true` с `ingress.className` вашего контроллера. Тогда чарт делает Service своего шлюза внутренним и задаёт `trustedProxyHops`, чтобы OneUptime видел собственный адрес каждого посетителя.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Сработало, если** `https://oneuptime.example.com` открывается без предупреждения о сертификате. Первый сертификат обычно приходит в течение нескольких минут. Пробуете OneUptime на `localhost`? Пропустите этот шаг: сертификату нужно доменное имя. С этого момента «Состояние OneUptime» в Admin Dashboard проверяет сертификат, который люди получают по этому адресу, кто бы его ни отдавал, и пишет главным администраторам, когда браузеры его отклоняют или срок его действия скоро истечёт. Сервер, который не может открыть собственный адрес, находясь за hairpin NAT или split DNS, сообщает, что не смог проверить: тогда сертификат снаружи отслеживает монитор SSL-сертификата на этом адресе, созданный в любом проекте.

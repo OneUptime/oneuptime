@@ -39,6 +39,7 @@ const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
+const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const ROOT_PACKAGE = JSON.parse(
@@ -1034,6 +1035,8 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       path.join(origin, "Scripts", "Install"),
       { recursive: true },
     );
+    // And what they require from outside it, as a release's files hold it.
+    copyModulesOutsideInstall(origin);
     fs.mkdirSync(path.join(origin, "Scripts", "Postgres"));
     fs.copyFileSync(
       path.join(REPO_ROOT, "Scripts", "Postgres", "MigrationContract.js"),

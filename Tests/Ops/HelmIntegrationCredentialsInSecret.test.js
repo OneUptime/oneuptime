@@ -161,6 +161,19 @@ const INTEGRATION_CREDENTIALS = [
   ),
   inIntegrations("vapid.privateKey", "VAPID_PRIVATE_KEY"),
   inIntegrations("letsEncrypt.accountKey", "LETS_ENCRYPT_ACCOUNT_KEY"),
+  // Another ACME server's binding, and the DNS providers' for DNS-01 (#12984).
+  inIntegrations(
+    "ssl.acme.externalAccountBinding.hmacKey",
+    "ACME_EAB_HMAC_KEY",
+  ),
+  inIntegrations(
+    "ssl.acme.dns01.cloudflare.apiToken",
+    "ACME_DNS_CLOUDFLARE_API_TOKEN",
+  ),
+  inIntegrations(
+    "ssl.acme.dns01.route53.secretAccessKey",
+    "ACME_DNS_ROUTE53_SECRET_ACCESS_KEY",
+  ),
   inIntegrations("captcha.secretKey", "CAPTCHA_SECRET_KEY"),
   inIntegrations(
     "analytics.googleAnalytics.measurementProtocolApiSecret",

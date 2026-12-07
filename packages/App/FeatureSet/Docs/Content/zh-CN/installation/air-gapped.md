@@ -1,12 +1,13 @@
 # Air-Gapped Installation
 
-Install OneUptime on a Kubernetes cluster that has no route to the internet. You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
+Install OneUptime on a Kubernetes cluster that has no route to the internet, or on a server of its own with [Docker Compose](#docker-compose). You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
 
 :::cards
 - [Bring the release across](#bring-the-release-across): One script saves every image and the chart, and loads them into your registry.
 - [Install from your registry](#install-from-your-registry): The values that point the chart inward.
 - [License the Enterprise Edition offline](#license-the-enterprise-edition-offline): A signed token, verified inside the install.
 - [What still reaches out](#what-still-reaches-out): Every connection left, and what to use instead.
+- [Docker Compose](#docker-compose): Install and update a single server from a bundle, or from your own registry.
 :::
 
 ## Before you begin
@@ -194,7 +195,7 @@ With the values above, OneUptime makes no connection out of your network on its 
 | DNSSEC checks of DNS monitors | A DNS monitor with no DNS server of its own checks DNSSEC against `8.8.8.8`. | Give each DNS monitor your own DNS server. |
 | Domain monitors | They read registration data from the registries' RDAP servers, found through IANA. | Leave domain monitors out. |
 | MCP sign-in | An MCP client that names its metadata by an address is read from that address. | Set `mcpOAuth.disableClientIdMetadataDocuments: true`. |
-| Certificates | The install orders a certificate from Let's Encrypt for its own address when you turn on `ssl.provision`, and for a status page's own domain that has none uploaded. | Upload your own certificates. |
+| Certificates | The install orders a certificate from Let's Encrypt for its own address when you turn on `ssl.provision`, and for a status page's own domain that has none uploaded. | Serve its own address with your own certificate, from `ssl.certificate.existingSecret` (see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), and upload a certificate for each status page's domain. |
 | Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | The chart's ClamAV has no setting for a signature mirror yet. Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address. |
 | Integrations | Email, SMS and calls, Slack and Microsoft Teams, hosted AI models: each only once you set it up. | Use your own mail server, an [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway) and a [model you run](/docs/ai/llm-provider). |
 
@@ -203,7 +204,7 @@ With the values above, OneUptime makes no connection out of your network on its 
 ## Troubleshooting
 
 :::details push stops with "does not match SHA256SUMS"
-A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches.
+A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches. `load` and `npm run update` stop the same way, before they load an image or change a file.
 :::
 
 :::details Pods stay in ImagePullBackOff
@@ -211,7 +212,7 @@ Check that `imagePullSecrets` names a secret that exists in the release's namesp
 :::
 
 :::details Something else does not work
-Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#check-your-installation).
+Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#检查你的安装).
 :::
 
 ## Next steps

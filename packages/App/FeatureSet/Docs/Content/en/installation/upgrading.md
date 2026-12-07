@@ -464,7 +464,7 @@ write runbooks, code repositories, Runners or the project's secrets, or a
 master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
-- **From the release after 18.3.0, ClickHouse's disk tells the master admins
+- **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of
   OneUptime Health, was off unless a master admin turned it on. It is on now

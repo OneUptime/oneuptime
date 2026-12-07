@@ -140,7 +140,7 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
  * The consoles the guides click through, kept bold and in English: Slack's
  * app settings and the shortcuts OneUptime's own Slack manifest names,
  * Microsoft Entra ID, the Azure portal and the Teams client, GitHub's app
- * settings, and the Twilio Console.
+ * settings, the Twilio Console, and Cloudflare's dashboard.
  */
 const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
   [SLACK]: [
@@ -228,6 +228,12 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
    */
   [COMPOSE]: ["Proxy Protocol"],
   [TWILIO]: ["Account SID", "Auth Token"],
+  // Cloudflare's dashboard, where the DNS-01 API token is made (#12984).
+  [COMPOSE]: [
+    "My Profile > API Tokens",
+    "Zone > Zone > Read",
+    "Zone > DNS > Edit",
+  ],
   [GITHUB]: [
     "New GitHub App",
     "GitHub App name",
@@ -538,6 +544,12 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "Own metrics",
     // Docker starts at every boot (#12846): the production checklist's row.
     "Start at boot",
+    // Custom domains behind your own proxy (#12981): the table's rows.
+    "Who orders a domain's certificate",
+    "HOST's certificate",
+    // Order certificates from another ACME server, or over DNS (#12984).
+    "Another ACME server.",
+    "`HOST`'s name over DNS (DNS-01).",
   ],
   [SIZING]: [
     "little CPU and memory",

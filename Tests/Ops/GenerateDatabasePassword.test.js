@@ -51,7 +51,10 @@ const {
   run,
 } = require("../../Scripts/Install/GenerateDatabasePassword");
 const { hasDockerCompose, renderCompose } = require("./Utils/ComposePorts");
-const { installModulesRequiredBy } = require("./Utils/InstallModules");
+const {
+  installModulesRequiredBy,
+  copyInstallModule,
+} = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/GenerateDatabasePassword.js";
@@ -1358,10 +1361,7 @@ describe("wiring", () => {
       for (const file of installModulesRequiredBy(
         fs.readdirSync(path.join(directory, "Scripts", "Install")),
       )) {
-        fs.copyFileSync(
-          path.join(REPO_ROOT, "Scripts", "Install", file),
-          path.join(directory, "Scripts", "Install", file),
-        );
+        copyInstallModule(directory, file);
       }
       fs.writeFileSync(path.join(directory, "config.env"), TEMPLATE);
       fs.writeFileSync(

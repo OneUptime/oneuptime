@@ -54,8 +54,8 @@ flowchart TB
 | [自定义通知渠道](/docs/self-hosted/custom-notification-channels)：通过你自己的服务（例如你公司的应用）呼叫人员 | 否 | 是 | 不适用 |
 | [会话时长](/docs/self-hosted/session-length)：用户保持登录的时长，以及不使用 OneUptime 时保持登录的时长 | 否 | 是 | 不适用 |
 | ClickHouse 容量视图、容量警报和磁盘自动清理 | 是 | 是 | 不适用 |
-| OneUptime Health: what needs attention, capacity with email alerts, outage notifications and the Health log | 是 | 是 | 不适用 |
-| Migration status, support bundle, diagnostic logs, global probes, PostgreSQL lock waits, why background jobs failed, what needed attention and when, and what changed on the server, in the Admin Dashboard | 是 | 是 | 不适用 |
+| OneUptime 健康状况：需要关注的事项、带电子邮件警报的容量、故障通知和健康日志 | 是 | 是 | 不适用 |
+| Admin Dashboard 中的迁移状态、支持包、诊断日志、全局探测器、PostgreSQL 锁等待、后台任务失败的原因、何时有哪些事项需要关注，以及服务器上发生了哪些变更 | 是 | 是 | 不适用 |
 | Enterprise 许可证、席位和实例管理 | 否 | 是 | 不适用 |
 
 在两个版本中，单点登录都包括针对项目、私有状态页和整个实例的“Require SSO to sign in”。

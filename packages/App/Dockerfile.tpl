@@ -305,11 +305,16 @@ COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
 COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
 # The quickstart's doctor, which compose.quickstart.yml's doctor service runs
 # with this image's node (#12818), and the modules it shares with npm run
-# doctor: plain CommonJS that needs nothing else. Each keeps its repository
-# path under /usr/src, root-owned; .dockerignore lets these four through.
+# doctor, the renderer of OneUptime's answer among them (ServerFindings.js,
+# #12819): plain CommonJS that needs nothing else. Each keeps its repository
+# path under /usr/src, root-owned; .dockerignore lets exactly these through,
+# and Tests/Ops/QuickstartDoctor.test.js fails while one it requires is not here.
 COPY ./Scripts/Install/QuickstartDoctor.js /usr/src/Scripts/Install/QuickstartDoctor.js
 COPY ./Scripts/Install/DoctorFinding.js /usr/src/Scripts/Install/DoctorFinding.js
+COPY ./Scripts/Install/DoctorOutput.js /usr/src/Scripts/Install/DoctorOutput.js
 COPY ./Scripts/Install/DoctorReport.js /usr/src/Scripts/Install/DoctorReport.js
+COPY ./Scripts/Install/ServerFindings.js /usr/src/Scripts/Install/ServerFindings.js
+COPY ./Scripts/Install/StartOutput.js /usr/src/Scripts/Install/StartOutput.js
 COPY ./Scripts/Install/UncheckedChecks.js /usr/src/Scripts/Install/UncheckedChecks.js
 
 # ---------------------------------------------------------------------------

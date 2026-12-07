@@ -409,6 +409,9 @@ gateway's Service is internal, with `nginx.enabled: false`, or for a `host`
 that is `localhost` or an IP address. And it refuses `exposure: loadBalancer`
 or `nodePort` with `nginx.enabled: false`, which runs no gateway.
 
+To have the gateway serve a certificate of your own for `host`, leave `tls`
+empty and see [Use your own certificate](#use-your-own-certificate).
+
 ## Networking & ingress
 
 | Parameter                    | Description                                                          | Default        |
@@ -2017,8 +2020,10 @@ every pod that runs OneUptime's code: the app, worker, telemetry writer,
 ingest, nginx, home, the migrate Job, the global Runner and the probes. It
 points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your certificate
 authorities besides the public ones: for email, single sign-on, webhooks, AI
-providers, Let's Encrypt and every monitor. As they start, the probes also
-give them to the browsers of synthetic monitors.
+providers, Let's Encrypt or your own ACME server (see
+[Order certificates from another ACME server, or over DNS](#order-certificates-from-another-acme-server-or-over-dns)),
+and every monitor. As they start, the probes also give them to the browsers
+of synthetic monitors.
 
 - `helm install` and `helm upgrade` refuse more than one of the three places,
   a `pem` with no certificate in it, and a `pem` that holds a private key,
@@ -2305,8 +2310,10 @@ too.
 Set `httpProtocol: https` once people reach OneUptime over HTTPS, whether TLS
 ends at the chart's nginx (`ssl.provision: true`) or at a proxy, load balancer
 or CDN in front of it. `tls: letsEncrypt` or `tls: external` sets it for you
-(see [Exposure and TLS](#exposure-and-tls)). Besides building `https://`
-links, OneUptime then:
+(see [Exposure and TLS](#exposure-and-tls)), and so does your own certificate
+in `ssl.certificate.existingSecret` (see
+[Use your own certificate](#use-your-own-certificate)). Besides building
+`https://` links, OneUptime then:
 
 - keeps sign-in cookies on HTTPS (`Secure`), so a browser never sends a
   session over plain HTTP;
@@ -2332,6 +2339,209 @@ extraEnv:
   - name: HSTS_MAX_AGE_SECONDS
     value: "0"
 ```
+
+## Use your own certificate
+
+The chart's gateway serves `host` over HTTPS with a certificate you already
+have: one your own certificate authority issued, a wildcard certificate, or one
+you bought. No proxy goes in front of it, and nothing is ordered from Let's
+Encrypt for `host`.
+
+| Parameter                         | Description | Default |
+|-----------------------------------|-------------|---------|
+| `ssl.certificate.existingSecret`  | A `kubernetes.io/tls` Secret of yours, in the release's namespace, with the certificate for `host`, followed by its chain, as `tls.crt` and its private key as `tls.key`. | `""` |
+
+Make the Secret from the certificate and its key, each in PEM form, the key
+without a passphrase:
+
+```bash
+kubectl create secret tls oneuptime-tls -n oneuptime \
+  --cert=fullchain.pem --key=privkey.pem
+```
+
+and name it in your values:
+
+```yaml
+host: oneuptime.example.com
+ssl:
+  certificate:
+    existingSecret: oneuptime-tls
+```
+
+The gateway mounts the Secret and serves `host` with it on `nginx.ports.https`.
+`httpProtocol` is then `https`, and OneUptime orders no certificate for `host`.
+Leave `tls` empty and `ssl.provision` off: the chart refuses either beside the
+Secret, and says which to remove. It also refuses the Secret where nobody would
+reach the certificate: with `nginx.enabled: false`, or behind an ingress
+controller or a Gateway that reaches the gateway through an internal Service.
+Give the certificate to your ingress controller (`ingress.tls`) or Gateway
+there instead.
+
+The certificate has to cover `host`: its name, or a wildcard such as
+`*.example.com`. The gateway checks the pair before it serves it: the key is
+the certificate's, the certificate covers `host`, is valid now, and comes
+before its chain. It serves no pair that fails a check: `host` keeps the
+certificate it had, or the gateway's temporary one, which browsers refuse, and
+the gateway's log says why every minute until it is fixed. So does
+[`diagnose.sh`](troubleshooting.md). `helm install` and `helm upgrade` say
+when the Secret is not there, or holds no certificate or key in PEM form. The
+volume is optional, so the gateway starts without the Secret too, and serves
+your certificate once the Secret is there.
+
+To renew the certificate, replace what the Secret holds:
+
+```bash
+kubectl create secret tls oneuptime-tls -n oneuptime \
+  --cert=fullchain.pem --key=privkey.pem \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+The kubelet updates the gateway's copy of the Secret, usually within a minute
+or two, and the gateway serves the new certificate within a minute after
+that, with no restart or `helm upgrade`. A Secret that cert-manager keeps
+renewed works the same way: name the Secret of its `Certificate`.
+
+**OneUptime Health** in the Admin Dashboard warns 14 days before the
+certificate people get at `host` expires, and emails the server admins.
+Status pages and dashboards on custom domains keep certificates of their own:
+free ones with `letsEncrypt.enabled: true`, or one you upload for each domain.
+
+## Order certificates from another ACME server, or over DNS
+
+OneUptime orders `host`'s certificate (`ssl.provision: true`) and the custom
+domains' (`letsEncrypt.enabled: true`) from Let's Encrypt, which checks each
+name by connecting to it on port 80 from the internet. `ssl.acme` changes
+both:
+
+- **Another ACME server.** Order from a certificate authority of your own
+  that speaks ACME, such as step-ca, HashiCorp Vault or Active Directory
+  Certificate Services, which an install without internet access can reach;
+  or from a public one that asks for an external account binding, such as
+  ZeroSSL or Sectigo.
+- **`host`'s name over DNS (DNS-01).** OneUptime proves `host`'s name with the
+  TXT record `_acme-challenge.<host>`, which it adds through your DNS
+  provider's API before the ACME server checks it, and removes after, so the
+  internet need not reach the gateway on port 80. It does this through
+  Cloudflare or Amazon Route 53. The custom domains are their owners' names,
+  in zones OneUptime cannot write to: they are still checked on port 80.
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `ssl.acme.directoryUrl` | The directory URL of the ACME server, over HTTPS. | `""` (Let's Encrypt) |
+| `ssl.acme.externalAccountBinding.keyId` | The key ID of the external account binding the ACME server asks for. | `""` |
+| `ssl.acme.externalAccountBinding.hmacKey` | Its HMAC key, as the ACME server gives it. | `""` |
+| `ssl.acme.dns01.provider` | `cloudflare` or `route53`. Empty: `host`'s name is checked on port 80. | `""` |
+| `ssl.acme.dns01.cloudflare.apiToken` | A Cloudflare API token with **Zone > Zone > Read** and **Zone > DNS > Edit** for `host`'s zone. | `""` |
+| `ssl.acme.dns01.route53.accessKeyId`, `ssl.acme.dns01.route53.secretAccessKey` | The access key of an IAM user. Empty: the pods' own AWS credentials. | `""` |
+| `ssl.acme.dns01.route53.hostedZoneId` | The ID of the public hosted zone that holds `host`. Empty: the one whose name `host` ends with. | `""` |
+| `ssl.acme.existingSecret.name` | A Secret of yours, in the release's namespace, that holds the HMAC key, the API token and the access key instead, under the keys `hmacKeyKey`, `apiTokenKey`, `accessKeyIdKey` and `secretAccessKeyKey` name. | `""` |
+
+The HMAC key, the API token and the secret access key are kept in the Secret
+`<release>-integrations` (see [Integration credentials](#integration-credentials)).
+
+### Your own ACME server
+
+With step-ca, for example, on a network the internet does not reach:
+
+```yaml
+host: oneuptime.example.internal
+ssl:
+  provision: true
+  trustedCaBundle:
+    existingConfigMap: internal-ca
+  acme:
+    directoryUrl: https://ca.example.internal/acme/acme/directory
+```
+
+OneUptime connects to the ACME server over HTTPS, so it has to trust the
+server's certificate: give your certificate authority's root in
+`ssl.trustedCaBundle` (see
+[Trust your own certificate authority](#trust-your-own-certificate-authority)).
+Without it, the order fails and says so. The ACME server then checks `host`'s
+name on port 80 of the gateway, or over DNS with `ssl.acme.dns01`. Browsers
+trust the certificate when the devices they run on trust your certificate
+authority.
+
+For an ACME server that asks for an external account binding, give the key ID
+and HMAC key it shows you, here ZeroSSL's:
+
+```yaml
+ssl:
+  provision: true
+  acme:
+    directoryUrl: https://acme.zerossl.com/v2/DV90
+    externalAccountBinding:
+      keyId: "<your EAB key ID>"
+      hmacKey: "<your EAB HMAC key>"
+```
+
+OneUptime spaces its orders to stay within Let's Encrypt's rate limits only
+when it orders from Let's Encrypt. A certificate that lives less than 90 days,
+as step-ca's do (24 hours unless you change it), is renewed, and warned about
+in **OneUptime Health** and by [`diagnose.sh`](troubleshooting.md), in the
+same share of its life as a 90-day one: `host`'s is renewed in its last third,
+8 hours before a 24-hour certificate expires.
+
+### Prove `host`'s name over DNS
+
+With Cloudflare, create an API token in **My Profile > API Tokens** with the
+**Zone > Zone > Read** and **Zone > DNS > Edit** permissions for the zone that
+holds `host`:
+
+```yaml
+host: oneuptime.example.com
+ssl:
+  provision: true
+  acme:
+    dns01:
+      provider: cloudflare
+      cloudflare:
+        apiToken: "<your API token>"
+```
+
+With Amazon Route 53, the pods use their own AWS credentials, such as an IAM
+role for their service account (IRSA, with `serviceAccount.create: true` and
+its `eks.amazonaws.com/role-arn` annotation in `serviceAccount.annotations`),
+EKS Pod Identity or the node's instance profile, unless you give an IAM user's
+access key in `accessKeyId` and `secretAccessKey`:
+
+```yaml
+ssl:
+  provision: true
+  acme:
+    dns01:
+      provider: route53
+      route53:
+        # Optional: found by host's name when empty.
+        hostedZoneId: Z0123456789ABCDEFGHIJ
+```
+
+The IAM user or role needs these permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "route53:ChangeResourceRecordSets",
+      "Resource": "arn:aws:route53:::hostedzone/Z0123456789ABCDEFGHIJ"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["route53:GetChange", "route53:ListHostedZonesByName"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+OneUptime waits until Route 53 serves the record on all of its name servers
+before the ACME server checks it. When an order fails, **OneUptime Health**
+in the Admin Dashboard says why, as the DNS provider answered: a token or key
+it does not take, a missing permission, or no zone that holds `host`. A record
+OneUptime cannot remove after an order does no harm: the log names it, and you
+can remove it by hand.
 
 ## SMS and calls (Twilio)
 
@@ -2587,6 +2797,8 @@ cannot read Secrets, `kubectl describe`, Argo CD's UI). They are:
   `cloudMarketplace`'s, `twilio.authToken`, the password or key of `email`,
   and `billing`'s;
 - `openTelemetryExporter.headers`, the token of OneUptime's own telemetry;
+- `ssl.acme`'s `externalAccountBinding.hmacKey`, `dns01.cloudflare.apiToken`
+  and `dns01.route53.secretAccessKey`;
 - `vapid.privateKey`, `letsEncrypt.accountKey`, `captcha.secretKey`,
   `analytics.googleAnalytics.measurementProtocolApiSecret`,
   `marketing.webhook.secret`, `inboundEmail.webhookSecret`,

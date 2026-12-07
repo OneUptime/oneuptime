@@ -1,6 +1,7 @@
 import {
   SettingDefinition,
   SettingGroupDefinition,
+  SettingReader,
   SettingTemplatePart,
   SettingType,
 } from "../../../Types/Configuration/Setting";
@@ -21,6 +22,46 @@ const HttpsSettings: SettingGroupDefinition = {
       helm: "ssl.provision",
       template: {
         value: "false",
+      },
+    },
+    /*
+     * Your own certificate for HOST (#12971), which the ingress serves in
+     * place of one from Let's Encrypt (Nginx/HostCertificate.js). The app
+     * reads only whether it is set: it then orders none for HOST.
+     */
+    {
+      name: "SSL_CERTIFICATE_FILE",
+      type: SettingType.String,
+      description:
+        "Your own certificate for HOST, followed by its chain: a PEM file in the certs folder beside config.env, which the ingress serves HOST over HTTPS with.",
+      // A path to a public certificate, not a secret.
+      isSecret: false,
+      readBy: [
+        SettingReader.App,
+        SettingReader.Ingress,
+        SettingReader.Scripts,
+        SettingReader.Compose,
+      ],
+      helm: "ssl.certificate.existingSecret",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "SSL_CERTIFICATE_KEY_FILE",
+      type: SettingType.String,
+      description:
+        "The private key of SSL_CERTIFICATE_FILE, without a passphrase: a PEM file in the certs folder beside config.env.",
+      // A path, not the key.
+      isSecret: false,
+      readBy: [
+        SettingReader.Ingress,
+        SettingReader.Scripts,
+        SettingReader.Compose,
+      ],
+      helm: "ssl.certificate.existingSecret",
+      template: {
+        value: "",
       },
     },
     {

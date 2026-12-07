@@ -1,3 +1,4 @@
+import AcmeSettings from "./Settings/Acme";
 import AiProviderSettings from "./Settings/AiProvider";
 import BackupsSettings from "./Settings/Backups";
 import CloudSettings from "./Settings/Cloud";
@@ -93,6 +94,7 @@ export const SETTING_GROUPS: ReadonlyArray<SettingGroupDefinition> = [
   SignInSettings,
   FeaturesSettings,
   NetworkSafetySettings,
+  AcmeSettings,
   MalwareScanningSettings,
   PushNotificationsSettings,
   SmsAndCallsSettings,

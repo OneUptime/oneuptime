@@ -368,3 +368,171 @@ describe("CertificateOrderError", () => {
     ).toBeNull();
   });
 });
+
+/*
+ * Orders from an ACME server of your own (ACME_DIRECTORY_URL), and HOST's
+ * name proved with its TXT record (ACME_DNS_PROVIDER), #12984: the words
+ * name the server the order went to, and the DNS provider.
+ */
+describe("CertificateOrderError, for another ACME server and DNS-01", () => {
+  const OWN_CA: Partial<CertificateOrderErrorFacts> = {
+    certificateAuthority: {
+      host: "ca.example.internal",
+      directoryUrl: "https://ca.example.internal/acme/acme/directory",
+    },
+  };
+
+  test("its refusal is its own, with a next step that does not name Let's Encrypt", () => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      new Error(LETS_ENCRYPT_ANSWERS.caa),
+      OWN_CA,
+    );
+
+    expect(answer.cause).toBe(CertificateOrderFailureCause.Caa);
+    expect(answer.message).toBe(
+      `The ACME server ca.example.internal refused the certificate for ${DOMAIN}: ${LETS_ENCRYPT_ANSWERS.caa}. Allow the certificate authority of the ACME server ca.example.internal in that CAA record, or remove the record.`,
+    );
+  });
+
+  test.each([
+    [
+      "a rate limit",
+      LETS_ENCRYPT_ANSWERS.rateLimit,
+      "Nothing to change: the ACME server ca.example.internal allows another order after 2026-12-05 10:00 UTC",
+    ],
+    [
+      "the account's rate limit",
+      LETS_ENCRYPT_ANSWERS.accountRateLimit,
+      "this installation's account on the ACME server ca.example.internal may order again after 2026-12-04 15:00 UTC",
+    ],
+    [
+      "a connection that timed out",
+      LETS_ENCRYPT_ANSWERS.timeout,
+      `The ACME server ca.example.internal must reach ${DOMAIN} on port 80: let it reach port 80 of this server`,
+    ],
+    [
+      "a name it does not issue for",
+      LETS_ENCRYPT_ANSWERS.rejected,
+      `The ACME server ca.example.internal does not issue certificates for ${DOMAIN}: check which names it may issue certificates for.`,
+    ],
+  ])("%s", (_kind: string, detail: string, nextStep: string) => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      new Error(detail),
+      OWN_CA,
+    );
+
+    expect(answer.message).toContain(nextStep);
+    expect(answer.message).not.toContain("Let's Encrypt");
+  });
+
+  test("out of reach directly: the directory URL to check", () => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      hiddenNetworkFailure(),
+      {
+        ...OWN_CA,
+        networkFailure: {
+          url: "https://ca.example.internal/acme/acme/directory",
+          code: "ECONNREFUSED",
+          message: "connect ECONNREFUSED 10.0.0.9:443",
+        },
+      },
+    );
+
+    expect(answer.cause).toBe(
+      CertificateOrderFailureCause.LetsEncryptUnreachable,
+    );
+    expect(answer.message).toBe(
+      "OneUptime could not reach the ACME server ca.example.internal directly, without a proxy: the connection was refused (ECONNREFUSED). Check ACME_DIRECTORY_URL (https://ca.example.internal/acme/acme/directory), and let this server make HTTPS requests to ca.example.internal.",
+    );
+  });
+
+  test("out of reach through the outbound proxy: NO_PROXY for a server inside the network", () => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      hiddenNetworkFailure(),
+      {
+        ...OWN_CA,
+        networkFailure: {
+          url: "https://ca.example.internal/acme/acme/directory",
+          code: "ETIMEDOUT",
+          message: "connect ETIMEDOUT",
+        },
+        proxyOf: (): string => {
+          return "proxy.internal:3128";
+        },
+      },
+    );
+
+    expect(answer.message).toBe(
+      "OneUptime could not reach the ACME server ca.example.internal through the outbound proxy proxy.internal:3128: the connection timed out (ETIMEDOUT). Check that the proxy lets this server reach ca.example.internal over HTTPS, or add ca.example.internal to NO_PROXY when it is inside your network.",
+    );
+  });
+
+  test("a certificate authority OneUptime does not trust yet: the bundle to put it in", () => {
+    const error: Error & {
+      code?: string;
+      config?: { url: string };
+    } = new Error("unable to get local issuer certificate");
+    error.code = "UNABLE_TO_GET_ISSUER_CERT_LOCALLY";
+    error.config = { url: "https://ca.example.internal/acme/acme/directory" };
+
+    const answer: CertificateOrderErrorAnswer = describeError(error, OWN_CA);
+
+    expect(answer.cause).toBe(
+      CertificateOrderFailureCause.LetsEncryptUnreachable,
+    );
+    expect(answer.message).toBe(
+      "OneUptime does not trust the HTTPS certificate of the ACME server ca.example.internal: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY). Have OneUptime trust the certificate authority that issued it - its root certificate in the file TRUSTED_CA_CERTIFICATES_FILE names on Docker Compose, or in ssl.trustedCaBundle on Kubernetes - then restart OneUptime.",
+    );
+  });
+
+  test("a directory that answers with an error is its own", () => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      new Error(
+        "Attempting to read ACME directory returned error 404: https://ca.example.internal/acme/acme/directory",
+      ),
+      OWN_CA,
+    );
+
+    expect(answer.message).toContain(
+      "OneUptime could not reach the ACME server ca.example.internal directly, without a proxy: it answered HTTP 404.",
+    );
+  });
+
+  test("OneUptime's own fetch of the challenge names the server it did not ask", () => {
+    expect(
+      describeError(
+        new Error(`Authorization not found in HTTP response from ${DOMAIN}`),
+        OWN_CA,
+      ).message,
+    ).toContain("so it did not ask the ACME server ca.example.internal");
+  });
+
+  test("HOST's TXT record not found from this server, through its DNS provider", () => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      new Error(
+        `Authorization not found in DNS TXT record: _acme-challenge.${DOMAIN}`,
+      ),
+      { isPrimaryHost: true, dnsChallengeProvider: "Cloudflare" },
+    );
+
+    expect(answer.cause).toBe(CertificateOrderFailureCause.SelfCheck);
+    expect(answer.message).toBe(
+      `OneUptime added the TXT record _acme-challenge.${DOMAIN} through Cloudflare, but could not find it in DNS from this server, so it did not ask Let's Encrypt to check the name. Check that Cloudflare serves the zone of ${DOMAIN}, as the NS records at its registrar say, and that _acme-challenge.${DOMAIN} has no CNAME record. OneUptime orders again by itself.`,
+    );
+  });
+
+  test("HOST's DNS problem over DNS-01 points at the DNS provider, not an A record", () => {
+    const answer: CertificateOrderErrorAnswer = describeError(
+      new Error(
+        `DNS problem: NXDOMAIN looking up TXT for _acme-challenge.${DOMAIN} - check that a DNS record exists for this domain`,
+      ),
+      { isPrimaryHost: true, dnsChallengeProvider: "Amazon Route 53" },
+    );
+
+    expect(answer.cause).toBe(CertificateOrderFailureCause.Dns);
+    expect(answer.message).toContain(
+      `Check that Amazon Route 53 serves the zone of ${DOMAIN}, as the NS records at its registrar say: Let's Encrypt reads the TXT record _acme-challenge.${DOMAIN} from the zone's name servers.`,
+    );
+    expect(answer.message).not.toContain("A or AAAA record");
+  });
+});

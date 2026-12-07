@@ -79,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Kör du redan en omvänd proxy, som Caddy, Nginx eller en lastbalanserare? Behåll `PROVISION_SSL=false`, sätt `HTTP_PROTOCOL=https` och `TRUSTED_PROXY_HOPS=2`, och läs [Använd din egen omvända proxy](/docs/installation/docker-compose#använd-din-egen-omvända-proxy).
+
+Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
 @tab Kubernetes
 Sätt de här värdena i `values.yaml` och tillämpa dem sedan:
 
@@ -94,6 +96,8 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 För att i stället avsluta TLS i en egen ingress-controller låter du `ssl.provision` vara avstängt, sätter `httpProtocol: https` och sätter `ingress.enabled: true` med din controllers `ingress.className`. Diagrammet gör då sin gateways Service intern och sätter `trustedProxyHops`, så att OneUptime ser varje besökares egen adress.
+
+To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Det fungerade när** `https://oneuptime.example.com` öppnas utan certifikatvarning. Det första certifikatet kommer oftast inom några minuter. Provar du OneUptime på `localhost`? Hoppa över det här steget: ett certifikat kräver ett domännamn. Från och med då kontrollerar OneUptime-hälsa i administratörspanelen certifikatet som folk får på den här adressen, vem som än levererar det, och skickar e-post till huvudadministratörerna när webbläsare avvisar det eller när det snart går ut. En server som inte kan öppna sin egen adress, bakom hairpin-NAT eller delad DNS, säger att den inte kunde kontrollera: en SSL-certifikatmonitor på adressen, i vilket projekt som helst, bevakar då certifikatet utifrån i stället.

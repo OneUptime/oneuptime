@@ -244,7 +244,9 @@ OneUptime 会自动生成短信、通话结果和确认的 URL。不要用固定
 Twilio 要求 [webhook URL 可被公开访问](https://www.twilio.com/docs/usage/webhooks/webhooks-overview)。请使用公开受信任的 TLS 证书，并在经过代理时保留原始的主机、协议、路径、查询参数、请求体和 `X-Twilio-Signature` 请求头。表中的每个回调都会验证 Twilio 签名，签名由发送该短信或拨出该电话的 Twilio 账号的 Auth Token 生成，即项目的 Twilio 配置或整个安装的账号。短信投递、通话结果和语音信箱回调还会验证其 URL 中的令牌，按键确认还会验证其查询中签名的令牌：签名表明请求来自 Twilio，令牌则说明请求涉及哪条短信或哪通电话。签名不匹配的回调会以 403 被拒绝，不会更改任何内容。不要在共享日志或截图中暴露令牌。请参阅 [Twilio webhook 安全](https://www.twilio.com/docs/usage/webhooks/webhooks-security)。
 
 > [!IMPORTANT]
-> Twilio 会对它调用的确切 URL 及其发送的每个参数签名，因此 OneUptime 会拒绝途中被代理修改过的回调，短信投递状态、通话结果和按键确认也会随之停止更新。请检查 Twilio 与 OneUptime 之间的每个代理都原样转发路径、查询字符串、请求体和 `X-Twilio-Signature` 请求头，且不进行重定向。OneUptime 会用 `HOST` 和 `HTTP_PROTOCOL` 生成的 URL，以及请求的 `Host`、`X-Forwarded-Host` 和 `X-Forwarded-Proto` 请求头所指明的 URL 来验证签名，因此只要其中一个是 Twilio 调用的公开 URL 即可。对于每个被拒绝的回调，服务器日志中都有一行以 `Twilio callback refused` 开头的记录说明原因，其中不包含令牌或 Auth Token。
+> Twilio 会对它调用的确切 URL 及其发送的每个参数签名，因此 OneUptime 会拒绝途中被代理修改过的回调，短信投递状态、通话结果和按键确认也会随之停止更新。请检查 Twilio 与 OneUptime 之间的每个代理都原样转发路径、查询字符串、请求体和 `X-Twilio-Signature` 请求头，且不进行重定向。OneUptime 会用 `HOST` 和 `HTTP_PROTOCOL` 生成的 URL，以及请求的 `Host`、`X-Forwarded-Host` 和 `X-Forwarded-Proto` 请求头所指明的 URL 来验证签名，因此只要其中一个是 Twilio 调用的公开 URL 即可。拒绝回调时，服务器日志中会有一行消息以 `Twilio callback refused` 开头的记录说明原因，其中不包含令牌或 Auth Token；除非关闭了日志，否则在任何日志级别下都会记录。每种回调每分钟最多记录一行，并附上该种回调被拒绝的次数，因此破坏所有回调的代理不会刷屏日志。
+
+Admin Dashboard 中的 OneUptime 健康状况会说明 Twilio 的回调何时被拒绝或没有到达，doctor 也会说明。“Twilio 回调被拒绝”针对 OneUptime 在最近一天内拒绝的每种回调各产生一个发现：按键、通话状态、答录机报告或短信投递状态。它会说明被拒绝了多少次、最后一次是什么时候以及原因，其中不包含令牌或 Auth Token，并在最后一次拒绝一天后清除：之后接受了同种回调也不会清除它，因为一个项目的回调仍可能被拒绝，而其他项目的回调可以通过。“Twilio 回调没有到达此服务器”说明最近一天内通过 Twilio 发送的短信和电话中，有 10 条或更多已等待其状态超过 30 分钟，并且在其中最新的一条发出之后没有任何回调到达：短信一直处于“发送中”，电话一直处于“呼叫中”。回调重新到达后它就会清除。两者都是警告；当值班电话通过 Twilio 拨出时，它们是需要修复的问题，因为此时按 1 确认的功能无法使用。被拒绝的按键始终是需要修复的问题：那是某位响应人在确认。被拒绝的回调意味着有代理修改了它们，或者如上面的说明所述，主机、协议或 Auth Token 在发送和回调之间发生了变化。始终没有到达的回调意味着 Twilio 无法访问服务器：请按下一节所示发布它。支持包中保存了每种回调的计数，以及仍在等待的短信和电话的数量。
 
 ### 从私有部署发布回调
 
@@ -276,25 +278,29 @@ Twilio 普通 webhook 的来源地址会变化，因此不要把 SIP 或媒体 I
 4. 在 OneUptime 的[通知日志](/docs/notifications/notification-logs)和 Twilio 的消息日志中确认短信的投递状态。发送被接受并不代表已送达；[Twilio 会通过回调报告之后的状态变化](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status)。
 :::
 
+对于整个安装的账号，Admin Dashboard 的“服务器设置”页面上的测试短信最多会等待 20 秒，等 Twilio 说明短信的最终结果。它会说明短信已送达，或者未送达及其原因：例如发送号码没有注册 A2P 10DLC（美国运营商要求注册）时的 Twilio 错误 30034。如果 Twilio 在这段时间内没有任何说明，它会像以前一样说明 Twilio 已接受该短信。
+
+Admin Dashboard 还会跟踪 Twilio 的回调对整个安装账号的短信和电话在被 Twilio 接受之后的说明。当一小时内有五条短信因发送号码或账号的原因（例如 30034）最终未送达，或者发往三个或更多号码的短信在原因不明的情况下最终未送达时，它会显示短信发送失败。原因会给出 Twilio 的错误代码及其含义：对于 30034，请在 Twilio Console 中为发送号码注册 A2P 10DLC。单个关机或无法接收短信的手机不计在内。一旦从该号码发出的短信被送达，短信就会重新显示为正常：Twilio 持续接受短信并不会结束这一状态。通过项目自己的 Twilio 配置发送的短信和电话从不改变 Admin Dashboard 的显示。OneUptime 还会每天一次、并在保存设置后五分钟内，从 Twilio 读取整个安装的账号，不发送任何内容。当 Twilio 拒绝其 Account SID 和 Auth Token（Twilio 错误 20003），或说明账号已被暂停或关闭时，短信和电话会以 Twilio 的原话显示为失败，直到之后的某次检查或短信成功；“服务器设置”页面会说明凭据上次检查的时间。
+
 | 症状 | 排查位置 |
 | --- | --- |
 | 什么都没有发出 | 凭据、号码的能力、账户限制和出站连接。 |
 | Twilio 以错误 21606 拒绝短信 | 该号码无法发送短信。请在 **Twilio 短信电话号码** 中添加一个可以发送短信的号码：参见 [为通话和短信使用不同号码](#为通话和短信使用不同号码)。 |
 | 通话或短信通过项目以外的账户发出 | 没有配置是它们的项目默认配置：**项目默认值** 列显示每个配置是哪种内容的默认配置。参见 [仅用于短信或仅用于通话的账户](#仅用于短信或仅用于通话的账户)。 |
-| 短信或电话已送达，但状态或确认没有更新 | 回调 URL 和公共 ingress 的日志。Twilio 的 [HTTP 获取失败指南](https://www.twilio.com/docs/api/errors/11200)可以帮助诊断无法访问的回调、TLS 问题和 HTTP 错误。403 表示 OneUptime 拒绝了该回调：服务器日志会在以 `Twilio callback refused` 开头的一行中说明原因。 |
+| 短信或电话已送达，但状态或确认没有更新 | 回调 URL 和公共 ingress 的日志。Twilio 的 [HTTP 获取失败指南](https://www.twilio.com/docs/api/errors/11200)可以帮助诊断无法访问的回调、TLS 问题和 HTTP 错误。403 表示 OneUptime 拒绝了该回调：服务器日志会在消息以 `Twilio callback refused` 开头的一行中说明原因，每种回调每分钟最多一行。Admin Dashboard 中的 OneUptime 健康状况会说明回调何时被拒绝或没有到达。 |
 
 仅凭测试电话成功，并不能证明回调可以访问。
 
-### When a project's configuration stops sending
+### 项目的配置停止发送时
 
-SMS and calls to a project's members go through its default configuration and never fall back to the installation-wide account, so a configuration whose Twilio account refuses them, for example after its **Auth Token** was rotated or the account was suspended, stops them. OneUptime keeps how the messages sent through each project configuration went, and says when it stops working:
+发给项目成员的短信和电话会通过项目的默认配置发送，从不回退到整个安装的账号，因此如果某个配置的 Twilio 账号拒绝发送（例如在其 **Auth Token** 被轮换或账号被暂停之后），这些短信和电话就会停止。OneUptime 会记录通过每个项目配置发送的消息的结果，并在配置停止工作时说明：
 
-- The **状态** column of the **Twilio 配置** table says **失败**, since when, and what stopped: SMS, calls or both. For a Twilio error OneUptime knows, it says what the error means and what to do, and Twilio's own words and error code are under **详情**. Only a **项目所有者**, a **项目管理员**, or someone with **Read Call and SMS** in a custom role sees the column.
-- **配置健康** lists the configuration under **呼叫无法送达**, and **Open Twilio Config** opens its table.
-- The 项目所有者 get one email each time it starts failing.
-- The panels that say whether pages can reach the project's members by SMS or call, such as the on-call guided setup, say they cannot, on OneUptime Cloud too.
+- **Twilio 配置** 表的 **状态** 列会显示 **失败**、从何时开始，以及停止的是什么：短信、电话或两者。对于 OneUptime 已知的 Twilio 错误，它会说明错误的含义和处理方法，Twilio 的原话和错误代码在 **详情** 下。只有 **项目所有者**、**项目管理员** 或自定义角色中拥有 **Read Call and SMS** 的人才能看到此列。
+- **配置健康** 会在 **呼叫无法送达** 下列出该配置，**打开 Twilio 配置** 会打开它的表。
+- 每次配置开始失败时，项目所有者都会收到一封电子邮件。
+- 说明呼叫能否通过短信或电话送达项目成员的面板（例如值班引导设置）会显示无法送达，在 OneUptime Cloud 上也是如此。
 
-A refusal of one recipient, such as a number that does not exist (Twilio error 21211), says nothing about the configuration and leaves it as it is. Twilio asking to slow down, an error on Twilio's side, or no answer from Twilio at all marks it failing only once that has lasted 15 minutes. The next SMS or call that goes out through it, a test included, clears all of this, and so does saving its account, Auth Token, numbers or what it is used for.
+单个收件人被拒绝（例如号码不存在，Twilio 错误 21211）不能说明配置有问题，配置会保持原样。Twilio 要求放慢速度、Twilio 一侧出错，或 Twilio 完全没有应答时，只有持续 15 分钟后才会将配置标记为失败。下一条通过它发出的短信或电话（包括测试）会清除所有这些状态，保存它的账号、Auth Token、号码或用途也会清除。
 
 ## 5. 验证团队成员的电话号码
 

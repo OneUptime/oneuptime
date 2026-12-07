@@ -1,54 +1,54 @@
-# Settings Reference
+# 设置参考
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+OneUptime 读取的每个设置：它的用途、可取的值、默认值、设置它的 Helm chart 值，以及更改它需要做什么。在 Docker Compose 上，设置写在 `config.env` 中。在 Kubernetes 上，它写在这里列出的 Helm chart 值中；如果 chart 没有专门对应它的值，则写在 `extraEnv` 中。
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+**OneUptime Cloud only** 和 **Development and tests only** 这两组设置用于 OneUptime Cloud，以及 OneUptime 的开发和测试。自托管服务器一个都不需要，因此 `config.example.env` 没有包含它们：它们在 `config.cloud.example.env` 中。
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [检查你的设置](#检查你的设置): 找出拼错的名称、OneUptime 无法读取的值，以及仍是占位值的密钥。
+- [更改需要做什么](#更改需要做什么): 大多数设置在你运行 `npm start` 或 `helm upgrade` 时生效。
+- [查看服务器实际使用的设置](#查看服务器实际使用的设置): 每个设置的值及其来源。
 :::
 
-## Check your settings
+## 检查你的设置
 
-On Docker Compose, run this in the folder `config.env` is in:
+在 Docker Compose 上，在 `config.env` 所在的文件夹中运行：
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+它会像 OneUptime 那样读取 `config.env`，并指出：
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a password or key still at the placeholder `config.example.env` ships.
+- OneUptime 不读取的名称，以及你可能想用的设置：`PORT` 应为 `ONEUPTIME_HTTP_PORT`；
+- OneUptime 无法读取的值，以及它改用的值：`DISABLE_INSTANCE_CHECK_IN=yes` 既不是 `true` 也不是 `false`；
+- OneUptime 能读取、但写法不同的值：`LOG_LEVEL=debug` 可以使用，但应写作 `DEBUG`；
+- 相互矛盾的设置，例如没有证书却设置了 `HTTP_PROTOCOL=https`；
+- 仍是 `config.example.env` 自带占位值的密码或密钥。
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+它不会更改任何内容，只有在 `npm start` 会拒绝启动时才以 1 退出。`npm start` 和 `npm run doctor` 也会给出同样的提示。
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+在 Kubernetes 上，请在 `kubectl` 能访问你的集群的地方运行它。它会读取 Helm chart 提供给每个 OneUptime 容器的内容，包括 `extraEnv`：
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install` 和 `helm upgrade` 也会指出每个不是 OneUptime 所读取设置的 `extraEnv` 条目，Admin Dashboard 中的 OneUptime 健康状况也一样。
 
-## What a change needs
+## 更改需要做什么
 
-| A change needs | What to do |
+| 更改需要 | 怎么做 |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| npm start / helm upgrade | 更改它，然后在 Docker Compose 上运行 `npm start`，或在 Kubernetes 上运行 `helm upgrade`。读取它的每个容器或 Pod 都会以新值重新启动。 |
+| applies live | 它是一个初始值。它在 Admin Dashboard 中的页面保存过之后，请在那里更改它：从那以后由该页面保存它的值。 |
+| more than a restart | 它所设置的内容会保留旧值，例如数据库的密码。它的指南会说明如何更改。 |
 
-## See what your server runs with
+## 查看服务器实际使用的设置
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+在 Admin Dashboard 中，**设置** > **配置** 列出了每个设置、OneUptime 实际使用的值、它的来源以及它是否有效。密钥只显示为已设置、占位值或未设置。支持包会列出同样的内容，但不包含密钥。
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+在 Kubernetes 上，如果某个设置在 OneUptime 的不同部分中设得不同（例如只为 worker 设置的日志级别），则会按部分分别显示。
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -63,6 +63,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `PROVISION_SSL` | Whether OneUptime gets and renews a certificate for HOST from Let's Encrypt itself. | true or false | `false` | `ssl.provision` | npm start / helm upgrade |
+| `SSL_CERTIFICATE_FILE` | Your own certificate for HOST, followed by its chain: a PEM file in the certs folder beside config.env, which the ingress serves HOST over HTTPS with. | text |  | `ssl.certificate.existingSecret` | npm start / helm upgrade |
+| `SSL_CERTIFICATE_KEY_FILE` | The private key of SSL_CERTIFICATE_FILE, without a passphrase: a PEM file in the certs folder beside config.env. | text |  | `ssl.certificate.existingSecret` | npm start / helm upgrade |
 | `HTTP_PROTOCOL` | How people reach OneUptime: http, or https once it has a certificate. | http or https | `http` | `httpProtocol` | npm start / helm upgrade |
 | `HSTS_MAX_AGE_SECONDS` | How long a browser keeps to HTTPS for HOST once OneUptime has told it to. | text |  | extraEnv | npm start / helm upgrade |
 | `LETS_ENCRYPT_NOTIFICATION_EMAIL` | Where Let's Encrypt writes when a certificate is about to expire. | text | `notifications@example.com` | `letsEncrypt.email` | npm start / helm upgrade |
@@ -75,17 +77,17 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | --- | --- | --- | --- | --- | --- |
 | `ONEUPTIME_SECRET` | Signs what OneUptime's services send each other: the same in every one of them. | a secret |  | `oneuptimeSecret` | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY` | The key a probe of your own registers with. | a secret |  | `registerProbeKey` | npm start / helm upgrade |
-| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
+| `DATABASE_PASSWORD` | PostgreSQL's password. | a secret |  | `externalPostgres.password`, `postgresql.auth.postgresPassword` | more than a restart: see [its guide](/docs/installation/docker-compose#更改数据库密码) |
 | `CLICKHOUSE_PASSWORD` | ClickHouse's password. | a secret |  | `externalClickhouse.password`, `clickhouse.auth.password` | npm start / helm upgrade |
 | `VALKEY_PASSWORD` | Valkey's password. | a secret |  | `externalValkey.password`, `valkey.auth.password` | npm start / helm upgrade |
-| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `ENCRYPTION_SECRET` | Encrypts the credentials OneUptime stores: keep it, and back it up with the database. | a secret |  | `encryptionSecret` | more than a restart: see [its guide](/docs/self-hosted/secrets#轮换-encryption_secret) |
 | `GLOBAL_PROBE_1_KEY` | The key of the first probe Docker Compose runs. | a secret |  | `probes.one.key` | npm start / helm upgrade |
 | `GLOBAL_PROBE_2_KEY` | The key of the second probe Docker Compose runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SETUP_TOKEN` | Only a sign-up link that holds it creates a new server's first account. | a secret |  |  | npm start / helm upgrade |
 | `ALLOW_ENCRYPTION_SECRET_MISMATCH` | Starts OneUptime even when ENCRYPTION_SECRET does not match the one the data was written with. | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_PASSWORD_FILE` | A file that holds CLICKHOUSE_PASSWORD, read in its place. | text |  |  | npm start / helm upgrade |
-| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#change-the-database-password) |
-| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#rotate-encryption_secret) |
+| `DATABASE_PASSWORD_FILE` | A file that holds DATABASE_PASSWORD, read in its place. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#更改数据库密码) |
+| `ENCRYPTION_SECRET_FILE` | A file that holds ENCRYPTION_SECRET, read in its place. | text |  |  | more than a restart: see [its guide](/docs/self-hosted/secrets#轮换-encryption_secret) |
 | `ENCRYPTION_SECRET_PREVIOUS` | The ENCRYPTION_SECRET before a rotation, read while the rotation runs. | a secret |  |  | npm start / helm upgrade |
 | `ONEUPTIME_SECRET_FILE` | A file that holds ONEUPTIME_SECRET, read in its place. | text |  |  | npm start / helm upgrade |
 | `REGISTER_PROBE_KEY_FILE` | A file that holds REGISTER_PROBE_KEY, read in its place. | text |  |  | npm start / helm upgrade |
@@ -264,8 +266,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#将-postgresql-升级到更新的主要版本) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#将-postgresql-升级到更新的主要版本) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |
@@ -689,6 +691,19 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` | Outbound Connection Egress Policy (everything that is not a webhook) External data sources (security event connections such as Splunk, threat intel feeds),... | true or false | `false` | `outboundConnections.blockPrivateNetwork` | npm start / helm upgrade |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | Whether API, Website, External Status Page, Custom JavaScript Code and Synthetic MONITORS may reach private network addresses (RFC-1918, CGNAT, IPv6... | true or false |  | `probes.one.allowPrivateNetworkMonitors` | npm start / helm upgrade |
 | `IP_WHITELIST` |  | text |  |  | npm start / helm upgrade |
+
+## Certificates from another ACME server, or over DNS
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ACME_DIRECTORY_URL` | The directory of the ACME server OneUptime orders certificates from, HOST's and the custom domains': Let's Encrypt's when empty. | an address | `https://acme-v02.api.letsencrypt.org/directory` | `ssl.acme.directoryUrl` | npm start / helm upgrade |
+| `ACME_EAB_KID` | The key ID of the external account binding the ACME server asks for, as it gives it. | text |  | `ssl.acme.externalAccountBinding.keyId` | npm start / helm upgrade |
+| `ACME_EAB_HMAC_KEY` | The HMAC key of that external account binding, as the ACME server gives it. | a secret |  | `ssl.acme.externalAccountBinding.hmacKey` | npm start / helm upgrade |
+| `ACME_DNS_PROVIDER` | Proves HOST's name to the ACME server with a TXT record that OneUptime adds through this DNS provider's API (DNS-01), so port 80 can stay closed: cloudflare or route53. Empty: on port 80 (HTTP-01). | cloudflare or route53 |  | `ssl.acme.dns01.provider` | npm start / helm upgrade |
+| `ACME_DNS_CLOUDFLARE_API_TOKEN` | ACME_DNS_PROVIDER=cloudflare: a Cloudflare API token with Zone &gt; Zone &gt; Read and Zone &gt; DNS &gt; Edit for HOST's zone. | a secret |  | `ssl.acme.dns01.cloudflare.apiToken` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_ACCESS_KEY_ID` | ACME_DNS_PROVIDER=route53: the access key of an IAM user or role that may list hosted zones, change record sets and read changes (route53:ListHostedZonesByName, route53:ChangeResourceRecordSets, route53:GetChange). Empty: the server's own AWS credentials, such as its IAM role. | a secret |  | `ssl.acme.dns01.route53.accessKeyId` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_SECRET_ACCESS_KEY` | The secret of ACME_DNS_ROUTE53_ACCESS_KEY_ID. | a secret |  | `ssl.acme.dns01.route53.secretAccessKey` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_HOSTED_ZONE_ID` | The ID of the public hosted zone that holds HOST. Empty: the one whose name HOST ends with. | text |  | `ssl.acme.dns01.route53.hostedZoneId` | npm start / helm upgrade |
 
 ## Malware scanning of uploaded files
 

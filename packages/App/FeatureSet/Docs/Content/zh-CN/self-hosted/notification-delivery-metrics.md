@@ -29,7 +29,7 @@ flowchart TB
 
 ## 启用它们
 
-在 OneUptime 拥有 OpenTelemetry 导出器之前，什么都不会记录：没有导出器时，这些指标不产生任何开销，也不会保存在任何地方。让它指向一个 OneUptime 项目，并使用该项目的 Server [摄取密钥](/docs/telemetry/ingestion-keys)，或者指向任何通过 HTTP 接收 OTLP 的后端。
+在 OneUptime 拥有 OpenTelemetry 导出器之前，什么都不会记录：没有导出器时，这些指标不产生任何开销，也不会保存在任何地方。让它指向一个 OneUptime 项目，并使用该项目的 Server [摄取密钥](/docs/telemetry/ingestion-keys)，或者指向任何通过 HTTP 接收 OTLP 的后端。无论有没有导出器，Admin Dashboard 中 OneUptime 健康状况下的“投递”页面都会统计每个项目最近一天的消息，以及它们失败的原因。
 
 :::tabs
 @tab Kubernetes
@@ -124,15 +124,17 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `twilio` | `answered`、`not_answered`、`failed` | 直到电话被接听，否则直到通话结束 |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 不计时：回执只说明 Apple 或 Google 是否接收了推送，不说明何时 |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | 直到 Meta 报告状态 |
+| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | 直到邮件服务报告状态 |
 
-响铃无人接、占线或被拒接的电话为 `not_answered`。发给已不存在的应用的推送为 `undelivered`，已读的 WhatsApp 消息算作已投递。只有通过项目自己的 Twilio 账户发送的短信和电话，`notification.provider.config` 才为 `project`。
+响铃无人接、占线或被拒接的电话为 `not_answered`。发给已不存在的应用的推送为 `undelivered`，已读的 WhatsApp 消息算作已投递，永久退信的电子邮件为 `undelivered`。被标记为垃圾邮件的电子邮件只计入投诉率：它已经到达。只有通过项目自己的 Twilio 账户发送的短信和电话，`notification.provider.config` 才为 `project`。
 
 只有在提供商能够报告的地方才会收到状态：
 
 - 短信和电话：通过 Twilio，前提是 Twilio 能通过 `HOST` 访问您的服务器（参见 [Twilio 集成](/docs/self-hosted/twilio-integration#3-配置网络访问)）。短信和电话网关不报告任何状态。
 - WhatsApp：当 Meta 的 Webhook 已为您的安装设置好时。
 - 推送：来自 Expo 的回执，OneUptime 会在推送约 15 分钟后读取，经推送中继发送的也一样。由发送该推送的安装对其计数。
-- 电子邮件、Telegram、Webhook、聊天和自定义渠道不报告最终状态。
+- 电子邮件：对于通过服务器自身设置发送的电子邮件，前提是服务器读取其邮件服务的事件（参见[读取退信和垃圾邮件投诉](/docs/emails/email-providers#读取退信和垃圾邮件投诉)）。
+- Telegram、Webhook、聊天和自定义渠道不报告最终状态。
 
 ## 呼叫如何计时
 
