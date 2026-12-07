@@ -32,6 +32,10 @@ import {
   projectSettingsMenu,
 } from "../../Dashboard/SettingsMenuPaths";
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
+import {
+  NOTIFICATION_LOGS_TAB_NAMES,
+  NotificationLogsTab,
+} from "../../../FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogsTabQuery";
 import Errors from "Common/Server/Utils/Errors";
 import { PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE } from "Common/Server/Services/PayAsYouGoBillingService";
 import PublicMessageRateLimit, {
@@ -188,7 +192,12 @@ const AMOUNT_BELOW: RegExp = /if \(amount < (\d+)\)/;
 // An amount in dollars as the page writes it: $0.10, $2, $1,000.
 const DOLLARS: RegExp = /\$(\d+(?:[.,]\d+)*)/g;
 const TITLE_PROPERTY: RegExp = /title: "([^"]+)"/g;
-const TAB_NAME: RegExp = /name: "([^"]+)"/g;
+/*
+ * A tab of Notification Logs: named from NOTIFICATION_LOGS_TAB_NAMES, the
+ * list links into the page share (#13163), or written out.
+ */
+const TAB_NAME: RegExp =
+  /name: (?:NOTIFICATION_LOGS_TAB_NAMES\[NotificationLogsTab\.(\w+)\]|"([^"]+)")/g;
 const CACHE_TTL: RegExp =
   /PROJECT_SETTINGS_CACHE_TTL_MS: number = (\d+) \* 1000;/;
 const UP_TO_DAYS: RegExp = /up to (\d+) days/;
@@ -1826,7 +1835,13 @@ describe("Inviting People", () => {
       "await MailService.sendMail(invitationEmail, { projectId: projectId, userId: user.id, timeoutInMs: RESEND_INVITATION_SEND_TIMEOUT_IN_MS, });",
     );
     expect(sideMenu).toContain('title: "Notification Logs"');
-    expect(tabs).toContain('name: "Email"');
+    // Named from the list links into the page share (#13163).
+    expect(tabs).toContain(
+      "name: NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Email],",
+    );
+    expect(NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Email]).toBe(
+      "Email",
+    );
     // And a failed one is in the server's own email log, for a master admin.
     expect(`/docs/${EMAIL_PROVIDERS_PAGE}#${logHeading?.slug}`).toBe(
       EMAIL_LOG_LINK,
@@ -2208,7 +2223,11 @@ describe("Project Settings", () => {
     );
     const names: Array<string> = Array.from(tabs.matchAll(TAB_NAME)).map(
       (match: RegExpMatchArray): string => {
-        return match[1] as string;
+        return match[1]
+          ? NOTIFICATION_LOGS_TAB_NAMES[
+              NotificationLogsTab[match[1] as keyof typeof NotificationLogsTab]
+            ]
+          : (match[2] as string);
       },
     );
 
