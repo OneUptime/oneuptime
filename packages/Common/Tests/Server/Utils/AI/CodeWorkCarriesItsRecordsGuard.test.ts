@@ -183,6 +183,10 @@ const WRITERS: Record<string, Classification> = {
     kind: "carriesNoRecord",
     why: "A regressed deploy's Git revert (#13282): its request and context are the deploy and what OneUptime found in telemetry around it, never an incident or alert.",
   },
+  "packages/Common/Server/Utils/AI/CodeFix/RepoGuidelinesSynthesizer.ts": {
+    kind: "carriesNoRecord",
+    why: "An AGENTS.md guidelines pull request (#13337), which no run opens: its record holds only the counts and categories of the lessons and postmortem takeaways it was made from, and those are read from no private incident and no alert (extractRecurringPostmortemGuidelinesFromIncidents).",
+  },
   "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewQueue.ts":
     {
       kind: "carriesNoRecord",
