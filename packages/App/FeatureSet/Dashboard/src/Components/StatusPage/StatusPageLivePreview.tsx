@@ -921,7 +921,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
             <span className="h-2.5 w-2.5 rounded-full bg-gray-300" />
           </div>
 
-          <div className="ms-1 hidden min-w-0 max-w-[14rem] items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700 shadow-sm sm:flex">
+          <div className="ms-1 max-sm:hidden min-w-0 max-w-[14rem] items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700 shadow-sm sm:flex">
             {faviconUrl ? (
               <img
                 src={faviconUrl}
@@ -1304,7 +1304,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
 
                 <div className="flex flex-none items-center gap-2">
                   {!isMobileViewport && headerLinks.length > 0 ? (
-                    <div className="hidden flex-wrap items-center gap-2.5 sm:flex">
+                    <div className="max-sm:hidden flex-wrap items-center gap-2.5 sm:flex">
                       {headerLinks
                         .slice(0, 4)
                         .map((link: StatusPageHeaderLink, index: number) => {
