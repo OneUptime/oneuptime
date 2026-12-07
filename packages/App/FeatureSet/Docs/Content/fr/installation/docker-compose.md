@@ -108,6 +108,55 @@ docker compose -f compose.quickstart.yml up -d
 
 Au premier démarrage, `init-secrets` génère des secrets aléatoires de 256 bits dans des volumes Docker persistants afin que les redémarrages les réutilisent automatiquement, et la configuration de ClickHouse est directement intégrée au fichier Compose. Pour définir un `HOST` personnalisé, HTTPS, des ports ou vos propres secrets, placez un fichier `.env` standard à côté de `compose.quickstart.yml` et relancez `docker compose -f compose.quickstart.yml up -d`.
 
+:::details Exécuter le démarrage rapide autonome sur Unraid avec Compose Manager
+Installez Compose Manager (ou Compose Manager Plus) depuis l'onglet Apps d'Unraid, puis créez des dossiers persistants sur un partage `appdata` stocké sur SSD ou cache afin que PostgreSQL, ClickHouse et les secrets générés restent en dehors de `docker.img` :
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Dans Unraid, ouvrez Docker et cliquez sur Add Stack. Collez `https://oneuptime.com/compose.quickstart.yml` dans l'onglet Compose et remplacez le bloc `volumes:` en bas du fichier pour lier chaque volume à ces dossiers :
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+L'interface WebGUI d'Unraid utilise les ports 80 et 443 ; déplacez donc OneUptime vers d'autres ports dans l'onglet ENV et définissez `HOST` sur l'adresse et le port de votre serveur Unraid (ou placez votre proxy inverse devant avec `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` et `TRUSTED_PROXY_HOPS=2`) :
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+Dans `compose.quickstart.yml`, `probe-1` joint `ingress` via le réseau bridge interne `oneuptime`, donc modifier les ports de l'hôte ne déconnecte pas la sonde intégrée. Cliquez sur Compose Up puis ouvrez `http://192.168.1.50:8080`.
+:::
+
 ### Installation complète depuis le dépôt
 
 :::steps
