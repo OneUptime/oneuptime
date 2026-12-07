@@ -254,6 +254,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    /*
+     * The Dutch Dashboard writes these as English too (its same-as-English
+     * list, Dashboard/i18n/Progress/nl.json): a global probe's check kinds,
+     * the Network page's OK, an alert destination's kind, one monitor.
+     */
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   da: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
