@@ -10,6 +10,10 @@ import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import FixRegressionFollowUp, {
   ManualRound2Result,
 } from "../Utils/AI/CodeFix/FixRegressionFollowUp";
+import ExternalPullRequestWatch, {
+  PullRequestProductionVerdictResult,
+  WatchPullRequestResult,
+} from "../Utils/AI/CodeFix/ExternalPullRequestWatch";
 import GitRevertPullRequest, {
   GitRevertPullRequestResult,
 } from "../Utils/AI/CodeFix/GitRevertPullRequest";
@@ -29,6 +33,20 @@ export default class AIAgentTaskPullRequestAPI extends BaseAPI<
   AIAgentTaskPullRequest,
   AIAgentTaskPullRequestServiceType
 > {
+  private static readBodyObject(req: ExpressRequest): Record<string, unknown> {
+    const body: unknown = req.body;
+
+    if (body === undefined || body === null) {
+      return {};
+    }
+
+    if (typeof body !== "object" || Array.isArray(body)) {
+      throw new BadDataException("Request body must be a JSON object.");
+    }
+
+    return body as Record<string, unknown>;
+  }
+
   private static readPullRequestId(req: ExpressRequest): ObjectID {
     const raw: unknown = req.body?.["pullRequestId"];
     const value: string = typeof raw === "string" ? raw.trim() : "";
@@ -161,6 +179,81 @@ export default class AIAgentTaskPullRequestAPI extends BaseAPI<
             runId: result.aiRunId.toString(),
             alreadyExisted: result.alreadyExisted,
           });
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Register any human-authored or external-agent pull/merge request
+     * (GitHub, GitLab, Forgejo, Gitea) to enter OneUptime's automated
+     * merge -> deploy -> production-verification loop (Issue #13203).
+     * Accessible to both signed-in project members and project API keys with
+     * repository edit permissions.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/watch-pull-request`,
+      UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Code),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID = CommonAPI.assertTenantScoped(props);
+          const input: Record<string, unknown> =
+            AIAgentTaskPullRequestAPI.readBodyObject(req);
+
+          const result: WatchPullRequestResult =
+            await ExternalPullRequestWatch.watchPullRequest({
+              projectId,
+              props,
+              input,
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            result as unknown as JSONObject,
+          );
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    /*
+     * Poll the live production verification status and verdict for any tracked
+     * pull request (internal Runner PR or externally registered PR) strictly
+     * under caller RBAC, tenant isolation, and private-record rules
+     * (Issue #13203).
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}/get-production-verdict`,
+      UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.Code),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID = CommonAPI.assertTenantScoped(props);
+          const input: Record<string, unknown> =
+            AIAgentTaskPullRequestAPI.readBodyObject(req);
+
+          const result: PullRequestProductionVerdictResult =
+            await ExternalPullRequestWatch.getPullRequestVerdict({
+              projectId,
+              props,
+              input,
+            });
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            result as unknown as JSONObject,
+          );
         } catch (err) {
           next(err);
         }

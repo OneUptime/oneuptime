@@ -1,0 +1,214 @@
+suite: sip voice gateway and multi-provider sms/call overrides
+release:
+  name: oneuptime
+  namespace: oneuptime
+templates:
+  - templates/sip-voice-gateway.yaml
+  - templates/app.yaml
+  - templates/integrations-secret.yaml
+tests:
+  - it: renders no SIP Voice Gateway resources by default
+    templates:
+      - templates/sip-voice-gateway.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: emits no GLOBAL_SMS_PROVIDER or GLOBAL_CALL_PROVIDER env vars when unset
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_SMS_PROVIDER
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_CALL_PROVIDER
+          any: true
+
+  - it: renders Deployment and Service with SIP config, secretKeyRef, and health probes when enabled
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.gatewaySecret: "gw-secret-value"
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+      sipVoiceGateway.sip.pbxPort: 5061
+      sipVoiceGateway.sip.transport: "tls"
+      sipVoiceGateway.sip.username: "oneuptime"
+      sipVoiceGateway.sip.password: "sip-pass-value"
+      sipVoiceGateway.tts.voicesPvcName: "piper-voices-pvc"
+      sipVoiceGateway.rtp.hostNetwork: true
+      image.overrides.sipVoiceGateway: "registry.internal/oneuptime/sip-voice-gateway:18.4.0"
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: Deployment
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: oneuptime-sip-voice-gateway
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.hostNetwork
+          value: true
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.dnsPolicy
+          value: ClusterFirstWithHostNet
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.internal/oneuptime/sip-voice-gateway:18.4.0
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /healthz
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.volumes[0].persistentVolumeClaim.claimName
+          value: piper-voices-pvc
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_PBX_HOST
+            value: "10.0.0.10"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_TRANSPORT
+            value: "tls"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GATEWAY_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: SIP_VOICE_GATEWAY_SECRET
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: SIP_VOICE_GATEWAY_SIP_PASSWORD
+        documentIndex: 0
+      - isKind:
+          of: Service
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: oneuptime-sip-voice-gateway
+        documentIndex: 1
+      - equal:
+          path: spec.ports[0].port
+          value: 3500
+        documentIndex: 1
+
+  - it: supports existingSecret for SIP Voice Gateway credentials
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.existingSecret.name: "corp-sip-secrets"
+      sipVoiceGateway.existingSecret.gatewaySecretKey: "hmacKey"
+      sipVoiceGateway.existingSecret.sipPasswordKey: "pbxPass"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GATEWAY_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: corp-sip-secrets
+                key: hmacKey
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: corp-sip-secrets
+                key: pbxPass
+                optional: true
+        documentIndex: 0
+
+  - it: wires mix-and-match GLOBAL_SMS_PROVIDER and GLOBAL_CALL_PROVIDER with secrets in integrations Secret
+    templates:
+      - templates/app.yaml
+      - templates/integrations-secret.yaml
+    set:
+      smsProvider.provider: "smpp"
+      smsProvider.configJson: '{"host":"smsc.internal","port":2775,"fromNumber":"+14155550100"}'
+      smsProvider.secretsJson: '{"systemId":"oneuptime","password":"smpp-secret"}'
+      callProvider.provider: "sip-voice-gateway"
+      callProvider.configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500"}'
+      callProvider.secretsJson: '{"sharedSecret":"sip-shared-secret"}'
+    asserts:
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_SMS_PROVIDER
+            value: "smpp"
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_CALL_PROVIDER
+            value: "sip-voice-gateway"
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_SMS_PROVIDER_SECRETS_JSON
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_SMS_PROVIDER_SECRETS_JSON
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLOBAL_CALL_PROVIDER_SECRETS_JSON
+            valueFrom:
+              secretKeyRef:
+                name: oneuptime-integrations
+                key: GLOBAL_CALL_PROVIDER_SECRETS_JSON
+      - template: templates/integrations-secret.yaml
+        isKind:
+          of: Secret
+      - template: templates/integrations-secret.yaml
+        equal:
+          path: stringData.GLOBAL_SMS_PROVIDER_SECRETS_JSON
+          value: '{"systemId":"oneuptime","password":"smpp-secret"}'
+      - template: templates/integrations-secret.yaml
+        equal:
+          path: stringData.GLOBAL_CALL_PROVIDER_SECRETS_JSON
+          value: '{"sharedSecret":"sip-shared-secret"}'

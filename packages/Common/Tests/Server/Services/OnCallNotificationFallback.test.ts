@@ -23,6 +23,7 @@ import UserSmsService from "../../../Server/Services/UserSmsService";
 import UserTelegramService from "../../../Server/Services/UserTelegramService";
 import UserWebhookService from "../../../Server/Services/UserWebhookService";
 import UserWhatsAppService from "../../../Server/Services/UserWhatsAppService";
+import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
 import logger from "../../../Server/Utils/Logger";
 import ProjectMembership from "../../../Server/Utils/TeamMember/ProjectMembership";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -36,6 +37,7 @@ import OnCallDutyExecutionLogTimelineStatus from "../../../Types/OnCallDutyPolic
 import Phone from "../../../Types/Phone";
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
 import UserNotificationExecutionStatus from "../../../Types/UserNotification/UserNotificationExecutionStatus";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -369,6 +371,7 @@ describe("UserNotificationRuleService.executeFallbackNotification", () => {
   let webhookFindSpy: jest.SpyInstance;
   let projectFindSpy: jest.SpyInstance;
   let membershipSpy: jest.SpyInstance;
+  let notWorkingSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.spyOn(logger, "error").mockImplementation((): void => {
@@ -436,6 +439,11 @@ describe("UserNotificationRuleService.executeFallbackNotification", () => {
     projectFindSpy = jest
       .spyOn(ProjectService, "findOneById")
       .mockResolvedValue(makeProject() as never);
+
+    // Every connection of the project works unless a test says otherwise.
+    notWorkingSpy = jest
+      .spyOn(WorkspaceProjectAuthTokenService, "getNotWorkingWorkspaceTypes")
+      .mockResolvedValue(new Set<WorkspaceType>() as never);
   });
 
   afterEach(() => {
@@ -1000,6 +1008,66 @@ describe("UserNotificationRuleService.executeFallbackNotification", () => {
       expect(result.channelsUsed).toEqual(["Microsoft Teams"]);
       expect(projectFindSpy).not.toHaveBeenCalled();
       expect(smsFindSpy).not.toHaveBeenCalled();
+    });
+
+    /*
+     * Slack uninstalled, or its token revoked: the project's connection is
+     * marked not working, and the people's methods are kept for when it is
+     * made again (#12939). Paged through it, they would hear nothing, and
+     * the paid ladder would stay shut (#13053).
+     */
+    test("a Slack account of a project whose Slack connection is not working is skipped: SMS pages them instead", async () => {
+      slackFindSpy.mockResolvedValue(makeVerifiedSlack() as never);
+      notWorkingSpy.mockResolvedValue(
+        new Set<WorkspaceType>([WorkspaceType.Slack]) as never,
+      );
+      giveResponderEveryPaidMethod();
+      projectFindSpy.mockResolvedValue(
+        makeProject({ [SMS_FLAG]: true }) as never,
+      );
+
+      const result: FallbackNotificationResult = await runFallback();
+
+      expect(result.channelsUsed).toEqual(["SMS"]);
+      expect(notWorkingSpy).toHaveBeenCalledTimes(1);
+      expect(notWorkingSpy.mock.calls[0]![0]!.toString()).toBe(
+        PROJECT_ID.toString(),
+      );
+    });
+
+    test("a Microsoft Teams account on a connection that is not working is skipped; the free methods that work are still used", async () => {
+      emailFindSpy.mockResolvedValue(makeVerifiedEmail() as never);
+      slackFindSpy.mockResolvedValue(makeVerifiedSlack() as never);
+      microsoftTeamsFindSpy.mockResolvedValue(
+        makeVerifiedMicrosoftTeams() as never,
+      );
+      notWorkingSpy.mockResolvedValue(
+        new Set<WorkspaceType>([WorkspaceType.MicrosoftTeams]) as never,
+      );
+      giveResponderEveryPaidMethod();
+
+      const result: FallbackNotificationResult = await runFallback();
+
+      expect(result.channelsUsed).toEqual(["Email", "Slack"]);
+      expect(projectFindSpy).not.toHaveBeenCalled();
+    });
+
+    test("connections that cannot be read leave Slack as it was, and are logged", async () => {
+      slackFindSpy.mockResolvedValue(makeVerifiedSlack() as never);
+      notWorkingSpy.mockRejectedValue(new Error("Postgres is away") as never);
+
+      const result: FallbackNotificationResult = await runFallback();
+
+      expect(result.channelsUsed).toEqual(["Slack"]);
+      expect(logger.error).toHaveBeenCalled();
+    });
+
+    test("the connections are not read for somebody with neither Slack nor Microsoft Teams", async () => {
+      emailFindSpy.mockResolvedValue(makeVerifiedEmail() as never);
+
+      await runFallback();
+
+      expect(notWorkingSpy).not.toHaveBeenCalled();
     });
   });
 

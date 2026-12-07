@@ -127,7 +127,7 @@ describe("postTelemetryAiStream", () => {
     const fullPayload: string = `${line1}\n${line2}\n${line3}\n`;
 
     const fetchMock: Mock<(...args: Array<unknown>) => Promise<unknown>> = jest
-      .fn()
+      .fn<(...args: Array<unknown>) => Promise<unknown>>()
       .mockResolvedValue(
         makeFetchResponse({
           chunks: [
@@ -171,12 +171,14 @@ describe("postTelemetryAiStream", () => {
   });
 
   test("falls back cleanly when the server responds with plain application/json", async () => {
-    globalThis.fetch = jest.fn().mockResolvedValue(
-      makeFetchResponse({
-        contentType: "application/json",
-        jsonBody: { explanation: { summary: "Done" } },
-      }),
-    ) as unknown as typeof globalThis.fetch;
+    globalThis.fetch = jest
+      .fn<(...args: Array<unknown>) => Promise<unknown>>()
+      .mockResolvedValue(
+        makeFetchResponse({
+          contentType: "application/json",
+          jsonBody: { explanation: { summary: "Done" } },
+        }),
+      ) as unknown as typeof globalThis.fetch;
 
     const data: JSONObject = await postTelemetryAiStream({
       url: URL.fromString(
@@ -191,7 +193,7 @@ describe("postTelemetryAiStream", () => {
   test("refreshes the session once on 401 and retries the streaming request", async () => {
     refreshSessionMock.mockResolvedValue(true);
     const fetchMock: Mock<(...args: Array<unknown>) => Promise<unknown>> = jest
-      .fn()
+      .fn<(...args: Array<unknown>) => Promise<unknown>>()
       .mockResolvedValueOnce(
         makeFetchResponse({
           ok: false,
@@ -222,18 +224,20 @@ describe("postTelemetryAiStream", () => {
   });
 
   test("turns a streamed error event into an HTTPErrorResponse preserving status and reference", async () => {
-    globalThis.fetch = jest.fn().mockResolvedValue(
-      makeFetchResponse({
-        chunks: [
-          `${JSON.stringify({
-            type: "error",
-            message: "AI is turned off for this project.",
-            statusCode: 400,
-            reference: "ref-999",
-          })}\n`,
-        ],
-      }),
-    ) as unknown as typeof globalThis.fetch;
+    globalThis.fetch = jest
+      .fn<(...args: Array<unknown>) => Promise<unknown>>()
+      .mockResolvedValue(
+        makeFetchResponse({
+          chunks: [
+            `${JSON.stringify({
+              type: "error",
+              message: "AI is turned off for this project.",
+              statusCode: 400,
+              reference: "ref-999",
+            })}\n`,
+          ],
+        }),
+      ) as unknown as typeof globalThis.fetch;
 
     let caught: unknown;
 

@@ -164,9 +164,11 @@ spec:
           env:
             - name: BILLING_ENABLED
               value: {{ $.Values.billing.enabled | squote }}
-            # Its own, or the chart-wide one (#12835).
+            {{- /* Its own, or the chart-wide one (#12835); none where its merged extraEnv sets one, which wins (#13019). */}}
+            {{- if not (has "LOG_LEVEL" (include "oneuptime.extraEnvNames" (dict "ExtraEnv" $probeExtraEnv) | fromJson).names) }}
             - name: LOG_LEVEL
               value: {{ include "oneuptime.envValue" ($val.logLevel | default $.Values.logLevel) }}
+            {{- end }}
             - name: LOG_FORMAT
               value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT

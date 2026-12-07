@@ -37,11 +37,11 @@ chart 把每个数据存储保存在一个 PersistentVolumeClaim 上，其中 `<
 
 | 卷 | 保存的内容 | 丢失它的代价 | 如何恢复 | OneUptime 会告诉你吗？ |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | 内置的 PostgreSQL：你设置的一切，与 Docker Compose 上相同。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 恢复最近的备份：你的云提供的卷快照、一份转储（请参阅 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会，与 Docker Compose 上相同。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
+| `data-<release>-postgresql-0` | 内置的 PostgreSQL：你设置的一切，与 Docker Compose 上相同。 | 一切。OneUptime 会像一台新服务器一样重新开始，没有任何账户。 | 恢复最近的备份：你的云提供的卷快照、一份转储（请参阅 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)），或企业版的备份（请参阅[恢复备份](/docs/installation/backups#恢复备份)）。 | 不会，与 Docker Compose 上相同。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
 | `data-<release>-clickhouse-shard0-0` | 内置的 ClickHouse：遥测数据，以及其 Keeper 对这些表的记录。 | 遥测历史。 | 恢复 ClickHouse 备份：企业版的备份，或 ClickHouse 自己的备份（请参阅[在 Kubernetes 上恢复 ClickHouse](/docs/installation/move#在-kubernetes-上恢复-clickhouse)）。或者从空表开始，migrate Job 会在下一次 `helm upgrade` 时创建这些表。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。磁盘写满时：**ClickHouse 磁盘**（`clickhouse-disk`）。 |
 | `data-<release>-valkey-queue-0` | 设置了 `valkey.queue.enabled` 时：队列，保存在一个仅追加文件中。 | 等待运行的任务，以及已接受但尚未保存的遥测数据。 | 无需恢复。 | 不会。在它没有响应期间：**队列 Valkey**（`queue-valkey`）。无法写入它的文件时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `data-<release>-valkey-0` | 仅在设置了 `valkey.master.persistence.enabled` 时：缓存，以及队列（除非运行了队列 Valkey）。 | 它保存的排队中的工作，与上面相同。 | 无需恢复。 | 不会。在它没有响应期间：**Valkey**（`valkey`）。 |
-| `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 时：每个实例一份 PostgreSQL 副本。 | 丢失一个：没有损失，因为其他实例保存着相同的数据。丢失主实例的卷可能会丢失备用实例尚未收到的最后几次写入。全部丢失：一切。 | 丢失一个：CloudNativePG 会从其他实例重新构建该实例。全部丢失：恢复卷快照（请参阅 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不会。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
+| `<release>-postgresql-cnpg-1`、`-2`、`-3` | 使用 CloudNativePG 时：每个实例一份 PostgreSQL 副本。 | 丢失一个：没有损失，因为其他实例保存着相同的数据。丢失主实例的卷可能会丢失备用实例尚未收到的最后几次写入。全部丢失：一切。 | 丢失一个：CloudNativePG 会从其他实例重新构建该实例。全部丢失：恢复卷快照（请参阅 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)）。 | 不会。在 PostgreSQL 没有响应期间：**PostgreSQL**（`postgres`）。 |
 | `data-volume-template-chi-…`，每个 ClickHouse 副本一个 | 使用 Altinity operator 时：每个副本一份遥测数据副本。 | 丢失一个：只要另一个副本保存着相同的数据，就没有损失。全部丢失：遥测历史。 | 丢失一个：副本在新卷上运行后，在 **OneUptime 健康状况 > ClickHouse** 上检查它是否已赶上。全部丢失：与内置的 ClickHouse 相同。 | **OneUptime 健康状况 > ClickHouse** 会列出落后或缺失的副本（企业版）。 |
 | `data-<release>-clickhouse-keeper-0`、`-1`、`-2` | 使用 Altinity operator 时：ClickHouse Keeper，它保存复制表的记录。 | 丢失一个：没有损失，因为另外两个仍能达成一致。丢失多个：ClickHouse 的表可能变为只读，新的遥测数据不会被保存。 | 丢失一个：新的 Keeper 会从另外两个赶上进度。丢失多个：Keeper 运行后，对每个只读的表运行 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)。 | **OneUptime 健康状况 > ClickHouse** 会显示只读副本和 Keeper 连接（企业版）。 |
 
@@ -145,8 +145,8 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### 在 Kubernetes 上演练
 
-- **内置的 PostgreSQL：** 把一份转储恢复到 OneUptime 数据库旁边的一个新数据库中，OneUptime 会继续运行：运行 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 的第 2 步和第 3 步，检查各行，然后删除这个新数据库。
-- **CloudNativePG：** 把卷快照恢复到 OneUptime 集群旁边的一个单独集群中：运行 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 的第 1 步和第 2 步，把它的数据与 OneUptime 的数据进行比较，然后删除那个集群：`kubectl delete cluster <release>-postgresql-check -n <namespace>`。
+- **内置的 PostgreSQL：** 把一份转储恢复到 OneUptime 数据库旁边的一个新数据库中，OneUptime 会继续运行：运行 [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 的第 2 步和第 3 步，检查各行，然后删除这个新数据库。
+- **CloudNativePG：** 把卷快照恢复到 OneUptime 集群旁边的一个单独集群中：运行 [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 的第 1 步和第 2 步，把它的数据与 OneUptime 的数据进行比较，然后删除那个集群：`kubectl delete cluster <release>-postgresql-check -n <namespace>`。
 
 ## 把这些保存在服务器之外
 
@@ -169,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 之后 Valkey 会把一个仅追加文件写入它的卷，最多落后一秒，它占用的磁盘空间最多约为 `VALKEY_MAX_MEMORY`，重写该文件时还需要为它制作的副本占用内存。请把该卷放在 SSD 上：遥测数据到达时，每个排队的批次都会写入其中。开启它会让 Valkey 重启一次，从而丢失它在那一刻保存的内容，因此请在 **OneUptime 健康状况 > 后台队列** 显示队列很短时进行。
 
-在 Kubernetes 上，为队列提供一个单独的 Valkey，它会在卷上保存仅追加文件：`valkey.queue.enabled: true`。对于把 `scale` 设为 `medium`、`large` 或 `petabyte`，或者设置了 `highAvailability` 的新安装，它默认开启。请参阅 [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey)。
+在 Kubernetes 上，为队列提供一个单独的 Valkey，它会在卷上保存仅追加文件：`valkey.queue.enabled: true`。对于把 `scale` 设为 `medium`、`large` 或 `petabyte`，或者设置了 `highAvailability` 的新安装，它默认开启。请参阅 [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey)。
 
 当 Valkey 无法写入它的文件时，**OneUptime 健康状况** 会列出 **Valkey 持久化**（`valkey-persistence-failed`）。
 

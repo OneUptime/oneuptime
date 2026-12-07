@@ -1,10 +1,11 @@
 {{/*
 The outbound proxy, set with one value (#12973): outboundProxy.httpsProxy,
 .httpProxy and .noProxy, rendered as HTTPS_PROXY, HTTP_PROXY and NO_PROXY on
-every pod that runs OneUptime's code - the app, worker, telemetry writer,
-ingest, nginx (its Node.js sidecar asks Let's Encrypt for certificates), home,
-the migrate and key-rotation Jobs, the global Runner, and each probe that sets
-no probes.<key>.proxy of its own.
+every pod that runs OneUptime's code - the app, worker, critical worker,
+telemetry writer, ingest, nginx (its Node.js sidecar asks Let's Encrypt for
+certificates), home, the test server, the migrate Job, the ENCRYPTION_SECRET
+rotation Job, the e2e cron, the global Runner, and each probe that sets no
+probes.<key>.proxy of its own.
 
 Before these values the proxy took extraEnv, set on each workload, and the
 global Runner and the probes apart; and NO_PROXY had to name OneUptime's own
@@ -43,25 +44,16 @@ tests/outbound-proxy_test.yaml holds them to it.
 {{- $httpsProxy := trim (toString ($proxy.httpsProxy | default "")) -}}
 {{- $httpProxy := trim (toString ($proxy.httpProxy | default "")) -}}
 {{- if or $httpsProxy $httpProxy -}}
-{{- $extraEnv := .ExtraEnv | default list -}}
-{{- if kindIs "string" $extraEnv -}}
-{{- $extraEnv = fromYamlArray $extraEnv -}}
-{{- end -}}
-{{- $setInExtraEnv := dict -}}
-{{- range $extraEnv -}}
-{{- if and (kindIs "map" .) .name -}}
-{{- $_ := set $setInExtraEnv (toString .name) true -}}
-{{- end -}}
-{{- end -}}
-{{- if and $httpsProxy (not (hasKey $setInExtraEnv "HTTPS_PROXY")) }}
+{{- $setInExtraEnv := (include "oneuptime.extraEnvNames" (dict "ExtraEnv" .ExtraEnv) | fromJson).names -}}
+{{- if and $httpsProxy (not (has "HTTPS_PROXY" $setInExtraEnv)) }}
 - name: HTTPS_PROXY
   value: {{ $httpsProxy | quote }}
 {{- end -}}
-{{- if and $httpProxy (not (hasKey $setInExtraEnv "HTTP_PROXY")) }}
+{{- if and $httpProxy (not (has "HTTP_PROXY" $setInExtraEnv)) }}
 - name: HTTP_PROXY
   value: {{ $httpProxy | quote }}
 {{- end -}}
-{{- if not (hasKey $setInExtraEnv "NO_PROXY") }}
+{{- if not (has "NO_PROXY" $setInExtraEnv) }}
 - name: NO_PROXY
   value: {{ include "oneuptime.outboundProxy.noProxy" . | quote }}
 {{- end -}}

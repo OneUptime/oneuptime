@@ -597,7 +597,7 @@ ID がプローブのもので、キーがそのプローブのキーでない�
 - プローブに古いキーを戻します。古い行で **ID とキーを表示** を選び、そのキーをプローブの `PROBE_KEY`（Helm チャートの値ではプローブの `key`、`config.env` では `GLOBAL_PROBE_1_KEY`）に設定して、プローブを再起動してから、新しい行を削除します。
 - または、古い行で **モニターを移動** を選び、新しいプローブを選びます。古いプローブのモニターは、すべてのプロジェクトのものが一度に新しいプローブに移ります。すでに両方で実行されているモニターは両方を保ちます。その後、古い行を削除します。
 
-キーが再び変わらないよう固定してください。Helm チャートでは、プローブの `key` か `existingSecret`、または `gitops: argocd` を設定します（チャートの [Argo CD と `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) を参照）。
+キーが再び変わらないよう固定してください。Helm チャートでは、プローブの `key` か `existingSecret`、または `gitops: argocd` を設定します（チャートの [Argo CD と `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) を参照）。
 :::
 
 :::details モニターがプライベートアドレスに届かないと言う

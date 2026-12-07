@@ -973,7 +973,7 @@ nginx:
 
 在你自己的 ingress 控制器（`ingress.enabled`）後面時，請改為在控制器自己的 Service 上設定 `externalTrafficPolicy: Local`。chart 會讓閘道的 Service 成為內部 Service，使控制器成為唯一入口，並為控制器的類別設定 `trustedProxyHops`。
 
-自行結束連線的負載平衡器（例如 AWS Classic Load Balancer）無論政策為何都會顯示它自己的位址：請讓它傳送 PROXY 協定，並設定 `nginx.proxyProtocol.enabled: true`，在 `nginx.proxyProtocol.trustedAddresses` 中填入它的位址，如 chart 指南中的 [在傳送 PROXY 協定的負載平衡器之後](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) 所示；或在前方放置一個能讀取 PROXY 協定的 ingress 控制器，並透過 chart 的 Ingress 讓大家進來。不要為了彌補共用位址而調高 `trustedProxyHops`：超過訪客實際經過的代理後，它讀取的是訪客自己寫入的項目。
+自行結束連線的負載平衡器（例如 AWS Classic Load Balancer）無論政策為何都會顯示它自己的位址：請讓它傳送 PROXY 協定，並設定 `nginx.proxyProtocol.enabled: true`，在 `nginx.proxyProtocol.trustedAddresses` 中填入它的位址，如 chart 指南中的 [在傳送 PROXY 協定的負載平衡器之後](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) 所示；或在前方放置一個能讀取 PROXY 協定的 ingress 控制器，並透過 chart 的 Ingress 讓大家進來。不要為了彌補共用位址而調高 `trustedProxyHops`：超過訪客實際經過的代理後，它讀取的是訪客自己寫入的項目。
 :::
 
 ### 即時更新

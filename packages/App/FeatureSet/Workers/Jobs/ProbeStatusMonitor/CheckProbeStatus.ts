@@ -1,5 +1,7 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runMonitorSweep, {
+  MonitorSweepPageContext,
   runPageMonitorsWithConcurrency,
   shouldDispatchSweepToQueue,
 } from "../../Utils/MonitorSweep";
@@ -10,6 +12,7 @@ import MonitorType from "Common/Types/Monitor/MonitorType";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import MonitorService from "Common/Server/Services/MonitorService";
 import ProjectService from "Common/Server/Services/ProjectService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import ProbeStatusMonitorEvaluator from "Common/Server/Utils/Monitor/ProbeStatusMonitorEvaluator";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -29,13 +32,17 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 RunCron(
   "ProbeStatusMonitor:CheckProbeStatus",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     logger.debug("Checking ProbeStatusMonitor:CheckProbeStatus", {
       service: "workers",
     });
 
     await runMonitorSweep({
       jobName: "ProbeStatusMonitor:CheckProbeStatus",
+      report: report,
       queries: [
         {
           ...MonitorService.getEnabledMonitorQuery(),
@@ -46,7 +53,7 @@ RunCron(
       select: ProbeStatusMonitorEvaluator.MONITOR_SELECT,
       onPage: async (
         monitors: Array<Monitor>,
-        context: { isAcquired: () => boolean },
+        context: MonitorSweepPageContext,
       ): Promise<void> => {
         if (monitors.length === 0 || !context.isAcquired()) {
           return;
@@ -84,6 +91,7 @@ RunCron(
           jobName: "ProbeStatusMonitor:CheckProbeStatus",
           monitors: monitors,
           isAcquired: context.isAcquired,
+          report: context.report,
           processMonitor: async (monitor: Monitor): Promise<void> => {
             await ProbeStatusMonitorEvaluator.evaluateMonitor(monitor);
           },

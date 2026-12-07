@@ -386,6 +386,8 @@ export default class GitHubFixPullRequestEvents {
             aiRunId: true,
             pullRequestNumber: true,
             ciStatus: true,
+            productionCheck: true,
+            productionBaseline: true,
           },
           limit: MAX_CONNECTIONS_OF_A_REPOSITORY,
           skip: 0,

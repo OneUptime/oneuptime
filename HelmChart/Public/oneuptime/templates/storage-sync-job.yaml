@@ -309,6 +309,7 @@ spec:
               # is tried before the sync stops.
               failed=0
               # grow <claim> <size> <setting> <set explicitly (true/false)>
+              #   <what else to do when it cannot grow: that volume's own doc, or empty>
               grow() {
                 local current current_bytes wanted_bytes
                 current=$(kubectl get persistentvolumeclaim "$1" --namespace "$NAMESPACE" --ignore-not-found \
@@ -334,12 +335,12 @@ spec:
                   -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"$2\"}}}}"; then
                   echo "Asked for ${1} to grow from ${current} to ${2}. kubectl get pvc ${1} shows the new capacity once the storage driver is done; some drivers finish it when the pod next restarts."
                 else
-                  echo "Could not grow ${1} to ${2}: see the error above. A claim grows only when its storage class allows volume expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion). The sync stops here, before it applies anything. Set ${3} back to ${current} to sync without growing it, or copy the data to a bigger volume (HelmChart/Docs/Postgres.md and HelmChart/Docs/Clickhouse.md)." >&2
+                  echo "Could not grow ${1} to ${2}: see the error above. A claim grows only when its storage class allows volume expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion). The sync stops here, before it applies anything. Set ${3} back to ${current} to sync without growing it${5:+, or ${5}}." >&2
                   failed=1
                 fi
               }
               {{- range $volumes }}
-              grow {{ include $word .claim }} {{ include $word .desired }} {{ include $word .sizeKey }} {{ ternary "true" "false" .explicit }}
+              grow {{ include $word .claim }} {{ include $word .desired }} {{ include $word .sizeKey }} {{ ternary "true" "false" .explicit }} {{ include $word .instead }}
               {{- end }}
               [ "$failed" = 0 ] || exit 1
               {{- end }}

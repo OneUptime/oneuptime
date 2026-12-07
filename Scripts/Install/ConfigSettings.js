@@ -71,8 +71,9 @@ const isReadBy = (entry, reader) => {
  * Names read outside OneUptime's containers, so no compose file names them:
  * by npm start, npm run update, npm run doctor and the backup scripts (the
  * list's settings read by "scripts"), by Docker Compose itself (COMPOSE_*)
- * or by the docker command (DOCKER_*). Most are set in the shell for one
- * run; config.env may hold them too.
+ * or by the docker command (DOCKER_*). config.env may hold them, but for
+ * the switches for one run of a command, which only the shell gives
+ * (oneRunCommandOf).
  */
 const READ_OUTSIDE_CONTAINERS = registeredSettings()
   .filter((setting) => {
@@ -420,6 +421,27 @@ const notPassedKindOf = (name) => {
   return null;
 };
 
+/*
+ * The command a switch for one run is given to, as the list says
+ * (forOneRunOf): ONEUPTIME_UPDATE_TO=18.3.0 npm run update. That command
+ * reads it from the shell it runs in and never from config.env, so in
+ * config.env it did nothing, and nothing said so (#13036). null for any
+ * other name.
+ */
+const oneRunCommandOf = (name) => {
+  const registry = readSettingRegistry();
+  const setting = registry ? registry.byName.get(name) : null;
+
+  return setting && setting.forOneRunOf ? setting.forOneRunOf : null;
+};
+
+// A value as a shell takes it after NAME=: in quotes when it holds a character a shell reads.
+const shellValueOf = (value) => {
+  return /^[A-Za-z0-9_./:@%+,=-]+$/.test(value)
+    ? value
+    : `'${value.replace(/'/g, "'\\''")}'`;
+};
+
 const removedSettingOf = (name) => {
   return (
     REMOVED_SETTINGS.find((entry) => {
@@ -458,8 +480,9 @@ const NOT_PASSED_SAYS = {
 /*
  * Pure: config.env's settings (a Map, as readSettings reads them) and the
  * known names in, a warning out for each name in config.env that reaches
- * no part of OneUptime. A removed setting is not warned about: npm run
- * update names it once. [] when `known` is null (could not be read).
+ * no part of OneUptime, and for each switch for one run it holds a value
+ * for. A removed setting is not warned about: npm run update names it
+ * once. [] when `known` is null (could not be read).
  */
 const settingNameFindings = (settings, known) => {
   if (!known) {
@@ -469,6 +492,26 @@ const settingNameFindings = (settings, known) => {
   const findings = [];
 
   for (const name of settings.keys()) {
+    const command = oneRunCommandOf(name);
+
+    if (command) {
+      const value = String(settings.get(name) || "").trim();
+
+      // Empty, it asks for nothing, as unset.
+      if (value !== "") {
+        findings.push({
+          id: "setting-for-one-run",
+          component: name,
+          level: "warn",
+          name: name,
+          message: `${name} in ${CONFIG_FILE} does nothing: ${command} reads it only from the shell it runs in, for that one run, as in ${name}=${shellValueOf(value)} ${command}.`,
+          fix: `Delete ${name} from ${CONFIG_FILE}, and give it to the run that needs it: ${name}=${shellValueOf(value)} ${command}.`,
+        });
+      }
+
+      continue;
+    }
+
     if (known.has(name) || removedSettingOf(name)) {
       continue;
     }
@@ -528,5 +571,6 @@ module.exports = {
   knownSettingNames,
   closestName,
   notPassedKindOf,
+  oneRunCommandOf,
   settingNameFindings,
 };

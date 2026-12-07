@@ -32,7 +32,9 @@ import {
   Results,
 } from "../../Services/AnalyticsDatabaseService";
 import ChangeEventService from "../../Services/ChangeEventService";
-import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../Services/ExceptionInstanceService";
 import RumSessionService from "../../Services/RumSessionService";
 import SpanService from "../../Services/SpanService";
 import TelemetryExceptionService from "../../Services/TelemetryExceptionService";
@@ -975,9 +977,10 @@ export default class ReleaseHealthAnalyzer {
           type: TableColumnType.Text,
           value: params.version,
         }}
-        AND duplicateOf = ''
         AND retentionDate >= now()
     `;
+
+    statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
 
     if (params.serviceId) {
       statement.append(

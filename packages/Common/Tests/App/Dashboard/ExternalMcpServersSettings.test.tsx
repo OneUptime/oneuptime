@@ -1144,12 +1144,9 @@ describe("a server's page", () => {
     );
     expect(timeoutDetailField?.fieldType).toBe(FieldType.Element);
 
-    const translator: Translator = createTranslator({
-      language: "en",
-      lookup: (text: string): string => {
-        return text;
-      },
-    });
+    const translator: Translator = createTranslator((text: string): string => {
+      return text;
+    }, "en");
     expect(
       getExternalMcpServerShownToolCallTimeout({
         toolCallTimeoutInSeconds: undefined,

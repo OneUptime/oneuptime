@@ -53,6 +53,12 @@ const DOCTOR_PATH = "/api/admin/health/doctor";
 // Where a finding's guide is, as `npm run doctor` links it.
 const GUIDES_ORIGIN = "https://oneuptime.com";
 
+/*
+ * diagnose.sh, from OneUptime Cloud, which serves the latest one: for an
+ * install that does not answer at its own /install/diagnose (#12817).
+ */
+const CLOUD_DIAGNOSE_URL = "https://oneuptime.com/install/diagnose";
+
 // How long one request may take.
 const REQUEST_TIMEOUT_MS = 15 * 1000;
 
@@ -683,15 +689,54 @@ async function main() {
   return finish();
 }
 
+/*
+ * The next step after a failed test, as the install notes (NOTES.txt) give
+ * it (#13103): diagnose.sh, downloaded from this OneUptime, which serves the
+ * one of its own release at /install/diagnose, and run against this release.
+ * Never a page on GitHub's main branch, which describes main's script and
+ * which an air-gapped cluster's operator may not reach.
+ */
+function nextStepLines() {
+  const run = `  bash diagnose.sh --namespace ${settings.namespace} --release ${settings.release}`;
+  const logs = "Add --logs for the errors each pod logged in the last hour.";
+  const says =
+    "For more, run diagnose.sh: it checks the pods, the databases, the address people open and the logs with your kubectl, and says what to fix.";
+
+  // The chart always names the address; this is for a pod given none.
+  if (!settings.openUrl) {
+    return [
+      says,
+      "",
+      `  curl -fsSL ${CLOUD_DIAGNOSE_URL} -o diagnose.sh`,
+      run,
+      "",
+      logs,
+    ];
+  }
+
+  return [
+    `${says} OneUptime serves the one of this release:`,
+    "",
+    `  curl -fsSL ${settings.openUrl}/install/diagnose -o diagnose.sh`,
+    run,
+    "",
+    `While OneUptime does not answer, download it from ${CLOUD_DIAGNOSE_URL} instead. ${logs}`,
+  ];
+}
+
 function finish() {
   print("");
   if (problems === 0) {
     print("OneUptime passed helm test.");
     return 0;
   }
+  const [says, ...commands] = nextStepLines();
   print(
-    `helm test found ${problems} problem${problems === 1 ? "" : "s"}, each with its fix above. For more, run diagnose.sh: https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md`,
+    `helm test found ${problems} problem${problems === 1 ? "" : "s"}, each with its fix above. ${says}`,
   );
+  for (const line of commands) {
+    print(line);
+  }
   return 1;
 }
 

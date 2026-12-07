@@ -263,7 +263,7 @@ Le impostazioni dell'app Slack sono quelle del server, quindi quando smettono di
 | Slack rifiuta il client ID o il secret dell'app Slack | Slack ha risposto a un collegamento con `invalid_client_id` o `bad_client_secret`, quindi nessun progetto può collegare Slack e nessuno può accedere con esso. Copia di nuovo il **Client ID** e il **Client Secret** (quello nuovo, se lo hai rigenerato), imposta `SLACK_APP_CLIENT_ID` e `SLACK_APP_CLIENT_SECRET` e applica la configurazione. La rilevazione scompare al prossimo collegamento che va a buon fine. |
 | L'app Slack è configurata solo in parte | Alcune delle tre impostazioni sono impostate e altre no. Impostale tutte e tre, come in [Variabili d'ambiente](#variabili-dambiente). |
 
-Finché Slack non invia al server una richiesta, come la pressione di un pulsante, Configurazione del server dice che l'app non è ancora controllata, e modificarne le impostazioni fa ripartire il controllo. Una richiesta con una firma mancante, malformata o scaduta viene rifiutata come prima e non viene mai contata.
+Finché Slack non invia al server una richiesta, come la pressione di un pulsante, Configurazione del server dice che l'app non è ancora controllata, e modificarne le impostazioni fa ripartire il controllo. Una richiesta con una firma mancante, malformata o scaduta viene rifiutata come prima e non viene mai contata. Una richiesta la cui firma non corrisponde viene contata solo se è destinata a un workspace o a un'organizzazione Slack a cui è collegato un progetto di questo server: chiunque può inviare al server una richiesta così.
 
 ### Altri problemi
 

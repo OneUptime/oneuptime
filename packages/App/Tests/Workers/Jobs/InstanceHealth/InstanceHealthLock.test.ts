@@ -1,5 +1,6 @@
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import PostgresDatabase from "Common/Server/Infrastructure/PostgresDatabase";
+import QueueValkeyCache from "Common/Server/Infrastructure/QueueValkeyCache";
 import DatabaseNotConnectedException from "Common/Types/Exception/DatabaseNotConnectedException";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
@@ -25,6 +26,28 @@ jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
     __esModule: true,
     default: {
       getDataSource: jest.fn(),
+    },
+  };
+});
+
+// Whether the queues have a Valkey of their own: not, unless a test says so.
+const mockValkeys: { isQueueValkeySeparate: boolean } = {
+  isQueueValkeySeparate: false,
+};
+
+jest.mock("Common/Server/Infrastructure/JobDataRedis", () => {
+  return {
+    __esModule: true,
+    default: {
+      isQueueValkeySeparate: (): boolean => {
+        return mockValkeys.isQueueValkeySeparate;
+      },
+      isConnected: (): boolean => {
+        return false;
+      },
+      getConnectedClient: (): null => {
+        return null;
+      },
     },
   };
 });
@@ -60,6 +83,7 @@ describe("runWithInstanceHealthLease", () => {
 
   beforeEach(() => {
     events = [];
+    mockValkeys.isQueueValkeySeparate = false;
     setStringIfNotExists.mockReset();
     deleteKeyIfValue.mockReset();
     (PostgresDatabase.getDataSource as jest.Mock).mockReset();
@@ -268,11 +292,13 @@ describe("runWithInstanceHealthLease", () => {
     ).resolves.toBeUndefined();
   });
 
-  test("skips the tick — rather than running unserialized — when the cache is down", async () => {
+  test("fails the run — rather than running unserialized — when Valkey cannot be asked, saying why (#13051)", async () => {
     /*
      * These jobs email every master admin and drop ClickHouse partitions.
      * Running twice is materially worse than not running until the next tick,
-     * so an unavailable cache must fail closed.
+     * so an unavailable Valkey must fail closed. But the run did none of its
+     * work: it fails, so the queue and the run record show it, rather than
+     * ending as a run that went fine.
      */
     setStringIfNotExists.mockRejectedValue(
       new DatabaseNotConnectedException("Cache is not connected"),
@@ -288,7 +314,9 @@ describe("runWithInstanceHealthLease", () => {
           ran = true;
         },
       }),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(
+      "InstanceHealth:TestJob: could not take the instance-health lease in Valkey, so this run did none of its work: Cache is not connected",
+    );
 
     expect(ran).toBe(false);
     expect(deleteKeyIfValue).not.toHaveBeenCalled();
@@ -336,6 +364,163 @@ describe("runWithInstanceHealthLease", () => {
     });
 
     expect(released).toBe(true);
+  });
+});
+
+/*
+ * #13051. With the queues on a Valkey of their own (VALKEY_QUEUE_HOST), the
+ * queue Valkey goes on delivering these jobs while the cache Valkey is down,
+ * and a lease kept in the cache made every one of them skip. The lease is
+ * taken in the queue Valkey, which is up whenever the queue runs a job; in
+ * the cache Valkey only when the queue Valkey cannot be asked - the standby
+ * timer that tells master admins while the queues are away.
+ */
+describe("runWithInstanceHealthLease, with the queues on a Valkey of their own", () => {
+  let queueTake: jest.SpiedFunction<
+    typeof QueueValkeyCache.setStringIfNotExists
+  >;
+  let queueRelease: jest.SpiedFunction<
+    typeof QueueValkeyCache.deleteKeyIfValue
+  >;
+
+  const runLease: (run: () => Promise<void>) => Promise<void> = (
+    run: () => Promise<void>,
+  ): Promise<void> => {
+    return runWithInstanceHealthLease({
+      jobName: JOB_NAME,
+      lockLabel: LOCK_LABEL,
+      leaseTtlInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
+      run: run,
+    });
+  };
+
+  beforeEach(() => {
+    mockValkeys.isQueueValkeySeparate = true;
+    setStringIfNotExists.mockReset();
+    deleteKeyIfValue.mockReset();
+    // The cache Valkey is down.
+    setStringIfNotExists.mockRejectedValue(
+      new DatabaseNotConnectedException("Cache is not connected"),
+    );
+    deleteKeyIfValue.mockRejectedValue(
+      new DatabaseNotConnectedException("Cache is not connected"),
+    );
+
+    queueTake = jest
+      .spyOn(QueueValkeyCache, "setStringIfNotExists")
+      .mockResolvedValue(true);
+    queueRelease = jest
+      .spyOn(QueueValkeyCache, "deleteKeyIfValue")
+      .mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    mockValkeys.isQueueValkeySeparate = false;
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+  });
+
+  test("runs while the cache Valkey is down: the lease is taken, and given back, in the queue Valkey", async () => {
+    let ran: boolean = false;
+
+    await runLease(async (): Promise<void> => {
+      ran = true;
+    });
+
+    expect(ran).toBe(true);
+    expect(queueTake).toHaveBeenCalledWith(
+      "instance-health-job-lease",
+      LOCK_LABEL,
+      expect.any(String),
+      { expiresInSeconds: INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS },
+    );
+    expect(setStringIfNotExists).not.toHaveBeenCalled();
+
+    const token: unknown = (queueTake.mock.calls[0] as Array<unknown>)[2];
+    expect(queueRelease).toHaveBeenCalledWith(
+      "instance-health-job-lease",
+      LOCK_LABEL,
+      token,
+    );
+    expect(deleteKeyIfValue).not.toHaveBeenCalled();
+  });
+
+  test("skips quietly when another replica holds it in the queue Valkey, and does not look in the cache Valkey", async () => {
+    queueTake.mockResolvedValue(false);
+    let ran: boolean = false;
+
+    await expect(
+      runLease(async (): Promise<void> => {
+        ran = true;
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(ran).toBe(false);
+    expect(setStringIfNotExists).not.toHaveBeenCalled();
+    expect(queueRelease).not.toHaveBeenCalled();
+  });
+
+  test("takes it in the cache Valkey when the queue Valkey cannot be asked — the standby timer while the queues are away", async () => {
+    queueTake.mockRejectedValue(
+      new DatabaseNotConnectedException(
+        "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+      ),
+    );
+    setStringIfNotExists.mockResolvedValue(true);
+    deleteKeyIfValue.mockResolvedValue(true);
+    let ran: boolean = false;
+
+    await runLease(async (): Promise<void> => {
+      ran = true;
+    });
+
+    expect(ran).toBe(true);
+    expect(setStringIfNotExists).toHaveBeenCalledTimes(1);
+    const token: unknown = (
+      setStringIfNotExists.mock.calls[0] as Array<unknown>
+    )[2];
+    expect(deleteKeyIfValue).toHaveBeenCalledWith(
+      "instance-health-job-lease",
+      LOCK_LABEL,
+      token,
+    );
+    expect(queueRelease).not.toHaveBeenCalled();
+  });
+
+  test("skips quietly when the queue Valkey cannot be asked and another replica holds it in the cache Valkey", async () => {
+    queueTake.mockRejectedValue(
+      new DatabaseNotConnectedException(
+        "OneUptime is not connected to the Valkey that holds its queues. It connects again by itself once that Valkey answers.",
+      ),
+    );
+    setStringIfNotExists.mockResolvedValue(false);
+    let ran: boolean = false;
+
+    await expect(
+      runLease(async (): Promise<void> => {
+        ran = true;
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(ran).toBe(false);
+    expect(deleteKeyIfValue).not.toHaveBeenCalled();
+  });
+
+  test("fails the run when neither Valkey can be asked, saying why for each", async () => {
+    queueTake.mockRejectedValue(new Error("Command timed out"));
+    let ran: boolean = false;
+
+    await expect(
+      runLease(async (): Promise<void> => {
+        ran = true;
+      }),
+    ).rejects.toThrow(
+      "InstanceHealth:TestJob: could not take the instance-health lease in Valkey, so this run did none of its work: the queue Valkey: Command timed out; the cache Valkey: Cache is not connected",
+    );
+
+    expect(ran).toBe(false);
+    expect(queueRelease).not.toHaveBeenCalled();
+    expect(deleteKeyIfValue).not.toHaveBeenCalled();
   });
 });
 

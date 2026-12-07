@@ -407,6 +407,8 @@ Before it posts for any project, the bot signs in to Microsoft Entra ID with `MI
 
 Any other code is shown with Entra's own first sentence. The finding clears at the next sign-in that works: the next post, or the next hourly check.
 
+When OneUptime Health says the Bot Framework has refused the Microsoft Teams bot, Entra signed the bot in, and the Bot Framework refused its posts with `401` or `BotNotRegistered`: the Azure Bot does not take the app these settings name. Open the Azure Bot in the Azure Portal: its **Configuration** must show `MICROSOFT_TEAMS_APP_CLIENT_ID` as its **Microsoft App ID** and `MICROSOFT_TEAMS_APP_TENANT_ID` as its **App Tenant ID**, and its type of app must be **Single Tenant**, as in [Step 4](#step-4-create-a-bot-service); its **Channels** must include **Microsoft Teams**, as in [Step 5](#step-5-add-microsoft-teams-channel-to-the-bot). Every project posts as this one bot, so no project's Microsoft Teams card is marked for it: connecting again would not help. The finding clears at the next post that goes out.
+
 When Server Setup says OneUptime could not check the Microsoft Teams app, no answer came from Entra: the outbound proxy or the network refused the request, or Entra was unavailable. That says nothing about the credentials. Check that the server can reach `login.microsoftonline.com` (`login.microsoftonline.us` in a US Government cloud), through the outbound proxy when it has one: the bot asks for its tokens on the proxy's route.
 
 ### Connecting did not finish

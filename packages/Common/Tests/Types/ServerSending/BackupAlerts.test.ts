@@ -27,6 +27,11 @@ import ServerSetupChecklistUtil, {
   ServerSetupStatus,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import {
+  ServerSetupBackupSchedule,
+  ServerSetupBackupScheduleStop,
+} from "../../../Types/ServerSetup/ServerSetupBackupSchedule";
+import { BackupFrequency } from "../../../Types/Backup/BackupSchedule";
+import {
   BackupScriptRefusal,
   BackupScriptRun,
 } from "../../../Types/Backup/BackupScriptRun";
@@ -41,7 +46,8 @@ import { describe, expect, test } from "@jest/globals";
  * backup is told once, and not again until backups work again; a server
  * never set up for backups is told nothing. A failed scheduled backup of
  * the Enterprise Edition is emailed by its own BackupNotifications, so it
- * is not told here.
+ * is not told here. Its schedule that stopped making backups is (#13089),
+ * with why.
  */
 
 const NOW: Date = new Date("2026-11-18T10:00:00.000Z");
@@ -56,6 +62,7 @@ type BackupsFacts = Pick<
   | "lastBackup"
   | "lastScriptBackup"
   | "hasScheduledBackups"
+  | "backupSchedule"
   | "installKind"
   | "choices"
 >;
@@ -89,6 +96,28 @@ function scriptRun(
       succeeded: true,
       sizeInBytes: 2048,
       ...run,
+    },
+  };
+}
+
+/*
+ * The newest backup, which the Enterprise Edition's daily schedule made
+ * `hours` before NOW and which succeeded, and that schedule as it stands
+ * (#12900).
+ */
+function scheduled(
+  hours: number,
+  schedule: Partial<ServerSetupBackupSchedule> = {},
+): Partial<BackupsFacts> {
+  return {
+    hasScheduledBackups: true,
+    lastBackup: { succeeded: true, finishedAt: hoursAgo(hours), error: null },
+    backupSchedule: {
+      isEnabled: true,
+      frequency: BackupFrequency.Daily,
+      nextBackupAt: null,
+      isLicensed: true,
+      ...schedule,
     },
   };
 }
@@ -252,6 +281,152 @@ describe("BackupAlerts: where backups stand", () => {
   });
 });
 
+/*
+ * #13089: the Enterprise Edition's scheduled backups that stop making
+ * backups turn the Backups step out of date, with why
+ * (ServerSetupBackupScheduleStop). The notification says that why, not
+ * that nothing backed the server up for a week.
+ */
+describe("BackupAlerts: scheduled backups that stopped (#13089)", () => {
+  test.each<
+    [
+      ServerSetupBackupScheduleStop,
+      Partial<ServerSetupBackupSchedule>,
+      number,
+      string,
+    ]
+  >([
+    [
+      ServerSetupBackupScheduleStop.Unlicensed,
+      { isLicensed: false },
+      3,
+      `Scheduled backups of ${SERVER} stopped: the license no longer includes backups. The last one finished 3 hours ago. See Server Setup in the Admin Dashboard.`,
+    ],
+    [
+      ServerSetupBackupScheduleStop.TurnedOff,
+      { isEnabled: false },
+      3,
+      `Scheduled backups of ${SERVER} were turned off. The last one finished 3 hours ago. See Server Setup in the Admin Dashboard.`,
+    ],
+    [
+      ServerSetupBackupScheduleStop.Late,
+      {},
+      50,
+      `The last scheduled backup of ${SERVER} finished 2 days ago, longer ago than its schedule allows. See Server Setup in the Admin Dashboard.`,
+    ],
+  ])(
+    "%s: stopped, and why",
+    (
+      stop: ServerSetupBackupScheduleStop,
+      schedule: Partial<ServerSetupBackupSchedule>,
+      hours: number,
+      body: string,
+    ) => {
+      const check: ServerSetupCheckResult = backups(scheduled(hours, schedule));
+
+      // The step says it so.
+      expect(check.status).toBe(ServerSetupStatus.Stale);
+      expect(check.backupScheduleStop).toBe(stop);
+
+      const signal: ServerAlertBackupsSignal | null =
+        BackupAlerts.evaluate(check);
+
+      expect(signal).toEqual({
+        isFailing: true,
+        isStale: true,
+        reason: null,
+        lastBackupAt: hoursAgo(hours),
+        isConfirmed: false,
+        scheduleStop: stop,
+      });
+      expect(text(true, signal)).toEqual({
+        title: `Backups of ${SERVER} stopped`,
+        body: body,
+      });
+    },
+  );
+
+  test("a schedule that runs late with no finish known says it ran late, never for how long", () => {
+    const signal: ServerAlertBackupsSignal | null = BackupAlerts.evaluate(
+      backups({
+        ...scheduled(0, { nextBackupAt: hoursAgo(30) }),
+        lastBackup: { succeeded: true, finishedAt: null, error: null },
+      }),
+    );
+
+    expect(signal?.scheduleStop).toBe(ServerSetupBackupScheduleStop.Late);
+    expect(signal?.lastBackupAt).toBeNull();
+    expect(text(true, signal).body).toBe(
+      `Scheduled backups of ${SERVER} are late: none ran when its schedule said. See Server Setup in the Admin Dashboard.`,
+    );
+    expect(
+      text(true, {
+        ...signal!,
+        scheduleStop: ServerSetupBackupScheduleStop.TurnedOff,
+      }).body,
+    ).toBe(
+      `Scheduled backups of ${SERVER} were turned off. See Server Setup in the Admin Dashboard.`,
+    );
+    expect(
+      text(true, {
+        ...signal!,
+        scheduleStop: ServerSetupBackupScheduleStop.Unlicensed,
+      }).body,
+    ).toBe(
+      `Scheduled backups of ${SERVER} stopped: the license no longer includes backups. See Server Setup in the Admin Dashboard.`,
+    );
+  });
+
+  test("a schedule that backs up on time works, and names no stop", () => {
+    const signal: ServerAlertBackupsSignal | null = BackupAlerts.evaluate(
+      backups(scheduled(3)),
+    );
+
+    expect(signal).toEqual({
+      isFailing: false,
+      isStale: false,
+      reason: null,
+      lastBackupAt: hoursAgo(3),
+      isConfirmed: false,
+    });
+    expect(signal).not.toHaveProperty("scheduleStop");
+  });
+
+  test("a master admin's word after scheduled backups stopped is working again", () => {
+    const signal: ServerAlertBackupsSignal | null = BackupAlerts.evaluate(
+      backups({
+        ...scheduled(3, { isEnabled: false }),
+        choices: {
+          choices: {
+            [ServerSetupCheckId.Backups]: {
+              kind: ServerSetupChoiceKind.Confirmed,
+              at: hoursAgo(1),
+              byUserId: "user-1",
+            },
+          },
+          hiddenBy: {},
+        },
+      }),
+    );
+
+    expect(signal?.isFailing).toBe(false);
+    expect(signal?.isConfirmed).toBe(true);
+    expect(signal).not.toHaveProperty("scheduleStop");
+    expect(text(false, signal).body).toBe(
+      `A master admin confirmed ${SERVER} is backed up.`,
+    );
+  });
+
+  test("a week without a backup of npm run backup names no stop, as before", () => {
+    const signal: ServerAlertBackupsSignal | null = BackupAlerts.evaluate(
+      backups(scriptRun((SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1) * 24)),
+    );
+
+    expect(signal?.isStale).toBe(true);
+    expect(signal).not.toHaveProperty("scheduleStop");
+  });
+});
+
 describe("BackupAlerts: as an outage notification", () => {
   const run: (data: {
     check: ServerSetupCheckResult;
@@ -396,6 +571,91 @@ describe("BackupAlerts: as an outage notification", () => {
       }),
     ]);
   });
+
+  /*
+   * #13089: scheduled backups that stopped are told once they stop, as any
+   * backups that stop are. A master admin turned them off: told once, and
+   * not a day on, nor a week on - one of them chose it, and Server Setup
+   * says it till they are on again or a master admin confirms the server
+   * is backed up another way. The license, or a schedule that runs late,
+   * is told a day on too.
+   */
+  test.each<
+    [ServerSetupBackupScheduleStop, Partial<ServerSetupBackupSchedule>]
+  >([
+    [ServerSetupBackupScheduleStop.TurnedOff, { isEnabled: false }],
+    [ServerSetupBackupScheduleStop.Unlicensed, { isLicensed: false }],
+    [ServerSetupBackupScheduleStop.Late, {}],
+  ])(
+    "scheduled backups that stopped (%s) are told once, and a day on unless a master admin turned them off",
+    (
+      stop: ServerSetupBackupScheduleStop,
+      schedule: Partial<ServerSetupBackupSchedule>,
+    ) => {
+      // The newest backup finished 50 hours before NOW: late for a daily schedule.
+      const stopped: (now: Date) => ServerSetupCheckResult = (
+        now: Date,
+      ): ServerSetupCheckResult => {
+        return backups(scheduled(50, schedule), now);
+      };
+      const working: ServerAlertState = {
+        [ServerAlertSubject.Backups]: {
+          told: ServerAlertCondition.Working,
+          toldAt: hoursAgo(24 * 7),
+          triedAt: hoursAgo(24 * 7),
+        },
+      };
+
+      expect(stopped(NOW).backupScheduleStop).toBe(stop);
+
+      const told: ServerAlertPlan = run({
+        check: stopped(NOW),
+        state: working,
+      });
+
+      expect(backupMessages(told)).toEqual([
+        expect.objectContaining({
+          subject: ServerAlertSubject.Backups,
+          condition: ServerAlertCondition.Failing,
+        }),
+      ]);
+      expect(backupMessages(told)[0]).not.toHaveProperty("isReminder");
+
+      const after: ServerAlertState = ServerAlertsUtil.afterSending({
+        state: told.state,
+        message: backupMessages(told)[0]!,
+        sentThrough: [ServerAlertChannel.SMS],
+        now: NOW,
+      });
+
+      const messagesAt: (hours: number) => Array<ServerAlertMessage> = (
+        hours: number,
+      ): Array<ServerAlertMessage> => {
+        const now: Date = new Date(NOW.getTime() + hours * 60 * 60 * 1000);
+
+        return backupMessages(
+          run({ check: stopped(now), state: after, now: now }),
+        );
+      };
+
+      expect(messagesAt(6)).toEqual([]);
+
+      if (stop === ServerSetupBackupScheduleStop.TurnedOff) {
+        expect(messagesAt(24)).toEqual([]);
+        expect(messagesAt(24 * 7)).toEqual([]);
+        return;
+      }
+
+      expect(messagesAt(24)).toEqual([
+        expect.objectContaining({
+          subject: ServerAlertSubject.Backups,
+          condition: ServerAlertCondition.Failing,
+          isReminder: true,
+          since: NOW.toISOString(),
+        }),
+      ]);
+    },
+  );
 
   test("a server never set up for backups is told nothing", () => {
     const plan: ServerAlertPlan = run({ check: backups(), state: {} });

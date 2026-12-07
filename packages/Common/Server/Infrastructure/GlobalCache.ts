@@ -31,6 +31,10 @@ const SET_STRING_IF_CHANGED_SCRIPT: string =
   "if redis.call('GET', KEYS[1]) == ARGV[1] then return 0 " +
   "else redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1 end";
 
+// Drops KEYS[1] only while it holds ARGV[1]: see deleteKeyIfValue.
+export const DELETE_KEY_IF_VALUE_SCRIPT: string =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
+
 /*
  * No @CaptureSpan here. Each method is one round trip to Valkey, and that
  * round trip is a CLIENT span of its own (RedisCommandSpans) covering the
@@ -680,7 +684,7 @@ export default abstract class GlobalCache {
     }
 
     const result: unknown = await client.eval(
-      "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+      DELETE_KEY_IF_VALUE_SCRIPT,
       1,
       `${namespace}-${key}`,
       value,

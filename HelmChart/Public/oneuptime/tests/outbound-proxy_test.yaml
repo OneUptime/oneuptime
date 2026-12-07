@@ -146,6 +146,99 @@ tests:
             name: NO_PROXY
             value: localhost,127.0.0.1,::1,.svc,.cluster.local
 
+  # The test server and the e2e cron run OneUptime's code too, and were left
+  # without the proxy: the cron's curl to its failed-run webhook could not
+  # get out (#13233).
+  - it: gives the test server the same
+    templates:
+      - templates/test-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      testServer.enabled: true
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      outboundProxy.httpProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: gives the e2e cron the same
+    templates:
+      - templates/e2e-cron.yml
+    set:
+      cronJobs.e2e.enabled: true
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      outboundProxy.httpProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: HTTP_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+            value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: renders no proxy on the test server or the e2e cron by default
+    templates:
+      - templates/test-server.yaml
+      - templates/e2e-cron.yml
+    set:
+      testServer.enabled: true
+      cronJobs.e2e.enabled: true
+    asserts:
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+          any: true
+      - template: templates/e2e-cron.yml
+        notContains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - template: templates/e2e-cron.yml
+        notContains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: NO_PROXY
+          any: true
+
   - it: puts noProxy's hosts first, and names the cluster by its own domain
     templates:
       - templates/app.yaml
@@ -249,6 +342,52 @@ tests:
           content:
             name: NO_PROXY
             value: localhost,127.0.0.1,::1,.svc,.cluster.local
+
+  - it: leaves the test server's and the e2e cron's to their own extraEnv
+    templates:
+      - templates/test-server.yaml
+      - templates/e2e-cron.yml
+    set:
+      testServer.enabled: true
+      cronJobs.e2e.enabled: true
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      testServer.extraEnv:
+        - name: HTTPS_PROXY
+          value: http://test-server-proxy.corp.example:3128
+      cronJobs.e2e.extraEnv:
+        - name: HTTPS_PROXY
+          value: http://e2e-proxy.corp.example:3128
+    asserts:
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://test-server-proxy.corp.example:3128
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - template: templates/e2e-cron.yml
+        contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://e2e-proxy.corp.example:3128
+      - template: templates/e2e-cron.yml
+        notContains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
 
   - it: leaves the global Runner's to globalRunner.extraEnv
     templates:

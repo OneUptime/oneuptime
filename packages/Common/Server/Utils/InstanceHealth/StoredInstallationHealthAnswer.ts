@@ -41,16 +41,56 @@ const CACHE_KEY: string = "latest-doctor-answer";
  */
 const KEPT_FOR_IN_SECONDS: number = 60 * 60;
 
-// Keeps an answer for the next reader. Never throws: keeping is best effort.
+/*
+ * How long a read or a write of the kept answer is waited for (#13111): 2
+ * seconds, inside the live check's 3-second ping deadline. A Valkey that
+ * keeps its connection but does not answer - stalled, paused, behind a
+ * dropped route - holds a command for its client's command timeout
+ * (VALKEY_COMMAND_TIMEOUT_MS: 10 seconds by default, none when 0). Past
+ * this, a read is none: the Admin Dashboard checks live, and the banner
+ * leaves Health's counts out. A write is no longer waited for.
+ */
+export const INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS: number = 2000;
+
+// A command of Valkey's, or an error once the deadline passes.
+async function withinDeadline<T>(command: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  const late: Promise<never> = new Promise<never>(
+    (_resolve: (value: never) => void, reject: (err: Error) => void): void => {
+      timer = setTimeout((): void => {
+        reject(
+          new Error(
+            `Valkey did not answer within ${
+              INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS / 1000
+            } seconds`,
+          ),
+        );
+      }, INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS);
+    },
+  );
+
+  try {
+    return await Promise.race([command, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/*
+ * Keeps an answer for the next reader, within the deadline. Never throws:
+ * keeping is best effort.
+ */
 export async function storeInstallationHealthAnswer(
   answer: InstallationHealthAnswer,
 ): Promise<void> {
   try {
-    await GlobalCache.setString(
-      CACHE_NAMESPACE,
-      CACHE_KEY,
-      JSON.stringify({ ...answer, addressProof: null }),
-      { expiresInSeconds: KEPT_FOR_IN_SECONDS },
+    await withinDeadline(
+      GlobalCache.setString(
+        CACHE_NAMESPACE,
+        CACHE_KEY,
+        JSON.stringify({ ...answer, addressProof: null }),
+        { expiresInSeconds: KEPT_FOR_IN_SECONDS },
+      ),
     );
   } catch (err) {
     logger.debug(
@@ -61,12 +101,14 @@ export async function storeInstallationHealthAnswer(
   }
 }
 
-// The answer kept last, or null: none kept, or Valkey not answering.
+/*
+ * The answer kept last, or null: none kept, or Valkey not answering - not
+ * connected, or not within the deadline (#13111).
+ */
 export async function readStoredInstallationHealthAnswer(): Promise<InstallationHealthAnswer | null> {
   try {
-    const raw: string | null = await GlobalCache.getString(
-      CACHE_NAMESPACE,
-      CACHE_KEY,
+    const raw: string | null = await withinDeadline(
+      GlobalCache.getString(CACHE_NAMESPACE, CACHE_KEY),
     );
 
     if (!raw) {
@@ -120,7 +162,12 @@ const runLive: (
     liveRun = (async (): Promise<InstallationHealthAnswer> => {
       try {
         const answer: InstallationHealthAnswer = await checkLive();
-        await storeInstallationHealthAnswer(answer);
+        /*
+         * Kept for the next reader, which this one does not wait for
+         * (#13111): a Valkey that does not answer must not hold an answer
+         * that is ready. The write has its own deadline, and never throws.
+         */
+        void storeInstallationHealthAnswer(answer);
         return answer;
       } finally {
         liveRun = null;

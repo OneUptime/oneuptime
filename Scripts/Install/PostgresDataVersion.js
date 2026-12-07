@@ -3,6 +3,7 @@
 // version when the data in its volume is another's.
 
 const { setSetting } = require("./EditConfig");
+const { writeFileAtomically } = require("./WriteConfig");
 const { imageRegistryOf } = require("./ImageRegistry");
 const {
   DEFAULT_VERSION,
@@ -126,13 +127,14 @@ const dataVolumeOf = (config) => {
 // Writes POSTGRES_VERSION into config.env; the error, or null.
 const writeVersion = (options, version) => {
   try {
-    options.fileSystem.writeFileSync(
+    writeFileAtomically(
       options.configPath,
       setSetting(
         options.fileSystem.readFileSync(options.configPath, "utf8"),
         "POSTGRES_VERSION",
         String(version),
       ),
+      { fileSystem: options.fileSystem },
     );
     return null;
   } catch (error) {

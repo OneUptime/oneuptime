@@ -387,7 +387,7 @@ export function composeProductionVerdictComment(
     const safeSummary: string = githubSafeText(redacted, 500);
 
     if (safeSummary) {
-      blocks.push(`**Summary:** ${safeSummary}`);
+      blocks.push(mdText`**Summary:** ${safeSummary}`.toString());
     }
   }
 
@@ -477,8 +477,12 @@ export function hasProjectAutoFollowUpOptIn(
     case FixProductionCheck.TelemetryLeak:
     case FixProductionCheck.StoreConfiguration:
       return Boolean(project.enableAutomaticDataSecurityAi === true);
+    case FixProductionCheck.RumUx:
+      return Boolean(project.enableInsightFixTasks === true);
     case FixProductionCheck.CostOptimization:
       return false;
+    case FixProductionCheck.LlmQuality:
+      return Boolean(project.enableInsightFixTasks === true);
     default:
       return false;
   }
@@ -765,6 +769,11 @@ export function buildPostDeployTelemetrySummary(data: {
     lines.push(
       `Cost optimization baseline: kind=${cost.kind}, target=${untrustedLine(cost.targetName, 160)}${cost.baselineMonthlyCostUsd !== undefined ? `, monthlyCostUsd=${cost.baselineMonthlyCostUsd}` : ""}, oomKills=${cost.baselineOomKillCount}${cost.baselineCpuThrottlingPercent !== undefined ? `, cpuThrottling=${cost.baselineCpuThrottlingPercent}%` : ""}${cost.baselineP99LatencyMs !== undefined ? `, p99LatencyMs=${cost.baselineP99LatencyMs}` : ""}`,
     );
+  } else if (baseline?.llmQuality) {
+    const llm: typeof baseline.llmQuality = baseline.llmQuality;
+    lines.push(
+      `LLM quality baseline: kind=${llm.kind}${llm.model ? `, model=${untrustedLine(llm.model, 120)}` : ""}${llm.operationName ? `, operation=${untrustedLine(llm.operationName, 120)}` : ""}${llm.agentName ? `, agent=${untrustedLine(llm.agentName, 120)}` : ""}${llm.badAnswerRatePercent !== undefined ? `, badAnswerRate=${llm.badAnswerRatePercent}%` : ""}${llm.toolLoopRatePercent !== undefined ? `, toolLoopRate=${llm.toolLoopRatePercent}%` : ""}${llm.avgTurnsPerConversation !== undefined ? `, avgTurns=${llm.avgTurnsPerConversation}` : ""}${llm.avgCostPerCallUsd !== undefined ? `, avgCostPerCallUsd=${llm.avgCostPerCallUsd}` : ""}${llm.p99LatencyMs !== undefined ? `, p99LatencyMs=${llm.p99LatencyMs}` : ""}`,
+    );
   }
 
   if (
@@ -1025,6 +1034,14 @@ export default class FixRegressionFollowUp {
       };
     }
 
+    if (fix.productionBaseline?.externalWatch?.postVerdictComment === false) {
+      return {
+        posted: false,
+        skippedReason:
+          "Verdict comments are disabled for this external pull request watch.",
+      };
+    }
+
     // Dedupe 1: DB evidence already records a comment for this exact status.
     const existingComment: FixProductionVerdictCommentEvidence | undefined =
       fix.productionBaseline?.verdictComment;
@@ -1232,6 +1249,18 @@ export default class FixRegressionFollowUp {
         enqueued: false,
         outcome: FixRegressionFollowUpOutcome.Error,
         reason: "Fix is missing id or projectId.",
+      };
+    }
+
+    if (
+      !fix.aiRunId &&
+      fix.productionBaseline?.externalWatch?.registeredByExternalAgent
+    ) {
+      return {
+        enqueued: false,
+        outcome: FixRegressionFollowUpOutcome.NotOptedIn,
+        reason:
+          "Externally registered pull request watches do not trigger automatic Round-2 fixes.",
       };
     }
 

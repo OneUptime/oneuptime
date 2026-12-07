@@ -4,7 +4,10 @@ import AIRun from "../../../../Models/DatabaseModels/AIRun";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import Service from "../../../../Models/DatabaseModels/Service";
-import { RecurrenceFixBaseline } from "../../../../Types/AI/FixProductionBaseline";
+import {
+  ExternalPullRequestWatchMetadata,
+  RecurrenceFixBaseline,
+} from "../../../../Types/AI/FixProductionBaseline";
 import FixProductionStatus from "../../../../Types/AI/FixProductionStatus";
 import { IncidentAlertAiSubjectKind } from "../../../../Types/AI/IncidentAlertAiLogs";
 import InBetween from "../../../../Types/BaseDatabase/InBetween";
@@ -18,6 +21,7 @@ import AlertService from "../../../Services/AlertService";
 import AlertStateService from "../../../Services/AlertStateService";
 import IncidentService from "../../../Services/IncidentService";
 import IncidentStateService from "../../../Services/IncidentStateService";
+import MonitorService from "../../../Services/MonitorService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import FixProductionFeed from "./FixProductionFeed";
 import FixProductionSideEffectGuard, {
@@ -51,10 +55,10 @@ import {
  * so whoever responds to it knows a fix for it already shipped.
  */
 
-// The investigated incident or alert, as the watch reads it.
+// The investigated incident or alert (or explicit monitor scope), as the watch reads it.
 interface RecurrenceSubject {
   kind: IncidentAlertAiSubjectKind;
-  id: ObjectID;
+  id?: ObjectID | undefined;
   // "INC-42", "#42".
   label: string;
   monitorIds: Array<ObjectID>;
@@ -112,9 +116,16 @@ export default class RecurrenceFixWatch {
       await FixProductionVerifier.saveBaseline(fix, { recurrence: baseline });
     }
 
+    const externalServiceId: ObjectID | undefined =
+      fix.productionBaseline?.externalWatch?.targetServiceId &&
+      ObjectID.isValidUUID(fix.productionBaseline.externalWatch.targetServiceId)
+        ? new ObjectID(fix.productionBaseline.externalWatch.targetServiceId)
+        : undefined;
+
     const shipped: ShippedFix | null = await FixProductionVerifier.awaitDeploy({
       fix,
       run,
+      ...(externalServiceId ? { serviceId: externalServiceId } : {}),
       mergedAt,
     });
 
@@ -220,11 +231,36 @@ export default class RecurrenceFixWatch {
     fix: AIAgentTaskPullRequest,
   ): Promise<RecurrenceSubject | FixProductionVerdict> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
 
-    if (aiRun?.triggeredByIncidentId) {
+    const incidentId: ObjectID | undefined =
+      aiRun?.triggeredByIncidentId ||
+      (!aiRun &&
+      externalWatch?.targetIncidentId &&
+      ObjectID.isValidUUID(externalWatch.targetIncidentId)
+        ? new ObjectID(externalWatch.targetIncidentId)
+        : undefined);
+
+    const alertId: ObjectID | undefined =
+      aiRun?.triggeredByAlertId ||
+      (!aiRun &&
+      externalWatch?.targetAlertId &&
+      ObjectID.isValidUUID(externalWatch.targetAlertId)
+        ? new ObjectID(externalWatch.targetAlertId)
+        : undefined);
+
+    const externalServiceId: ObjectID | undefined =
+      !aiRun &&
+      externalWatch?.targetServiceId &&
+      ObjectID.isValidUUID(externalWatch.targetServiceId)
+        ? new ObjectID(externalWatch.targetServiceId)
+        : undefined;
+
+    if (incidentId) {
       const incident: Incident | null = await IncidentService.findOneBy({
         query: {
-          _id: aiRun.triggeredByIncidentId.toString(),
+          _id: incidentId.toString(),
           projectId: fix.projectId!,
         },
         select: {
@@ -247,14 +283,15 @@ export default class RecurrenceFixWatch {
           ),
           monitors: incident.monitors || [],
           services: incident.services,
+          fallbackServiceId: externalServiceId,
         });
       }
     }
 
-    if (aiRun?.triggeredByAlertId) {
+    if (alertId) {
       const alert: Alert | null = await AlertService.findOneBy({
         query: {
-          _id: aiRun.triggeredByAlertId.toString(),
+          _id: alertId.toString(),
           projectId: fix.projectId!,
         },
         select: {
@@ -277,6 +314,41 @@ export default class RecurrenceFixWatch {
           ),
           monitors: alert.monitor ? [alert.monitor] : [],
           services: alert.services,
+          fallbackServiceId: externalServiceId,
+        });
+      }
+    }
+
+    if (
+      !aiRun &&
+      externalWatch?.targetMonitorIds &&
+      externalWatch.targetMonitorIds.length > 0
+    ) {
+      const validIds: Array<ObjectID> = externalWatch.targetMonitorIds
+        .filter((id: string): boolean => {
+          return ObjectID.isValidUUID(id);
+        })
+        .map((id: string): ObjectID => {
+          return new ObjectID(id);
+        });
+
+      if (validIds.length > 0) {
+        const monitors: Array<Monitor> = await MonitorService.findBy({
+          query: {
+            _id: QueryHelper.any(validIds),
+            projectId: fix.projectId!,
+          },
+          select: { _id: true, name: true },
+          limit: validIds.length,
+          skip: 0,
+          props: { isRoot: true },
+        });
+
+        return RecurrenceFixWatch.toSubject({
+          kind: externalWatch.targetSubjectKind || "incident",
+          label: "",
+          monitors,
+          fallbackServiceId: externalServiceId,
         });
       }
     }
@@ -290,10 +362,11 @@ export default class RecurrenceFixWatch {
 
   private static toSubject(data: {
     kind: IncidentAlertAiSubjectKind;
-    id: ObjectID;
+    id?: ObjectID | undefined;
     label: string;
     monitors: Array<Monitor>;
     services?: Array<Service> | undefined;
+    fallbackServiceId?: ObjectID | undefined;
   }): RecurrenceSubject | FixProductionVerdict {
     const monitors: Array<Monitor> = data.monitors.filter(
       (monitor: Monitor): boolean => {
@@ -308,15 +381,14 @@ export default class RecurrenceFixWatch {
       };
     }
 
-    const serviceId: ObjectID | undefined = (data.services || []).find(
-      (service: Service): boolean => {
+    const serviceId: ObjectID | undefined =
+      ((data.services || []).find((service: Service): boolean => {
         return Boolean(service.id);
-      },
-    )?.id as ObjectID | undefined;
+      })?.id as ObjectID | undefined) || data.fallbackServiceId;
 
     return {
       kind: data.kind,
-      id: data.id,
+      ...(data.id ? { id: data.id } : {}),
       label: data.label,
       monitorIds: monitors.map((monitor: Monitor): ObjectID => {
         return monitor.id!;
@@ -488,19 +560,21 @@ export default class RecurrenceFixWatch {
       data.fix,
     );
 
-    await FixProductionFeed.postNote({
-      fix: data.fix,
-      kind: data.subject.kind,
-      subjectId: data.subject.id,
-      color: isVerified ? Green500 : Red500,
-      markdown: isVerified
-        ? mdText`✅ **OneUptime AI's fix worked in production:** ${data.verdict.summary} ${pullRequest}`
-        : data.verdict.sideEffectRegressed
-          ? mdText`⚠️ **OneUptime AI's fix caused collateral regressions in production:** ${data.verdict.summary} ${pullRequest}`
-          : mdText`⚠️ **OneUptime AI's fix did not stop this:** ${data.verdict.summary} ${pullRequest}`,
-    });
+    if (data.subject.id) {
+      await FixProductionFeed.postNote({
+        fix: data.fix,
+        kind: data.subject.kind,
+        subjectId: data.subject.id,
+        color: isVerified ? Green500 : Red500,
+        markdown: isVerified
+          ? mdText`✅ **OneUptime AI's fix worked in production:** ${data.verdict.summary} ${pullRequest}`
+          : data.verdict.sideEffectRegressed
+            ? mdText`⚠️ **OneUptime AI's fix caused collateral regressions in production:** ${data.verdict.summary} ${pullRequest}`
+            : mdText`⚠️ **OneUptime AI's fix did not stop this:** ${data.verdict.summary} ${pullRequest}`,
+      });
+    }
 
-    if (!isVerified && data.firstRecurrence) {
+    if (!isVerified && data.firstRecurrence && data.subject.label) {
       await FixProductionFeed.postNote({
         fix: data.fix,
         kind: data.subject.kind,

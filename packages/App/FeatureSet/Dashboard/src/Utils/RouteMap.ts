@@ -1050,11 +1050,13 @@ export const FormsRoutePath: Dictionary<string> = {
 };
 
 /*
- * The static "settings" segment must be declared alongside the dynamic
- * ":id" segment — the router ranks static segments higher, so
- * /ai/insights/settings never falls through to the insight detail page.
+ * The static "autonomy" and "settings" segments must be declared alongside
+ * the dynamic ":id" segment — the router ranks static segments higher, so
+ * /ai/insights/autonomy and /ai/insights/settings never fall through to the
+ * insight detail page.
  */
 export const AIInsightsRoutePath: Dictionary<string> = {
+  [PageMap.AI_INSIGHTS_CLOSED_LOOP]: "autonomy",
   [PageMap.AI_INSIGHTS_SETTINGS]: "settings",
   [PageMap.AI_INSIGHT_VIEW]: `${RouteParams.ModelID}`,
 };
@@ -11054,6 +11056,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.AI_INSIGHT_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/ai/insights/${
       AIInsightsRoutePath[PageMap.AI_INSIGHT_VIEW]
+    }`,
+  ),
+
+  [PageMap.AI_INSIGHTS_CLOSED_LOOP]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/ai/insights/${
+      AIInsightsRoutePath[PageMap.AI_INSIGHTS_CLOSED_LOOP]
     }`,
   ),
 

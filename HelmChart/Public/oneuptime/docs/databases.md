@@ -61,9 +61,9 @@ cache Valkey until you set `valkey.queue.enabled: true`, which is safe on a
 running install. A new install whose name finds the volume of an earlier one
 keeps that database on its built-in StatefulSet too.
 
-**Under `helm template`** (Argo CD, Flux), the chart cannot look at the cluster
-to tell a new install from one with data, so it asks for the operator values
-beside `highAvailability`:
+**Under `helm template`** (Argo CD, a pipe into kubectl), the chart cannot look
+at the cluster to tell a new install from one with data, so it asks for the
+operator values beside `highAvailability`:
 
 ```yaml
 highAvailability: true
@@ -78,7 +78,8 @@ clickhouseOperator:
 Either value, once set, decides for its database, and `highAvailability` then
 only sizes it. The queue Valkey comes on there as for a new install, which is
 safe on a running one; `valkey.queue.enabled: false` keeps the queues in the
-cache Valkey.
+cache Valkey. Flux installs through Helm, which looks at the cluster, so with
+Flux the chart decides as it does for `helm upgrade`.
 
 Turning `highAvailability` off later moves nothing back: while the data is on
 the operators, the chart refuses the upgrade unless those two values are set
@@ -700,13 +701,17 @@ Raise the size and run `helm upgrade`:
 | Built-in Valkey (with persistence on) | `valkey.master.persistence.size` |
 | CloudNativePG | `postgresOperator.cnpg.persistence.size` (the operator resizes its own volumes) |
 | Altinity ClickHouse | `clickhouseOperator.altinity.persistence.size` (likewise) |
+| ClickHouse Keeper (with the Altinity operator) | `clickhouseOperator.altinity.keeper.persistence.size` (each replica's) |
+| vLLM's model cache (with persistence on) | `vllm.persistence.size` (each replica's) |
 
 Kubernetes does not let a StatefulSet's volume template change once it exists,
-so for the built-in databases the chart keeps the template as it was and grows
-the existing claims in place, from a hook that runs before the upgrade applies
-anything (`templates/storage-grow.yaml`). The storage driver then grows the
-disk, online with most drivers. `kubectl get pvc` shows the new capacity once
-it is done.
+so for the built-in databases, ClickHouse Keeper and vLLM the chart keeps the
+template as it was, with the size and storage class its volumes were created
+with, and grows the existing claims in place, from a hook that runs before the
+upgrade applies anything (`templates/storage-grow.yaml`). The storage driver
+then grows the disk, online with most drivers. `kubectl get pvc` shows the new
+capacity once it is done. A change to `global.storageClass`, or to a volume's
+own storage class, leaves the claims that exist on the class they have.
 
 With Argo CD (`gitops: argocd`), raise the size in the application's values
 and sync. A hook that runs before the sync applies anything grows the claims

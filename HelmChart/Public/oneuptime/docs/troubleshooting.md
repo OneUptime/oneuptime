@@ -39,6 +39,10 @@ Checking OneUptime from inside the cluster: release my-oneuptime, namespace oneu
 OneUptime passed helm test.
 ```
 
+A test that finds a problem ends, as the install notes do, with the commands
+that download [the diagnostic script](#run-it) from your OneUptime, which
+serves the one of its own release, and run it against your release.
+
 It does not ask the address people open, because many load balancers do not
 answer a request from inside their own cluster. To have it ask anyway, set
 `testHook.external: true`; that result is labelled as an external check. Argo
@@ -118,12 +122,14 @@ the new release's migrations in the background, and the new pods wait for
 them, not ready, while the old pods keep serving. A migrate Job that failed is
 critical, with the last 30 lines of its log and how to run it again; one that
 has run for more than 15 minutes, or tries again after a pod of it failed, is
-a warning. A Deployment whose new pods have not been Ready for more than five
-minutes is a finding that names the images of its new and old ReplicaSets,
-and quotes what a new pod says it waits for. Kubernetes deletes the migrate
-Job and its log a day after it finishes; OneUptime keeps the migration that
-failed and its error, and says so among its own findings below, asked of a pod
-of the release that still serves.
+a warning. When it refused the upgrade as it skips a major version, its
+finding names the major versions to take in turn instead: run again, the same
+upgrade is refused again. A Deployment whose new pods have not been Ready for
+more than five minutes is a finding that names the images of its new and old
+ReplicaSets, and quotes what a new pod says it waits for. Kubernetes deletes
+the migrate Job and its log a day after it finishes; OneUptime keeps the
+migration that failed and its error, and says so among its own findings below,
+asked of a pod of the release that still serves.
 
 It lists the image each of OneUptime's pods runs, by digest, and warns when
 the pods of one of OneUptime's images (app, probe, runner, nginx) do not all
@@ -459,7 +465,8 @@ chmod +x diagnose.sh
 Every OneUptime serves the `diagnose.sh` of its own release at
 `/install/diagnose`: put the address you open OneUptime at in place of
 `https://oneuptime.example.com`. `helm install` and `helm upgrade` print the
-commands for your release. While OneUptime does not answer, download it from
+commands for your release, and so does `helm test` when it finds a problem.
+While OneUptime does not answer, download it from
 `https://oneuptime.com/install/diagnose` instead, the latest release's, which
 checks earlier releases too. Inside an air gap, the folder `air-gap.sh save`
 writes holds it.

@@ -69,10 +69,14 @@ export default class ServerDeliveryOutcome {
 
     const recipient: string = (outcome.recipient || "").trim();
     const path: string | undefined = outcome.delivery.path || undefined;
+    // Where it was going (#13031): a calling code, never the number.
+    const destination: string | undefined =
+      outcome.delivery.destination || undefined;
 
     if (outcome.succeeded) {
       const delivered: ServerDeliveredReport = {
         path: path,
+        destination: destination,
         recipient: recipient || undefined,
       };
 
@@ -124,6 +128,7 @@ export default class ServerDeliveryOutcome {
       kind: kind,
       reason: reason,
       path: path,
+      destination: destination,
       recipientKey: recipient
         ? ServerDeliveryOutcome.getRecipientKey(recipient)
         : undefined,

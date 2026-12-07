@@ -112,6 +112,14 @@ function extractTargetFilePaths(
     pushPath(path);
   }
 
+  for (const path of taskContext.llmQualityFix?.targetPaths || []) {
+    pushPath(path);
+  }
+
+  for (const path of taskContext.rumUxFix?.startFiles || []) {
+    pushPath(path);
+  }
+
   for (const item of taskContext.request?.context || []) {
     const contextItem: CodeTaskContextItem = item;
     if (contextItem.type === CodeTaskContextType.File) {

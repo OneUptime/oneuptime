@@ -37,11 +37,11 @@ Docker Compose는 각 데이터 저장소를 프로젝트 이름을 딴 Docker �
 
 | 볼륨 | 담긴 것 | 잃었을 때의 손실 | 복구 방법 | OneUptime이 알려 주나요? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | 내장 PostgreSQL: Docker Compose에서와 마찬가지로 설정한 모든 것. | 모든 것. OneUptime이 계정이 없는 새 서버로 다시 시작합니다. | 마지막 백업을 복원합니다. 클라우드의 볼륨 스냅샷, 덤프([덤프에서 내장 PostgreSQL 복원](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 참고), 또는 엔터프라이즈 에디션의 백업([백업 복원](/docs/installation/backups#백업-복원) 참고)입니다. | 아니요. Docker Compose에서와 같습니다. PostgreSQL이 응답하지 않는 동안: **PostgreSQL** (`postgres`). |
+| `data-<release>-postgresql-0` | 내장 PostgreSQL: Docker Compose에서와 마찬가지로 설정한 모든 것. | 모든 것. OneUptime이 계정이 없는 새 서버로 다시 시작합니다. | 마지막 백업을 복원합니다. 클라우드의 볼륨 스냅샷, 덤프([덤프에서 내장 PostgreSQL 복원](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump) 참고), 또는 엔터프라이즈 에디션의 백업([백업 복원](/docs/installation/backups#백업-복원) 참고)입니다. | 아니요. Docker Compose에서와 같습니다. PostgreSQL이 응답하지 않는 동안: **PostgreSQL** (`postgres`). |
 | `data-<release>-clickhouse-shard0-0` | 내장 ClickHouse: 텔레메트리와 그 Keeper의 테이블 기록. | 텔레메트리 이력. | ClickHouse 백업을 복원합니다. 엔터프라이즈 에디션의 백업이나 ClickHouse 자체 백업입니다([Kubernetes에서 ClickHouse 복원하기](/docs/installation/move#kubernetes에서-clickhouse-복원하기) 참고). 또는 빈 테이블로 시작합니다. 빈 테이블은 다음 `helm upgrade` 때 migrate Job이 만듭니다. | 아니요. ClickHouse가 응답하지 않는 동안: **ClickHouse** (`clickhouse`). 디스크가 가득 차면: **ClickHouse 디스크** (`clickhouse-disk`). |
 | `data-<release>-valkey-queue-0` | `valkey.queue.enabled`일 때: 추가 전용 파일에 담긴 큐. | 실행을 기다리는 작업과, 받았지만 아직 저장하지 않은 텔레메트리. | 복원할 것이 없습니다. | 아니요. 응답하지 않는 동안: **큐 Valkey** (`queue-valkey`). 파일을 쓸 수 없을 때: **Valkey 영속성** (`valkey-persistence-failed`). |
 | `data-<release>-valkey-0` | `valkey.master.persistence.enabled`일 때만: 캐시, 그리고 큐 Valkey가 실행되지 않으면 큐. | 위와 같이, 담고 있던 큐의 작업. | 복원할 것이 없습니다. | 아니요. 응답하지 않는 동안: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | CloudNativePG를 쓸 때: 인스턴스마다 PostgreSQL 사본 하나. | 하나: 다른 인스턴스에 같은 데이터가 있으므로 잃는 것이 없습니다. 다만 프라이머리의 볼륨을 잃으면 스탠바이가 아직 받지 못한 마지막 쓰기를 잃을 수 있습니다. 전부: 모든 것. | 하나: CloudNativePG가 다른 인스턴스로부터 인스턴스를 다시 만듭니다. 전부: 볼륨 스냅샷을 복원합니다([볼륨 스냅샷에서 CloudNativePG 클러스터 복원](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 참고). | 아니요. PostgreSQL이 응답하지 않는 동안: **PostgreSQL** (`postgres`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | CloudNativePG를 쓸 때: 인스턴스마다 PostgreSQL 사본 하나. | 하나: 다른 인스턴스에 같은 데이터가 있으므로 잃는 것이 없습니다. 다만 프라이머리의 볼륨을 잃으면 스탠바이가 아직 받지 못한 마지막 쓰기를 잃을 수 있습니다. 전부: 모든 것. | 하나: CloudNativePG가 다른 인스턴스로부터 인스턴스를 다시 만듭니다. 전부: 볼륨 스냅샷을 복원합니다([볼륨 스냅샷에서 CloudNativePG 클러스터 복원](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot) 참고). | 아니요. PostgreSQL이 응답하지 않는 동안: **PostgreSQL** (`postgres`). |
 | `data-volume-template-chi-…`, ClickHouse 레플리카마다 하나 | Altinity 오퍼레이터를 쓸 때: 레플리카마다 텔레메트리 사본 하나. | 하나: 다른 레플리카에 같은 데이터가 있는 동안에는 잃는 것이 없습니다. 전부: 텔레메트리 이력. | 하나: 레플리카가 새 볼륨에서 실행되면 **OneUptime 상태 > ClickHouse**에서 따라잡았는지 확인합니다. 전부: 내장 ClickHouse와 같습니다. | **OneUptime 상태 > ClickHouse**에 뒤처지거나 없는 레플리카가 나열됩니다(엔터프라이즈 에디션). |
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Altinity 오퍼레이터를 쓸 때: 복제 테이블의 기록을 보관하는 ClickHouse Keeper. | 하나: 나머지 둘이 여전히 합의하므로 잃는 것이 없습니다. 둘 이상: ClickHouse의 테이블이 읽기 전용으로 바뀌어 새 텔레메트리가 저장되지 않을 수 있습니다. | 하나: 새 Keeper가 나머지 둘로부터 따라잡습니다. 둘 이상: Keeper가 실행되면 읽기 전용인 각 테이블에서 [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica)를 실행합니다. | **OneUptime 상태 > ClickHouse**에 읽기 전용 레플리카와 Keeper 연결이 표시됩니다(엔터프라이즈 에디션). |
 
@@ -145,8 +145,8 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 
 ### Kubernetes에서 연습하기
 
-- **내장 PostgreSQL:** 계속 실행되는 OneUptime의 데이터베이스 옆의 새 데이터베이스에 덤프를 복원하세요. [덤프에서 내장 PostgreSQL 복원](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)의 2단계와 3단계를 실행하고, 행을 확인한 다음 새 데이터베이스를 삭제하세요.
-- **CloudNativePG:** OneUptime의 클러스터 옆에 별도의 클러스터로 볼륨 스냅샷을 복원하세요. [볼륨 스냅샷에서 CloudNativePG 클러스터 복원](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)의 1단계와 2단계를 실행하고, 그 데이터를 OneUptime의 데이터와 비교한 다음, 그 클러스터를 삭제하세요: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **내장 PostgreSQL:** 계속 실행되는 OneUptime의 데이터베이스 옆의 새 데이터베이스에 덤프를 복원하세요. [덤프에서 내장 PostgreSQL 복원](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)의 2단계와 3단계를 실행하고, 행을 확인한 다음 새 데이터베이스를 삭제하세요.
+- **CloudNativePG:** OneUptime의 클러스터 옆에 별도의 클러스터로 볼륨 스냅샷을 복원하세요. [볼륨 스냅샷에서 CloudNativePG 클러스터 복원](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)의 1단계와 2단계를 실행하고, 그 데이터를 OneUptime의 데이터와 비교한 다음, 그 클러스터를 삭제하세요: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
 ## 서버 밖에 보관할 것
 
@@ -169,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 그러면 Valkey는 볼륨에 최대 1초 뒤처지는 추가 전용 파일을 씁니다. 이 파일은 최대 약 `VALKEY_MAX_MEMORY`만큼의 디스크 공간을 차지하며, 파일을 다시 쓸 때 만드는 복사본에 메모리가 듭니다. 텔레메트리가 들어오는 대로 큐에 쌓인 모든 배치가 볼륨에 쓰이므로 볼륨은 SSD에 두세요. 켜면 Valkey가 한 번 다시 시작되어 그 순간 담고 있던 것을 잃으므로, **OneUptime 상태 > 백그라운드 큐**에 큐가 짧게 표시될 때 켜세요.
 
-Kubernetes에서는 볼륨에 추가 전용 파일을 보관하는 큐 전용 Valkey를 두세요: `valkey.queue.enabled: true`. `scale`을 `medium`, `large`, `petabyte`로 설정하거나 `highAvailability`를 쓰는 새 설치에서는 기본으로 켜져 있습니다. [별도의 큐 Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey)를 참고하세요.
+Kubernetes에서는 볼륨에 추가 전용 파일을 보관하는 큐 전용 Valkey를 두세요: `valkey.queue.enabled: true`. `scale`을 `medium`, `large`, `petabyte`로 설정하거나 `highAvailability`를 쓰는 새 설치에서는 기본으로 켜져 있습니다. [별도의 큐 Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey)를 참고하세요.
 
 Valkey가 파일을 쓸 수 없으면 **OneUptime 상태**에 **Valkey 영속성** (`valkey-persistence-failed`) 항목이 나열됩니다.
 

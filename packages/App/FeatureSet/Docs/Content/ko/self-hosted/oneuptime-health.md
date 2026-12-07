@@ -973,7 +973,7 @@ nginx:
 
 직접 운영하는 인그레스 컨트롤러(`ingress.enabled`) 뒤에 있다면, 대신 컨트롤러 자체의 Service에 `externalTrafficPolicy: Local`을 설정하세요. 차트는 컨트롤러가 유일한 진입로가 되도록 gateway의 Service를 내부용으로 만들고, 컨트롤러의 클래스에 맞게 `trustedProxyHops`를 설정합니다.
 
-AWS Classic Load Balancer처럼 연결을 직접 종료하는 로드 밸런서는 정책과 관계없이 자신의 주소를 보여 줍니다. 차트 가이드의 [PROXY 프로토콜을 보내는 로드 밸런서 뒤에서](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol)에 나온 대로 로드 밸런서가 PROXY 프로토콜을 보내게 하고 `nginx.proxyProtocol.enabled: true`와 함께 `nginx.proxyProtocol.trustedAddresses`에 그 주소를 설정하거나, PROXY 프로토콜을 읽는 인그레스 컨트롤러를 앞에 두고 차트의 Ingress를 통해 사람들이 들어오게 하세요. 공유 주소를 보완하려고 `trustedProxyHops`를 높이지 마세요. 방문자가 실제로 거치는 프록시 수를 넘어서면 방문자가 직접 쓴 항목을 읽게 됩니다.
+AWS Classic Load Balancer처럼 연결을 직접 종료하는 로드 밸런서는 정책과 관계없이 자신의 주소를 보여 줍니다. 차트 가이드의 [PROXY 프로토콜을 보내는 로드 밸런서 뒤에서](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol)에 나온 대로 로드 밸런서가 PROXY 프로토콜을 보내게 하고 `nginx.proxyProtocol.enabled: true`와 함께 `nginx.proxyProtocol.trustedAddresses`에 그 주소를 설정하거나, PROXY 프로토콜을 읽는 인그레스 컨트롤러를 앞에 두고 차트의 Ingress를 통해 사람들이 들어오게 하세요. 공유 주소를 보완하려고 `trustedProxyHops`를 높이지 마세요. 방문자가 실제로 거치는 프록시 수를 넘어서면 방문자가 직접 쓴 항목을 읽게 됩니다.
 :::
 
 ### 실시간 업데이트

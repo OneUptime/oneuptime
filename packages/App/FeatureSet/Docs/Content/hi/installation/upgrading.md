@@ -241,7 +241,7 @@ Valkey की जगह चल रहा Redis या मैनेज्ड क�
 PostgreSQL को किसी नए मेजर संस्करण पर ले जाने के लिए, जिसके लिए एक डंप और एक रीस्टोर चाहिए:
 
 - Docker Compose पर, `npm run upgrade-postgres` OneUptime के अपने PostgreSQL को 15 से 17 पर ले जाता है और पुराना डेटा रखता है, जैसा [PostgreSQL को नए मेजर संस्करण पर ले जाएँ](/docs/installation/docker-compose#postgresql-को-नए-मेजर-संस्करण-पर-ले-जाएँ) बताता है। नया इंस्टॉलेशन शुरू से 17 चलाता है: PostgreSQL के पहली बार शुरू होने से पहले `npm start` `config.env` में `POSTGRES_VERSION=17` सेट करता है।
-- Kubernetes पर, जिस इंस्टॉलेशन में डेटा है, उसके लिए चार्ट का अपना PostgreSQL 15 पर रहता है, क्योंकि PostgreSQL 17 उस पर शुरू नहीं होता। `postgresOperator.cnpg.migrateFrom: standalone` के साथ उसे CloudNativePG पर ले जाना, जो 17 चलाता है, उसे एक डंप और एक रीस्टोर से कॉपी करता है, इसलिए मेजर संस्करणों के पार भी, जैसा [चार्ट की गाइड](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) बताती है। नया इंस्टॉलेशन अपनी पहली शुरुआत से पहले `postgresql.image.tag: "17"` सेट कर सकता है।
+- Kubernetes पर, जिस इंस्टॉलेशन में डेटा है, उसके लिए चार्ट का अपना PostgreSQL 15 पर रहता है, क्योंकि PostgreSQL 17 उस पर शुरू नहीं होता। `postgresOperator.cnpg.migrateFrom: standalone` के साथ उसे CloudNativePG पर ले जाना, जो 17 चलाता है, उसे एक डंप और एक रीस्टोर से कॉपी करता है, इसलिए मेजर संस्करणों के पार भी, जैसा [चार्ट की गाइड](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) बताती है। नया इंस्टॉलेशन अपनी पहली शुरुआत से पहले `postgresql.image.tag: "17"` सेट कर सकता है।
 - आपका अपना PostgreSQL वैसे ही आगे बढ़ता है जैसा उसका प्रदाता बताता है। पहले बैकअप लें।
 
 ### रिलीज़ चैनल
@@ -304,7 +304,7 @@ helm rollback my-oneuptime
 
 `helm rollback` चार्ट, आपके मानों और इमेज को पिछले रिविज़न पर ले जाता है। `helm history my-oneuptime` रिविज़न सूचीबद्ध करता है, और `helm rollback my-oneuptime <revision>` उनमें से किसी एक पर वापस जाता है। इमेज तब तक वापस जाती हैं जब तक `image.tag` किसी संस्करण का नाम बताता है, जैसा प्रकाशित चार्ट इसे सेट करता है: `release` हर रिलीज़ का पालन करता है, इसलिए पॉड फिर से सबसे नई इमेज पुल कर लेंगे। डेटाबेस वैसा ही रहता है जैसा नई रिलीज़ के माइग्रेशन Job ने उसे छोड़ा, और पुरानी रिलीज़ के पॉड उस पर चलते हैं।
 
-CloudNativePG के साथ, `helm.sh/resource-policy: keep` चार्ट के `Cluster` को, उसके वॉल्यूम के साथ, `helm rollback` और `helm uninstall` के दौरान अपनी जगह रहने देता है। CloudNativePG वॉल्यूम स्नैपशॉट को एक नए क्लस्टर के रूप में रीस्टोर करता है जो उसी से शुरू होता है (`bootstrap.recovery`), जैसा चार्ट के [PostgreSQL नोट्स](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) बताते हैं।
+CloudNativePG के साथ, `helm.sh/resource-policy: keep` चार्ट के `Cluster` को, उसके वॉल्यूम के साथ, `helm rollback` और `helm uninstall` के दौरान अपनी जगह रहने देता है। CloudNativePG वॉल्यूम स्नैपशॉट को एक नए क्लस्टर के रूप में रीस्टोर करता है जो उसी से शुरू होता है (`bootstrap.recovery`), जैसा चार्ट के [PostgreSQL नोट्स](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) बताते हैं।
 
 #### अपग्रेड से पहले लिया गया बैकअप
 

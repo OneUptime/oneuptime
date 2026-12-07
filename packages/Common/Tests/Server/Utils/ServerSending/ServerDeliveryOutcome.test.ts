@@ -203,6 +203,47 @@ describe("SMS the carriers refused after Twilio took them", () => {
     expect(smsStatus().isUndelivered).toBeUndefined();
   });
 
+  test("refused by US carriers for A2P 10DLC: an SMS delivered from the same number to a UK phone leaves SMS failing, one to a US phone ends it (#13031)", async () => {
+    await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.SMS);
+
+    for (let i: number = 0; i < 5; i++) {
+      minutes(1 + i);
+      await ServerSendingOutcomes.recordNotDelivered(
+        ServerSendingChannel.SMS,
+        TwilioSendFailure.describeCode({ code: 30034 }),
+        {
+          kind: ServerDeliveryFailureKind.Sender,
+          path: FROM,
+          destination: "+1",
+          recipient: `+1555555010${i}`,
+        },
+      );
+    }
+
+    expect(smsStatus().state).toBe(ServerSendingState.Failing);
+
+    minutes(20);
+    await ServerSendingOutcomes.recordDelivered(ServerSendingChannel.SMS, {
+      path: FROM,
+      destination: "+44",
+      recipient: "+447700900100",
+    });
+
+    expect(smsStatus().state).toBe(ServerSendingState.Failing);
+    expect(smsStatus().failingSince).toBe(
+      new Date(START + 60 * 1000).toISOString(),
+    );
+
+    minutes(30);
+    await ServerSendingOutcomes.recordDelivered(ServerSendingChannel.SMS, {
+      path: FROM,
+      destination: "+1",
+      recipient: "+15555550100",
+    });
+
+    expect(smsStatus().state).toBe(ServerSendingState.Working);
+  });
+
   test("one ending undelivered with 30003 leaves SMS as it was, and its number is listed", async () => {
     await ServerSendingOutcomes.recordSucceeded(ServerSendingChannel.SMS);
     minutes(1);

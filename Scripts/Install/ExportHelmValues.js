@@ -7,6 +7,7 @@ const {
   isPlaceholderValue,
   isConfigValueUnused,
 } = require("./ReplacePlaceholderSecrets");
+const { KEEP_SETTING, oldDefaultsIn } = require("./ChangedDefaults");
 
 /*
  * WHY
@@ -42,6 +43,17 @@ const {
  * (DATABASE_HOST, CLICKHOUSE_HOST, VALKEY_HOST) goes to the chart's
  * externalPostgres, externalClickhouse or externalValkey, with the chart's own
  * turned off.
+ *
+ * A setting still at a default an older config.example.env shipped
+ * (ChangedDefaults.js) was not chosen either, but it differs from today's
+ * template, so it was carried as if it had been: VAPID_SUBJECT told the
+ * push services on Kubernetes that OneUptime's support desk ran the server
+ * again (#13082). One that npm run update moves on its own ("auto") is left
+ * to the chart's default, which is the new one, and named with why;
+ * one npm run update only names ("tell") is carried, and named with why,
+ * for the operator to decide. One that ONEUPTIME_KEEP_OLD_DEFAULTS names,
+ * or that npm run update changed before (the comment above it), is the
+ * operator's, and carried as any other.
  *
  * The file holds the keys and passwords config.env holds, so it is written
  * readable by its owner only, and an existing file is not replaced without
@@ -414,7 +426,8 @@ const SETTINGS = {
   GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME: { extraEnv: true },
   GLOBAL_LLM_PROVIDER_API_KEY: { extraEnv: true },
   ENVIRONMENT: {
-    reason: "the chart runs OneUptime as production only",
+    reason:
+      "a move runs OneUptime on Kubernetes as production: the chart's nodeEnvironment, production unless you set it, sets ENVIRONMENT there",
   },
   COMPOSE_PROJECT_NAME: {
     reason: "Docker Compose's name for this install's containers and volumes",
@@ -986,6 +999,12 @@ const SETTINGS = {
     path: "twilio.letProjectsChooseCallVoice",
     as: asBoolean,
   },
+  GLOBAL_SMS_PROVIDER: { path: "smsProvider.provider" },
+  GLOBAL_SMS_PROVIDER_CONFIG_JSON: { path: "smsProvider.configJson" },
+  GLOBAL_SMS_PROVIDER_SECRETS_JSON: { path: "smsProvider.secretsJson" },
+  GLOBAL_CALL_PROVIDER: { path: "callProvider.provider" },
+  GLOBAL_CALL_PROVIDER_CONFIG_JSON: { path: "callProvider.configJson" },
+  GLOBAL_CALL_PROVIDER_SECRETS_JSON: { path: "callProvider.secretsJson" },
   GLOBAL_EMAIL_SERVER_TYPE: { path: "email.serverType" },
   GLOBAL_EMAIL_FROM_EMAIL: { path: "email.fromEmail" },
   GLOBAL_EMAIL_FROM_NAME: { path: "email.fromName" },
@@ -1486,6 +1505,11 @@ const OTHER_SETTINGS = {
   },
   // config.example.env had it until nothing read it any more.
   FLUENT_LOGS_CONCURRENCY: { reason: "nothing in OneUptime reads it any more" },
+  // ChangedDefaults.js: the old defaults it names are carried as yours (#13082).
+  [KEEP_SETTING]: {
+    reason:
+      "npm run update and npm run doctor read it, and Kubernetes runs neither: each old default it names is carried as a value of yours",
+  },
 };
 
 const ALIASES = [
@@ -1581,20 +1605,65 @@ const setValueAt = (values, dotted, value) => {
   node[parts[parts.length - 1]] = value;
 };
 
+// A value as it is said: an empty one as "empty".
+const shown = (value) => {
+  return value === "" ? "empty" : value;
+};
+
+/*
+ * The settings config.env holds at a default an older config.example.env
+ * shipped, by name (ChangedDefaults.js, #13082), but those it keeps on
+ * purpose: named in ONEUPTIME_KEEP_OLD_DEFAULTS, or changed by npm run
+ * update before, which the comment above it in `contents`, config.env's
+ * text, says. Without the text, read from the settings alone.
+ */
+const oldDefaultsOf = (settings, defaults, contents) => {
+  const text =
+    typeof contents === "string"
+      ? contents
+      : Array.from(settings)
+          .map((setting) => {
+            return `${setting[0]}=${setting[1]}`;
+          })
+          .join("\n");
+  const found = new Map();
+
+  for (const old of oldDefaultsIn(text, defaults)) {
+    if (old.state === "old" && !old.keptInConfig && !old.changedBefore) {
+      found.set(old.entry.key, old);
+    }
+  }
+
+  return found;
+};
+
+// Why a setting at a default npm run update moves on its own is not carried.
+const leftAtOldDefault = (old, settings) => {
+  const entry = old.entry;
+
+  return `${shown(old.value)}, the default up to OneUptime ${entry.lastShippedIn}, which npm run update changes on its own, so the chart's default applies: ${entry.why}. To keep ${shown(old.value)}, ${settings.has(KEEP_SETTING) ? `add ${entry.key} to ${KEEP_SETTING} in config.env` : `add ${KEEP_SETTING}=${entry.key} to config.env`} and export again`;
+};
+
 /*
  * The chart's values for the settings config.env holds (a Map, as
- * readSettings reads it), given config.example.env's (another Map):
+ * readSettings reads it), given config.example.env's (another Map) and
+ * config.env's text, `contents`, when there is one:
  *
  *   values      what to give the chart
  *   carried     [{ key, to }]: each setting carried, and where it went
  *   notCarried  [{ key, reason }]: each setting left behind, and why
+ *   toDecide    [{ key, value, entry }]: each setting carried at a default
+ *               an older config.example.env shipped, which npm run update
+ *               leaves for the operator to decide (ChangedDefaults.js)
  *   unchanged   how many settings were at config.example.env's value
  */
-const exportHelmValues = (settings, defaults) => {
+const exportHelmValues = (settings, defaults, contents) => {
   const values = {};
   const extraEnv = [];
   const carried = [];
   const notCarried = [];
+  const toDecide = [];
+  const oldDefaults = oldDefaultsOf(settings, defaults, contents);
   let unchanged = 0;
 
   // Where each datastore is: the one Docker Compose runs, or another.
@@ -1727,6 +1796,18 @@ const exportHelmValues = (settings, defaults) => {
       continue;
     }
 
+    // A default an older config.example.env shipped, not chosen (#13082).
+    const old = oldDefaults.get(key);
+
+    if (old && old.value === text) {
+      if (old.entry.migrate === "auto") {
+        notCarried.push({ key: key, reason: leftAtOldDefault(old, settings) });
+        continue;
+      }
+
+      toDecide.push({ key: key, value: text, entry: old.entry });
+    }
+
     if (spec.extraEnv) {
       extraEnv.push({ name: key, value: text });
       carried.push({ key: key, to: "extraEnv" });
@@ -1795,6 +1876,7 @@ const exportHelmValues = (settings, defaults) => {
     values: values,
     carried: carried,
     notCarried: notCarried,
+    toDecide: toDecide,
     unchanged: unchanged,
   };
 };
@@ -1866,6 +1948,24 @@ const describeExport = (result, output, configFile) => {
     }
   }
 
+  // Carried at a default an older config.example.env shipped (#13082).
+  if ((result.toDecide || []).length > 0) {
+    lines.push(
+      "",
+      "Carried over at a default an older OneUptime shipped, which npm run update leaves for you to decide:",
+    );
+
+    for (const entry of result.toDecide) {
+      lines.push(
+        `  ${entry.key.padEnd(width)}  ${shown(entry.value)}, the default up to OneUptime ${entry.entry.lastShippedIn}. OneUptime ships ${entry.entry.newDefault === "" ? "it empty" : entry.entry.newDefault} now: ${entry.entry.why}.`,
+      );
+    }
+
+    lines.push(
+      `To take OneUptime's default, take the setting out of ${output}. To keep yours, name it in ${KEEP_SETTING} in ${configFile}, and it is not named here again.`,
+    );
+  }
+
   lines.push(
     "",
     `${result.unchanged} other settings are at config.example.env's values: the chart's own defaults apply to them.`,
@@ -1908,8 +2008,9 @@ const main = (argv) => {
     return 1;
   }
 
+  const contents = fs.readFileSync(configFile, "utf8");
   const result = exportHelmValues(
-    readSettings(fs.readFileSync(configFile, "utf8")),
+    readSettings(contents),
     readSettings(
       fs.readFileSync(templateFile, "utf8") +
         "\n" +
@@ -1917,6 +2018,8 @@ const main = (argv) => {
           ? fs.readFileSync(cloudTemplateFile, "utf8")
           : ""),
     ),
+    // Its comments say which old defaults npm run update changed before (#13082).
+    contents,
   );
   const yaml = HEADER.join("\n") + "\n" + toYaml(result.values, 0) + "\n";
 

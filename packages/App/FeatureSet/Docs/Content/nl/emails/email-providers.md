@@ -264,7 +264,7 @@ Als de e-mail van de server niet meer werkt, geen enkele globale sonde meer rapp
 - De **Admin-meldings-e-mail** krijgt bericht over alles behalve over e-mail zelf.
 - Neemt geen van deze een bericht aan, zoals op een nieuwe server waarvan push nog geen enkel apparaat bereikt, dan krijgt het eigen e-mailadres van elke hoofdbeheerder het, tenzij het over e-mail gaat.
 
-Een bericht gaat nooit via het kanaal dat is gestopt, dus een bericht over e-mail gaat nooit per e-mail, en nooit via een kanaal waarlangs de server op dat moment niet kan versturen. Een verandering wordt per onderwerp hoogstens één keer per uur gemeld, en iets wat kapot blijft één keer per dag, met hoe lang al. Projectleden krijgen nooit bericht.
+Een bericht gaat nooit via het kanaal dat is gestopt, dus een bericht over e-mail gaat nooit per e-mail, en nooit via een kanaal waarlangs de server op dat moment niet kan versturen. Dat iets weer werkt, wordt bij de volgende controle van OneUptime gemeld, binnen 5 minuten. Elke andere verandering wacht tot een uur na het laatste bericht over hetzelfde onderwerp, en iets wat kapot blijft, wordt één keer per dag gemeld, met hoe lang al. Projectleden krijgen nooit bericht.
 
 Een bericht over de App-replica's noemt ze, zegt hoe lang ze de sondes hun werk al weigeren, en hoeveel sondes. Dat ze het werk weer uitdelen, wordt pas gemeld als er een halfuur lang geen enkele meer heeft geweigerd, zodat een replica die steeds stopt en weer begint maar één keer wordt gemeld. OneUptime-gezondheid in het Admin-dashboard toont ze onder **Werkverdeling aan sondes**, met wanneer het begon, in uw tijdzone en in uw tijdnotatie.
 
@@ -276,7 +276,7 @@ OneUptime meldt het hun ook, op dezelfde manier, wanneer een globale sonde niet 
 
 Ook de eigen sms, telefoonoproepen, pushmeldingen, WhatsApp en Telegram van de server worden gemeld wanneer ze niet meer worden verstuurd, nooit via het kanaal dat stopte. Een bericht over sms of oproepen geeft de foutcode van Twilio en wat die betekent.
 
-Een back-up die mislukt, of een week zonder back-up, wordt ook gemeld, zoals **Serverinstelling** in het Admin Dashboard het zegt, en net zo alles wat OneUptime-gezondheid verder te verhelpen vindt: zodra twee controles het hebben gezien, één keer per dag zolang het blijft, en zodra het is opgelost, met hoe lang het duurde. Wat een capaciteitsmail al aan elke hoofdbeheerder heeft gemeld, wordt hun niet nog eens gemaild.
+Een back-up die mislukt, of een week zonder back-up, wordt ook gemeld, zoals **Serverinstelling** in het Admin Dashboard het zegt, en net zo alles wat OneUptime-gezondheid verder te verhelpen vindt: zodra twee controles het hebben gezien, één keer per dag zolang het blijft, en zodra het is opgelost, met hoe lang het duurde. Als de geplande back-ups van de Enterprise Edition stoppen, zegt het bericht waarom, en als een hoofdbeheerder ze heeft uitgeschakeld, wordt het één keer verzonden, niet elke dag. Wat een capaciteitsmail al aan elke hoofdbeheerder heeft gemeld, wordt hun niet nog eens gemaild.
 
 Onder de keuzes somt de kaart alles op wat ze meldt, wanneer ze dat voor het laatst deed, en waar haar volgende bericht heen gaat. Ze zegt hoeveel apparaten push bereikt, en waarschuwt wanneer niemand zou horen dat e-mail is gestopt. **Test verzenden** stuurt een test via elke gekozen weg, en zegt wat elke weg deed.
 

@@ -425,6 +425,8 @@
     "Subscribers & Announcements": "購読者とお知らせ",
     "One Status Page per Audience": "対象者ごとのステータス ページ",
     "Twilio Integration": "Twilio 統合",
+    "SMS and Call Providers": "SMSおよび通話プロバイダー",
+    "Air-Gapped SMS and Calls": "エアギャップ環境のSMSと通話",
     "Monitor Templates": "モニターテンプレート",
     "Criteria & Statuses": "条件とステータス",
     "Monitor Groups": "モニターグループ",
