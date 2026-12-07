@@ -605,7 +605,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS,
             title: "Ingestion Keys",
-            icon: IconProp.Terminal,
+            icon: IconProp.Key,
             keywords: [
               // Its name before it became Ingestion Keys (#6817).
               "telemetry ingestion keys",
@@ -618,7 +618,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_TELEMETRY_SETTINGS,
             title: "Data Retention",
-            icon: IconProp.Settings,
+            icon: IconProp.Archive,
             keywords: [
               "retention",
               "telemetry settings",
@@ -682,7 +682,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
              * page keeps, still finds it.
              */
             title: "Notification Channels",
-            icon: IconProp.Settings,
+            icon: IconProp.AdjustmentHorizontal,
             keywords: [
               "sms",
               "phone call",
@@ -943,7 +943,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.SETTINGS_APIKEYS,
             title: "API Keys",
-            icon: IconProp.Terminal,
+            icon: IconProp.Key,
             keywords: [
               "api token",
               "access token",
@@ -2421,7 +2421,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.TRACES_SETTINGS_PIPELINES,
             title: "Pipelines",
-            icon: IconProp.Activity,
+            icon: IconProp.Waterfall,
             keywords: ["trace pipelines", "span processors"],
           },
           {
@@ -4173,7 +4173,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CLOUD_REPORTS,
             title: "Reports",
-            icon: IconProp.Report,
+            icon: IconProp.DocumentChartBar,
             keywords: [
               "cost reports",
               "cloud cost reports",
@@ -4237,7 +4237,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.CLOUD_FORECAST,
             title: "Forecast",
-            icon: IconProp.ChartBar,
+            icon: IconProp.ArrowTrendingUp,
             keywords: [
               "cost forecast",
               "spend forecast",
@@ -4596,7 +4596,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_DEVICE_TOPOLOGY,
             title: "Device Topology",
-            icon: IconProp.Graph,
+            icon: IconProp.FlowDiagram,
             keywords: ["lldp", "cdp", "neighbors"],
           },
           {
@@ -4636,7 +4636,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           {
             page: PageMap.NETWORK_DEVICE_LINKS,
             title: "Device Links",
-            icon: IconProp.Link,
+            icon: IconProp.Share,
             keywords: ["cables"],
           },
         ],
