@@ -1,6 +1,5 @@
 import AdminHealthSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SideMenu";
 import AdminSettingsSideMenu from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/SideMenu";
-import { EVERY_EDITION_HEALTH_TOOLS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/CommunityHealthOverview";
 import {
   AdminPageIndexEntry,
   getAdminPageIndexEntries,
@@ -35,7 +34,12 @@ import { I18nextProvider } from "react-i18next";
  *
  * This suite renders the real Admin Health and Settings side menus and checks
  * the rendered SVG glyphs so every item draws a relevant, distinct icon and
- * stays in sync with CommunityHealthOverview and AdminPageSearchIndex.
+ * stays in sync with AdminPageSearchIndex.
+ *
+ * Diagnostic Logs, the log lines themselves, is the one Health entry with the
+ * logs icon (#12830); the old Instance Logs page is the Health log, a record
+ * of what was notified and pruned. The Community Health page lists no tool
+ * cards: the side menu lists every page (#12795).
  */
 
 const ADMIN_ENGLISH: Record<string, unknown> = JSON.parse(
@@ -170,9 +174,12 @@ describe("Admin Dashboard Health side menu icons (issue #13010)", () => {
     expect(glyphOfEntry("Background Queues")).toBe(
       getGlyphOfIcon(IconProp.InboxStack),
     );
-    expect(glyphOfEntry("Instance Logs")).toBe(getGlyphOfIcon(IconProp.Logs));
+    expect(glyphOfEntry("Diagnostic Logs")).toBe(getGlyphOfIcon(IconProp.Logs));
     expect(glyphOfEntry("Background Queues")).not.toBe(
-      glyphOfEntry("Instance Logs"),
+      glyphOfEntry("Diagnostic Logs"),
+    );
+    expect(glyphOfEntry("Health log")).toBe(
+      getGlyphOfIcon(IconProp.ClipboardDocumentList),
     );
 
     // Datastores: distinct PostgreSQL, ClickHouse, Valkey, and Query Console
@@ -186,9 +193,6 @@ describe("Admin Dashboard Health side menu icons (issue #13010)", () => {
     );
 
     // Diagnostics & Maintenance
-    expect(glyphOfEntry("Diagnostic Logs")).toBe(
-      getGlyphOfIcon(IconProp.DocumentMagnifyingGlass),
-    );
     expect(glyphOfEntry("Telemetry")).toBe(getGlyphOfIcon(IconProp.ChartBar));
     expect(glyphOfEntry("Global Probes")).toBe(getGlyphOfIcon(IconProp.Signal));
     expect(glyphOfEntry("Migrations")).toBe(
@@ -197,23 +201,6 @@ describe("Admin Dashboard Health side menu icons (issue #13010)", () => {
     expect(glyphOfEntry("Support Bundle")).toBe(
       getGlyphOfIcon(IconProp.Archive),
     );
-  });
-
-  test("CommunityHealthOverview tool cards match the Health side menu icons", () => {
-    const byPage: Map<PageMap, IconProp> = new Map<PageMap, IconProp>(
-      EVERY_EDITION_HEALTH_TOOLS.map(
-        (tool: { page: PageMap; icon: IconProp }): [PageMap, IconProp] => {
-          return [tool.page, tool.icon];
-        },
-      ),
-    );
-
-    expect(byPage.get(PageMap.HEALTH_CAPACITY)).toBe(IconProp.Gauge);
-    expect(byPage.get(PageMap.HEALTH_CLICKHOUSE)).toBe(IconProp.ChartBarSquare);
-    expect(byPage.get(PageMap.HEALTH_MIGRATIONS)).toBe(
-      IconProp.WrenchScrewdriver,
-    );
-    expect(byPage.get(PageMap.HEALTH_SUPPORT_BUNDLE)).toBe(IconProp.Archive);
   });
 
   test("AdminPageSearchIndex stays aligned with the Health and Settings side menu icons", () => {
@@ -233,8 +220,9 @@ describe("Admin Dashboard Health side menu icons (issue #13010)", () => {
     expect(byPage.get(PageMap.HEALTH_QUEUES)).toBe(IconProp.InboxStack);
     expect(byPage.get(PageMap.HEALTH_CLICKHOUSE)).toBe(IconProp.ChartBarSquare);
     expect(byPage.get(PageMap.HEALTH_REDIS)).toBe(IconProp.Bolt);
-    expect(byPage.get(PageMap.HEALTH_LOGS)).toBe(
-      IconProp.DocumentMagnifyingGlass,
+    expect(byPage.get(PageMap.HEALTH_LOGS)).toBe(IconProp.Logs);
+    expect(byPage.get(PageMap.HEALTH_INSTANCE_LOGS)).toBe(
+      IconProp.ClipboardDocumentList,
     );
     expect(byPage.get(PageMap.HEALTH_MIGRATIONS)).toBe(
       IconProp.WrenchScrewdriver,

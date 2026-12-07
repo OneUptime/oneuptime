@@ -59,8 +59,16 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "ingested telemetry bytes per team or label with a budget of its own, signal and day, and per resource and signal every five minutes for the usage metrics (#6386, #6355): what was sent, never who sent it",
   "packages/Common/Server/Utils/Telemetry/TelemetryWriterShedMetrics.ts":
     "telemetry writes shed per minute, for the instance's health",
+  "packages/Common/Server/Utils/Telemetry/NotificationDeliveryLedger.ts":
+    "every project's notifications per channel, settings, outcome and reason code, by the minute and the hour, for OneUptime Health's Delivery page (#12948): how messages went, never to whom",
   "packages/Common/Server/Utils/SessionReplay/SessionReplayHealthCounters.ts":
     "session replay refusals per project and reason, for its health page",
+  "packages/Common/Server/Utils/Realtime/RealtimeConnectionErrors.ts":
+    "the live updates connections every App server refused, per five-minute window and why, for the doctor (#12776): what was refused, never who connected",
+  "packages/Common/Server/Utils/InstanceHealth/QueueJobFailures.ts":
+    "the background jobs that failed for good, per queue, job name and minute, for OneUptime Health (#12932): which job failed, never who added it",
+  "packages/Common/Server/Utils/InstanceHealth/ScheduledJobRuns.ts":
+    "each scheduled job's runs skipped or failed in a row, for OneUptime Health (#12929): a job's own runs, never a client",
   "packages/App/FeatureSet/Telemetry/Utils/SessionReplayRateLimiter.ts":
     "session replay chunks and bytes per project and application",
   "packages/App/FeatureSet/Telemetry/Utils/IncomingRequestPendingStore.ts":
@@ -113,8 +121,14 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "datapoints left out per probe-read resource and day when reporting partial reads",
   "packages/Common/Server/Utils/Probe/ProbeDevicePollRate.ts":
     "network devices a probe claims to poll per minute, every copy of it together, for what a behind probe's page says to set (#11880): what a probe polls, never who sent it",
+  "packages/Common/Server/Utils/Probe/ProbeAgreementStore.ts":
+    "a probe's checks per minute of monitors another probe saw up, and those it failed, for whether it fails what the other probes pass (#12957): what a probe checks, never who sent it",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
     "ingested telemetry rows and bytes per signal, project, UTC day and entity (#11741)",
+  "packages/Common/Server/Utils/TwilioCallbackHealth.ts":
+    "the Twilio callbacks OneUptime refused, per kind of callback and hour, for OneUptime Health (#12940): what Twilio sent and why it was refused, never who sent it",
+  "packages/Common/Server/Utils/Realtime/RealtimeTransports.ts":
+    "the live updates connections every App server accepted, per hour and the transport they opened on, for OneUptime Health (#12976): how pages connected, never who connected",
 };
 
 /*
@@ -200,6 +214,10 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "records the address a syslog message arrived from",
   "packages/Probe/Utils/ProbeApiDiagnostics.ts":
     "reports the address an outbound connection to the API reached",
+  "packages/Common/Server/Utils/CustomDomain/CustomDomainServerReadiness.ts":
+    "counts how many addresses X-Forwarded-For held in the address check's own request, to tell how many proxies stand in front of OneUptime (#12976); it never reads an address, and counts no client",
+  "packages/Common/Types/InstallationHealth/AddressCheck.ts":
+    "names the headers proxies write a client's address in (CF-Connecting-IP, X-Original-Forwarded-For) to tell which proxy stands in front of OneUptime (#12976); it reads no live request and counts nothing",
   "packages/Common/Server/Utils/RateLimit/WrongComponentKeyLimit.ts":
     "caches recent failure windows per component and client address or IPv6 /64 to skip post-verify Redis reads on valid keys; all wrong-key counting is done in Redis by WrongKeyLimit through ClientRateLimitCounter",
 };
@@ -227,6 +245,8 @@ const REDIS_LIMITS: Array<string> = [
   "packages/Common/Server/Utils/RateLimit/PublicMessageRateLimit.ts",
   "packages/Common/Server/Utils/RateLimit/WrongKeyLimit.ts",
   "ee/Server/LicenseServer/LicenseServerRateLimit.ts",
+  // A proxy's question whether to order a domain's certificate (#12981).
+  "packages/App/API/CustomDomainAllowed.ts",
 ];
 
 /*

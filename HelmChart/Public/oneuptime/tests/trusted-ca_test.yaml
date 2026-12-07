@@ -1,0 +1,380 @@
+suite: your own certificate authorities, set with one value, reach every pod that runs OneUptime's code
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  # Trusting a certificate authority of your own took extraVolumes,
+  # extraVolumeMounts and extraEnv, the same three again under globalRunner.*,
+  # and a rebuilt probe image for synthetic monitors' browsers, while
+  # ssl.skipVerification, which turns every check off, was one line (#12974).
+  # ssl.trustedCaBundle now mounts the bundle in each pod and points
+  # NODE_EXTRA_CA_CERTS at it (templates/_trusted-ca.tpl); the probes hand it
+  # to their browsers as they start.
+
+  # --- the stock values ---------------------------------------------------------------
+  - it: renders no bundle, no mount and no NODE_EXTRA_CA_CERTS on any pod by default
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      globalRunner.enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+          any: true
+
+  - it: renders no ConfigMap of its own by default
+    templates:
+      - templates/trusted-ca-configmap.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # --- an existing ConfigMap -----------------------------------------------------------
+  - it: mounts an existing ConfigMap in every Deployment that runs OneUptime's code, the global Runner and the probe included, and points NODE_EXTRA_CA_CERTS at it
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+      - templates/probe.yaml
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      globalRunner.enabled: true
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      # Optional: a ConfigMap that is not there leaves OneUptime up, and
+      # OneUptime Health says the file could not be read.
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: corp-ca
+              items:
+                - key: ca.crt
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: gives the migrate Job the same
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+
+  - it: gives every probe of probes the same
+    templates:
+      - templates/probe.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      probes.two.name: Probe Two
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+
+  # --- an existing Secret, and the key ----------------------------------------------------
+  - it: mounts an existing Secret under the key given
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.trustedCaBundle.existingSecret: corp-ca
+      ssl.trustedCaBundle.key: bundle.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            secret:
+              secretName: corp-ca
+              items:
+                - key: bundle.pem
+                  path: ca-certificates.pem
+              optional: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+
+  # --- the certificates themselves ---------------------------------------------------------
+  - it: keeps an inline bundle in a ConfigMap of its own, named after what it holds
+    templates:
+      - templates/trusted-ca-configmap.yaml
+    set:
+      ssl.trustedCaBundle.pem: |
+        -----BEGIN CERTIFICATE-----
+        MIIBwTCCAWegAwIBAgIUFbL3Y06ZSMRxTw9OQYiR/eZwKSowCgYIKoZIzj0EAwIw
+        NjEVMBMGA1UECgwMRXhhbXBsZSBDb3JwMR0wGwYDVQQDDBRFeGFtcGxlIENvcnAg
+        Um9vdCBDQTAeFw0yNjEyMDQyMjQ5MzlaFw0zNjEyMDEyMjQ5MzlaMDYxFTATBgNV
+        BAoMDEV4YW1wbGUgQ29ycDEdMBsGA1UEAwwURXhhbXBsZSBDb3JwIFJvb3QgQ0Ew
+        WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATUg+3/fWlCnae5fcjyCW9tWv4LBKnq
+        8+FhvPWwPI+EXGje6EZEe3ckM3Em6JsQM3kDzQ1sW1S+fWY8t6NJ1/ORo1MwUTAd
+        BgNVHQ4EFgQUvFq8nqaIZB0YS7QaWPl3bvOylKEwHwYDVR0jBBgwFoAUvFq8nqaI
+        ZB0YS7QaWPl3bvOylKEwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBF
+        AiEA480XUtNgmiRiRWLEVU/uZLaqTRvUcxDvoG5MCe/EUcUCIBeDa99DuL/w33RY
+        e6DnAhRraaO+9Wf1SHuCMJnHr3IA
+        -----END CERTIFICATE-----
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.name
+          value: ou-trusted-ca-e588877201
+      - matchRegex:
+          path: data["ca-certificates.pem"]
+          pattern: '^-----BEGIN CERTIFICATE-----\nMIIBwTCC[\s\S]+-----END CERTIFICATE-----\n$'
+
+  - it: mounts that ConfigMap in the pods, so a new bundle rolls them
+    templates:
+      - templates/app.yaml
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set:
+      globalRunner.enabled: true
+      ssl.trustedCaBundle.pem: |
+        -----BEGIN CERTIFICATE-----
+        MIIBwTCCAWegAwIBAgIUFbL3Y06ZSMRxTw9OQYiR/eZwKSowCgYIKoZIzj0EAwIw
+        NjEVMBMGA1UECgwMRXhhbXBsZSBDb3JwMR0wGwYDVQQDDBRFeGFtcGxlIENvcnAg
+        Um9vdCBDQTAeFw0yNjEyMDQyMjQ5MzlaFw0zNjEyMDEyMjQ5MzlaMDYxFTATBgNV
+        BAoMDEV4YW1wbGUgQ29ycDEdMBsGA1UEAwwURXhhbXBsZSBDb3JwIFJvb3QgQ0Ew
+        WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATUg+3/fWlCnae5fcjyCW9tWv4LBKnq
+        8+FhvPWwPI+EXGje6EZEe3ckM3Em6JsQM3kDzQ1sW1S+fWY8t6NJ1/ORo1MwUTAd
+        BgNVHQ4EFgQUvFq8nqaIZB0YS7QaWPl3bvOylKEwHwYDVR0jBBgwFoAUvFq8nqaI
+        ZB0YS7QaWPl3bvOylKEwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBF
+        AiEA480XUtNgmiRiRWLEVU/uZLaqTRvUcxDvoG5MCe/EUcUCIBeDa99DuL/w33RY
+        e6DnAhRraaO+9Wf1SHuCMJnHr3IA
+        -----END CERTIFICATE-----
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: ou-trusted-ca-e588877201
+              items:
+                - key: ca-certificates.pem
+                  path: ca-certificates.pem
+              optional: true
+
+  # --- what an install set before this value keeps ----------------------------------------
+  - it: a NODE_EXTRA_CA_CERTS in chart-wide extraEnv wins, and the extra volumes stay
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+      extraEnv:
+        - name: NODE_EXTRA_CA_CERTS
+          value: /etc/ssl/internal/ca.crt
+      extraVolumes:
+        - name: internal-ca
+          configMap:
+            name: internal-ca-bundle
+      extraVolumeMounts:
+        - name: internal-ca
+          mountPath: /etc/ssl/internal
+          readOnly: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/ssl/internal/ca.crt
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: internal-ca
+            configMap:
+              name: internal-ca-bundle
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: internal-ca
+            mountPath: /etc/ssl/internal
+            readOnly: true
+
+  - it: a service's own mount at the same path wins
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+      worker.extraVolumeMounts:
+        - name: my-ca
+          mountPath: /etc/oneuptime/trusted-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: my-ca
+            mountPath: /etc/oneuptime/trusted-ca
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+          any: true
+
+  - it: the global Runner takes the bundle, and still none of the chart-wide lists
+    templates:
+      - templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      globalRunner.enabled: true
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+      extraEnv:
+        - name: SERVER_ONLY
+          value: "1"
+      globalRunner.extraEnv:
+        - name: RUNNER_ONLY
+          value: "1"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUNNER_ONLY
+            value: "1"
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_ONLY
+          any: true
+
+  # --- what it refuses ----------------------------------------------------------------------
+  - it: refuses more than one place for the bundle
+    templates:
+      - templates/trusted-ca-configmap.yaml
+    set:
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+      ssl.trustedCaBundle.existingSecret: corp-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.trustedCaBundle: set one of pem, existingConfigMap and existingSecret, not existingConfigMap and existingSecret. Clear the others."
+
+  - it: refuses a pem that holds no certificate
+    templates:
+      - templates/trusted-ca-configmap.yaml
+    set:
+      ssl.trustedCaBundle.pem: corp-ca.crt
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.trustedCaBundle.pem holds no certificate: give your certificate authorities' certificates in PEM form, each one starting with -----BEGIN CERTIFICATE-----."
+
+  - it: refuses a pem that holds a private key, which every pod would get
+    templates:
+      - templates/trusted-ca-configmap.yaml
+    set:
+      ssl.trustedCaBundle.pem: |
+        -----BEGIN CERTIFICATE-----
+        MIIB
+        -----END CERTIFICATE-----
+        -----BEGIN PRIVATE KEY-----
+        MIIE
+        -----END PRIVATE KEY-----
+    asserts:
+      - failedTemplate:
+          errorMessage: "ssl.trustedCaBundle.pem holds a private key, which every pod would get: keep only the certificate authorities' certificates in it."
+
+  # --- the notes ------------------------------------------------------------------------------
+  - it: the notes warn while ssl.skipVerification is on, and name ssl.trustedCaBundle
+    templates:
+      - templates/NOTES.txt
+    set:
+      ssl.skipVerification: true
+    asserts:
+      - matchRegexRaw:
+          pattern: '\n\nWARNING: ssl\.skipVerification is true, so OneUptime checks the certificate of\nno server it connects to: [\s\S]+give it in ssl\.trustedCaBundle and set\nssl\.skipVerification to false\. Details:\nhttps://github\.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration\.md#trust-your-own-certificate-authority\n'
+
+  - it: the notes say nothing of it otherwise
+    templates:
+      - templates/NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: 'ssl\.skipVerification is true'

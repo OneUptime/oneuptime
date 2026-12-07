@@ -666,13 +666,23 @@ describe("ApiClient", () => {
       mockGet.mockReset();
     });
 
-    it("queries /api/admin/health/doctor with APIKey and sameServerRedirectsOnly", async () => {
-      mockGet.mockResolvedValue(
-        createSuccessResponse({
-          status: "healthy",
-          checks: { database: "ok" },
-        }),
-      );
+    it("queries /api/admin/health/doctor live, with APIKey and sameServerRedirectsOnly", async () => {
+      // An InstallationHealthAnswer: what OneUptime Health lists (#12810).
+      const answer: Record<string, unknown> = {
+        findings: [],
+        checked: ["postgres", "clickhouse", "valkey"],
+        unchecked: [],
+        version: {
+          current: "14.0.100",
+          latest: null,
+          isUpdateAvailable: false,
+          isUpdateCheckDisabled: false,
+        },
+        products: null,
+        addressProof: null,
+        checkedAt: "2026-12-04T10:00:00.000Z",
+      };
+      mockGet.mockResolvedValue(createSuccessResponse(answer));
 
       const result: AdminDoctorResult = await getAdminDoctorHealth({
         apiUrl: "https://oneuptime.example.com/",
@@ -682,12 +692,13 @@ describe("ApiClient", () => {
       expect(result).toEqual({
         status: "ok",
         statusCode: 200,
-        data: { status: "healthy", checks: { database: "ok" } },
+        data: answer,
       });
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const callArgs: any = mockGet.mock.calls[0][0];
+      // Checked now, not the answer the Workers stored (#12786).
       expect(callArgs.url.toString()).toBe(
-        "https://oneuptime.example.com/api/admin/health/doctor",
+        "https://oneuptime.example.com/api/admin/health/doctor?live=true",
       );
       expect(callArgs.headers["APIKey"]).toBe("secret-key");
       expect(callArgs.options).toEqual({ sameServerRedirectsOnly: true });

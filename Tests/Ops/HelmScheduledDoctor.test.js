@@ -1,0 +1,554 @@
+"use strict";
+
+/**
+ * The chart's scheduled doctor (#12820): a CronJob that runs diagnose.sh
+ * --scheduled --json in the cluster and tells OneUptime Health what it found
+ * (templates/doctor-cron-job.yaml, files/scheduled-doctor.js).
+ *
+ * These render the chart (helm on PATH; CI has it) and hold what it makes:
+ * a CronJob on the schedule doctor.schedule.everyMinutes says, whose Role
+ * reads and nothing more - no Secret, no exec, no pod log - and whose pod
+ * runs the chart's script as it is. Then they run the script with node, as
+ * the pod does, against a stand-in app that serves a stand-in diagnose.sh
+ * and takes the report only with the right cluster key.
+ * Tests/Ops/DiagnoseScheduled.test.js runs diagnose.sh --scheduled itself
+ * under the Role rendered here.
+ */
+
+const fs = require("fs");
+const http = require("http");
+const os = require("os");
+const path = require("path");
+const { spawn, spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
+const SCRIPT_FILE = path.join(CHART, "files", "scheduled-doctor.js");
+const TEMPLATE = "templates/doctor-cron-job.yaml";
+
+const RELEASE = "ou";
+const NAMESPACE = "oneuptime";
+const CLUSTER_KEY = "a-cluster-key/with+signs=";
+const HOST_CHECKS_PATH = "/api/admin/health/host-checks";
+
+const HELM_PROBE = spawnSync("helm", ["version", "--short"], {
+  encoding: "utf8",
+});
+const HELM_MISSING = Boolean(HELM_PROBE.error) || HELM_PROBE.status !== 0;
+
+if (HELM_MISSING && !process.env.CI) {
+  // eslint-disable-next-line no-console
+  console.warn(
+    "The chart's scheduled doctor is not checked: helm is not on PATH (CI has it, see .github/workflows/test.ops.yaml).",
+  );
+}
+
+const describeWithHelm =
+  HELM_MISSING && !process.env.CI ? describe.skip : describe;
+
+// A report as diagnose.sh --scheduled --json prints it: a worker that keeps crashing.
+const REPORT = {
+  schemaVersion: 1,
+  tool: "diagnose-sh",
+  version: null,
+  checkedAt: "2026-12-06T08:00:00Z",
+  target: {
+    kind: "kubernetes",
+    context: "unknown",
+    namespace: NAMESPACE,
+    release: RELEASE,
+    folder: null,
+    host: null,
+  },
+  findings: [
+    {
+      id: "container-crashing",
+      level: "fix",
+      source: "host",
+      component: `${RELEASE}-worker-7d9f8b-xkq2p`,
+      title: `Container ${RELEASE}-worker is in CrashLoopBackOff: its last run ended with exit code 1`,
+      fix: "Read why it stopped: kubectl -n oneuptime logs ...",
+      details: [],
+    },
+  ],
+  skipped: [],
+  summary: "1 critical, 0 warnings, 0 could not check, 0 info.",
+  exitCode: 0,
+};
+
+let workDir;
+
+beforeAll(() => {
+  workDir = fs.mkdtempSync(path.join(os.tmpdir(), "scheduled-doctor-"));
+});
+
+afterAll(() => {
+  fs.rmSync(workDir, { recursive: true, force: true });
+});
+
+// What `helm template` renders of the doctor's template with these values: its documents, or its error.
+function render(values) {
+  const file = path.join(workDir, "values.json");
+  fs.writeFileSync(file, JSON.stringify(values || {}));
+
+  const result = spawnSync(
+    "helm",
+    [
+      "template",
+      RELEASE,
+      CHART,
+      "--namespace",
+      NAMESPACE,
+      "--values",
+      file,
+      "--show-only",
+      TEMPLATE,
+    ],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+
+  return {
+    status: result.status,
+    stderr: result.stderr,
+    documents:
+      result.status === 0 ? yaml.loadAll(result.stdout).filter(Boolean) : [],
+  };
+}
+
+function rendered(values) {
+  const result = render(values);
+
+  expect({ status: result.status, error: result.stderr }).toEqual({
+    status: 0,
+    error: "",
+  });
+
+  const ofKind = (kind) => {
+    return result.documents.find((document) => {
+      return document.kind === kind;
+    });
+  };
+
+  return {
+    documents: result.documents,
+    account: ofKind("ServiceAccount"),
+    role: ofKind("Role"),
+    binding: ofKind("RoleBinding"),
+    cronJob: ofKind("CronJob"),
+  };
+}
+
+function podOf(cronJob) {
+  return cronJob.spec.jobTemplate.spec.template;
+}
+
+function envOf(cronJob) {
+  const values = {};
+
+  for (const entry of podOf(cronJob).spec.containers[0].env) {
+    values[entry.name] = entry.value === undefined ? entry : entry.value;
+  }
+  return values;
+}
+
+/*
+ * A stand-in app: diagnose.sh at /install/diagnose - a script that keeps the
+ * options it ran with and prints `report` (or exits as `diagnose` says) -
+ * and the report's route, which answers `answer` to the right key. Each
+ * request is kept, with its headers and body.
+ */
+function standInApp(options) {
+  const given = options || {};
+  const argsFile = path.join(workDir, `args-${Date.now()}-${Math.random()}`);
+  const reportFile = `${argsFile}.json`;
+  const requests = [];
+
+  fs.writeFileSync(reportFile, JSON.stringify(given.report || REPORT));
+
+  const diagnose =
+    given.diagnose ||
+    [
+      "#!/usr/bin/env bash",
+      `printf '%s\\n' "$@" > '${argsFile}'`,
+      `cat '${reportFile}'`,
+      "",
+    ].join("\n");
+
+  const server = http.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      requests.push({
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        body: body,
+      });
+
+      if (request.method === "GET" && request.url === "/install/diagnose") {
+        response.writeHead(given.diagnoseStatus || 200, {
+          "content-type": "text/x-shellscript",
+        });
+        response.end(diagnose);
+        return;
+      }
+
+      if (request.method === "POST" && request.url === HOST_CHECKS_PATH) {
+        if (given.status) {
+          response.writeHead(given.status, {
+            "content-type": "application/json",
+          });
+          response.end(JSON.stringify({ message: "no" }));
+          return;
+        }
+        if (request.headers.clusterkey !== encodeURIComponent(CLUSTER_KEY)) {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({ message: "Invalid cluster key provided" }),
+          );
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            received: true,
+            source: "cluster",
+            receivedAt: new Date().toISOString(),
+            findings: 1,
+          }),
+        );
+        return;
+      }
+
+      response.writeHead(404);
+      response.end("");
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        requests: requests,
+        args: () => {
+          return fs.existsSync(argsFile)
+            ? fs.readFileSync(argsFile, "utf8").split("\n").filter(Boolean)
+            : null;
+        },
+        close: () => {
+          return new Promise((done) => {
+            server.closeAllConnections();
+            server.close(done);
+          });
+        },
+      });
+    });
+  });
+}
+
+// Runs the pod's script as the pod does (`node -e`), with its environment and the app's address pointed at the stand-in.
+function runPod(cronJob, env) {
+  const container = podOf(cronJob).spec.containers[0];
+
+  expect(container.command).toEqual(["node", "-e"]);
+
+  const environment = {
+    PATH: process.env.PATH,
+    ...envOf(cronJob),
+    HOME: workDir,
+    TMPDIR: workDir,
+    ONEUPTIME_SECRET: CLUSTER_KEY,
+    ...env,
+  };
+
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["-e", container.args[0]], {
+      env: environment,
+    });
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.on("close", (code) => {
+      resolve({ code, output });
+    });
+  });
+}
+
+describeWithHelm("the chart's scheduled doctor", () => {
+  const stopAfter = [];
+
+  afterEach(async () => {
+    while (stopAfter.length > 0) {
+      await stopAfter.pop().close();
+    }
+  });
+
+  async function started(serverPromise) {
+    const server = await serverPromise;
+    stopAfter.push(server);
+    return server;
+  }
+
+  test("is a CronJob every 15 minutes whose pod runs the chart's script as it is, asking the release's app", () => {
+    const { cronJob, account, binding } = rendered({});
+    const pod = podOf(cronJob);
+    const env = envOf(cronJob);
+
+    expect(cronJob.metadata.name).toBe(`${RELEASE}-doctor`);
+    expect(cronJob.spec.schedule).toBe("*/15 * * * *");
+    // One run at a time, and a run that fails waits for the next.
+    expect(cronJob.spec.concurrencyPolicy).toBe("Forbid");
+    expect(cronJob.spec.jobTemplate.spec.backoffLimit).toBe(0);
+    expect(pod.spec.restartPolicy).toBe("Never");
+    expect(pod.spec.serviceAccountName).toBe(account.metadata.name);
+    expect(binding.subjects).toEqual([
+      {
+        kind: "ServiceAccount",
+        name: account.metadata.name,
+        namespace: NAMESPACE,
+      },
+    ]);
+    expect(pod.spec.containers[0].args).toEqual([
+      fs.readFileSync(SCRIPT_FILE, "utf8"),
+    ]);
+    // The Runner image: node, bash and kubectl.
+    expect(pod.spec.containers[0].image).toMatch(/\/runner:/);
+    expect(env.ONEUPTIME_DOCTOR_APP_URL).toBe(
+      `http://${RELEASE}-app.${NAMESPACE}.svc.cluster.local:3002`,
+    );
+    expect(env.ONEUPTIME_DOCTOR_NAMESPACE).toBe(NAMESPACE);
+    expect(env.ONEUPTIME_DOCTOR_RELEASE).toBe(RELEASE);
+    expect(env.ONEUPTIME_DOCTOR_EVERY_MINUTES).toBe("15");
+    // The cluster key, as every OneUptime pod is given it.
+    expect(env.ONEUPTIME_SECRET).toEqual({
+      name: "ONEUPTIME_SECRET",
+      valueFrom: {
+        secretKeyRef: { name: `${RELEASE}-secrets`, key: "oneuptime-secret" },
+      },
+    });
+  });
+
+  test("its Role reads the namespace's pods, events, Jobs, Deployments, ReplicaSets, claims and autoscalers, and nothing else: no Secret, no exec, no log", () => {
+    const { role, binding } = rendered({});
+
+    expect(role.metadata.namespace).toBe(NAMESPACE);
+    expect(binding.roleRef).toEqual({
+      apiGroup: "rbac.authorization.k8s.io",
+      kind: "Role",
+      name: role.metadata.name,
+    });
+
+    const granted = [];
+
+    for (const rule of role.rules) {
+      expect(rule.verbs).toEqual(["get", "list"]);
+      expect(rule.resourceNames).toBeUndefined();
+      for (const group of rule.apiGroups) {
+        for (const resource of rule.resources) {
+          granted.push(group ? `${resource}.${group}` : resource);
+        }
+      }
+    }
+
+    expect(granted.sort()).toEqual([
+      "deployments.apps",
+      "events",
+      "horizontalpodautoscalers.autoscaling",
+      "jobs.batch",
+      "persistentvolumeclaims",
+      "pods",
+      "replicasets.apps",
+    ]);
+    for (const resource of granted) {
+      expect(resource).not.toMatch(/secret|\/exec|\/log|\*/);
+    }
+  });
+
+  test.each([
+    [5, "*/5 * * * *"],
+    [10, "*/10 * * * *"],
+    [30, "*/30 * * * *"],
+    [60, "0 * * * *"],
+  ])("every %i minutes is %s", (everyMinutes, schedule) => {
+    const { cronJob } = rendered({ doctor: { schedule: { everyMinutes } } });
+
+    expect(cronJob.spec.schedule).toBe(schedule);
+    expect(envOf(cronJob).ONEUPTIME_DOCTOR_EVERY_MINUTES).toBe(
+      String(everyMinutes),
+    );
+  });
+
+  test("a schedule OneUptime Health does not know is refused", () => {
+    const result = render({ doctor: { schedule: { everyMinutes: 7 } } });
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("everyMinutes");
+  });
+
+  test.each([
+    ["turned off", { doctor: { schedule: { enabled: false } } }],
+    ["without the app it reports to", { app: { enabled: false } }],
+    ["with deployments off", { deployment: { disableDeployments: true } }],
+  ])("renders nothing %s", (_label, values) => {
+    expect(render(values).documents).toEqual([]);
+  });
+
+  test("follows the cluster domain and the app's port", () => {
+    const { cronJob } = rendered({
+      global: { clusterDomain: "k8s.example.internal" },
+      app: { ports: { http: 4000 } },
+    });
+
+    expect(envOf(cronJob).ONEUPTIME_DOCTOR_APP_URL).toBe(
+      `http://${RELEASE}-app.${NAMESPACE}.svc.k8s.example.internal:4000`,
+    );
+  });
+
+  test("runs the app's diagnose.sh with --scheduled --json, and tells OneUptime Health what it found, with how often it runs and without where it ran", async () => {
+    const { cronJob } = rendered({});
+    const app = await started(standInApp());
+
+    const { code, output } = await runPod(cronJob, {
+      ONEUPTIME_DOCTOR_APP_URL: app.url,
+    });
+
+    expect({ code, output }).toEqual({ code: 0, output: expect.any(String) });
+    expect(app.args()).toEqual([
+      "--scheduled",
+      "--json",
+      "--exit-zero",
+      "-n",
+      NAMESPACE,
+      "-r",
+      RELEASE,
+    ]);
+
+    const posts = app.requests.filter((request) => {
+      return request.method === "POST";
+    });
+
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toBe(HOST_CHECKS_PATH);
+    expect(posts[0].headers.clusterkey).toBe(encodeURIComponent(CLUSTER_KEY));
+    expect(posts[0].headers["content-type"]).toBe("application/json");
+    expect(JSON.parse(posts[0].body)).toEqual({
+      everyMinutes: 15,
+      report: {
+        ...REPORT,
+        target: {
+          kind: "kubernetes",
+          context: null,
+          namespace: null,
+          release: null,
+          folder: null,
+          host: null,
+        },
+      },
+    });
+    // diagnose.sh's download presents no key.
+    expect(app.requests[0].headers.clusterkey).toBeUndefined();
+    expect(output).toContain(
+      "✓ Checked: 1 critical, 0 warnings, 0 could not check, 0 info.",
+    );
+    expect(output).toContain(
+      "✓ OneUptime Health was told what the cluster's doctor found, and lists it under Seen from the cluster.",
+    );
+    // What it downloaded is gone.
+    expect(
+      fs.readdirSync(workDir).filter((name) => {
+        return name.startsWith("oneuptime-doctor-");
+      }),
+    ).toEqual([]);
+  });
+
+  test("an app that does not answer: the cluster was not checked, and the Job fails", async () => {
+    const { cronJob } = rendered({});
+    const app = await standInApp();
+    await app.close();
+
+    const { code, output } = await runPod(cronJob, {
+      ONEUPTIME_DOCTOR_APP_URL: app.url,
+    });
+
+    expect(code).toBe(1);
+    expect(output).toContain(
+      `✗ Could not download diagnose.sh from OneUptime at ${app.url}/install/diagnose (`,
+    );
+    expect(output).toContain("so the cluster was not checked.");
+  });
+
+  test("a diagnose.sh that prints no report, such as an older app's without --scheduled: said with what it said, and nothing is posted", async () => {
+    const { cronJob } = rendered({});
+    const app = await started(
+      standInApp({
+        diagnose:
+          '#!/usr/bin/env bash\necho "Unknown argument: $1" >&2\nexit 2\n',
+      }),
+    );
+
+    const { code, output } = await runPod(cronJob, {
+      ONEUPTIME_DOCTOR_APP_URL: app.url,
+    });
+
+    expect(code).toBe(1);
+    expect(output).toContain(
+      "✗ diagnose.sh printed no report (Unknown argument: --scheduled), so the cluster was not checked.",
+    );
+    expect(output).toContain("upgrade OneUptime with helm upgrade");
+    expect(
+      app.requests.filter((request) => {
+        return request.method === "POST";
+      }),
+    ).toEqual([]);
+  });
+
+  test.each([
+    [404, "This OneUptime does not take the doctor's reports yet"],
+    [400, "it did not accept the cluster key this pod presents"],
+    [500, "OneUptime did not take the report (HTTP 500)"],
+  ])(
+    "OneUptime answering %i: said, with its fix, and the Job fails",
+    async (status, said) => {
+      const { cronJob } = rendered({});
+      const app = await started(standInApp({ status }));
+
+      const { code, output } = await runPod(cronJob, {
+        ONEUPTIME_DOCTOR_APP_URL: app.url,
+      });
+
+      expect(code).toBe(1);
+      expect(output).toContain(said);
+      expect(output).toContain("Fix: ");
+    },
+  );
+
+  test("a key OneUptime refuses from every caller is never presented", async () => {
+    const { cronJob } = rendered({});
+
+    for (const key of ["", "secret", "please-change-this-to-random-value"]) {
+      const app = await started(standInApp());
+
+      const { code, output } = await runPod(cronJob, {
+        ONEUPTIME_DOCTOR_APP_URL: app.url,
+        ONEUPTIME_SECRET: key,
+      });
+
+      expect(code).toBe(1);
+      expect(output).toContain(
+        "the cluster key (oneuptimeSecret) is empty or a value OneUptime ships",
+      );
+      expect(
+        app.requests.filter((request) => {
+          return request.method === "POST";
+        }),
+      ).toEqual([]);
+    }
+  });
+});

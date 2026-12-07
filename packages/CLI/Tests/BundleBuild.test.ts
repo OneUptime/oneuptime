@@ -26,6 +26,7 @@ interface BuildOptionsShape {
   keepNames: boolean;
   external: Array<string>;
   metafile: boolean;
+  define: Record<string, string>;
 }
 
 interface BundledPackage {
@@ -43,6 +44,7 @@ interface BuildConfigModule {
   LICENSES_FILE_NAME: string;
   NODE_TARGET: string;
   TYPEORM_DATABASE_DRIVERS: Array<string>;
+  APP_DOCTOR_SCRIPT_FILE: string;
   createBuildOptions: (settings?: {
     outputDirectory?: string;
   }) => BuildOptionsShape;
@@ -174,6 +176,17 @@ describe("the bundle's build options", () => {
 
   it("keeps class names as written", () => {
     expect(options.keepNames).toBe(true);
+  });
+
+  it("holds the script oneuptime doctor --kubernetes runs in the app pod, as the repository writes it (#12819)", () => {
+    expect(BuildConfig.APP_DOCTOR_SCRIPT_FILE).toBe(
+      path.resolve(CLI_ROOT, "../../Scripts/Install/DoctorInAppContainer.js"),
+    );
+    expect(options.define).toEqual({
+      ONEUPTIME_APP_DOCTOR_SCRIPT: JSON.stringify(
+        fs.readFileSync(BuildConfig.APP_DOCTOR_SCRIPT_FILE, "utf8"),
+      ),
+    });
   });
 
   it("leaves out only the database drivers typeorm loads on demand", () => {

@@ -2,11 +2,15 @@ import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/
 import SmsService from "../Services/SmsService";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
+import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
 import {
   findTwilioAccountThatSigned,
-  getTwilioCallbackRefusedMessage,
   TwilioSignatureCheck,
 } from "Common/Server/Utils/TwilioWebhookSignature";
+import TwilioCallbackRefusalLog, {
+  TwilioCallbackKind,
+} from "Common/Server/Utils/TwilioCallbackRefusalLog";
+import TwilioCallbackHealth from "Common/Server/Utils/TwilioCallbackHealth";
 import { WebhookRequest } from "Common/Types/Call/CallProvider";
 import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import Select from "Common/Server/Types/Database/Select";
@@ -14,7 +18,11 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import NotificationDeliveryReason, {
+  NotificationDeliveryReasonSource,
+} from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
 import TwilioPhoneNumbers, {
@@ -218,15 +226,17 @@ router.post(
       });
 
       if (!signed.account) {
-        logger.warn(
-          getTwilioCallbackRefusedMessage({
-            callback: `the SMS status callback for log ${smsLogId}`,
-            reason: signed.refusalReason,
-          }),
-        );
+        TwilioCallbackRefusalLog.record({
+          kind: TwilioCallbackKind.SmsStatus,
+          callback: `the SMS status callback for log ${smsLogId}`,
+          reason: signed.refusalReason,
+        });
         res.status(403).send("Forbidden");
         return;
       }
+
+      // Twilio's callbacks reach this server, for OneUptime Health (#12940).
+      TwilioCallbackHealth.recordAccepted(TwilioCallbackKind.SmsStatus);
 
       const providerStatus: string =
         (req.body["MessageStatus"] as string) ||
@@ -341,7 +351,30 @@ router.post(
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             current.createdAt,
           ),
+          // Twilio's error code, for OneUptime Health > Delivery.
+          reason: NotificationDeliveryReason.of(
+            NotificationDeliveryReasonSource.Twilio,
+            errorCode,
+          ),
+          projectId: current.projectId,
         });
+
+        /*
+         * Whether the server's own SMS arrive (#12936): only an SMS of its
+         * own Twilio account says so - a project's own account's are the
+         * project's - and once, here, as the metric is counted.
+         */
+        if (
+          getProviderConfigOfCallback(req.query) ===
+          NotificationProviderConfig.Global
+        ) {
+          await ServerDeliveryReports.recordSms({
+            status: mappedStatus,
+            errorCode: errorCode,
+            from: req.body["From"],
+            to: req.body["To"],
+          });
+        }
       }
 
       /*
@@ -357,8 +390,10 @@ router.post(
        * that could not be written the first time, the database failing, is
        * written now, and one written already is not written again (issue #6874).
        *
-       * A failed/undelivered on-call SMS could trigger escalation to the next rule
-       * here in the future. Intentionally not implemented yet.
+       * A failed/undelivered on-call SMS written so may leave its escalation rule
+       * with no page that can reach anybody: the timeline entry's update hook
+       * looks at the rule again, and moves the policy on to its next rule at
+       * once if so (OnCallUndeliveredLevel, #12945).
        */
       if (
         smsLog.userOnCallLogTimelineId &&

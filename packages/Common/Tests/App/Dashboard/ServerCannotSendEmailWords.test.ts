@@ -4,6 +4,7 @@ import path from "path";
 import { SERVER_EMAIL_COPY } from "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail";
 import { SERVER_SENDING_ALERT_COPY } from "../../../UI/Components/ServerSending/ServerSendingTopAlert";
 import { SERVER_EMAIL_NOT_SET_UP_MESSAGE } from "../../../Types/ServerSending/ServerSendingWords";
+import { PluralTemplate } from "../../../Types/Translator";
 import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import { INVITATION_EMAIL_NOT_SENT_COPY } from "../../../UI/Components/InvitationLink/InvitationEmailNotSentPill";
 import { RESEND_INVITATION_COPY } from "../../../UI/Components/InvitationLink/ResendInvitation";
@@ -106,9 +107,38 @@ const DASHBOARD_SENTENCES: Array<string> = [
   ...Object.values(RESEND_INVITATION_COPY),
 ];
 
-const BANNER_SENTENCES: Array<string> = Object.values(
+/*
+ * The banner's sentences, a counted one by its general form: the key it is
+ * looked up with. Its form for one is kept under the key plus "_one"
+ * (OneUptime Health's count, #12790).
+ */
+const BANNER_COPY: Array<string | PluralTemplate> = Object.values(
   SERVER_SENDING_ALERT_COPY,
 );
+
+const BANNER_SENTENCES: Array<string> = BANNER_COPY.map(
+  (words: string | PluralTemplate): string => {
+    return typeof words === "string" ? words : words.other;
+  },
+);
+
+const BANNER_PLURALS: Array<PluralTemplate> = BANNER_COPY.filter(
+  (words: string | PluralTemplate): words is PluralTemplate => {
+    return typeof words !== "string";
+  },
+);
+
+/*
+ * Whether a sentence has words besides its placeholders. One that is a
+ * placeholder and a full stop, such as "{{title}}.", is worded as English
+ * words it wherever a sentence ends in "." - it is said anew only where a
+ * sentence ends otherwise, as in Japanese.
+ */
+const LETTER: RegExp = /\p{L}/u;
+
+function hasWordsOfItsOwn(sentence: string): boolean {
+  return LETTER.test(sentence.replace(PLACEHOLDER, ""));
+}
 
 // What the Admin Dashboard's invite dialogs say too, as the Dashboard's do ("Done" was there before).
 const ADMIN_INVITE_SENTENCES: Array<string> = Object.values(
@@ -149,6 +179,16 @@ describe("in every language", () => {
     expect(NON_ENGLISH_ADMIN).toHaveLength(17);
   });
 
+  test("the banner's counted sentences keep their form for one beside their key, in both dashboards' English", () => {
+    expect(BANNER_PLURALS.length).toBeGreaterThan(0);
+
+    for (const plural of BANNER_PLURALS) {
+      for (const locales of [DASHBOARD_LOCALES, ADMIN_LOCALES]) {
+        expect(locales["en"]![`${plural.other}_one`]).toBe(plural.one);
+      }
+    }
+  });
+
   test.each([...DASHBOARD_SENTENCES, ...BANNER_SENTENCES])(
     "the Dashboard says %p in every language, its placeholders kept",
     (sentence: string) => {
@@ -162,10 +202,10 @@ describe("in every language", () => {
           isString: true,
         });
         // "Invited" was translated before; everything else is new and said anew.
-        expect({ code, translated }).not.toEqual({
+        expect({
           code,
-          translated: sentence,
-        });
+          saidAnew: translated !== sentence || !hasWordsOfItsOwn(sentence),
+        }).toEqual({ code, saidAnew: true });
         expect({
           code,
           placeholders: placeholders(String(translated)),
@@ -188,10 +228,10 @@ describe("in every language", () => {
         code,
         isString: true,
       });
-      expect({ code, translated }).not.toEqual({
+      expect({
         code,
-        translated: sentence,
-      });
+        saidAnew: translated !== sentence || !hasWordsOfItsOwn(sentence),
+      }).toEqual({ code, saidAnew: true });
       expect({
         code,
         placeholders: placeholders(String(translated)),

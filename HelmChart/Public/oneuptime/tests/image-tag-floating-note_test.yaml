@@ -22,6 +22,14 @@ tests:
       - matchRegexRaw:
           pattern: "Note: image\\.tag is enterprise-latest, which moves to every new OneUptime release\\."
 
+  # The stable channel's tag (#12895) floats too, a week behind.
+  - it: points out the stable channel's tag
+    set:
+      image.tag: stable
+    asserts:
+      - matchRegexRaw:
+          pattern: "Note: image\\.tag is stable, which moves to each release the stable channel promotes\\."
+
   - it: says nothing for a pinned version - what the published chart ships
     set:
       image.tag: "18.3.0"

@@ -142,6 +142,7 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
     "query_metrics",
     "query_traces",
     "top_exceptions",
+    "query_feature_flag_impact",
     "recent_changes",
   ],
   [ToolDomain.Alerts]: [
@@ -161,6 +162,7 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
     "query_metrics",
     "query_traces",
     "top_exceptions",
+    "query_feature_flag_impact",
     "recent_changes",
   ],
   [ToolDomain.OnCall]: [
@@ -223,6 +225,7 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
   [ToolDomain.Traces]: [
     "query_traces",
     "get_trace",
+    "query_feature_flag_impact",
     "top_exceptions",
     "search_logs",
     "query_telemetry_resources",
@@ -245,6 +248,7 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
   [ToolDomain.Exceptions]: [
     "top_exceptions",
     "find_code_for_exception",
+    "query_feature_flag_impact",
     "list_code_repositories",
     "search_code",
     "read_code_file",
@@ -277,6 +281,7 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
   [ToolDomain.Rum]: [
     "query_rum_applications",
     "query_rum_web_vitals",
+    "query_feature_flag_impact",
     "query_traces",
     "top_exceptions",
     "query_metrics",
@@ -356,6 +361,7 @@ export const TOOL_DOMAIN_MEMBERS: Readonly<
   [ToolDomain.AiInsights]: [
     "query_ai_insights",
     "get_ai_investigation",
+    "query_feature_flag_impact",
     "query_incidents",
     "query_alerts",
     "top_exceptions",
@@ -426,7 +432,7 @@ const PROMPT_DOMAIN_RULES: ReadonlyArray<DomainRule> = [
   {
     domain: ToolDomain.Traces,
     pattern:
-      /\b(trace|traces|span|spans|waterfall|distributed tracing|slow request|slow endpoint)\b/i,
+      /\b(trace|traces|span|spans|waterfall|distributed tracing|slow request|slow endpoint|feature ?flags?|flag variant|flag rollout)\b/i,
   },
   {
     domain: ToolDomain.Profiles,

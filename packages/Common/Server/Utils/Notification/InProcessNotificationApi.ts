@@ -20,6 +20,7 @@ import QueueJobConnections from "../../Infrastructure/Postgres/QueueJobConnectio
 import { answeredStatusOf, isAnsweredAsClientRefusal } from "../ClientRefusal";
 import ClientRefusalLog from "../ClientRefusalLog";
 import logger from "../Logger";
+import { withServerErrorReference } from "../ServerErrorReference";
 import TelemetryContext from "../Telemetry/TelemetryContext";
 import crypto from "crypto";
 
@@ -206,8 +207,10 @@ export default class InProcessNotificationApi {
    * (StartServer's expressErrorHandler): the status of an Exception's code
    * - 500 for a code that is no status - and its message; another
    * service's answer as it came; and for an error that explains nothing, a
-   * sentence that says the server ran into a problem. Logged as that
-   * handler logs it: a client's refusal at debug, everything else at error.
+   * sentence that says the server ran into a problem. A failure's answer
+   * names the send's reference beside its message, as that handler's does
+   * (#12828). Logged as that handler logs it: a client's refusal at debug,
+   * everything else at error.
    */
   private static answerRefusal(data: {
     route: string;
@@ -244,7 +247,10 @@ export default class InProcessNotificationApi {
       return new HTTPErrorResponse(
         status,
         InProcessNotificationApi.overTheWire(
-          (error.jsonData as JSONObject | null) ?? { error: error.message },
+          withServerErrorReference(
+            (error.jsonData as JSONObject | null) ?? { error: error.message },
+            { status: status, requestId: data.requestId },
+          ),
         ),
         {},
       );
@@ -263,10 +269,12 @@ export default class InProcessNotificationApi {
 
       return new HTTPErrorResponse(
         status,
-        InProcessNotificationApi.overTheWire({
-          ...getErrorDetails(error),
-          error: error.message,
-        }),
+        InProcessNotificationApi.overTheWire(
+          withServerErrorReference(
+            { ...getErrorDetails(error), error: error.message },
+            { status: status, requestId: data.requestId },
+          ),
+        ),
         {},
       );
     }

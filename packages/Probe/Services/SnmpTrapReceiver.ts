@@ -1,4 +1,5 @@
 import {
+  PROBE_CONFIG_ENV_PREFIX,
   PROBE_INGEST_URL,
   PROBE_SNMP_ENGINE_ID,
   PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE,
@@ -7,6 +8,7 @@ import {
 } from "../Config";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
 import ProbeUploadBody from "../Utils/ProbeUploadBody";
+import ReceiverPortFix from "../Utils/ReceiverPortFix";
 import SnmpTrapForwarder, {
   MAX_SNMP_TRAPS_WAITING_TO_FORWARD,
   SnmpTrapBatchAnswer,
@@ -331,8 +333,14 @@ export class SnmpTrapListener {
                   logger.error(
                     `SNMP trap receiver could not bind UDP port ${port} (${errorCode}). ` +
                       `Traps will not be received; monitoring checks are unaffected. ` +
-                      `Fix: run the probe with privileges for low ports, or set PROBE_SNMP_TRAP_RECEIVER_PORT to a port above 1024, ` +
-                      `or set PROBE_SNMP_TRAP_RECEIVER_ENABLED=false to silence this.`,
+                      (ReceiverPortFix.inConfigEnv({
+                        configEnvPrefix: PROBE_CONFIG_ENV_PREFIX,
+                        portSettings: ["SNMP_TRAP_RECEIVER_PORT"],
+                        enabledSetting: "SNMP_TRAP_RECEIVER_ENABLED",
+                        receiver: "SNMP trap receiver",
+                      }) ||
+                        `Fix: run the probe with privileges for low ports, or set PROBE_SNMP_TRAP_RECEIVER_PORT to a port above 1024, ` +
+                          `or set PROBE_SNMP_TRAP_RECEIVER_ENABLED=false to silence this.`),
                   );
                 }
               }

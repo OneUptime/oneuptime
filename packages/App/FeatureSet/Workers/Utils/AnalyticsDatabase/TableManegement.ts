@@ -7,6 +7,8 @@ import AnalyticsDatabaseService, {
 } from "Common/Server/Services/AnalyticsDatabaseService";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import logger from "Common/Server/Utils/Logger";
+import { ClickhouseSchemaSyncReport } from "Common/Server/Utils/Database/ClickhouseSchemaSyncLog";
+import { ClickhouseSchemaIssueKind } from "Common/Types/Database/ClickhouseSchemaSync";
 import MaterializedView from "Common/Types/AnalyticsDatabase/MaterializedView";
 import { JSONObject } from "Common/Types/JSON";
 import TableColumnType from "Common/Types/AnalyticsDatabase/TableColumnType";
@@ -64,6 +66,8 @@ export default class AnalyticsTableManagement {
     services: Array<
       AnalyticsDatabaseService<AnalyticsBaseModel>
     > = AnalyticsServices,
+    // What it cannot do, noted for the Migrations page (ClickhouseSchemaSync, #12891).
+    report?: ClickhouseSchemaSyncReport | undefined,
   ): Promise<void> {
     // Read once per database, before anything is issued (#12138).
     const tablesOnEveryHost: Map<string, Set<string> | null> = new Map<
@@ -122,7 +126,7 @@ export default class AnalyticsTableManagement {
        * exist to evaluate its predicate. A migration that needs the
        * column in the sort key still has to drop+recreate the table.
        */
-      await this.reconcileColumns(service);
+      await this.reconcileColumns(service, report);
 
       /*
        * Self-heal the two other additive schema layers the inline
@@ -769,6 +773,7 @@ export default class AnalyticsTableManagement {
    */
   private static async reconcileColumns(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    report?: ClickhouseSchemaSyncReport | undefined,
   ): Promise<void> {
     let existingColumns: Map<string, ExistingColumn>;
 
@@ -806,6 +811,12 @@ export default class AnalyticsTableManagement {
           message: `Failed to add missing column ${column.key} on ${service.model.tableName}`,
           error: (error as Error).message,
         });
+        report?.note({
+          kind: ClickhouseSchemaIssueKind.ColumnNotAdded,
+          table: service.model.tableName,
+          column: column.key,
+          error: error,
+        });
       }
     }
 
@@ -822,7 +833,7 @@ export default class AnalyticsTableManagement {
      * so convergence stays owned by an explicit, data-loss-aware
      * DataMigration; this just makes the drift loud instead of silent.
      */
-    this.reportColumnDrift(service, existingColumns);
+    this.reportColumnDrift(service, existingColumns, report);
   }
 
   private static async getExistingColumns(
@@ -967,6 +978,7 @@ export default class AnalyticsTableManagement {
   private static reportColumnDrift(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
     existingColumns: Map<string, ExistingColumn>,
+    report?: ClickhouseSchemaSyncReport | undefined,
   ): void {
     const tableName: string = service.model.tableName;
 
@@ -1012,6 +1024,18 @@ export default class AnalyticsTableManagement {
         } else {
           logger.warn(detail);
         }
+
+        // And on the Migrations page, whatever LOG_LEVEL hides (#12891).
+        report?.note({
+          kind: ClickhouseSchemaIssueKind.ColumnType,
+          table: tableName,
+          column: column.key,
+          expectedType: expectedType,
+          actualType: existing.type,
+          isAggregate:
+            column.type === TableColumnType.AggregateFunction ||
+            Boolean(column.simpleAggregateFunction),
+        });
       }
 
       /*
@@ -1186,6 +1210,8 @@ export default class AnalyticsTableManagement {
     services: Array<
       AnalyticsDatabaseService<AnalyticsBaseModel>
     > = AnalyticsServices,
+    // What it cannot do, noted for the Migrations page (ClickhouseSchemaSync, #12891).
+    report?: ClickhouseSchemaSyncReport | undefined,
   ): Promise<void> {
     const tablesOnEveryHost: Map<string, Set<string> | null> = new Map<
       string,
@@ -1267,6 +1293,12 @@ export default class AnalyticsTableManagement {
                 declaredTarget,
                 owningTable: service.model.tableName,
               });
+              report?.note({
+                kind: ClickhouseSchemaIssueKind.ViewLeftAsItIs,
+                table: service.model.tableName,
+                view: materializedView.name,
+                telemetry: service.model.pluralName,
+              });
               continue;
             }
 
@@ -1289,6 +1321,12 @@ export default class AnalyticsTableManagement {
                 message: `Materialized view ${materializedView.name} has drifted AND its target table ${service.model.tableName} has AggregateFunction type drift. Not auto-dropping the view (recreating it would fail the aggregate cast) — a DataMigration must rebuild the table and view together. Leaving the existing view in place.`,
                 view: materializedView.name,
                 table: service.model.tableName,
+              });
+              report?.note({
+                kind: ClickhouseSchemaIssueKind.ViewLeftAsItIs,
+                table: service.model.tableName,
+                view: materializedView.name,
+                telemetry: service.model.pluralName,
               });
               continue;
             }
@@ -1348,6 +1386,14 @@ export default class AnalyticsTableManagement {
                 view: materializedView.name,
                 table: service.model.tableName,
               });
+              // What it fills stops filling: the Migrations page names it.
+              report?.note({
+                kind: ClickhouseSchemaIssueKind.ViewLeftOut,
+                table: service.model.tableName,
+                view: materializedView.name,
+                telemetry: service.model.pluralName,
+                isAggregate: true,
+              });
               continue;
             }
 
@@ -1361,6 +1407,13 @@ export default class AnalyticsTableManagement {
           logger.error({
             message: `Failed to ensure materialized view ${materializedView.name} on ${service.model.tableName}`,
             error: (error as Error).message,
+          });
+          report?.note({
+            kind: ClickhouseSchemaIssueKind.ViewFailed,
+            table: service.model.tableName,
+            view: materializedView.name,
+            telemetry: service.model.pluralName,
+            error: error,
           });
         }
       }

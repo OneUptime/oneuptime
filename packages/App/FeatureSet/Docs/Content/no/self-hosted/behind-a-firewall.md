@@ -21,6 +21,7 @@ Sending trenger aldri innkommende tilgang: OneUptime kobler seg selv ut til e-po
 | Noen kobler til Telegram-kontoen sin | Telegram | Ja, eller poll Telegram og tillat ingenting |
 | Noen klikker på en knapp i en Slack- eller Microsoft Teams-melding | Slack eller Microsoft | Nei: ingen av dem publiserer faste adresser |
 | WhatsApp melder at en melding er levert eller lest | Meta | Nei: Meta publiserer ingen faste adresser |
+| Serverens e-posttjeneste melder at en e-post ble returnert, merket som spam eller levert | Amazon SNS, SendGrid, Mailgun, Postmark eller Resend | Bare der e-posttjenesten publiserer adressene den sender fra |
 
 En selvhostet server snakker direkte med disse leverandørene, aldri via OneUptimes egne servere, så det finnes ingen liste over OneUptime-adresser å tillate.
 
@@ -78,6 +79,10 @@ Når en vakthavende trykker 1 under et anrop for å bekrefte varslingen, sender 
 ### WhatsApp
 
 Varsler og bekreftelser trenger ingenting innkommende. Meta sender leverings- og lesekvitteringer til `/api/notification/whatsapp/webhook`; uten dem kan ikke WhatsApp-loggen i OneUptime vise om en melding ble levert, lest eller feilet etter at Meta godtok den. Meta signerer hver forespørsel og publiserer ingen faste adresser.
+
+### E-post
+
+Å sende e-post krever ingenting innkommende. For å lese returnerte e-poster og spamklager sender serverens e-posttjeneste dem til `POST /api/notification/email/events/<mail service>`, for eksempel `/api/notification/email/events/sendgrid`; uten dem forblir en e-post som ble returnert etter at e-posttjenesten tok imot den, **Suksess** i E-postloggen. Hver e-posttjeneste signerer hendelsene sine, og OneUptime avviser enhver hendelse som ikke er signert med det du lagret: se [Les returnerte e-poster og spamklager](/docs/emails/email-providers#les-returnerte-e-poster-og-spamklager).
 
 ### Slack og Microsoft Teams
 

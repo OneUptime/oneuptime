@@ -9,6 +9,7 @@ import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import logger from "Common/Server/Utils/Logger";
+import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -24,7 +25,8 @@ export const MONITOR_SWEEP_CONCURRENCY: number = 10;
  */
 export function shouldDispatchSweepToQueue(): boolean {
   return (
-    Redis.isConnected() && process.env["MONITOR_SWEEP_INLINE_ONLY"] !== "true"
+    Redis.isConnected() &&
+    !parseBooleanEnvVar("MONITOR_SWEEP_INLINE_ONLY", false)
   );
 }
 

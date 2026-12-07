@@ -5,6 +5,7 @@ import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import UserMiddleware from "Common/Server/Middleware/UserAuthorization";
 import BackupRunService from "Common/Server/Services/BackupRunService";
+import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import BackupSettingService, {
   Service as BackupSettingServiceClass,
 } from "Common/Server/Services/BackupSettingService";
@@ -31,6 +32,7 @@ import {
   isBackupRunActive,
   readBackupSteps,
 } from "Common/Types/Backup/BackupRunTypes";
+import { getNextScheduledBackupAt } from "Common/Types/Backup/BackupSchedule";
 import DatabaseCommonInteractionProps from "Common/Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OneUptimeDate from "Common/Types/Date";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -51,6 +53,9 @@ import BackupScheduler, {
 } from "../BackupScheduler";
 import {
   buildRestorePreview,
+  getUnacknowledgedWarnings,
+  readAcknowledgedWarnings,
+  RestoreIssue,
   RestorePreview,
   restorePreviewToJson,
 } from "../RestorePreview";
@@ -66,7 +71,8 @@ import { deleteBackupPrefix } from "../Storage/BackupStorage";
  *                                  the databases' sizes, the tools, the license
  *   POST /backup/run-now           queue a backup now
  *   POST /backup/restore-preview   what a restore of a backup would replace
- *   POST /backup/restore           queue a restore (typed confirmation)
+ *   POST /backup/restore           queue a restore (typed confirmation, and
+ *                                  each warning that needs it acknowledged)
  *   POST /backup/cancel            cancel a queued or running backup or restore
  *   POST /backup/delete            delete a backup (its files, then its row)
  *   POST /backup/find              find the backups at the destination
@@ -270,13 +276,16 @@ export class BackupApiHandlers {
       EnterpriseFeature.Backups,
     );
 
+    // A retry of a scheduled backup that a restart cut short comes before the schedule's own time.
+    const nextBackupAt: Date | null = setting
+      ? getNextScheduledBackupAt(setting)
+      : null;
+
     const overview: JSONObject = {
       isSetUp: Boolean(setting?.id),
       isActive,
       isAvailable,
-      nextBackupAt: setting?.nextBackupAt
-        ? new Date(setting.nextBackupAt).toISOString()
-        : null,
+      nextBackupAt: nextBackupAt ? nextBackupAt.toISOString() : null,
       postgres: null,
       clickhouse: null,
       destinationFingerprint: null,
@@ -421,6 +430,25 @@ export class BackupApiHandlers {
       );
     }
 
+    // A backup made with another ENCRYPTION_SECRET, only once said so (#12874).
+    const acknowledgedWarnings: Array<string> = readAcknowledgedWarnings(
+      body["acknowledgedWarnings"],
+    );
+    const unacknowledged: Array<RestoreIssue> = getUnacknowledgedWarnings({
+      warnings: preview.warnings,
+      acknowledged: acknowledgedWarnings,
+    });
+
+    if (unacknowledged.length > 0) {
+      throw new BadDataException(
+        `${unacknowledged
+          .map((warning: RestoreIssue): string => {
+            return warning.message;
+          })
+          .join(" ")} Acknowledge it to restore this backup.`,
+      );
+    }
+
     const run: BackupRun = new BackupRun();
     run.kind = BackupRunKind.Restore;
     run.trigger = BackupRunTrigger.Manual;
@@ -428,7 +456,10 @@ export class BackupApiHandlers {
     run.includesPostgres = includesPostgres;
     run.includesClickhouse = includesClickhouse;
     run.restoredBackupRunId = new ObjectID(preview.backup.id);
-    run.runnerState = { takeBackupFirst: body["takeBackupFirst"] !== false };
+    run.runnerState = {
+      takeBackupFirst: body["takeBackupFirst"] !== false,
+      ...(acknowledgedWarnings.length > 0 ? { acknowledgedWarnings } : {}),
+    };
 
     if (data.props.userId) {
       run.createdByUserId = data.props.userId;
@@ -509,10 +540,11 @@ export class BackupApiHandlers {
       );
     }
 
+    // A restore drill reads its backup as a restore does (#12907).
     const readers: number = (
       await BackupRunService.countBy({
         query: {
-          kind: BackupRunKind.Restore,
+          kind: QueryHelper.any([BackupRunKind.Restore, BackupRunKind.Drill]),
           restoredBackupRunId: run.id!,
           status: BackupRunStatus.Running,
         },
@@ -521,7 +553,9 @@ export class BackupApiHandlers {
     ).toNumber();
 
     if (readers > 0) {
-      throw new BadDataException("A restore is reading this backup right now.");
+      throw new BadDataException(
+        "A restore or a restore drill is reading this backup right now. Delete it once that is done.",
+      );
     }
 
     let deletedFiles: number = 0;

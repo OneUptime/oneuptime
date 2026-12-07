@@ -36,6 +36,9 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
+const {
+  withoutRegistryPrefix,
+} = require("../../Scripts/Install/ImageRegistry");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 
@@ -67,6 +70,8 @@ const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.base.yml"];
 const DEV_COMPOSE = "Scripts/Dev/docker-compose.dev.yml";
 const TEST_SETUP = "packages/Common/test-setup.sh";
 const CONFIG_TEMPLATE = "config.example.env";
+// The settings for OneUptime Cloud, and for developing and testing OneUptime (#12851).
+const CLOUD_CONFIG_TEMPLATE = "config.cloud.example.env";
 const SECURITY_POLICY = ".github/SECURITY.md";
 
 const NODE_REGISTRY = "public.ecr.aws/docker/library/node";
@@ -570,7 +575,7 @@ describe("the image is built on the versions the repository runs", () => {
     const services = composeServices("docker-compose.base.yml");
 
     expect(`${clickhouse.name}:${clickhouse.tag}`).toBe(
-      services.clickhouse.image,
+      withoutRegistryPrefix(services.clickhouse.image),
     );
   });
 
@@ -596,9 +601,17 @@ describe("the image is built on the versions the repository runs", () => {
   });
 
   test("Postgres is the major docker-compose.base.yml runs, everywhere the image names it", () => {
-    const composeMajor = /^postgres:(?<major>\d+)/.exec(
-      composeServices("docker-compose.base.yml").postgres.image,
-    ).groups.major;
+    /*
+     * postgres:${POSTGRES_VERSION:-15}: the default, which an install made
+     * before POSTGRES_VERSION runs (#12893), with IMAGE_REGISTRY's registry
+     * in front taken off (#12978).
+     */
+    const composeMajor =
+      /^postgres:(?:\$\{POSTGRES_VERSION:-)?(?<major>\d+)/.exec(
+        withoutRegistryPrefix(
+          composeServices("docker-compose.base.yml").postgres.image,
+        ),
+      ).groups.major;
     const majors = [
       ...DOCKERFILE_TEXT.matchAll(/postgresql-(\d+)|pg_\w+ (\d+) main/g),
       ...read(START_SERVICES).matchAll(/pg_\w+ (\d+) main/g),
@@ -903,6 +916,7 @@ describe("the build context", () => {
 describe("the settings the image, its scripts, CI and the Probe image share", () => {
   const testSetup = read(TEST_SETUP);
   const template = read(CONFIG_TEMPLATE);
+  const cloudTemplate = read(CLOUD_CONFIG_TEMPLATE);
   const startServices = read(START_SERVICES);
   const startApp = read(START_APP);
 
@@ -937,10 +951,12 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
   });
 
   test("every setting config.env writes is one something reads", () => {
-    // config.example.env's, CI's test-setup.sh's, or one the code reads: a
-    // name in none of them is a typo, or a setting that was renamed.
+    // config.example.env's, config.cloud.example.env's (DATABASE_MIGRATIONS_PORT),
+    // CI's test-setup.sh's, or one the code reads: a name in none of them is
+    // a typo, or a setting that was renamed.
     const read = new Set([
       ...templateKeys(template),
+      ...templateKeys(cloudTemplate),
       ...templateKeys(testSetup),
     ]);
 

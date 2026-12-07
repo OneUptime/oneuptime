@@ -1,0 +1,442 @@
+{{- /*
+  Under gitops: argocd, does in the cluster what helm install and helm upgrade
+  decide at render time from the live cluster (#12861).
+
+  Argo CD renders the chart with `helm template`, where lookup returns nothing,
+  so three things that #12628 made safe under helm went wrong there:
+    - Growing a disk. Raising postgresql.primary.persistence.size (or
+      ClickHouse's or Valkey's) rendered the new size into the StatefulSet's
+      volumeClaimTemplates and no storage-grow hook: the sync failed with
+      "updates to statefulset spec ... are forbidden", and the disk did not
+      grow.
+    - The storage class. Changing global.storageClass, or an install created
+      before the storage-class fallback, rendered a storage class the live
+      StatefulSet does not have, and the sync failed the same way.
+    - The database-layout guard (templates/database-layout-guard.yaml) never
+      ran: turning on an operator pointed OneUptime at an empty database.
+
+  This pre-install/pre-upgrade hook, which Argo CD runs as a PreSync hook,
+  reads the live StatefulSets, claims and operator resources, and before the
+  sync applies anything:
+    1. fails, with the guard's own words, when the database layout would
+       change while the data is still on the other side (unless
+       allowDatabaseLayoutChange);
+    2. grows each claim to an explicitly set bigger size, as storage-grow.yaml
+       does under helm, and stops the sync when a claim cannot grow;
+    3. when the data volume template this render gives a StatefulSet (whether
+       it has one, its size, storage class, labels or access modes) differs
+       from the live one, deletes the StatefulSet alone, with
+       --cascade=orphan: its pod keeps running and its claim keeps its data,
+       and the sync creates the StatefulSet again with the new template,
+       which adopts them. The manual procedure the docs gave, run for you. It
+       never deletes a pod or a claim, and deletes no StatefulSet whose
+       template does not change.
+
+  It compares with exactly what this render applies (oneuptime.storageSync.plan
+  reads the rendered StatefulSets): where lookup works, as under helm upgrade,
+  the templates keep the live size and storage class, and it deletes nothing.
+  Its Role reads only these StatefulSets, claims and operator resources, by
+  name, deletes only these StatefulSets and patches only these claims; Argo CD
+  and Helm delete the Job, its ServiceAccount and its Role once it succeeds.
+  When it fails, its log, and in Argo CD its pod's message, say why.
+  storage-grow.yaml needs lookup, so under Argo CD it renders nothing and this
+  grows the claims. helm install and helm upgrade without gitops: argocd keep
+  the render-time path alone.
+*/}}
+{{- if eq (toString (.Values.gitops | default "")) "argocd" }}
+{{- $plan := include "oneuptime.storageSync.plan" . | fromYaml }}
+{{- $statefulSets := $plan.statefulSets | default list }}
+{{- $volumes := $plan.volumes | default list }}
+{{- $checkLayout := not .Values.allowDatabaseLayoutChange }}
+{{- if or $statefulSets $checkLayout }}
+{{- $name := printf "%s-storage-sync" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $release := .Release.Name }}
+{{- $postgres := printf "%s-postgresql" $release }}
+{{- $clickhouse := printf "%s-clickhouse-shard0" $release }}
+{{- $cnpgCluster := printf "%s-postgresql-cnpg" $release }}
+{{- $altinityInstallation := printf "%s-clickhouse-altinity" $release }}
+{{- $readable := list }}
+{{- range $statefulSets }}
+{{- $readable = append $readable .name }}
+{{- end }}
+{{- if $checkLayout }}
+{{- $readable = concat $readable (list $postgres $clickhouse) | uniq }}
+{{- end }}
+{{- $messages := include "oneuptime.databaseLayout.messages" . | fromYaml }}
+{{- $word := "oneuptime.shellWord" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: storage-sync
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: storage-sync
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  # Every rule names its objects: a rule without resourceNames would cover
+  # every object of its kind in the namespace.
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames:
+      {{- range $readable }}
+      - {{ . | quote }}
+      {{- end }}
+    verbs: ["get"]
+  {{- if $statefulSets }}
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames:
+      {{- range $statefulSets }}
+      - {{ .name | quote }}
+      {{- end }}
+    verbs: ["delete"]
+  {{- end }}
+  {{- if $volumes }}
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    resourceNames:
+      {{- range $volumes }}
+      - {{ .claim | quote }}
+      {{- end }}
+    verbs: ["get", "patch"]
+  {{- end }}
+  {{- if $checkLayout }}
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    resourceNames: [{{ $cnpgCluster | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["clickhouse.altinity.com"]
+    resources: ["clickhouseinstallations"]
+    resourceNames: [{{ $altinityInstallation | quote }}]
+    verbs: ["get"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: storage-sync
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: storage-sync
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    # After the keys are made (secrets-generate-job.yaml), before the migrate
+    # Job and before the sync applies the StatefulSets: one it deletes has to
+    # be gone by then.
+    "helm.sh/hook-weight": "-9"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  # What fails here fails the same way again: the next sync tries again.
+  backoffLimit: 0
+  # Argo CD waits for a hook without end: this ends a Job that cannot start,
+  # such as one whose image cannot be pulled.
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: oneuptime
+        app.kubernetes.io/component: storage-sync
+        appname: oneuptime
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" .Values.nodeSelector | nindent 8 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "kubectl" "Indent" 6) }}
+      {{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: sync
+          image: {{ include "oneuptime.kubectlImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Indent" 10) }}
+          # A failure's last lines become the pod's message, which Argo CD
+          # shows.
+          terminationMessagePolicy: FallbackToLogsOnError
+          resources:
+            {{- include "oneuptime.kubectlResources" . | nindent 12 }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -u
+              NAMESPACE={{ include $word .Release.Namespace }}
+
+              fail() {
+                echo "$*" >&2
+                exit 1
+              }
+
+              # exists <resource> <name>: whether the object exists.
+              exists() {
+                local found
+                found=$(kubectl get "$1" "$2" --namespace "$NAMESPACE" --ignore-not-found --output name) ||
+                  fail "Could not read the ${1} ${2} (see the error above). Nothing more was changed."
+                [ -n "$found" ]
+              }
+
+              # to_bytes <quantity>: the bytes a Kubernetes quantity stands
+              # for (25Gi, 1536Mi, 1.5Ti, 50G, 1000000); nothing for a form it
+              # does not read.
+              to_bytes() {
+                local whole fraction suffix factor scale=1 digit
+                [[ "$1" =~ ^([0-9]+)(\.([0-9]{1,3}))?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$ ]] || return 0
+                whole="${BASH_REMATCH[1]}"
+                fraction="${BASH_REMATCH[3]}"
+                suffix="${BASH_REMATCH[4]}"
+                case "$suffix" in
+                  Ki) factor=1024 ;;
+                  Mi) factor=$((1024 ** 2)) ;;
+                  Gi) factor=$((1024 ** 3)) ;;
+                  Ti) factor=$((1024 ** 4)) ;;
+                  Pi) factor=$((1024 ** 5)) ;;
+                  Ei) factor=$((1024 ** 6)) ;;
+                  k) factor=1000 ;;
+                  M) factor=$((1000 ** 2)) ;;
+                  G) factor=$((1000 ** 3)) ;;
+                  T) factor=$((1000 ** 4)) ;;
+                  P) factor=$((1000 ** 5)) ;;
+                  E) factor=$((1000 ** 6)) ;;
+                  *) factor=1 ;;
+                esac
+                for ((digit = 0; digit < ${#fraction}; digit++)); do
+                  scale=$((scale * 10))
+                done
+                printf '%s' $((10#$whole * factor + (10#${fraction:-0} * factor + scale - 1) / scale))
+              }
+              {{- if $checkLayout }}
+
+              # 1. The database layout, checked as
+              # templates/database-layout-guard.yaml checks it where lookup
+              # reads the cluster.
+
+              # served <resource> <API group>: whether the cluster serves that
+              # kind of object. An operator's are served once it is installed.
+              served() {
+                kubectl api-resources --api-group="$2" --output name 2>/dev/null | grep -qx "$1"
+              }
+              {{- if include "oneuptime.cnpg.moving" . }}
+              # A move of the data (postgresOperator.cnpg.migrateFrom) runs: its own checks hold.
+              {{- else if include "oneuptime.cnpg.on" . }}
+              if exists statefulset {{ include $word $postgres }} &&
+                ! { served clusters.postgresql.cnpg.io postgresql.cnpg.io &&
+                  exists clusters.postgresql.cnpg.io {{ include $word $cnpgCluster }}; }; then
+                fail {{ include $word $messages.cnpgOn }}
+              fi
+              {{- else if .Values.postgresql.enabled }}
+              if served clusters.postgresql.cnpg.io postgresql.cnpg.io &&
+                exists clusters.postgresql.cnpg.io {{ include $word $cnpgCluster }}; then
+                fail {{ include $word $messages.cnpgOff }}
+              fi
+              {{- end }}
+              {{- if include "oneuptime.altinity.moving" . }}
+              # A move of the telemetry (clickhouseOperator.altinity.migrateFrom) runs: its own checks hold.
+              {{- else if include "oneuptime.altinity.on" . }}
+              if exists statefulset {{ include $word $clickhouse }} &&
+                ! { served clickhouseinstallations.clickhouse.altinity.com clickhouse.altinity.com &&
+                  exists clickhouseinstallations.clickhouse.altinity.com {{ include $word $altinityInstallation }}; }; then
+                fail {{ include $word $messages.altinityOn }}
+              fi
+              {{- else if .Values.clickhouse.enabled }}
+              if served clickhouseinstallations.clickhouse.altinity.com clickhouse.altinity.com &&
+                exists clickhouseinstallations.clickhouse.altinity.com {{ include $word $altinityInstallation }}; then
+                fail {{ include $word $messages.altinityOff }}
+              fi
+              {{- end }}
+              echo "The databases are where the data is."
+              {{- end }}
+              {{- if $volumes }}
+
+              # 2. Each claim grows to an explicitly set bigger size, as
+              # templates/storage-grow.yaml grows it under helm. Every claim
+              # is tried before the sync stops.
+              failed=0
+              # grow <claim> <size> <setting> <set explicitly (true/false)>
+              grow() {
+                local current current_bytes wanted_bytes
+                current=$(kubectl get persistentvolumeclaim "$1" --namespace "$NAMESPACE" --ignore-not-found \
+                  --output 'jsonpath={.spec.resources.requests.storage}') ||
+                  fail "Could not read the claim ${1} (see the error above). Nothing more was changed."
+                if [ -z "$current" ]; then
+                  echo "${1} does not exist yet: the StatefulSet creates it with ${2}."
+                  return 0
+                fi
+                current_bytes=$(to_bytes "$current")
+                wanted_bytes=$(to_bytes "$2")
+                if [ -z "$current_bytes" ] || [ -z "$wanted_bytes" ]; then
+                  echo "${1} has ${current}, and ${3} is ${2}: this hook cannot compare those sizes, so it leaves ${1} as it is."
+                elif [ "$wanted_bytes" -le "$current_bytes" ]; then
+                  if [ "$wanted_bytes" -lt "$current_bytes" ] && [ "$4" = true ]; then
+                    echo "${3} is ${2}, below the ${current} ${1} has. A volume cannot shrink, so it stays ${current}."
+                  else
+                    echo "${1} has ${current}: nothing to grow."
+                  fi
+                elif [ "$4" != true ]; then
+                  echo "${1} has ${current}, and the scale profile gives new volumes ${2}. A profile's size alone grows no volume that exists: set ${3} to grow it."
+                elif kubectl patch persistentvolumeclaim "$1" --namespace "$NAMESPACE" --type merge \
+                  -p "{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"$2\"}}}}"; then
+                  echo "Asked for ${1} to grow from ${current} to ${2}. kubectl get pvc ${1} shows the new capacity once the storage driver is done; some drivers finish it when the pod next restarts."
+                else
+                  echo "Could not grow ${1} to ${2}: see the error above. A claim grows only when its storage class allows volume expansion (kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion). The sync stops here, before it applies anything. Set ${3} back to ${current} to sync without growing it, or copy the data to a bigger volume (HelmChart/Docs/Postgres.md and HelmChart/Docs/Clickhouse.md)." >&2
+                  failed=1
+                fi
+              }
+              {{- range $volumes }}
+              grow {{ include $word .claim }} {{ include $word .desired }} {{ include $word .sizeKey }} {{ ternary "true" "false" .explicit }}
+              {{- end }}
+              [ "$failed" = 0 ] || exit 1
+              {{- end }}
+              {{- if $statefulSets }}
+
+              # 3. A StatefulSet whose data volume template this sync changes.
+              # Kubernetes does not allow that change on a StatefulSet that
+              # exists, so the StatefulSet alone is deleted (--cascade=orphan)
+              # and the sync creates it again with the new template. Its pod
+              # keeps running and its claim keeps its data; the new
+              # StatefulSet adopts both. Every StatefulSet is read before one
+              # is deleted.
+              replace=""
+
+              # class_name <set (true/false)> <storage class>: a storage class
+              # as the log names it.
+              class_name() {
+                if [ "$1" != true ]; then
+                  printf 'none set'
+                elif [ -z "$2" ]; then
+                  printf '""'
+                else
+                  printf '%s' "$2"
+                fi
+              }
+
+              # check_template <StatefulSet> <data volume (true/false)> <size>
+              #   <storage class set (true/false)> <storage class> <labels> <access modes>
+              check_template() {
+                local live size class labels modes spec class_set live_bytes rendered_bytes changes=""
+                live=$(kubectl get statefulset "$1" --namespace "$NAMESPACE" --ignore-not-found --output \
+                  'jsonpath={.metadata.name}{"|"}{range .spec.volumeClaimTemplates[?(@.metadata.name=="data")]}{.spec.resources.requests.storage}{"|"}{.spec.storageClassName}{"|"}{.metadata.labels}{"|"}{.spec.accessModes}{"|"}{.spec}{end}') ||
+                  fail "Could not read the StatefulSet ${1} (see the error above). Nothing more was changed."
+                if [ -z "$live" ]; then
+                  echo "${1} does not exist yet: the sync creates it."
+                  return 0
+                fi
+                live="${live#*|}"
+                if [ -z "$live" ]; then
+                  if [ "$2" = true ]; then
+                    changes="a data volume of ${3} added"
+                  fi
+                elif [ "$2" != true ]; then
+                  changes="its data volume removed"
+                else
+                  size="${live%%|*}"
+                  live="${live#*|}"
+                  class="${live%%|*}"
+                  live="${live#*|}"
+                  labels="${live%%|*}"
+                  live="${live#*|}"
+                  modes="${live%%|*}"
+                  spec="${live#*|}"
+                  live_bytes=$(to_bytes "$size")
+                  rendered_bytes=$(to_bytes "$3")
+                  if [ -z "$live_bytes" ] || [ -z "$rendered_bytes" ]; then
+                    if [ "$size" != "$3" ]; then
+                      echo "${1}'s data volume asks for ${size}, and this sync for ${3}: this hook cannot compare those sizes, so it leaves ${1} as it is."
+                      return 0
+                    fi
+                  elif [ "$live_bytes" != "$rendered_bytes" ]; then
+                    changes="size ${size} to ${3}"
+                  fi
+                  case "$spec" in
+                    *'"storageClassName":'*) class_set=true ;;
+                    *) class_set=false ;;
+                  esac
+                  if [ "$class_set" != "$4" ] || { [ "$4" = true ] && [ "$class" != "$5" ]; }; then
+                    changes="${changes:+${changes}, }storage class $(class_name "$class_set" "$class") to $(class_name "$4" "$5")"
+                  fi
+                  if [ "$labels" != "$6" ]; then
+                    changes="${changes:+${changes}, }labels"
+                  fi
+                  if [ "$modes" != "$7" ]; then
+                    changes="${changes:+${changes}, }access modes"
+                  fi
+                fi
+                if [ -z "$changes" ]; then
+                  echo "${1}'s data volume template does not change."
+                  return 0
+                fi
+                echo "${1}'s data volume template changes (${changes}), which Kubernetes does not allow on a StatefulSet that exists."
+                replace="${replace} ${1}"
+              }
+              {{- range $statefulSets }}
+              check_template {{ include $word .name }} {{ ternary "true" "false" .volume }} {{ include $word .size }} {{ ternary "true" "false" .storageClassSet }} {{ include $word .storageClass }} {{ include $word .labels }} {{ include $word .accessModes }}
+              {{- end }}
+              for statefulset in $replace; do
+                echo "Deleting the StatefulSet ${statefulset} alone, with --cascade=orphan: its pod keeps running and its claim keeps its data and size, and the sync creates the StatefulSet again with the new template, which adopts them."
+                kubectl delete statefulset "$statefulset" --namespace "$NAMESPACE" --cascade=orphan --wait=false ||
+                  fail "Could not delete the StatefulSet ${statefulset} (see the error above), so the sync would fail to change its volume template. Delete it with kubectl delete statefulset ${statefulset} --namespace ${NAMESPACE} --cascade=orphan, then sync again."
+                for ((attempt = 0; attempt < 60; attempt++)); do
+                  exists statefulset "$statefulset" || continue 2
+                  sleep 2
+                done
+                fail "The StatefulSet ${statefulset} was still there 2 minutes after it was deleted. Sync again once kubectl get statefulset ${statefulset} --namespace ${NAMESPACE} no longer finds it."
+              done
+              {{- end }}
+{{- end }}
+{{- end }}

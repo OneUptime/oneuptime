@@ -160,7 +160,7 @@ Du finner utførelseslogger tre steder:
 - under **Vakt → Avansert → Utførelseslogger**, for alle policyer, der direkte tilkallinger fra arbeidsflyter og chat står som **Direkte tilkalling**;
 - på siden **Vaktutførelser** for en hendelse eller et varsel.
 
-Hver rad viser hva som startet kjøringen, når, **Status** og hvem som bekreftet. **Vis tidslinje** åpner **Tidslinje for utførelsen**: hver eskaleringsregel, hvem den tilkalte, gjennom hvilken vaktplan, og hvordan hver tilkalling endte. **Varslet via** viser hvordan hver tilkalling nådde personen: telefonanrop, SMS, e-post, push-varsling og så videre. En vaktplan der ingen har vakt, viser **Ingen hadde vakt** i stedet for en person. Et nivå som ikke tilkalte noen, sier hvorfor, med **Gikk videre med en gang** under: policyen ventet ikke på det. En person som en annen policy eller en direkte tilkalling allerede tilkalte, viser **Allerede kalt opp**: se [Når flere policyer tilkaller](#når-flere-policyer-tilkaller). I OneUptime Cloud krever utførelseslogger abonnementet **Growth**.
+Hver rad viser hva som startet kjøringen, når, **Status** og hvem som bekreftet. **Vis tidslinje** åpner **Tidslinje for utførelsen**: hver eskaleringsregel, hvem den tilkalte, gjennom hvilken vaktplan, og hvordan hver tilkalling endte. **Varslet via** viser hvordan hver tilkalling nådde personen: telefonanrop, SMS, e-post, push-varsling og så videre. En vaktplan der ingen har vakt, viser **Ingen hadde vakt** i stedet for en person. Et nivå som ikke tilkalte noen, sier hvorfor, med **Gikk videre med en gang** under: policyen ventet ikke på det. Det samme gjør et nivå der ingen av tilkallingene ble levert, som viser **Ingen vakttilkalling på dette nivået ble levert**. En person som en annen policy eller en direkte tilkalling allerede tilkalte, viser **Allerede kalt opp**: se [Når flere policyer tilkaller](#når-flere-policyer-tilkaller). I OneUptime Cloud krever utførelseslogger abonnementet **Growth**.
 
 ## Arkiver eller slett en policy
 
@@ -209,6 +209,8 @@ OneUptime fører kjørende policyer et steg videre én gang i minuttet, så et n
 
 :::details Neste nivå ble tilkalt med en gang, uten å vente
 Nivået før hadde ingen å tilkalle: ingen mottakere, ingen med vakt i vaktplanene eller ingen som kunne nås. Et nivå som ikke tilkaller noen, har ingen ventetid, så neste nivå tilkalles så snart policyen når det. **Vis tidslinje** viser hvorfor det nivået ikke tilkalte noen.
+
+Eller hver tilkalling nivået før sendte, ble meldt som ikke levert, for eksempel en SMS operatøren ikke kunne levere, og personene der hadde ikke noe mer å sende: Ingen kunne se tilkallingen for å bekrefte den. Feeden til hendelsen eller varselet sier det, etter en linje for hver tilkalling som mislyktes, og **Hvem fikk beskjed** på hendelsen eller varselet sier hvorfor hver av dem mislyktes. Se [Slik varsler nivåene folk](/docs/on-call/escalation-rules#slik-varsler-nivåene-folk).
 :::
 
 :::details En hendelse viser en policy som ikke tilkalte noen

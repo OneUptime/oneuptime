@@ -9,6 +9,7 @@ import UserService from "Common/Server/Services/UserService";
 import CreateBy from "Common/Server/Types/Database/CreateBy";
 import FindOneBy from "Common/Server/Types/Database/FindOneBy";
 import { readInstanceCapacityFacts } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import * as InstanceCapacitySamples from "Common/Server/Utils/InstanceHealth/InstanceCapacitySamples";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import Email from "Common/Types/Email";
@@ -22,7 +23,13 @@ import InstanceCapacityUtil, {
   InstanceCapacityState,
   InstanceCapacityValkey,
 } from "Common/Types/InstanceCapacity/InstanceCapacity";
+import {
+  InstanceCapacityForecast,
+  InstanceCapacityForecastBasis,
+} from "Common/Types/InstanceCapacity/InstanceCapacityForecast";
 import ObjectID from "Common/Types/ObjectID";
+import { PostgresVolumeSource } from "Common/Types/InstallationHealth/PostgresDisk";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -46,9 +53,13 @@ import RunCron from "../../../../FeatureSet/Workers/Utils/Cron";
 import {
   evaluateInstanceCapacity,
   INSTANCE_CAPACITY_JOB_NAME,
+  isCapacityNotificationOn,
   runEvaluateInstanceCapacityWithLock,
 } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/EvaluateInstanceCapacity";
-import { toInstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+import {
+  getCapacityEmailWords,
+  toInstanceHealthCheckResult,
+} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
 import {
   getInstanceCapacityAnswer,
   getNearLimitBefore,
@@ -56,8 +67,16 @@ import {
   InstanceCapacityLatestLogs,
   isCapacityNotificationOpen,
 } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
-import { InstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import {
+  InstanceHealthCheckResult,
+  InstanceHealthEmailWords,
+} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
+import { Translator, createTranslator } from "Common/Types/Translator";
 import * as InstanceHealthLock from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
+import OwnCheckRuns, {
+  OwnCheck,
+} from "Common/Server/Utils/InstanceHealth/OwnCheckRuns";
 import { ENTERPRISE_OWNED_JOB_NAMES } from "../../../../Utils/EnterpriseLoader";
 
 /*
@@ -99,6 +118,21 @@ const healthyFacts: (
       return { queue, oldestWaitingMs: 0 };
     }),
     postgres: { inUse: 20, max: 100 },
+    // The chart's own PostgreSQL, its volume 30% full (#12766).
+    postgresDisk: {
+      totalBytes: 100 * GB,
+      usedBytes: 30 * GB,
+      source: PostgresVolumeSource.Chart,
+    },
+    clickhouseDisks: [
+      {
+        host: "clickhouse",
+        diskName: "default",
+        usedBytes: 40 * GB,
+        totalBytes: 100 * GB,
+      },
+    ],
+    clickhouseDiskSettings: { isNotificationOn: true, nearLimitPercent: 80 },
     probes: [
       { probeId: "probe-eu", probeName: "Probe EU", monitors: 100, late: 0 },
     ],
@@ -107,6 +141,56 @@ const healthyFacts: (
     valkeyRefusePercent: 85,
     ...overrides,
   };
+};
+
+// ClickHouse's disk at a share of 100 GB, its notification on or off.
+const clickhouseDiskAt: (
+  percent: number,
+  isNotificationOn?: boolean,
+) => InstanceCapacityFacts = (
+  percent: number,
+  isNotificationOn: boolean = true,
+): InstanceCapacityFacts => {
+  return healthyFacts({
+    clickhouseDisks: [
+      {
+        host: "chi-oneuptime-0-0",
+        diskName: "default",
+        usedBytes: percent * GB,
+        totalBytes: 100 * GB,
+      },
+    ],
+    clickhouseDiskSettings: { isNotificationOn, nearLimitPercent: 80 },
+  });
+};
+
+// ClickHouse's disk at a share of 100 GB, forecast to fill in `days` (#12799).
+const clickhouseDiskFillingIn: (
+  days: number,
+  percent?: number,
+) => InstanceCapacityFacts = (
+  days: number,
+  percent: number = 40,
+): InstanceCapacityFacts => {
+  const forecast: InstanceCapacityForecast = {
+    state: "days",
+    days,
+    perDay: ((100 - percent) * GB) / days,
+    basis: InstanceCapacityForecastBasis.Partitions,
+    fullAt: new Date(now.getTime() + days * 24 * 60 * MINUTE).toISOString(),
+  };
+
+  return healthyFacts({
+    clickhouseDisks: [
+      {
+        host: "chi-oneuptime-0-0",
+        diskName: "default",
+        usedBytes: percent * GB,
+        totalBytes: 100 * GB,
+        forecast,
+      },
+    ],
+  });
 };
 
 const valkeyUsing: (used: number, max: number) => InstanceCapacityFacts = (
@@ -135,10 +219,15 @@ function makeLog(
   return log;
 }
 
-function makeAdmin(id: string, email: string): User {
+function makeAdmin(id: string, email: string, language?: string): User {
   const admin: User = new User();
   admin.id = new ObjectID(id);
   admin.email = new Email(email);
+
+  if (language) {
+    admin.language = language;
+  }
+
   return admin;
 }
 
@@ -162,6 +251,45 @@ const useLatestLogs: (
 
       return status ? makeLog(eventType, status) : null;
     }) as never);
+};
+
+// The latest log row of each stream, as given: with what a row recorded.
+const useLatestLogRows: (
+  rows: Partial<Record<InstanceHealthLogEventType, InstanceHealthLog>>,
+) => jest.SpyInstance = (
+  rows: Partial<Record<InstanceHealthLogEventType, InstanceHealthLog>>,
+): jest.SpyInstance => {
+  return jest
+    .spyOn(InstanceHealthLogService, "findOneBy")
+    .mockImplementation((async (
+      findBy: FindOneBy<InstanceHealthLog>,
+    ): Promise<InstanceHealthLog | null> => {
+      return (
+        rows[
+          (findBy.query as { eventType: InstanceHealthLogEventType }).eventType
+        ] || null
+      );
+    }) as never);
+};
+
+// A notification told, and what its row recorded of it.
+const toldLog: (
+  eventType: InstanceHealthLogEventType,
+  metadata?: Record<string, unknown>,
+) => InstanceHealthLog = (
+  eventType: InstanceHealthLogEventType,
+  metadata?: Record<string, unknown>,
+): InstanceHealthLog => {
+  const log: InstanceHealthLog = makeLog(
+    eventType,
+    InstanceHealthLogStatus.NotificationActive,
+  );
+
+  if (metadata) {
+    log.metadata = metadata as never;
+  }
+
+  return log;
 };
 
 const statusesCreated: (spy: jest.SpyInstance) => Array<[string, string]> = (
@@ -210,17 +338,18 @@ describe("a capacity check as the state machine takes it", () => {
       "ACTION REQUIRED: Valkey is near its memory limit (72.5% used)",
     );
     expect(check!.details).toEqual([
-      { title: "What is running out: ", text: "Valkey memory" },
+      { title: "What is running out:", text: "Valkey memory" },
       {
-        title: "How close it is: ",
+        title: "How close it is:",
         text: "Valkey uses 72.5% of its 4\u00A0GB memory limit.",
       },
       {
-        title: "Its limit: ",
-        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%.",
+        title: "Its limit:",
+        // And where OneUptime Health calls it something to fix (#12768).
+        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%. Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
       },
       {
-        title: "The setting to change: ",
+        title: "The setting to change:",
         text: "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
       },
     ]);
@@ -289,6 +418,32 @@ describe("a capacity check as the state machine takes it", () => {
     expect(check!.thresholdPercent).toBeUndefined();
   });
 
+  /*
+   * Critical where OneUptime Health calls a queue something to fix, its
+   * oldest job an hour old (HealthThresholds, #12768): the email is marked
+   * so, and told once more when a queue already told of gets there.
+   */
+  test("a queue whose oldest job has waited an hour is critical", () => {
+    const behind: (minutes: number) => InstanceHealthCheckResult | null = (
+      minutes: number,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          queues: [{ queue: "Telemetry", oldestWaitingMs: minutes * MINUTE }],
+        }),
+        InstanceCapacityCheck.QueueBacklog,
+      );
+    };
+
+    expect(behind(59)!.isCritical).toBe(false);
+    expect(behind(59)!.badgeText).toBe("Capacity Warning");
+    expect(behind(70)!.isCritical).toBe(true);
+    expect(behind(70)!.badgeText).toBe("Capacity Critical");
+    expect(behind(70)!.details[2]!.text).toBe(
+      "Near the limit from 10\u00A0minutes, healthy again below 2\u00A0minutes. Critical once its oldest job has waited 1\u00A0hour: master admins are emailed again.",
+    );
+  });
+
   test("the Telemetry queue behind while the writers shed asks for more writers", () => {
     const check: InstanceHealthCheckResult | null = evaluateWith(
       healthyFacts({
@@ -301,6 +456,34 @@ describe("a capacity check as the state machine takes it", () => {
     expect(check!.remediation).toBe(
       "The telemetry writers are turning inserts away: raise telemetryWriter.replicaCount.",
     );
+  });
+
+  test("paging behind two minutes is told; telemetry behind five is not (#12931)", () => {
+    const critical: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        queues: [
+          { queue: "Telemetry", oldestWaitingMs: 0 },
+          { queue: "WorkerCritical", oldestWaitingMs: 2 * MINUTE },
+        ],
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(critical!.isBreaching).toBe(true);
+    expect(critical!.subject).toContain(
+      "the WorkerCritical queue's oldest job has waited 2 minutes",
+    );
+    expect(
+      evaluateWith(
+        healthyFacts({
+          queues: [
+            { queue: "Telemetry", oldestWaitingMs: 5 * MINUTE },
+            { queue: "WorkerCritical", oldestWaitingMs: 0 },
+          ],
+        }),
+        InstanceCapacityCheck.QueueBacklog,
+      )!.isBreaching,
+    ).toBe(false);
   });
 
   test("PostgreSQL near max_connections, critical from 90%", () => {
@@ -321,6 +504,247 @@ describe("a capacity check as the state machine takes it", () => {
     );
     expect(near!.isCritical).toBe(false);
     expect(critical!.isCritical).toBe(true);
+  });
+
+  test("behind PgBouncer, clients waiting in its pool: the subject, the pool's setting, critical from ten seconds (#12913)", () => {
+    const waitingFor: (
+      maxWaitMs: number,
+    ) => InstanceHealthCheckResult | null = (
+      maxWaitMs: number,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          installKind: ServerInstallKind.Kubernetes,
+          // PostgreSQL's own count, where the pools hold it.
+          postgres: { inUse: 360, max: 497 },
+          pgbouncer: {
+            clientsWaiting: [3, 5],
+            maxWaitMs: maxWaitMs,
+            serverConnections: 180,
+            poolSize: 180,
+          },
+        }),
+        InstanceCapacityCheck.PostgresConnections,
+      );
+    };
+    const near: InstanceHealthCheckResult | null = waitingFor(2500);
+    const critical: InstanceHealthCheckResult | null = waitingFor(12 * 1000);
+
+    expect(near!.isBreaching).toBe(true);
+    expect(near!.isCritical).toBe(false);
+    expect(near!.subject).toContain(
+      "ACTION REQUIRED: Statements wait in PgBouncer for a PostgreSQL connection (the longest for 3 seconds)",
+    );
+    expect(near!.breachMessage).toBe(
+      "PostgreSQL connections: near the limit. Clients wait in PgBouncer for a connection to PostgreSQL, the longest for 3 seconds. Its pool holds 180 of the 180 connections it may open.",
+    );
+    expect(near!.remediation).toBe(
+      "Give PgBouncer's pool more connections: raise pgbouncer.defaultPoolSize and pgbouncer.maxDbConnections together with PostgreSQL's max_connections, and run helm upgrade. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+    );
+    // Judged by the wait, not by a share of a limit.
+    expect(near!.observedPercent).toBeUndefined();
+    expect(near!.thresholdPercent).toBeUndefined();
+    expect(critical!.isCritical).toBe(true);
+  });
+
+  test("behind PgBouncer, full pools with no client waiting are clear, and nothing says to turn PgBouncer on (#12913)", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        installKind: ServerInstallKind.DockerCompose,
+        postgres: { inUse: 200, max: 497 },
+        pgbouncer: {
+          clientsWaiting: [0, 0],
+          maxWaitMs: 0,
+          serverConnections: 200,
+          poolSize: 200,
+        },
+      }),
+      InstanceCapacityCheck.PostgresConnections,
+    );
+
+    expect(check!.isBreaching).toBe(false);
+    expect(check!.resolvedMessage).toBe(
+      "PostgreSQL connections: healthy again. No client waits in PgBouncer for a connection to PostgreSQL. Its pool holds 200 of the 200 connections it may open.",
+    );
+    expect(check!.remediation).toBe(
+      "Give PgBouncer's pool more connections: raise PGBOUNCER_DEFAULT_POOL_SIZE and PGBOUNCER_MAX_DB_CONNECTIONS in config.env together with POSTGRES_MAX_CONNECTIONS. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+    );
+    expect(check!.remediation).not.toMatch(/turn on pgbouncer/i);
+  });
+
+  test("PostgreSQL's disk near its limit, critical from 90%, and the setting where its volume is (#12766)", () => {
+    const diskAt: (
+      percent: number,
+      source: PostgresVolumeSource,
+    ) => InstanceHealthCheckResult | null = (
+      percent: number,
+      source: PostgresVolumeSource,
+    ): InstanceHealthCheckResult | null => {
+      return evaluateWith(
+        healthyFacts({
+          postgresDisk: {
+            totalBytes: 100 * GB,
+            usedBytes: percent * GB,
+            source: source,
+          },
+        }),
+        InstanceCapacityCheck.PostgresDisk,
+      );
+    };
+    const near: InstanceHealthCheckResult | null = diskAt(
+      84,
+      PostgresVolumeSource.Chart,
+    );
+    const critical: InstanceHealthCheckResult | null = diskAt(
+      93,
+      PostgresVolumeSource.Cnpg,
+    );
+
+    expect(near!.isBreaching).toBe(true);
+    expect(near!.isCritical).toBe(false);
+    expect(near!.subject).toContain(
+      "ACTION REQUIRED: PostgreSQL's disk is near its limit (84% used)",
+    );
+    expect(near!.breachMessage).toBe(
+      "PostgreSQL disk: near the limit. PostgreSQL's volume is 84% full: 84\u00A0GB of 100\u00A0GB used, by its databases and WAL.",
+    );
+    expect(near!.remediation).toBe(
+      "Give PostgreSQL more disk: raise postgresql.primary.persistence.size in the Helm values and run helm upgrade. Its volume grows in place when its StorageClass allows volume expansion.",
+    );
+    expect(critical!.isCritical).toBe(true);
+    expect(critical!.subject).toContain(
+      "ACTION REQUIRED: PostgreSQL's disk is almost full (93% used)",
+    );
+    expect(critical!.remediation).toContain(
+      "postgresOperator.cnpg.persistence.size",
+    );
+  });
+
+  test("PostgreSQL's disk of a size the install does not tell has nothing left to measure: an open notification resolves (#12766)", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({ postgresDisk: { totalBytes: null, usedBytes: null } }),
+      InstanceCapacityCheck.PostgresDisk,
+    );
+
+    expect(check!.badgeText).toBe("Not Applicable");
+    expect(check!.resolvedMessage).toBe(
+      "The PostgreSQL disk capacity notification was resolved: This install does not tell the size of PostgreSQL's volume.",
+    );
+  });
+
+  test("ClickHouse's disk near its limit: its fullest disk, its line, and the setting for the server's install", () => {
+    const near: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        clickhouseDisks: [
+          {
+            host: "chi-oneuptime-0-0",
+            diskName: "default",
+            usedBytes: 81 * GB,
+            totalBytes: 100 * GB,
+          },
+        ],
+        installKind: ServerInstallKind.Kubernetes,
+      }),
+      InstanceCapacityCheck.ClickhouseDisk,
+    );
+
+    expect(near!.isBreaching).toBe(true);
+    expect(near!.isCritical).toBe(false);
+    expect(near!.subject).toContain(
+      "ACTION REQUIRED: ClickHouse's disk is near its limit (81% used)",
+    );
+    expect(near!.details[1]!.text).toBe(
+      "ClickHouse's disk default on chi-oneuptime-0-0 is 81% full: 81 GB of 100 GB used.",
+    );
+    // And by when it fills (#12799), which this disk was not forecast to: a count kept with its word.
+    expect(near!.details[2]!.text).toBe(
+      "Near the limit from 80%, healthy again below 75%. Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS. Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
+    );
+    expect(near!.remediation).toBe(
+      // Where on the ClickHouse page pruning is (FixPagesShowWhatTheyName, #12791).
+      "Give ClickHouse more disk: raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
+    );
+    expect(near!.observedPercent).toBe(81);
+    expect(near!.thresholdPercent).toBe(80);
+
+    const critical: InstanceHealthCheckResult | null = evaluateWith(
+      clickhouseDiskAt(93),
+      InstanceCapacityCheck.ClickhouseDisk,
+    );
+
+    expect(critical!.isCritical).toBe(true);
+    expect(critical!.badgeText).toBe("Capacity Critical");
+    expect(critical!.subject).toContain(
+      "ACTION REQUIRED: ClickHouse's disk is almost full (93% used)",
+    );
+  });
+
+  test("ClickHouse's disk forecast to fill within two weeks is near its limit however full, and says when (#12799)", () => {
+    const filling: InstanceHealthCheckResult | null = evaluateWith(
+      clickhouseDiskFillingIn(6),
+      InstanceCapacityCheck.ClickhouseDisk,
+    );
+
+    expect(filling!.isBreaching).toBe(true);
+    expect(filling!.isCritical).toBe(false);
+    expect(filling!.subject).toContain(
+      "ACTION REQUIRED: ClickHouse's disk fills in about 6\u00A0days (40% used)",
+    );
+
+    const fillsAround: string = OneUptimeDate.getDateAsLocalDayMonthYearString(
+      new Date(now.getTime() + 6 * 24 * 60 * MINUTE),
+    );
+
+    expect(filling!.details[2]).toEqual({
+      title: "When it runs out:",
+      text: `At 10\u00A0GB a day, it fills in about 6\u00A0days, around ${fillsAround}.`,
+    });
+    // Its limit and its setting follow, as without a forecast.
+    expect(filling!.details[3]!.title).toBe("Its limit:");
+    expect(filling!.details[4]!.title).toBe("The setting to change:");
+    expect(filling!.remediation).toBe(filling!.details[4]!.text);
+    // The log's record keeps English's plain spaces, as stored records do.
+    expect(filling!.breachMessage).toBe(
+      `ClickHouse disk: near the limit. ClickHouse's disk default on chi-oneuptime-0-0 is 40% full: 40\u00A0GB of 100\u00A0GB used. At 10\u00A0GB a day, it fills in about 6 days, around ${fillsAround}.`,
+    );
+
+    // Within three days: critical, so the master admins are told again.
+    const soon: InstanceHealthCheckResult | null = evaluateWith(
+      clickhouseDiskFillingIn(2),
+      InstanceCapacityCheck.ClickhouseDisk,
+    );
+
+    expect(soon!.isCritical).toBe(true);
+    expect(soon!.badgeText).toBe("Capacity Critical");
+    expect(soon!.subject).toContain(
+      "ACTION REQUIRED: ClickHouse's disk fills in about 2\u00A0days (40% used)",
+    );
+
+    // Already critically full: how full it is says more.
+    expect(
+      evaluateWith(
+        clickhouseDiskFillingIn(2, 93),
+        InstanceCapacityCheck.ClickhouseDisk,
+      )!.subject,
+    ).toContain("ACTION REQUIRED: ClickHouse's disk is almost full (93% used)");
+
+    // Three weeks out: healthy.
+    expect(
+      evaluateWith(
+        clickhouseDiskFillingIn(21),
+        InstanceCapacityCheck.ClickhouseDisk,
+      )!.isBreaching,
+    ).toBe(false);
+  });
+
+  test("ClickHouse's disks that could not be read hold the stream", () => {
+    expect(
+      evaluateWith(
+        healthyFacts({ clickhouseDisks: null }),
+        InstanceCapacityCheck.ClickhouseDisk,
+        true,
+      ),
+    ).toBeNull();
   });
 
   test("a global probe falling behind, by its name", () => {
@@ -427,6 +851,14 @@ describe("whether a check was near its limit before", () => {
         InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
         InstanceHealthLogStatus.Resolved,
       ),
+      [InstanceCapacityCheck.PostgresDisk]: makeLog(
+        InstanceHealthLogEventType.PostgresDiskCapacityNotification,
+        InstanceHealthLogStatus.NotificationActive,
+      ),
+      [InstanceCapacityCheck.ClickhouseDisk]: makeLog(
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        InstanceHealthLogStatus.NotificationActive,
+      ),
       [InstanceCapacityCheck.ProbeBacklog]: null,
     };
 
@@ -434,12 +866,26 @@ describe("whether a check was near its limit before", () => {
       [InstanceCapacityCheck.ValkeyMemory]: true,
       [InstanceCapacityCheck.QueueBacklog]: false,
       [InstanceCapacityCheck.PostgresConnections]: false,
+      [InstanceCapacityCheck.PostgresDisk]: true,
+      [InstanceCapacityCheck.ClickhouseDisk]: true,
       [InstanceCapacityCheck.ProbeBacklog]: false,
     });
   });
 
   test("each check has a stream of its own", () => {
-    expect(new Set(Object.values(INSTANCE_CAPACITY_EVENT_TYPES)).size).toBe(4);
+    expect(new Set(Object.values(INSTANCE_CAPACITY_EVENT_TYPES)).size).toBe(6);
+  });
+
+  test("PostgreSQL's disk has a stream apart from the Enterprise storage check's (#12766)", () => {
+    expect(
+      INSTANCE_CAPACITY_EVENT_TYPES[InstanceCapacityCheck.PostgresDisk],
+    ).toBe(InstanceHealthLogEventType.PostgresDiskCapacityNotification);
+  });
+
+  test("ClickHouse's disk keeps the stream its notification always had, so one open on upgrade is not sent again", () => {
+    expect(
+      INSTANCE_CAPACITY_EVENT_TYPES[InstanceCapacityCheck.ClickhouseDisk],
+    ).toBe(InstanceHealthLogEventType.ClickHouseCapacityNotification);
   });
 });
 
@@ -448,9 +894,14 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
   let updateSpy: jest.SpyInstance;
   let userSpy: jest.SpyInstance;
   let mailSpy: jest.SpyInstance;
+  let recordSamplesSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
+    // The hourly samples (#12799): kept by their own tests, stood in here.
+    recordSamplesSpy = jest
+      .spyOn(InstanceCapacitySamples, "recordInstanceCapacitySamples")
+      .mockResolvedValue(0);
     jest.spyOn(OneUptimeDate, "getSomeMinutesAfter").mockReturnValue(later);
     jest.spyOn(logger, "error").mockImplementation((): void => {});
     jest.spyOn(logger, "warn").mockImplementation((): void => {});
@@ -493,6 +944,98 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     expect(mailSpy).not.toHaveBeenCalled();
   });
 
+  /*
+   * Each master admin in the language on their account (#12803): the
+   * email's words are written in it, and the email is sent in it, so its
+   * template's own sentences are too.
+   */
+  test("each master admin is emailed in the language on their account", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
+    useLatestLogs();
+    userSpy.mockResolvedValue([
+      makeAdmin("admin-1", "admin@example.com"),
+      makeAdmin("admin-2", "admin-de@example.com", "de"),
+    ] as never);
+
+    await evaluateInstanceCapacity();
+
+    expect(mailSpy).toHaveBeenCalledTimes(2);
+
+    const mails: Array<{
+      toEmail: Email;
+      subject: string;
+      language?: string;
+      vars: Record<string, string>;
+    }> = mailSpy.mock.calls.map(
+      (
+        call: Array<unknown>,
+      ): {
+        toEmail: Email;
+        subject: string;
+        language?: string;
+        vars: Record<string, string>;
+      } => {
+        return call[0] as {
+          toEmail: Email;
+          subject: string;
+          language?: string;
+          vars: Record<string, string>;
+        };
+      },
+    );
+
+    expect(
+      mails.map((mail: { toEmail: Email; language?: string }): unknown => {
+        return [mail.toEmail.toString(), mail.language];
+      }),
+    ).toEqual([
+      ["admin@example.com", "en"],
+      ["admin-de@example.com", "de"],
+    ]);
+
+    const result: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: valkeyUsing(2.9 * GB, 4 * GB),
+    }).find((candidate: InstanceCapacityResult): boolean => {
+      return candidate.check === InstanceCapacityCheck.ValkeyMemory;
+    })!;
+    const german: InstanceHealthEmailWords = getCapacityEmailWords(
+      result,
+      getServerTranslator("de", { readByAPerson: true }),
+    );
+
+    expect(mails[1]!.subject).toBe(german.subject);
+    expect(mails[1]!.vars["badgeText"]).toBe(german.badgeText);
+    expect(mails[1]!.vars["detail1Title"]).toBe(german.details[0]!.title);
+    expect(mails[1]!.vars["remediation"]).toBe(german.remediation);
+  });
+
+  test("its every word goes through the reader's translator", () => {
+    const result: InstanceCapacityResult = InstanceCapacityUtil.evaluate({
+      facts: valkeyUsing(2.9 * GB, 4 * GB),
+    }).find((candidate: InstanceCapacityResult): boolean => {
+      return candidate.check === InstanceCapacityCheck.ValkeyMemory;
+    })!;
+    // A language that words every sentence, marked so none can pass unread.
+    const marked: Translator = createTranslator((text: string): string => {
+      return `[${text}]`;
+    }, "de");
+    const words: InstanceHealthEmailWords = getCapacityEmailWords(
+      result,
+      marked,
+    );
+
+    // The subject, and the "on <host>" around it where the server has a host.
+    expect(words.subject.startsWith("[")).toBe(true);
+    expect(words.subject).toContain("[ACTION REQUIRED: ");
+    expect(words.badgeText).toBe("[Capacity Warning]");
+    expect(words.healthPageButtonText).toBe("[View Capacity]");
+
+    for (const detail of words.details) {
+      expect(detail.title.startsWith("[")).toBe(true);
+      expect(detail.text.startsWith("[")).toBe(true);
+    }
+  });
+
   test("a limit getting near is told once: a pending row, the email, then active", async () => {
     readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
     useLatestLogs();
@@ -517,7 +1060,7 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     expect(mail.templateType).toBe(EmailTemplateType.InstanceCapacityWarning);
     expect(mail.toEmail.toString()).toBe("admin@example.com");
     expect(mail.subject).toContain("Valkey is near its memory limit");
-    expect(mail.vars["detail1Title"]).toBe("What is running out: ");
+    expect(mail.vars["detail1Title"]).toBe("What is running out:");
     expect(mail.vars["detail1Text"]).toBe("Valkey memory");
     expect(mail.vars["detail2Text"]).toContain("72.5%");
     expect(mail.vars["remediation"]).toContain(
@@ -565,6 +1108,84 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
         InstanceHealthLogStatus.Resolved,
       ],
     ]);
+
+    // And the master admins it told are told it is over (#12788).
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+
+    const over: {
+      templateType: EmailTemplateType;
+      subject: string;
+      vars: Record<string, string>;
+    } = mailSpy.mock.calls[0][0];
+
+    expect(over.templateType).toBe(EmailTemplateType.SimpleMessage);
+    expect(over.subject).toContain("Healthy again: Valkey memory");
+    expect(over.vars["message"]).toContain("Valkey memory: healthy again.");
+  });
+
+  // #12788: the email that says it is over says how long it lasted, and where to look.
+  test("a limit healthy again is emailed with how long it was near", async () => {
+    jest
+      .spyOn(InstanceHealthLogService, "findOneBy")
+      .mockImplementation((async (
+        findBy: FindOneBy<InstanceHealthLog>,
+      ): Promise<InstanceHealthLog | null> => {
+        const eventType: InstanceHealthLogEventType = (
+          findBy.query as { eventType: InstanceHealthLogEventType }
+        ).eventType;
+
+        if (
+          eventType !== InstanceHealthLogEventType.ValkeyCapacityNotification
+        ) {
+          return null;
+        }
+
+        const open: InstanceHealthLog = makeLog(
+          eventType,
+          InstanceHealthLogStatus.NotificationActive,
+        );
+        open.metadata = {
+          incidentStartedAt: new Date(
+            now.getTime() - 185 * MINUTE,
+          ).toISOString(),
+        };
+        return open;
+      }) as never);
+    readFactsMock.mockResolvedValue(valkeyUsing(40, 100));
+
+    await evaluateInstanceCapacity();
+
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    // Its figure held to its unit, as a mail client shows it (#12803).
+    expect(mailSpy.mock.calls[0][0].vars["message"]).toContain(
+      "It lasted 3\u00A0hours.",
+    );
+    // What the Resolved row says: the master admins were told it is over.
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(
+      updateSpy.mock.calls[0][0].data.metadata["resolvedEmailDelivered"],
+    ).toBe(true);
+  });
+
+  // #12788: one condition, one email - not again where the Enterprise Edition's told it.
+  test("a limit near that the Enterprise Edition's own email told is noted, not emailed again", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
+    useLatestLogs({
+      [InstanceHealthLogEventType.RedisMemoryNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ValkeyCapacityNotification,
+        InstanceHealthLogStatus.NotificationActive,
+      ],
+    ]);
+    expect(createSpy.mock.calls[0][0].data.metadata["toldElsewhere"]).toBe(
+      true,
+    );
     expect(mailSpy).not.toHaveBeenCalled();
   });
 
@@ -586,6 +1207,8 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
           return { queue, oldestWaitingMs: null };
         }),
         postgres: null,
+        postgresDisk: null,
+        clickhouseDisks: null,
         probes: null,
         hasGlobalProbes: null,
       }),
@@ -596,6 +1219,10 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
       [InstanceHealthLogEventType.QueueBacklogNotification]:
         InstanceHealthLogStatus.NotificationActive,
       [InstanceHealthLogEventType.PostgresConnectionCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+      [InstanceHealthLogEventType.PostgresDiskCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+      [InstanceHealthLogEventType.ClickHouseCapacityNotification]:
         InstanceHealthLogStatus.NotificationActive,
       [InstanceHealthLogEventType.ProbeBacklogNotification]:
         InstanceHealthLogStatus.NotificationActive,
@@ -649,6 +1276,219 @@ describe("InstanceHealth:EvaluateInstanceCapacity", () => {
     ]);
   });
 
+  test("ClickHouse's disk at 81% emails the master admins, on its own stream (#12783)", async () => {
+    readFactsMock.mockResolvedValue(clickhouseDiskAt(81));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    expect(mailSpy.mock.calls[0][0].subject).toContain(
+      "ClickHouse's disk is near its limit (81% used)",
+    );
+    // What it told is kept, so a disk that turns critical is told once more.
+    expect(createSpy.mock.calls[0][0].data.metadata).toMatchObject({
+      notifiedAsCritical: false,
+    });
+  });
+
+  test("ClickHouse's disk at 40% forecast to fill in about 6 days emails the master admins, saying when (#12799)", async () => {
+    readFactsMock.mockResolvedValue(clickhouseDiskFillingIn(6));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+
+    const mail: { subject: string; vars: Record<string, string> } =
+      mailSpy.mock.calls[0][0];
+
+    expect(mail.subject).toContain(
+      "ClickHouse's disk fills in about 6\u00A0days (40% used)",
+    );
+    expect(mail.vars["detail3Title"]).toBe("When it runs out:");
+    expect(mail.vars["detail3Text"]).toContain("it fills in about 6\u00A0days");
+    expect(mail.vars["badgeType"]).toBe("warning");
+  });
+
+  test("keeps how close each limit is, for its trend and forecast (#12799)", async () => {
+    const facts: InstanceCapacityFacts = healthyFacts();
+
+    readFactsMock.mockResolvedValue(facts);
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(recordSamplesSpy).toHaveBeenCalledWith({ facts, now });
+  });
+
+  test("a sample that cannot be kept costs no email", async () => {
+    recordSamplesSpy.mockRejectedValue(new Error("connection terminated"));
+    readFactsMock.mockResolvedValue(clickhouseDiskAt(81));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("could not keep the capacity samples"),
+    );
+  });
+
+  test("near its limit, then critical: told once more, and only once", async () => {
+    readFactsMock.mockResolvedValue(clickhouseDiskAt(92));
+    useLatestLogRows({
+      [InstanceHealthLogEventType.ClickHouseCapacityNotification]: toldLog(
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        { notifiedAsCritical: false },
+      ),
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+
+    const row: InstanceHealthLog = createSpy.mock.calls[0][0].data;
+
+    expect(row.message).toContain(
+      "It is critical now, so the master admins are told again.",
+    );
+    expect(row.metadata).toMatchObject({ notifiedAsCritical: true });
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    expect(mailSpy.mock.calls[0][0].subject).toContain(
+      "ClickHouse's disk is almost full (92% used)",
+    );
+    expect(mailSpy.mock.calls[0][0].vars["badgeType"]).toBe("critical");
+
+    // Told critical: nothing more while it stays so.
+    createSpy.mockClear();
+    mailSpy.mockClear();
+    useLatestLogRows({
+      [InstanceHealthLogEventType.ClickHouseCapacityNotification]: toldLog(
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        { notifiedAsCritical: true },
+      ),
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("PostgreSQL turning critical while told near is told once more too", async () => {
+    readFactsMock.mockResolvedValue(
+      healthyFacts({ postgres: { inUse: 95, max: 100 } }),
+    );
+    useLatestLogRows({
+      [InstanceHealthLogEventType.PostgresConnectionCapacityNotification]:
+        toldLog(
+          InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+          { notifiedAsCritical: false },
+        ),
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a notification open from before this release is taken as told: an upgrade emails no one twice", async () => {
+    readFactsMock.mockResolvedValue(
+      healthyFacts({
+        ...clickhouseDiskAt(95),
+        postgres: { inUse: 95, max: 100 },
+      }),
+    );
+    useLatestLogRows({
+      // The old ClickHouse job's row, and a capacity row from before #12783.
+      [InstanceHealthLogEventType.ClickHouseCapacityNotification]: toldLog(
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        { usedPercent: 85 },
+      ),
+      [InstanceHealthLogEventType.PostgresConnectionCapacityNotification]:
+        toldLog(
+          InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+        ),
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("ClickHouse's disk notification turned off: nothing is sent, and one open is resolved", async () => {
+    readFactsMock.mockResolvedValue(clickhouseDiskAt(95, false));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+
+    // One that was open when it was turned off.
+    useLatestLogs({
+      [InstanceHealthLogEventType.ClickHouseCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ClickHouseCapacityNotification,
+        InstanceHealthLogStatus.Resolved,
+      ],
+    ]);
+    expect(createSpy.mock.calls[0][0].data.metadata).toEqual({
+      resolutionReason: "NotificationsDisabled",
+    });
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("the switch is ClickHouse's disk's alone: every other limit is always told", () => {
+    const off: InstanceCapacityFacts = clickhouseDiskAt(95, false);
+
+    for (const check of Object.values(InstanceCapacityCheck)) {
+      expect([check, isCapacityNotificationOn(check, off)]).toEqual([
+        check,
+        check !== InstanceCapacityCheck.ClickhouseDisk,
+      ]);
+    }
+
+    // A server that could not read the switch keeps it on.
+    expect(
+      isCapacityNotificationOn(
+        InstanceCapacityCheck.ClickhouseDisk,
+        healthyFacts({ clickhouseDiskSettings: undefined }),
+      ),
+    ).toBe(true);
+  });
+
   test("a log it cannot read stops the job before it emails anyone", async () => {
     readFactsMock.mockResolvedValue(valkeyUsing(90, 100));
     jest
@@ -695,6 +1535,8 @@ describe("the page's answer", () => {
         InstanceCapacityCheck.PostgresConnections,
         InstanceCapacityState.Healthy,
       ],
+      [InstanceCapacityCheck.PostgresDisk, InstanceCapacityState.Healthy],
+      [InstanceCapacityCheck.ClickhouseDisk, InstanceCapacityState.Healthy],
       [InstanceCapacityCheck.ProbeBacklog, InstanceCapacityState.Healthy],
     ]);
   });
@@ -740,8 +1582,43 @@ describe("the job's schedule", () => {
       lockLabel: "oneuptime:instance-health:instance-capacity",
       leaseTtlInSeconds:
         InstanceHealthLock.INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
-      run: evaluateInstanceCapacity,
+      run: expect.any(Function),
     });
+  });
+
+  /*
+   * #12927: OneUptime Health says when the capacity check has not run for
+   * 15 minutes, from the run each evaluation records once it is done.
+   */
+  test("records each evaluation once it is done, and never one that failed", async () => {
+    const leaseSpy: jest.SpyInstance = jest
+      .spyOn(InstanceHealthLock, "runWithInstanceHealthLease")
+      .mockResolvedValue(undefined as never);
+    const recordSpy: jest.SpyInstance = jest
+      .spyOn(OwnCheckRuns, "record")
+      .mockResolvedValue(undefined);
+
+    await runEvaluateInstanceCapacityWithLock();
+
+    const run: () => Promise<void> = (
+      leaseSpy.mock.calls[0][0] as { run: () => Promise<void> }
+    ).run;
+
+    readFactsMock.mockResolvedValue(healthyFacts());
+    useLatestLogs();
+
+    await run();
+
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+    expect(recordSpy).toHaveBeenCalledWith(OwnCheck.InstanceCapacity);
+
+    recordSpy.mockClear();
+    readFactsMock.mockRejectedValue(new Error("ClickHouse did not answer"));
+
+    await expect(run()).rejects.toThrow("ClickHouse did not answer");
+    expect(recordSpy).not.toHaveBeenCalled();
+
+    readFactsMock.mockReset();
   });
 
   test("is a core job on every edition, with nothing to turn on", () => {

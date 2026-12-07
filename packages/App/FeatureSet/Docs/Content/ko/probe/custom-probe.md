@@ -31,7 +31,7 @@ sequenceDiagram
 
 - **OneUptime Cloud에서는 Growth 요금제.** 프로브를 만들려면 필요합니다. 자체 호스팅 설치에는 요금제 제한이 없습니다.
 - **프로브를 만들 권한.** 프로젝트 소유자, 프로젝트 관리자, 프로젝트 구성원에게 있으며, 역할이 프로브 생성을 허용하는 사람에게도 있습니다.
-- **모니터링할 네트워크 안의 머신.** Docker, Docker Compose 또는 Kubernetes, 프로브가 확인할 서비스까지의 경로, 그리고 `ONEUPTIME_URL`(으)로 나가는 HTTPS가 필요합니다.
+- **모니터링할 네트워크 안의 머신.** Docker, Docker Compose 또는 Kubernetes, 프로브가 확인할 서비스까지의 경로, 그리고 `ONEUPTIME_URL`로 나가는 HTTPS가 필요합니다. 인터넷으로 나가는 HTTPS는 선택 사항입니다. [프로브가 인터넷 연결을 잃으면](#프로브가-인터넷-연결을-잃으면)을 참고하세요.
 
 ## 프로브 설치
 
@@ -39,6 +39,8 @@ sequenceDiagram
 ### 프로브 만들기
 
 **모니터 → 설정 → 프로브** 를 열고 **프로브 만들기** 를 클릭합니다. **이름** 과 **설명** 을 입력하세요. 둘 다 필수입니다. **추가 필드** 에는 **프로브 로고** , 새 모니터마다 이 프로브가 선택된 상태로 시작하게 하는 **새 모니터에 추가** , 그리고 **레이블** 이 있습니다.
+
+자체 호스팅 OneUptime에서는 마스터 관리자가 대신 모든 프로젝트가 쓸 수 있는 글로벌 프로브를 Admin Dashboard의 **설정 > 글로벌 프로브** 에서 만들 수 있습니다. 그곳에서는 **추가 필드** 아래의 **새 모니터에 추가** 가 켜진 상태로 시작합니다. 이 페이지에서 **새 모니터에 글로벌 프로브 추가** 를 끈 프로젝트를 빼고는 새 모니터가 이 프로브가 선택된 상태로 시작합니다. 이미 있는 모니터에 프로브를 넣으려면 프로브 메뉴에서 **기존 모니터에 추가** 를 고르세요. 프로브를 추가하기 전에 그 모니터가 몇 개인지 알려 줍니다. 프로브가 검사하는 모든 모니터에 추가하지만, 그런 프로젝트의 모니터와 네트워크 장치용으로 만든 모니터에는 추가하지 않습니다. 네트워크 장치용 모니터는 장치의 프로브를 그대로 씁니다. 누군가 프로브를 뺀 모니터에도 다시 추가됩니다.
 
 ### ID와 키 복사
 
@@ -55,28 +57,36 @@ sequenceDiagram
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
-  -d oneuptime/probe:release
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 
 그런 다음 `docker compose up -d`(으)로 시작합니다.
 @tab Kubernetes
+Deployment가 키를 갖고 있지 않도록 먼저 프로브의 키를 Secret에 넣으세요:
+
+```bash
+kubectl create secret generic oneuptime-probe --from-literal=PROBE_KEY=<probe-key>
+```
+
 ```yaml title="oneuptime-probe.yaml"
 apiVersion: apps/v1
 kind: Deployment
@@ -91,12 +101,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -105,6 +119,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 
 그런 다음 `kubectl apply -f oneuptime-probe.yaml`(으)로 적용합니다.
@@ -120,7 +150,13 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 호스트 네트워킹(`--network host`, `network_mode: host`)을 쓰면 프로브가 IPv6를 포함한 호스트 자체의 네트워크를 사용합니다. 호스트 네트워킹 없이 실행하기 전에 [IPv6 대상 모니터링](#ipv6-대상-모니터링)을 읽어 보세요.
 
+각 설정은 프로브가 충돌한 뒤와 호스트가 다시 시작된 뒤 프로브를 다시 시작합니다. Docker와 Docker Compose는 설치 스크립트도 설정하는 `unless-stopped` 재시작 정책으로, Kubernetes는 Deployment로 다시 시작합니다. `--restart` 없이 이전 명령으로 시작한 프로브는 재부팅 후 멈춘 채로 있으므로, `docker update --restart unless-stopped oneuptime-probe`로 정책을 주세요.
+
+각 설정은 설치 스크립트와 프로브 페이지의 명령처럼 이 OneUptime이 실행하는 릴리스의 이미지 `oneuptime/probe:{{PROBE_IMAGE_TAG}}`에서 프로브를 시작하므로, 프로브가 OneUptime이 맡기는 모든 검사를 실행합니다. 이 문서에 나오는 릴리스는 문서를 제공하는 OneUptime의 릴리스입니다. 자체 호스팅 OneUptime이라면 그곳에서 문서를 열거나 프로브 페이지에서 명령을 복사하세요.
+
 위의 Kubernetes Deployment나 브리지 네트워크의 Docker처럼 호스트 네트워크를 쓰지 않으면, 프로브의 검사는 호스트 자체의 주소로 머신을 나가지만 프로브는 컨테이너 안에서 그 주소를 볼 수 없습니다. `PROBE_HOST_IP_ADDRESSES`로 그 주소를 알려 주면 [보안 이벤트](/docs/telemetry/security-events)가 프로브의 폴링, 검색, 모니터 검사를 프로브 자신의 작업으로 알아봅니다. Kubernetes Deployment는 듀얼 스택 노드의 두 주소를 모두 담은 `status.hostIPs`에서 값을 가져옵니다. 1.29보다 오래된 Kubernetes에서는 `status.hostIP`를 사용하세요. Docker 브리지 네트워크에서는 `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`처럼 호스트의 주소를 직접 지정하세요.
+
+Kubernetes Deployment는 `enableServiceLinks: false`도 설정합니다. 그렇지 않으면 Kubernetes가 네임스페이스의 모든 Service마다 프로브에 변수를 주는데, `redis`, `database`, `clickhouse`라는 Service가 있으면 OneUptime 설정과 같은 이름으로 `REDIS_PORT=tcp://10.96.12.7:6379` 같은 값을 줍니다. 프로브는 이를 무시하고 로그에 그렇다고 남깁니다. 메모리 한도가 2Gi이면 프로브는 합성 검사를 한 번에 하나씩 실행하며, 동시에 더 많이 실행하려면 무엇이 필요한지는 [합성 모니터](/docs/monitor/synthetic-monitor)에 나와 있습니다. Kubernetes는 `/status/live`가 응답하지 않으면 프로브를 다시 시작하고, `/status/ready`가 OneUptime에 연결되었다고 알리면 준비된 것으로 봅니다.
 
 ### 연결 확인
 
@@ -142,42 +178,58 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 ## 프로브 업데이트
 
-프로브는 시작할 때 사용한 이미지의 버전으로 실행됩니다. 업데이트하려면 같은 프로브 ID와 키로 더 새로운 이미지에서 프로브를 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 버전입니다.
+프로브는 시작할 때 사용한 이미지의 릴리스를 실행합니다. 업데이트하려면 같은 프로브 ID와 키로, OneUptime이 실행하는 릴리스의 이미지 `oneuptime/probe:{{PROBE_IMAGE_TAG}}`에서 다시 시작하세요. `oneuptime/probe:release` 이미지는 항상 최신 릴리스이며, 자체 호스팅 OneUptime보다 새로울 수 있습니다.
+
+안정 채널을 따르는 서버의 프로브는 대신 최신 안정 릴리스인 `oneuptime/probe:stable`을 실행할 수 있습니다. [릴리스 채널](/docs/installation/upgrading#릴리스-채널)을 참고하세요.
 
 :::tabs
 @tab Docker
 ```bash
-docker pull oneuptime/probe:release
+docker pull oneuptime/probe:{{PROBE_IMAGE_TAG}}
 docker rm -f oneuptime-probe
 ```
 
 그런 다음 [프로브 실행](#프로브-실행)의 명령을 다시 실행하세요.
 @tab Docker Compose
+
+`docker-compose.yml`에서 프로브의 `image`를 `oneuptime/probe:{{PROBE_IMAGE_TAG}}`로 설정한 다음:
+
 ```bash
 docker compose pull oneuptime-probe
 docker compose up -d oneuptime-probe
 ```
 @tab Kubernetes
 ```bash
-kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:<version>
+kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
-`<version>`을 `17.1.0`처럼 실행할 버전으로 바꾸고, 같은 이미지를 `oneuptime-probe.yaml`에도 적으세요. 그래야 파일을 다시 적용해도 그 이미지가 유지됩니다.
+파일을 다시 적용해도 유지되도록 `oneuptime-probe.yaml`에도 같은 이미지를 적어 두세요.
+@tab install.sh
+```bash
+./oneuptime-probe/update.sh
+```
+
+`update.sh`는 프로브의 폴더에 있으며, `ONEUPTIME_PROBE_DIR` 값을 설정하지 않았다면 `./oneuptime-probe`입니다. OneUptime에 실행 중인 릴리스를 물어 그 릴리스의 이미지에서 프로브를 시작하고, 프로브의 `.env`에 릴리스를 기록합니다. OneUptime에 연결할 수 없으면 아무것도 바꾸지 않고 그렇다고 알려 줍니다. 설치 스크립트가 `update.sh`를 만들기 전에 설치한 프로브라면 같은 ID와 키로 `install.sh`를 다시 실행하세요.
+
+아무도 `update.sh`를 실행하지 않아도 프로브를 OneUptime의 릴리스에 맞춰 두려면, `install.sh`를 실행할 때 `ONEUPTIME_PROBE_DAILY_UPDATE=true`를 설정하세요. 실행한 사용자의 crontab에 하루 한 번 `update.sh`를 추가합니다.
 :::
 
 프로브 페이지의 **프로브 상태** 에 실행 중인 버전이 표시됩니다. 17.1.0보다 오래된 프로브는 [일회용 코드 시크릿](/docs/monitor/monitor-secrets#일회용-코드로-로그인)의 코드를 만들 수 없습니다. 프로브 페이지가 이를 알려 주며, 프로브가 검사하는 모니터의 양식도 마찬가지입니다. JSON 배열, 단일 값 또는 텍스트인 API 모니터의 요청 본문을 보내기에는 너무 오래된 프로브도 마찬가지입니다.
+
+자체 호스팅 OneUptime을 업그레이드하기 전에 `oneuptime/probe:release`에서 시작한 프로브처럼 OneUptime보다 나중 릴리스의 프로브도 페이지에 그렇게 표시되며, 다시 시작할 때 쓸 OneUptime 릴리스의 이미지가 함께 나옵니다.
 
 프로브가 OneUptime보다 메이저 릴리스 하나 이상 뒤처지면, 소유자에게 프로브에 없는 기능과 이 섹션 링크가 한 번 알려집니다. 소유자가 없는 프로브는 프로젝트 소유자에게 알립니다. 다시 알림을 받는 것은 더 나중 메이저 릴리스에 뒤처지거나, 업데이트한 뒤 다시 뒤처질 때뿐입니다. 받는 방법은 각자 **사용자 설정 → 알림 설정**의 **프로브가 메이저 릴리스 하나 뒤처짐**에서 고르며, 처음에는 이메일로 받습니다. 마이너 릴리스만 뒤처진 프로브는 해당 페이지에 그렇게 표시될 뿐 아무에게도 알리지 않습니다.
 
 ## 체크인할 때 프로브가 보내는 것
 
-프로브의 모든 요청에는 ID와 키, 실행 중인 릴리스, 할 수 있는 일이 담기며, 1분에 한 번 자신을 나타내는 주소와 함께 체크인합니다. 검사 결과 외에 네트워크에 대해 보내는 것은 없습니다.
+프로브가 보내는 모든 요청에는 ID와 키, 실행 중인 릴리스, 할 수 있는 작업이 담기며, 1분에 한 번 체크인할 때는 프로브가 아는 자신의 주소와 마지막 체크인 이후 프로브에서 잘못된 것을 보냅니다. 검사 결과와 경고 및 오류의 내용 말고는 네트워크에 대한 어떤 것도 보내지 않습니다.
 
 | 필드 | 전송 시점 | OneUptime이 하는 일 |
 | --- | --- | --- |
 | `probeVersion` | 모든 요청 | 프로브가 실행 중인 릴리스를 보관합니다. 프로브 페이지와 **사용자 지정 프로브**는 OneUptime보다 오래되었을 때 이를 표시하고, 메이저 릴리스 하나만큼 뒤처지면 소유자에게 한 번 알립니다. |
 | `probeCapabilities` | 모든 요청 | 프로브가 할 수 있는 작업만 맡깁니다. 더 새로운 프로브가 필요한 검사는 프로브를 업데이트하라는 문장과 함께 실패합니다. |
 | `probeInterfaceAddresses` | 1분에 한 번 | 프로브의 네트워크 인터페이스 주소와 `PROBE_HOST_IP_ADDRESSES`로 받은 주소를 보관합니다. [보안 이벤트](/docs/telemetry/security-events)는 이 주소로 네트워크 흐름에서 프로브 자신의 폴링, 검색, 모니터 검사를 알아보며, 차단 목록은 이 주소를 절대 차단하지 않습니다. 루프백, 링크 로컬, 멀티캐스트 주소는 제외됩니다. |
+| `recentProblems` | 체크인할 때, 새로운 내용이 있으면 | 프로브가 기록한 경고와 오류(최대 마지막 50개), OneUptime에 연결하지 못한 각 시각, 시작할 때 출력한 설정(한 번 보낸 뒤 매시간)을 Valkey에만 24시간 보관합니다. 키와 비밀번호는 로그에서처럼 가려집니다. 프로브 페이지는 이를 프로젝트 소유자와 프로젝트 관리자에게 **최근 문제**와 **시작 설정** 아래에 보여 줍니다. 프로브를 `PROBE_SEND_RECENT_LOGS=false`로 시작했으면 보내지 않습니다. |
 
 OneUptime은 프로브가 체크인하는 주소도 OneUptime에 보이는 그대로 보관합니다. 네트워크에 NAT가 있으면 NAT의 주소입니다. 프로브 페이지는 프로브를 읽을 수 있는 사람에게 **프로브 상태** 아래에 **체크인 주소**와 **인터페이스 주소**로 두 가지를 모두 보여 주며, 아직 체크인하지 않은 프로브에는 둘 다 보여 주지 않습니다.
 
@@ -198,30 +250,32 @@ OneUptime은 프로브가 체크인하는 주소도 OneUptime에 보이는 그�
 :::tabs
 @tab Docker
 ```bash
-docker run --name oneuptime-probe --network host \
+docker run --name oneuptime-probe --network host --restart unless-stopped \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
   -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
   -e HTTP_PROXY_URL=http://proxy.example.com:8080 \
   -e HTTPS_PROXY_URL=http://proxy.example.com:8080 \
   -e NO_PROXY=localhost,.internal.example.com \
-  -d oneuptime/probe:release
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 @tab Docker Compose
 ```yaml title="docker-compose.yml"
 services:
   oneuptime-probe:
-    image: oneuptime/probe:release
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     environment:
       - PROBE_KEY=<probe-key>
       - PROBE_ID=<probe-id>
       - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
       - HTTP_PROXY_URL=http://proxy.example.com:8080
       - HTTPS_PROXY_URL=http://proxy.example.com:8080
       - NO_PROXY=localhost,.internal.example.com
     network_mode: host
-    restart: always
+    restart: unless-stopped
 ```
 @tab Kubernetes
 ```yaml title="oneuptime-probe.yaml"
@@ -238,12 +292,16 @@ spec:
       labels:
         app: oneuptime-probe
     spec:
+      enableServiceLinks: false
       containers:
         - name: oneuptime-probe
-          image: oneuptime/probe:release
+          image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           env:
             - name: PROBE_KEY
-              value: "<probe-key>"
+              valueFrom:
+                secretKeyRef:
+                  name: oneuptime-probe
+                  key: PROBE_KEY
             - name: PROBE_ID
               value: "<probe-id>"
             - name: ONEUPTIME_URL
@@ -258,6 +316,22 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.hostIPs
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /status/live
+              port: 3874
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /status/ready
+              port: 3874
+            periodSeconds: 10
 ```
 :::
 
@@ -267,7 +341,7 @@ spec:
 - **모니터의 HTTP 확인** : Website, API, 외부 상태 페이지, Custom Code, SSL 인증서, 합성, 도메인 모니터. SSL 인증서와 합성 모니터는 `HTTPS_PROXY_URL`을 쓰고, 그것만 설정되어 있으면 `HTTP_PROXY_URL`을 씁니다.
 - **그 밖의 확인은 거치지 않습니다.** Ping, Port, DNS, SNMP 등 HTTP가 아닌 확인은 직접 연결합니다.
 
-`NO_PROXY` 항목은 호스트 이름(`api.internal`), 그 아래 모든 이름을 뜻하도록 앞에 점이나 `*.`를 붙인 도메인(`.internal.example.com`), 둘 중 하나에 `:port`를 붙인 것, 또는 모든 것을 뜻하는 `*`입니다. IP 범위는 읽지 않으므로 주소를 하나씩 나열하세요. 소문자 이름 `http_proxy`, `https_proxy`, `no_proxy`와 `HTTP_PROXY`, `HTTPS_PROXY`도 작동합니다.
+`NO_PROXY` 항목은 호스트 이름(`api.internal`), 그 아래의 모든 이름을 뜻하는 앞의 점이나 `*.`이 붙은 도메인(`.internal.example.com`), 둘 중 하나에 `:port`를 붙인 것, 주소(`10.0.0.5`, `fd00::5`), 주소 범위(`10.0.0.0/8`, `fd00::/8`), 또는 모든 것을 뜻하는 `*`입니다. 주소 범위는 URL에 그 범위의 주소가 들어 있는 모니터와 일치하며, 그 범위의 주소로 확인되는 호스트 이름과는 일치하지 않으므로 그런 이름도 나열하세요. 모든 모니터가 이 목록을 같은 방식으로 읽으며, 프로브는 읽을 수 없는 항목마다 시작할 때 경고를 기록하고 그 항목을 무시합니다. 소문자 이름 `http_proxy`, `https_proxy`, `no_proxy`와 `HTTP_PROXY`, `HTTPS_PROXY`도 작동합니다.
 
 ## IPv6 대상 모니터링
 
@@ -312,7 +386,7 @@ This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested add
 
 ```bash
 docker network create --ipv6 oneuptime-probe-ipv6
-docker run --name oneuptime-probe --network oneuptime-probe-ipv6 -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:release
+docker run --name oneuptime-probe --network oneuptime-probe-ipv6 --restart unless-stopped -e PROBE_KEY=<probe-key> -e PROBE_ID=<probe-id> -e ONEUPTIME_URL=https://oneuptime.com -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
 ```
 
 Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프로브의 나가는 IPv6를 호스트 주소 뒤로 마스커레이드합니다. 그보다 오래된 버전에는 명시적인 IPv6 서브넷(예: `docker network create --ipv6 --subnet fd00:0:0:1::/64 oneuptime-probe-ipv6`)과 `/etc/docker/daemon.json`의 `"ip6tables": true` 및 `"experimental": true`가 필요합니다. Docker Compose에서는 `network_mode: host`를 제거하고 프로브의 네트워크에 `enable_ipv6: true`를 설정합니다.
@@ -356,6 +430,7 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_CRL_CACHE_MAX_MB` | `64` | 이 프로브가 인증서 폐기 목록(CRL)을 보관하는 메모리(메가바이트), 최소 1. 각 CRL은 발급 기관의 다음 업데이트까지, 최대 1시간 동안 보관되며, 그 후에는 변경된 경우에만 다시 다운로드됩니다. 모니터가 사용하는 CRL이 다 들어가지 않으면 프로브는 그중 일부를 기한 전에 다운로드하고, 한 시간에 최대 한 번 경고를 로그에 남깁니다. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 프로브가 한 번에 폴링하는 네트워크 장치의 수. 많은 장치를 폴링하는 프로브라면 값을 높이세요. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 실패한 네트워크 모니터 확인 후 프로브가 동시에 실행하는 트레이스루트의 최대 수, 1에서 64까지. |
+| `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | `false`로 설정하면 프로브가 갖고 있던 인터넷 연결을 잃은 동안에도 공개 주소에 대한 실패한 검사를 모두 보고하며, 프로브가 다시 연결될 때까지 결과를 보류하지 않습니다. [프로브가 인터넷 연결을 잃으면](#프로브가-인터넷-연결을-잃으면)을 참조하세요. |
 
 합성 모니터가 실행되는 한도(동시에 실행되는 수, 메모리, 디스크)는 [합성 모니터](/docs/monitor/synthetic-monitor) 페이지에 있습니다.
 
@@ -373,6 +448,7 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 네트워크 장치 폴링 결과 수, 1에서 100까지. |
 | `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 프로브가 네트워크 장치 폴링 결과의 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 네트워크 장치 폴링 결과의 최대 수, 1에서 20000까지. |
+| `PROBE_SEND_RECENT_LOGS` | `true` | `false`로 설정하면 프로브가 기록하는 경고와 오류, OneUptime에 연결하지 못한 시각, 시작 설정을 체크인할 때 하나도 보내지 않으며, 이것들은 프로브 자체 로그에만 남습니다. [체크인할 때 프로브가 보내는 것](#체크인할-때-프로브가-보내는-것)을 참조하세요. |
 
 ### 네트워크 검색
 
@@ -425,10 +501,12 @@ Syslog 수신기는 1분에 최대 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`개(기�
 
 프로브가 OneUptime에 보내는 요청이 성공하지 않게 되면 프로브는 `Disconnected`로 표시됩니다. 실패한 각 요청이 어디서 멈췄는지 프로브 로그에 나오므로 추측할 일은 거의 없습니다.
 
+프로브가 다시 OneUptime에 연결되면 호스트의 셸 없이도 프로브 페이지에서 같은 내용을 읽을 수 있습니다. **최근 문제**는 언제부터 언제까지 OneUptime에 연결할 수 없었는지, 요청이 몇 개 실패했는지, 어디서 멈췄는지, 연결 자체 테스트가 어떻게 되었는지 알려 주고, 프로브가 기록한 경고와 오류를 나열합니다. **시작 설정**은 프로브가 시작할 때 출력한 환경 블록을 보여 줍니다. 둘 다 프로젝트 소유자와 프로젝트 관리자에게 24시간 동안 표시되며, 글로벌 프로브의 것은 Admin Dashboard의 **OneUptime 상태 > 글로벌 프로브** 아래에 있습니다. 프로브가 OneUptime에 연결할 수 없는 동안에는 아무것도 보낼 수 없으므로 로그를 읽으세요.
+
 :::steps
 #### 시작할 때 출력되는 환경 블록 읽기
 
-모든 프로브는 시작할 때 JSON 블록 하나를 출력합니다. 사용 중인 OneUptime URL, 요청 기한, 프록시 설정, 물려받은 DNS 리졸버, Node와 OS 버전, TLS 검증이 꺼져 있는지 여부가 들어 있습니다. 문제를 보고할 때마다 이 블록을 함께 보내 주세요.
+모든 프로브는 시작할 때 사용 중인 OneUptime URL, 요청 기한, 프록시 설정, 물려받은 DNS 리졸버, Node/OS 버전, TLS 검증이 꺼져 있는지를 담은 JSON 블록 하나를 출력합니다. 프로브 페이지는 이를 **시작 설정** 아래에 보여 줍니다. 문제를 보고할 때는 항상 이 블록을 포함하세요.
 
 #### 실패 보고서 찾기
 
@@ -478,14 +556,48 @@ OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수�
 
 디바이스 폴링이 지연되는 동안 프로브 페이지에는 1분에 폴링하는 디바이스 수, 각 디바이스를 설정한 빈도로 폴링하는 데 필요한 수, 그리고 밀리지 않으려면 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 값을 얼마로 설정하고 복사본을 몇 개 실행해야 하는지가 표시됩니다. 소유자에게 가는 알림에도 같은 내용이 적혀 있습니다. 자체 호스팅 OneUptime이 직접 실행하는 프로브는 관리자 대시보드의 OneUptime 상태에 무엇을 설정해야 하는지가 표시됩니다.
 
+### 프로브가 인터넷 연결을 잃으면
+
+인터넷에 연결되는 프로브는 시작할 때와 10분마다 여전히 연결되는지 확인합니다. 프록시 설정을 거쳐 HTTPS로 google.com, facebook.com, microsoft.com, youtube.com, apple.com에 요청합니다. 그중 하나에 연결되었다가 이제 하나도 연결되지 않으면 바깥으로 나가는 길을 잃은 것이며(방화벽이나 프록시 변경, 호스트의 DNS 리졸버 장애, NAT 게이트웨이 중단), 공개 주소에 대한 모든 검사가 함께 실패합니다. 그러면 프로브는:
+
+- 그렇다는 줄을 하나 기록하고, 체크인할 때 언제, 왜 그런지 보고합니다. Admin Dashboard의 OneUptime 상태가 이 프로브를 지목하며, 사용자 지정 프로브의 페이지는 **인터넷 연결** 아래에 그렇게 표시합니다.
+- OneUptime Cloud의 프로브처럼, 사이트에 다시 연결될 때까지 공개 주소에 대한 실패한 검사의 결과를 보류하므로 모니터가 한꺼번에 모두 다운되지 않고 상태를 유지합니다. 실패한 검사는 사이트에 다시 요청하므로 첫 실패부터 보류가 시작됩니다. 사설 주소(RFC 1918, CGNAT, IPv6 고유 로컬 주소, 단일 레이블 이름, `.local`이나 `.internal`로 끝나는 이름, 그런 주소로 확인되는 이름)에 대한 검사는 계속 보고되며, 모든 모니터 테스트 실행도 마찬가지입니다.
+
+모든 실패한 검사를 그대로 보고하려면 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`를 설정하세요. 에어갭 네트워크의 프로브처럼 시작한 뒤로 이 사이트 중 어디에도 연결된 적이 없는 프로브는 결과를 보류하지 않으며, 늘 그랬듯이 모든 검사를 보고합니다.
+
+여러 프로브가 같은 모니터를 검사하면, OneUptime은 다른 프로브가 통과시키는 검사에서 실패하는 프로브도 지목합니다. 지난 10분 동안 다른 프로브가 정상으로 본 모니터 10개 이상에 대한 검사 중 80% 넘게 실패하는 경우입니다. OneUptime 상태가 이를 알려 주며, 사용자 지정 프로브의 페이지는 **다른 프로브** 아래에 알려 줍니다.
+
 ### 그 밖의 문제
 
 :::details 프로브가 시작하자마자 멈춥니다
-로그에 무엇이 빠졌는지 나옵니다: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set` 또는 `PROBE_ID is not set`. 세 가지가 모두 설정되어 있는데 ID와 키가 어떤 프로브와도 맞지 않으면, 프로브는 30초 간격으로 10번 시도한 뒤 `Unable to register probe after 10 attempts`와 함께 멈춥니다. **ID 및 키 표시** 로 ID와 키를 다시 복사하세요.
+로그에 빠진 것이 나옵니다: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, 또는 `PROBE_ID is not set`. 셋 다 설정되었지만 ID와 키가 어떤 프로브와도 맞지 않으면 OneUptime이 이를 거부하고 프로브는 즉시 멈추며, 로그에 OneUptime의 응답 `No probe has this ID and key`가 남습니다. **ID 및 키 표시**로 ID와 키를 다시 복사하세요.
+
+ID는 어떤 프로브의 것인데 키가 그 프로브의 키가 아니면, 프로브 페이지의 연결 상태 아래에도 24시간 동안 그렇게 표시됩니다. 프로브가 마지막으로 거부된 시각과 어느 주소에서였는지가 나옵니다.
+:::
+
+:::details OneUptime에 연결할 수 없는 동안 프로브가 시작되었습니다
+프로브는 계속 시도하며 OneUptime이 응답하는 즉시 연결합니다. 첫 실패 후 30초, 그 뒤로는 실패할 때마다 두 배씩, 최대 5분 간격으로 시도합니다. 각 실패는 무엇이 잘못되었는지와 프로브가 언제 다시 시도하는지와 함께 `Failed to register probe`로 시작하는 줄로 기록됩니다. 연결될 때까지 `/status/ready`는 아직 등록되지 않았다고 응답합니다.
+:::
+
+:::details 호스트가 다시 시작된 뒤 프로브가 연결 끊김 상태입니다
+재시작 정책 없이 시작되어 멈춘 채로 있습니다. `docker start oneuptime-probe`로 시작한 다음, 다음 재시작 뒤에 스스로 시작되도록 `docker update --restart unless-stopped oneuptime-probe`로 정책을 주세요.
 :::
 
 :::details 누군가 키를 재설정하기 전까지는 프로브가 작동했습니다
 프로브 페이지의 **프로브 키 재설정** 은 새 키를 만들고, 이전 키는 즉시 작동을 멈춥니다. **ID 및 키 표시** 로 새 키를 복사해 `PROBE_KEY`로 설정하고 프로브를 다시 시작하세요.
+
+그때까지 프로브 페이지의 연결 상태 아래에 그렇게 표시됩니다. 프로브가 마지막으로 거부된 시각, 어느 주소에서였는지, 그리고 프로브가 보내는 키가 재설정 전의 키라는 것이 나옵니다.
+:::
+
+:::details 자체 호스팅 글로벌 프로브가 두 번 표시되고, 이전 프로브는 연결 끊김 상태로 남습니다
+글로벌 프로브는 키로만 식별됩니다. 새 키로 시작하면 같은 이름의 새 글로벌 프로브로 등록되고, 모든 모니터는 계속 **연결 끊김** 상태인 이전 프로브에 남습니다. 키가 다시 생성될 때, 예를 들어 Argo CD에서나 `gitops: argocd` 없이 `helm template`으로 Helm 차트를 쓸 때 이런 일이 생깁니다. 그러면 서버 로그에 새 프로브의 이름과 할 일이 나옵니다. `REGISTER_PROBE_KEY`를 가진 사람은 누구나 어떤 이름으로든 프로브를 등록할 수 있어 이름으로는 아무것도 증명되지 않으므로, OneUptime은 모니터를 스스로 옮기지 않습니다. 하루 넘게 **연결 끊김** 상태인 글로벌 프로브는 새 모니터에 더 이상 배정되지 않습니다.
+
+모니터가 다시 검사되게 하려면 Admin Dashboard의 **설정 > 글로벌 프로브**에서 다음 중 하나를 하세요:
+
+- 프로브에 이전 키를 돌려주세요. 이전 행에서 **ID 및 키 표시**를 고르고, 그 키를 프로브의 `PROBE_KEY`(Helm 차트 값에서는 프로브의 `key`, `config.env`에서는 `GLOBAL_PROBE_1_KEY`)로 설정한 뒤 프로브를 다시 시작하고, 새 행을 삭제하세요.
+- 또는 이전 행에서 **모니터 이동**을 고르고 새 프로브를 선택하세요. 모든 프로젝트에 있는 이전 프로브의 모든 모니터가 한 번에 새 프로브로 옮겨집니다. 이미 두 프로브 모두에서 실행되는 모니터는 둘 다 유지합니다. 그런 다음 이전 행을 삭제하세요.
+
+키가 다시 바뀌지 않도록 고정하세요. Helm 차트에서는 프로브의 `key`나 `existingSecret`, 또는 `gitops: argocd`를 설정합니다(차트의 [Argo CD와 `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) 참고).
 :::
 
 :::details 모니터가 사설 주소에 닿을 수 없다고 합니다

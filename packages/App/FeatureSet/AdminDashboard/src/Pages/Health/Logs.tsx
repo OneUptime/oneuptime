@@ -1,33 +1,24 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
-import EnterprisePluginPage from "../../Enterprise/EnterprisePluginPage";
-import { getAdminDashboardPlugins } from "../../Enterprise/Plugins";
-import EnterpriseHealthUpgrade from "./EnterpriseHealthUpgrade";
+import DiagnosticLogs from "./DiagnosticLogs";
 import HealthPage from "./HealthPage";
+import RaiseLogLevel from "./RaiseLogLevel";
 import Route from "Common/Types/API/Route";
-import { translationKey } from "Common/Types/Translator";
 import React, { FunctionComponent, ReactElement } from "react";
 
-// Diagnostic logs: Enterprise Edition.
+/*
+ * Diagnostic logs: raising one kind of service's log level for a while
+ * (#12835), and every OneUptime process's recent warnings and errors
+ * (#12827) with its datastores' log lines, both on every edition (#12830).
+ */
 const HealthLogs: FunctionComponent = (): ReactElement => {
   return (
     <HealthPage
       title="Diagnostic Logs"
       currentRoute={RouteMap[PageMap.HEALTH_LOGS] as Route}
     >
-      <EnterprisePluginPage
-        plugin={getAdminDashboardPlugins().HealthLogs}
-        renderUpsell={(): ReactElement => {
-          return (
-            <EnterpriseHealthUpgrade
-              featureName={translationKey("Diagnostic logs")}
-              featureDescription={translationKey(
-                "This app instance's own recent log lines, plus the closest in-app equivalents from Postgres, ClickHouse and Valkey.",
-              )}
-            />
-          );
-        }}
-      />
+      <RaiseLogLevel />
+      <DiagnosticLogs />
     </HealthPage>
   );
 };

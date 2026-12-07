@@ -1,0 +1,20 @@
+{{- /*
+ssl.trustedCaBundle.pem: your own certificate authorities, which every pod that
+runs OneUptime's code mounts (templates/_trusted-ca.tpl, #12974). Named after
+what it holds, so a change to it rolls those pods.
+*/ -}}
+{{- $source := include "oneuptime.trustedCa.source" $ | fromYaml }}
+{{- if $source.chartOwned }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $source.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    appname: oneuptime
+data:
+  {{ $source.key }}: |
+    {{- trim (toString $.Values.ssl.trustedCaBundle.pem) | nindent 4 }}
+{{- end }}

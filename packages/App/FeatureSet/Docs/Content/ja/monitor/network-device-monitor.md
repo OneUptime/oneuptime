@@ -978,13 +978,15 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 残りを破棄する前に、毎分転送するトラップの数です。 | `300` |
 | `PROBE_SNMP_ENGINE_ID` | プローブの SNMPv3 エンジン ID を十六進数で指定します(5 から 32 オクテット)。このプローブが置き換える受信側のエンジン ID を引き継ぐときだけ設定してください。 | プローブの ID から導出 |
 
-プローブを Docker で実行している場合は、トラップが届くように UDP ポートを公開します。
+[カスタムプローブ](/docs/probe/custom-probe) ページのセットアップはすべてホストネットワーキングを使うため、プローブはホスト自身のアドレスでトラップを受け取ります。ホストネットワーキングを使わない場合は、トラップが届くように UDP ポートを公開してください:
 
 ```bash
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
 Docker 以外では、1024 未満のポートには昇格した権限が必要です。その権限でプローブを実行するか、`PROBE_SNMP_TRAP_RECEIVER_PORT` を 1024 より大きいポートにして、デバイスのトラップをそこに送ってください。バインドの失敗はログに記録され、ポーリングに影響することはありません。
+
+`probe-1` (セルフホストの OneUptime が Docker Compose で実行するプローブ) はサーバー自身のネットワークを使い、ポート 162 を使う権限はありません。`config.env` で `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` を設定して `npm start` を実行し、デバイスのトラップをポート 1162 に送ってください。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` で、このプローブのトラップレシーバーをオフにできます。
 
 次に、デバイスのトラップの送信先をプローブに向けます。Cisco IOS の例です。
 

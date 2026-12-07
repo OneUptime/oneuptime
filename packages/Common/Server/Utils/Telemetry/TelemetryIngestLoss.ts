@@ -1,8 +1,25 @@
-import InstanceIngestLossPeriodService from "../../Services/InstanceIngestLossPeriodService";
+import InstanceIngestLossPeriodService, {
+  IngestLossCounts,
+} from "../../Services/InstanceIngestLossPeriodService";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
 import AppMetrics from "./AppMetrics";
 import ReceivingCoverage from "./ReceivingCoverage";
+import {
+  LostQueueJobs,
+  TelemetryIngestLossReason,
+  TelemetryIngestLossReasonCounts,
+  countLostBatches,
+  describeLostQueueJobs,
+  joinLostQueueJobs,
+} from "../../../Types/Telemetry/TelemetryIngestLossReason";
+
+/*
+ * The reasons are kept with the types (Types/Telemetry/
+ * TelemetryIngestLossReason), so the Admin Dashboard names them as this does;
+ * every caller still finds them here.
+ */
+export { TelemetryIngestLossReason };
 
 /*
  * Telemetry OneUptime answered 2xx and then could not store.
@@ -23,27 +40,14 @@ import ReceivingCoverage from "./ReceivingCoverage";
  *
  * Losses come in floods - thousands of jobs a minute while ClickHouse
  * refuses - so they are gathered in the process and written as one stretch at
- * most every FLUSH_INTERVAL_MS: the earliest arrival among them, up to now.
- * Recording never throws and never waits on the database.
+ * most every FLUSH_INTERVAL_MS: the earliest arrival among them, up to now,
+ * with how many batches were lost and how many times each reason was the
+ * cause, which OneUptime Health shows (#12761). Recording never throws and
+ * never waits on the database.
+ *
+ * Each write is logged at ERROR: it is data OneUptime accepted and lost, and
+ * Docker Compose's LOG_LEVEL=ERROR dropped the warning it used to be.
  */
-export enum TelemetryIngestLossReason {
-  // ClickHouse kept refusing the batch's rows until its job ran out of tries.
-  StorageRefused = "storage-refused",
-  // The batch's body ran out of time in Valkey before its job ran.
-  BodyExpired = "body-expired",
-  /*
-   * The ingest queue's Valkey lost what it held while batches were still
-   * queued: it restarted without its data, was flushed, or failed over to
-   * an empty replica (TelemetryQueueLossWatch, #11820).
-   */
-  QueueLost = "queue-lost",
-  /*
-   * The batch's project has scrub rules that no try of its job could read,
-   * and it is never stored without them (#12550). Counted where its job
-   * settles (ProcessTelemetry).
-   */
-  ScrubRulesUnreadable = "scrub-rules-unreadable",
-}
 
 export const FLUSH_INTERVAL_MS: number = 5_000;
 
@@ -51,6 +55,8 @@ interface PendingLosses {
   earliestReceivedAtMs: number;
   lostBatches: number;
   byReason: Map<TelemetryIngestLossReason, number>;
+  // The jobs the queue's Valkey took with it, by queue: the most seen (#12773).
+  lostQueues: LostQueueJobs | null;
 }
 
 export default class TelemetryIngestLoss {
@@ -59,17 +65,29 @@ export default class TelemetryIngestLoss {
   private static flushInFlight: Promise<void> | null = null;
   private static shutdownHandlerRegistered: boolean = false;
 
-  // How a stretch is written. Replaced in tests.
-  public static writeLoss: (earliestReceivedAt: Date) => Promise<unknown> = (
+  // How a stretch is written, with what was lost in it. Replaced in tests.
+  public static writeLoss: (
     earliestReceivedAt: Date,
+    counts?: IngestLossCounts | undefined,
+  ) => Promise<unknown> = (
+    earliestReceivedAt: Date,
+    counts?: IngestLossCounts | undefined,
   ): Promise<unknown> => {
-    return InstanceIngestLossPeriodService.recordLoss(earliestReceivedAt);
+    return InstanceIngestLossPeriodService.recordLoss(
+      earliestReceivedAt,
+      counts,
+    );
   };
 
-  // A batch that reached OneUptime at `receivedAt` was lost.
+  /*
+   * A batch that reached OneUptime at `receivedAt` was lost - or, for a
+   * queue that lost what it held, what it held then, with the jobs that
+   * waited in each of its queues (`lostQueues`, #12773).
+   */
   public static record(data: {
     receivedAt: Date;
     reason: TelemetryIngestLossReason;
+    lostQueues?: LostQueueJobs | undefined;
   }): void {
     try {
       const receivedAtMs: number = new Date(data.receivedAt).getTime();
@@ -82,6 +100,7 @@ export default class TelemetryIngestLoss {
           earliestReceivedAtMs: earliestMs,
           lostBatches: 0,
           byReason: new Map(),
+          lostQueues: null,
         };
       }
 
@@ -94,6 +113,13 @@ export default class TelemetryIngestLoss {
         data.reason,
         (this.pending.byReason.get(data.reason) || 0) + 1,
       );
+
+      if (data.lostQueues) {
+        this.pending.lostQueues = joinLostQueueJobs(
+          this.pending.lostQueues,
+          data.lostQueues,
+        );
+      }
 
       /*
        * A body that ran out is counted where it is read
@@ -146,23 +172,26 @@ export default class TelemetryIngestLoss {
 
     this.flushInFlight = (async (): Promise<void> => {
       try {
-        await this.writeLoss(new Date(losses.earliestReceivedAtMs));
+        const counts: IngestLossCounts = TelemetryIngestLoss.countsOf(losses);
+
+        await this.writeLoss(new Date(losses.earliestReceivedAtMs), counts);
 
         // This process's own checks see the loss at once.
         ReceivingCoverage.clearCache();
 
-        logger.warn(
-          `TelemetryIngestLoss: ${losses.lostBatches} telemetry batch(es) that reached OneUptime from ${new Date(
+        // Data OneUptime accepted and lost: an error, never a line LOG_LEVEL=ERROR drops.
+        logger.error(
+          `TelemetryIngestLoss: of the telemetry that reached OneUptime from ${new Date(
             losses.earliestReceivedAtMs,
-          ).toISOString()} on could not be stored (${Array.from(
-            losses.byReason.entries(),
-          )
+          ).toISOString()} on, ${TelemetryIngestLoss.describeLost(
+            counts,
+          )} (${Array.from(losses.byReason.entries())
             .map(([reason, count]: [TelemetryIngestLossReason, number]) => {
               return `${reason}: ${count}`;
             })
             .join(
               ", ",
-            )}). That time is recorded as time OneUptime was not receiving, so checks that rest on silence do not hold it against any resource.`,
+            )}). That time is recorded as time OneUptime was not receiving, so checks that rest on silence do not hold it against any resource, and OneUptime Health in the Admin Dashboard shows it.`,
         );
       } catch (err) {
         this.restore(losses);
@@ -221,6 +250,44 @@ export default class TelemetryIngestLoss {
     this.flushTimer.unref?.();
   }
 
+  /*
+   * What a flush lost, as the ledger keeps it: the batches - every reason's
+   * count but the queue's, which counts the processes that saw it lose what
+   * it held - and how many times each reason was recorded.
+   */
+  private static countsOf(losses: PendingLosses): IngestLossCounts {
+    const reasons: TelemetryIngestLossReasonCounts = {};
+
+    for (const [reason, count] of losses.byReason) {
+      reasons[reason] = count;
+    }
+
+    return {
+      lostBatches: countLostBatches(reasons),
+      reasons: reasons,
+      ...(losses.lostQueues ? { lostQueues: { ...losses.lostQueues } } : {}),
+    };
+  }
+
+  // What the log line says was lost: the batches, and the queue's contents, which were not counted.
+  private static describeLost(counts: IngestLossCounts): string {
+    const lost: Array<string> = [];
+
+    if (counts.lostBatches > 0) {
+      lost.push(`${counts.lostBatches} batch(es) could not be stored`);
+    }
+
+    if ((counts.reasons[TelemetryIngestLossReason.QueueLost] || 0) > 0) {
+      lost.push(
+        counts.lostQueues
+          ? `the queue's Valkey lost every batch it held, and the jobs that waited in it, by queue: ${describeLostQueueJobs(counts.lostQueues)}`
+          : "the queue's Valkey lost every batch it held",
+      );
+    }
+
+    return lost.join(", and ");
+  }
+
   private static restore(losses: PendingLosses): void {
     if (!this.pending) {
       this.pending = losses;
@@ -239,6 +306,11 @@ export default class TelemetryIngestLoss {
         (this.pending.byReason.get(reason) || 0) + count,
       );
     }
+
+    this.pending.lostQueues = joinLostQueueJobs(
+      this.pending.lostQueues,
+      losses.lostQueues,
+    );
   }
 
   // A worker that stops still writes the losses it gathered.

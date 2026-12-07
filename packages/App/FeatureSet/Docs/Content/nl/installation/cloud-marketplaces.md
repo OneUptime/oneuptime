@@ -102,7 +102,13 @@ OneUptime begint met het migreren van zijn database, wat bij een nieuwe installa
 kubectl get service --namespace <namespace>
 ```
 
-De service waarvan de naam eindigt op `-nginx` heeft een `EXTERNAL-IP`: maak voor uw domeinnaam een DNS-record aan dat daarnaar wijst. Open de domeinnaam en registreer u. Het eerste account van een nieuwe installatie wordt de hoofdbeheerder ervan, die het Admin-dashboard op `/admin` kan openen.
+De service waarvan de naam eindigt op `-nginx` heeft een `EXTERNAL-IP`: maak voor uw domeinnaam een DNS-record aan dat daarnaar wijst. Het eerste account van een nieuwe installatie wordt de hoofdbeheerder ervan, die het Admin-dashboard op `/admin` kan openen. Alleen de registratielink met het installatietoken van de installatie kan het aanmaken. Dit toont de link, met de naam die u de installatie gaf in plaats van `<name>`:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+Open de link en maak een account aan.
 
 Binnen het uur toont het editielabel de Enterprise Edition, gelicentieerd via uw marketplace. Hoofdbeheerders zien het editielabel in de kop van het Admin-dashboard en in de voettekst van het Dashboard.
 

@@ -18,7 +18,10 @@ flowchart TB
     member -->|No| unreachable["Unreachable"]
     member -->|Yes| usable{"A verified method on<br/>a channel that is on?"}
     usable -->|No| unreachable
-    usable -->|Yes| rules{"A rule for every<br/>severity?"}
+    usable -->|Yes| delivered{"Were their last pages<br/>delivered?"}
+    delivered -->|"Not on any method"| unreachable
+    delivered -->|"Not on one method"| setup
+    delivered -->|Yes| rules{"A rule for every<br/>severity?"}
     rules -->|No| setup["Needs setup"]
     rules -->|Yes| ready["Ready"]
 ```
@@ -28,10 +31,12 @@ A responder is anyone an on-call policy can page: a person named on an escalatio
 | Status | What it means |
 | --- | --- |
 | **Ready** | They have a verified method on a channel the project has on, and a rule for every severity, on every tab of their How to Reach Me. |
-| **Needs setup** | They can be reached, but some severities have no rule. The row counts these gaps. |
-| **Unreachable** | Nothing reaches them: no verified method, every verified method is on a channel the project has turned off, or they are not a member of the project. |
+| **Needs setup** | They can be reached, but some severities have no rule, or the last pages sent to one of their methods were not delivered. The row counts the gaps, or says **Not delivered**. |
+| **Unreachable** | Nothing reaches them: no verified method, each verified method is on a channel the project has turned off or its last pages were not delivered, or they are not a member of the project. |
 
 A gap is a severity with no rule, on the incidents, incident episodes, alerts or alert episodes tab. A rule that turns a severity off on purpose is not a gap. A page that finds a gap still reaches the person on their verified methods, unless the project has turned that fallback off: see [When no rule matches](/docs/notifications/index#when-no-rule-matches).
+
+Readiness also looks at what became of the last pages sent to each SMS and WhatsApp number. When the last 3 in the past 30 days all failed for a reason that is the number's, such as Twilio error 30003 (the phone is off or out of reach), 30005 (the number is unknown) or 21610 (they replied STOP), that number no longer counts as reaching them. **Coverage** on their row marks it **Not delivered**, and says why, with the error code. Pages are still sent to it, and the next one that is delivered makes it count again. A failure that is not the number's, such as one of your Twilio account's, does not count. Calls, emails and push notifications are not judged this way.
 
 When the project asks everyone on call for a phone method, under **Phone for People on Call**, a responder with no verified SMS, phone call or WhatsApp number is also marked **No phone method**, whatever their status, and Setup Health names them. Nobody is locked out: a page still reaches them on the methods they have.
 
@@ -46,7 +51,7 @@ Above the list, the tiles count **Responders**, **Ready**, **Needs setup** and *
 | Column | What it shows |
 | --- | --- |
 | **Responder** | The person, with their email address. |
-| **Status** | **Ready**, **Unreachable**, or how many gaps they have. |
+| **Status** | **Ready**, **Unreachable**, how many gaps they have, or **Not delivered**. |
 | **Channels** | A segment per channel: filled for a verified method, hollow for one that is not verified yet. |
 | **Coverage** | How many severities have a rule, on every tab, out of all of them. |
 | **Reached via** | How the policies reach them: each team that pages them through an escalation rule, by its name, or **Direct**, **Schedule** or **Override**. |
@@ -87,7 +92,7 @@ A way someone has not verified is left out, and they keep their own steps in its
 
 ## The weekly readiness email
 
-Once a week, OneUptime checks every project that has an on-call policy. When anyone in it is **Unreachable** or **Needs setup**, the Project Owners get one email that lists them in two groups, who cannot be paged at all and who can be reached with gaps, up to 20 names each, with a link to the Readiness page.
+Once a week, OneUptime checks every project that has an on-call policy. When anyone in it is **Unreachable** or **Needs setup**, the Project Owners get one email that lists them in groups, who cannot be paged at all, who can be reached with gaps, and who can be reached but whose last pages to one method were not delivered, up to 20 names each, with a link to the Readiness page.
 
 A week with everyone ready sends nothing, so the email always means something needs fixing. When someone cannot be paged at all, its subject starts with `[Action Required]`.
 
@@ -111,6 +116,8 @@ The **Schedule Timeline** and the calendar feeds show past shifts as the rotatio
 
 :::details Someone is Unreachable, but they have a verified phone number
 Their methods may all be on channels the project has turned off: SMS, calls, WhatsApp and Telegram start off in a new project. See [Turn a channel on for your project](/docs/notifications/notification-methods#turn-a-channel-on-for-your-project).
+
+Or the last pages sent to the number were not delivered: **Coverage** on their row then says so, with the error code. The number may have changed hands, the phone may be off, or they may have replied STOP. Ask them to check it under **User Settings → Notification Methods**, or to add another method. The next page delivered to it makes it count again.
 :::
 
 :::details Someone is missing from the list

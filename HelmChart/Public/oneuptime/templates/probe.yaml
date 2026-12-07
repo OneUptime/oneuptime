@@ -8,12 +8,13 @@
 {{- $probePort = $val.ports.http }}
 {{- end }}
 {{- $probeEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "probe" "Configured" $val.resources) | fromYaml }}
-{{- $probeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $val.extraVolumes) }}
-{{- $probeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $val.extraVolumeMounts) }}
-{{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv) }}
+{{- $probeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $val.extraVolumes "Root" $) }}
+{{- $probeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $val.extraVolumeMounts "Root" $) }}
+{{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
-{{- $probeContainerSecurityContext := deepCopy (default (dict) $.Values.probeContainerSecurityContext) }}
+{{- /* Under platform.preset, the preset's in place of the root supervisor's (_security-context.tpl). */}}
+{{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
 {{- if $.Values.containerSecurityContext }}
 {{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
 {{- if hasKey $.Values.containerSecurityContext "seccompProfile" }}
@@ -62,6 +63,10 @@ spec:
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $val.terminationGracePeriodSeconds "Default" 90) }}
       automountServiceAccountToken: {{ default false $val.automountServiceAccountToken }}
+      # No Kubernetes service-link variables (#12961): a Service called redis
+      # in this namespace would give the pod REDIS_PORT=tcp://<address>:6379,
+      # the name of a OneUptime setting. Nothing here reads them.
+      enableServiceLinks: false
       # DNS resolution for probe pods. Probes resolve mostly EXTERNAL hostnames,
       # so the cluster default (ndots:5 + a multi-entry search list) fans every
       # lookup out into ~7 queries and funnels them through a single upstream
@@ -86,12 +91,9 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $val.podSecurityContext }}
-      securityContext:
-        {{- toYaml $val.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
+      {{- with $val.serviceAccountName }}
+      serviceAccountName: {{ . | quote }}
       {{- end }}
       {{- if $val.hostAliases }}
       hostAliases:
@@ -162,8 +164,11 @@ spec:
           env:
             - name: BILLING_ENABLED
               value: {{ $.Values.billing.enabled | squote }}
+            # Its own, or the chart-wide one (#12835).
             - name: LOG_LEVEL
-              value: {{ include "oneuptime.envValue" $.Values.logLevel }}
+              value: {{ include "oneuptime.envValue" ($val.logLevel | default $.Values.logLevel) }}
+            - name: LOG_FORMAT
+              value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT
               {{- if and $val.ports $val.ports.http }}
               value: {{ $val.ports.http | squote }}
@@ -171,7 +176,19 @@ spec:
               value: "3874"
               {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_HEADERS
+              {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.openTelemetryExporter).existingSecret "KeyOf" "headersKey" "Key" "headers") }}
+              {{- . | nindent 14 }}
+              {{- else }}
+              {{- /* From <release>-integrations when set, and the revision restarts the probe when they change (#12865). */}}
+              {{- with include "oneuptime.integrations.valueFrom" (dict "Values" $.Values "Release" $.Release "Name" "OPENTELEMETRY_EXPORTER_OTLP_HEADERS") }}
+              {{- . | nindent 14 }}
+              {{- else }}
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.headers }}
+              {{- end }}
+              {{- end }}
+            {{- with include "oneuptime.integrations.revisionEnv" (dict "Values" $.Values "Names" (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.endpoint }}
             {{- if $.Values.openTelemetryExporter.metricsTemporality }}
@@ -197,6 +214,31 @@ spec:
               value: {{ include "oneuptime.envValue" $val.name }}
             - name: PROBE_DESCRIPTION
               value: {{ include "oneuptime.envValue" $val.description }}
+            # How the chart runs this probe, which it reports on /alive: OneUptime
+            # Health's advice then names probes.<name>'s own values and, while an
+            # autoscaler runs its replicas, that autoscaler's maximum, not
+            # replicaCount (#12962).
+            - name: PROBE_DEPLOYED_BY
+              value: "helm"
+            - name: PROBE_HELM_VALUES_PATH
+              value: {{ printf "probes.%s" $key | quote }}
+            - name: PROBE_AUTOSCALER
+              {{- if $probeKedaActive }}
+              value: "keda"
+              {{- else if $probeHpaActive }}
+              value: "hpa"
+              {{- else }}
+              value: "none"
+              {{- end }}
+            {{- if $probeKedaActive }}
+            {{- with $val.keda.maxReplicas }}
+            - name: PROBE_AUTOSCALER_MAX_REPLICAS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- else if $probeHpaActive }}
+            - name: PROBE_AUTOSCALER_MAX_REPLICAS
+              value: {{ include "oneuptime.autoscaler.maxReplicas" (dict "Values" $.Values "Override" $val.autoscaling) | quote }}
+            {{- end }}
             - name: PROBE_MONITORING_WORKERS
               value: {{ $val.monitoringWorkers | squote }}
             # Retries after the first attempt; 0 turns retries off. Only an unset
@@ -237,8 +279,12 @@ spec:
             - name: PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS
               value: {{ $val.customCodeMonitorScriptTimeoutInMs | squote }}
             - name: PROBE_KEY
+              {{- /* The key set in the values, from the release Secret, which holds it trimmed (oneuptime.releaseKeys.inline, #12865). */}}
               {{- if $val.key }}
-              value: {{ include "oneuptime.envValue" $val.key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "oneuptime.releaseKeys.secretName" $ }}
+                  key: {{ printf "probe-%s" $key }}
               {{- else if (($val.existingSecret).name) }}
               valueFrom:
                 secretKeyRef:
@@ -250,6 +296,10 @@ spec:
                   name: {{ printf "%s-%s" $.Release.Name "secrets"  }}
                   key: {{printf "probe-%s" $key}}
               {{- end }}
+            {{- /* Restarts the probe when its key or registerProbeKey, set in the values, changes. */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list (printf "probe-%s" $key) "register-probe-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: PROBE_MONITOR_FETCH_LIMIT
               value: {{ $val.monitorFetchLimit | squote }}
             {{- if $val.networkDevicePollConcurrency }}
@@ -263,6 +313,9 @@ spec:
             {{- if $val.disableTelemetryCollection }}
             - name: DISABLE_TELEMETRY
               value: {{ $val.disableTelemetryCollection | quote }}
+            {{- end }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- if $val.enableProfiling }}
             - name: ENABLE_PROFILING
@@ -280,8 +333,13 @@ spec:
             - name: NO_PROXY
               value: {{ $val.proxy.noProxy | squote }}
             {{- end }}
+            {{- /* The chart's outbound proxy, for a probe that sets no proxy of its own (#12973). */}}
+            {{- if not (and $val.proxy (or $val.proxy.httpProxyUrl $val.proxy.httpsProxyUrl $val.proxy.noProxy)) }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
+            {{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $val.nodeMaxHeapMb "Resources" $probeEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $val.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $val.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $probeExtraEnv) | nindent 12 }}
             {{- if $probeExtraEnv }}
             {{- $probeExtraEnv | nindent 12 }}
             {{- end }}
@@ -289,6 +347,9 @@ spec:
             - containerPort: {{ $probePort }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $val.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $probeEffResources }}
           resources:
             {{- toYaml $probeEffResources | nindent 12 }}

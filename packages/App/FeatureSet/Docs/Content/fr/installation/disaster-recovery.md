@@ -1,0 +1,186 @@
+# Reprise après sinistre
+
+Ce que vous perdez avec un disque, un volume ou un serveur entier, combien de données chaque méthode de sauvegarde peut perdre, combien de temps prend une restauration, et comment vérifier que vos sauvegardes se restaurent avant d'en avoir besoin. Les commandes sont celles de OneUptime 18.4, de ses scripts et de son chart Helm.
+
+:::cards
+- [Ce que contient chaque volume](#ce-que-contient-chaque-volume): Ce que coûte sa perte, comment récupérer, et si OneUptime vous le dit.
+- [Ce qu'une sauvegarde peut perdre](#ce-quune-sauvegarde-peut-perdre): Le point de reprise et une durée de reprise indicative pour chaque méthode de sauvegarde.
+- [Répéter une restauration](#répéter-une-restauration): Restaurer une sauvegarde là où elle ne remplace rien, la vérifier, et la chronométrer.
+- [Garder ceci hors du serveur](#garder-ceci-hors-du-serveur): Les sauvegardes, les clés et la licence.
+- [Quand activer VALKEY_APPEND_ONLY](#quand-activer-valkey_append_only): Garder le travail en file d'attente lors d'un redémarrage de Valkey.
+:::
+
+## Ce que contient chaque volume
+
+OneUptime garde ses données dans trois magasins de données. PostgreSQL contient tout ce que vous avez configuré : perdez-le sans sauvegarde, et vous repartez de zéro. ClickHouse contient la télémétrie, dont OneUptime peut se passer pour fonctionner. Valkey contient le travail en cours.
+
+### Volumes sur Docker Compose
+
+Docker Compose garde chaque magasin de données dans un volume Docker nommé d'après le projet : `oneuptime_` suivi du nom du volume, sauf si vous avez changé `COMPOSE_PROJECT_NAME`. `docker volume ls` les liste.
+
+| Volume | Ce qu'il contient | Ce que coûte sa perte | Comment récupérer | OneUptime vous le dit-il ? |
+| --- | --- | --- | --- | --- |
+| `oneuptime_postgres` | Tout ce que vous avez configuré : projets, moniteurs, incidents, politiques d'astreinte, pages de statut, utilisateurs, fichiers téléversés, et les propres paramètres du serveur. | Tout. OneUptime redémarre comme un nouveau serveur, sans aucun compte. | Restaurez la dernière sauvegarde avec `npm run restore` (voir [Sauvegarder et restaurer](/docs/installation/docker-compose#sauvegarder-et-restaurer)), ou celle de l'édition Enterprise (voir [Restaurer une sauvegarde](/docs/installation/backups#restaurer-une-sauvegarde)). | Non : il affiche sa page d'inscription, comme un nouveau serveur. Tant que PostgreSQL ne répond pas, **Santé OneUptime** liste **PostgreSQL** (`postgres`). |
+| `oneuptime_postgres-17` | Les données de PostgreSQL 17, une fois que `npm run upgrade-postgres` y a déplacé tout ce que contenait `oneuptime_postgres` : `config.env` indique alors `POSTGRES_VOLUME=postgres-17`. | Tout, comme la perte de `oneuptime_postgres` avant le passage. Jusqu'à ce que vous supprimiez `oneuptime_postgres`, celui-ci garde les données d'avant le passage, sans ce qui a été écrit depuis. | Restaurez la dernière sauvegarde avec `npm run restore`, comme pour `oneuptime_postgres`. | Non, comme pour `oneuptime_postgres`. |
+| `oneuptime_clickhouse` | Les journaux, métriques, traces, exceptions et journaux des moniteurs, et les enregistrements des tables que tient ClickHouse Keeper, dont ClickHouse a besoin pour y écrire. | L'historique de la télémétrie. OneUptime crée des tables vides au démarrage, et garde la nouvelle télémétrie à partir de là. | Restaurez une sauvegarde ClickHouse (voir [Restaurer ClickHouse sur le nouveau serveur](/docs/installation/move#restaurer-clickhouse-sur-le-nouveau-serveur)), ou repartez avec des tables vides. | Non. Tant que ClickHouse ne répond pas : **ClickHouse** (`clickhouse`). Quand son disque se remplit : **Disque ClickHouse** (`clickhouse-disk`). |
+| `oneuptime_valkey` | Rien, sauf avec `VALKEY_APPEND_ONLY=yes` : alors les tâches en attente d'exécution, et ce qu'elles lisent, comme la télémétrie déjà acceptée mais pas encore enregistrée. | Ces tâches et cette télémétrie, comme le fait tout redémarrage de Valkey sans `VALKEY_APPEND_ONLY=yes`. | Rien à restaurer. OneUptime remplit de nouveau son cache, et ses tâches répétitives reviennent d'elles-mêmes. | Non. Tant que Valkey ne répond pas : **Valkey** (`valkey`). Quand il ne peut pas écrire sur le volume : **Persistance Valkey** (`valkey-persistence-failed`). |
+| `oneuptime_clamav` | Les signatures de logiciels malveillants de ClamAV, quand `COMPOSE_PROFILES=clamav` l'exécute. | Un nouveau téléchargement des signatures. Les téléversements sont refusés jusqu'à ce que ClamAV réponde. | Rien à restaurer : ClamAV les télécharge à son démarrage. | Non. |
+
+Deux éléments du dossier `oneuptime` comptent tout autant :
+
+- **`config.env`** contient `ENCRYPTION_SECRET` et les autres clés, sauf si OneUptime en lit une depuis un fichier, comme celui que nomme `ENCRYPTION_SECRET_FILE` : ce fichier compte tout autant. OneUptime ne démarre pas sur une base de données chiffrée avec un autre `ENCRYPTION_SECRET`, et son journal et `npm run doctor` disent pourquoi. Sur une base de données d'avant la vérification de sa clé par OneUptime, il démarre, les identifiants qu'il stocke se lisent comme vides, les connexions par mot de passe échouent, et **Santé OneUptime** liste **Secret de chiffrement** (`encryption-secret-mismatch`). Voir [Secrets](/docs/self-hosted/secrets).
+- **`Backups`** contient les sauvegardes que fait `npm run backup`. Un disque qui lâche les emporte avec lui, sauf si elles ont été copiées hors du serveur.
+
+### Volumes sur Kubernetes
+
+Le chart garde chaque magasin de données sur un PersistentVolumeClaim, où `<release>` est le nom de votre release. `kubectl get pvc -n <namespace>` les liste.
+
+| Volume | Ce qu'il contient | Ce que coûte sa perte | Comment récupérer | OneUptime vous le dit-il ? |
+| --- | --- | --- | --- | --- |
+| `data-<release>-postgresql-0` | Le PostgreSQL intégré : tout ce que vous avez configuré, comme sur Docker Compose. | Tout. OneUptime redémarre comme un nouveau serveur, sans aucun compte. | Restaurez la dernière sauvegarde : l'instantané du volume pris par votre cloud, un dump (voir [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), ou la sauvegarde de l'édition Enterprise (voir [Restaurer une sauvegarde](/docs/installation/backups#restaurer-une-sauvegarde)). | Non, comme sur Docker Compose. Tant que PostgreSQL ne répond pas : **PostgreSQL** (`postgres`). |
+| `data-<release>-clickhouse-shard0-0` | Le ClickHouse intégré : la télémétrie, et les enregistrements des tables que tient son Keeper. | L'historique de la télémétrie. | Restaurez une sauvegarde ClickHouse : celle de l'édition Enterprise, ou celle de ClickHouse lui-même (voir [Restaurer ClickHouse sur Kubernetes](/docs/installation/move#restaurer-clickhouse-sur-kubernetes)). Ou repartez avec des tables vides, que le Job migrate crée au prochain `helm upgrade`. | Non. Tant que ClickHouse ne répond pas : **ClickHouse** (`clickhouse`). Quand son disque se remplit : **Disque ClickHouse** (`clickhouse-disk`). |
+| `data-<release>-valkey-queue-0` | Avec `valkey.queue.enabled` : les files d'attente, dans un fichier append-only. | Les tâches en attente d'exécution, et la télémétrie acceptée mais pas encore enregistrée. | Rien à restaurer. | Non. Tant qu'il ne répond pas : **Valkey de files d'attente** (`queue-valkey`). Quand il ne peut pas écrire son fichier : **Persistance Valkey** (`valkey-persistence-failed`). |
+| `data-<release>-valkey-0` | Seulement avec `valkey.master.persistence.enabled` : le cache, et les files d'attente sauf si le Valkey des files d'attente tourne. | Le travail en file d'attente qu'il contient, comme ci-dessus. | Rien à restaurer. | Non. Tant qu'il ne répond pas : **Valkey** (`valkey`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Avec CloudNativePG : une copie de PostgreSQL pour chaque instance. | Un seul : rien, car les autres contiennent les mêmes données. Perdre celui du primaire peut perdre les dernières écritures que les standbys n'avaient pas encore reçues. Tous : tout. | Un seul : CloudNativePG reconstruit l'instance à partir des autres. Tous : restaurez un instantané de volume (voir [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Non. Tant que PostgreSQL ne répond pas : **PostgreSQL** (`postgres`). |
+| `data-volume-template-chi-…`, un pour chaque réplica ClickHouse | Avec l'opérateur Altinity : une copie de la télémétrie pour chaque réplica. | Un seul : rien, tant que l'autre réplica contient les mêmes données. Tous : l'historique de la télémétrie. | Un seul : une fois que le réplica tourne sur un nouveau volume, vérifiez qu'il a rattrapé son retard dans **Santé OneUptime > ClickHouse**. Tous : comme pour le ClickHouse intégré. | **Santé OneUptime > ClickHouse** liste un réplica en retard ou manquant (édition Enterprise). |
+| `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Avec l'opérateur Altinity : ClickHouse Keeper, qui tient les enregistrements des tables répliquées. | Un seul : rien, car les deux autres sont encore d'accord. Plus d'un : les tables de ClickHouse peuvent passer en lecture seule, et la nouvelle télémétrie n'est pas enregistrée. | Un seul : le nouveau rattrape son retard à partir des deux autres. Plus d'un : une fois que Keeper tourne, exécutez [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) sur chaque table en lecture seule. | **Santé OneUptime > ClickHouse** montre les réplicas en lecture seule et la connexion à Keeper (édition Enterprise). |
+
+Les clés ne sont pas sur un volume : le chart les garde dans le Secret `<release>-secrets`, sauf si vous les définissez dans vos valeurs. `helm uninstall` laisse ce Secret et les volumes en place, et supprimer le namespace supprime les deux. Gardez une copie des clés hors du cluster : voir [Garder vos clés](/docs/installation/kubernetes#garder-vos-clés).
+
+## Ce qu'une sauvegarde peut perdre
+
+Une restauration ramène l'instant où sa sauvegarde a été prise, et perd ce qui a été écrit après : le temps entre deux sauvegardes est ce que vous pouvez perdre, votre point de reprise. La durée d'une restauration, votre durée de reprise, dépend de la taille des données et de vos disques.
+
+| Méthode de sauvegarde | Point de reprise : ce qu'une restauration peut perdre | Durée de reprise, indicative |
+| --- | --- | --- |
+| `npm run backup`, chaque nuit (Docker Compose) | Jusqu'à un jour : il s'exécute à 03:00, heure de ce serveur (`BACKUP_AT`). PostgreSQL seulement, sauf si vous sauvegardez aussi ClickHouse. Quand le serveur est perdu, il ne reste que les sauvegardes copiées hors de lui. | La copie de retour, la restauration de PostgreSQL (ci-dessous), et quelques minutes pour arrêter OneUptime et le redémarrer. |
+| Les sauvegardes de l'édition Enterprise | Jusqu'au temps entre deux sauvegardes, d'une heure à une semaine (**Fréquence**), plus le temps que prend une sauvegarde. | Le téléchargement de la sauvegarde depuis votre stockage, la restauration de PostgreSQL (ci-dessous), et la restauration de ClickHouse, qui recopie sa sauvegarde. |
+| Les instantanés de volume de CloudNativePG (Kubernetes) | Jusqu'au temps entre deux instantanés : un jour avec le planning de [Sauvegarder vos données](/docs/installation/kubernetes#sauvegarder-vos-données). PostgreSQL seulement. | En général quelques minutes, quelle que soit la taille : le volume du nouveau cluster est créé à partir de l'instantané. |
+| Les instantanés des volumes pris par votre cloud | Jusqu'au temps entre deux instantanés. | En général quelques minutes, quelle que soit la taille : chaque volume est créé à partir de son instantané. |
+| Un dump du PostgreSQL intégré au chart, pris à la main | Tout depuis le dernier que vous avez pris. | La copie de retour, la restauration de PostgreSQL (ci-dessous), et le temps d'arrêter OneUptime et de le redémarrer. |
+
+Pour donner un ordre de grandeur, avec `pg_restore` en un seul job, comme l'exécute `npm run restore`, sur un serveur cloud chargé avec du stockage SSD et PostgreSQL 15 : les 1 200 tables de OneUptime et leurs 4 900 index, sans aucune ligne, ont pris une minute et demie, et une table de 2,5 Go avec trois index, un dump de 370 Mo, a pris une minute. Comptez donc quelques minutes, plus environ une demi-minute pour chaque Go de base de données. Les tables avec beaucoup d'index, et les disques plus lents, prennent plus de temps. Sur certains clouds, un volume créé à partir d'un instantané se lit lentement au début, jusqu'à ce que ses données aient été récupérées depuis l'instantané. Vos propres chiffres viennent d'une répétition : voir [Répéter une restauration](#répéter-une-restauration).
+
+### Pas de restauration à un instant donné
+
+Aucune édition de OneUptime n'a de restauration à un instant donné. Chaque méthode ci-dessus ramène l'instant où sa sauvegarde ou son instantané a été pris, jamais un instant entre deux. Pour restaurer PostgreSQL à n'importe quel instant, son journal d'écriture anticipée doit être archivé au fil de son écriture, ce que OneUptime ne met pas en place :
+
+- **Un PostgreSQL à vous**, avec [pgBackRest](https://pgbackrest.org) ou [WAL-G](https://github.com/wal-g/wal-g) qui archive son journal d'écriture anticipée vers un stockage hors de son serveur.
+- **Un PostgreSQL managé**, comme Amazon RDS, Google Cloud SQL ou Azure Database for PostgreSQL, qui garde la restauration à un instant donné pendant autant de jours que vous le choisissez. Voir [Vers un PostgreSQL managé](/docs/installation/move#vers-un-postgresql-managé).
+- **CloudNativePG avec le [plugin Barman Cloud](https://cloudnative-pg.io/plugin-barman-cloud/)**, qui archive le journal d'écriture anticipée vers un stockage objet. Le chart ne le met pas en place.
+
+ClickHouse n'a pas non plus de restauration à un instant donné : une sauvegarde ClickHouse est l'instant où elle a été prise.
+
+### PostgreSQL et ClickHouse sont sauvegardés à des instants différents
+
+`npm run backup` et l'édition Enterprise sauvegardent d'abord PostgreSQL, puis ClickHouse. La sauvegarde de PostgreSQL est l'instant où son dump a commencé. La sauvegarde de ClickHouse commence une fois le dump terminé, et contient chaque table telle qu'elle était quand ClickHouse l'a lue. ClickHouse contient donc un peu plus : la télémétrie et les journaux des moniteurs des minutes qu'a pris le dump, une demi-minute pour la table de 2,5 Go ci-dessus. Les instantanés de deux volumes sont aussi éloignés que les instants où ils ont été pris, sauf si votre stockage les prend ensemble. Docker Compose garde en général les deux volumes sur un seul disque, et un instantané de ce disque prend les deux au même instant.
+
+Restaurés ensemble, les deux fonctionnent toujours ensemble : la télémétrie de ces minutes peut nommer des moniteurs, des incidents ou des services que le PostgreSQL restauré n'a pas. Restaurez PostgreSQL seul, et ClickHouse garde la télémétrie écrite depuis la sauvegarde, pour des moniteurs et des services qui n'existent peut-être plus.
+
+## Répéter une restauration
+
+Tant qu'une sauvegarde n'a pas été restaurée, vous ne savez pas qu'elle peut l'être. Restaurez-en une là où elle ne remplace rien, vérifiez ce qu'elle contient, et chronométrez-la : ce temps est l'essentiel de votre durée de reprise. Faites-le une fois que vos sauvegardes tournent, après chaque mise à niveau majeure, et tous les quelques mois.
+
+### Répéter sur Docker Compose
+
+`npm run restore` restaure dans une base de données d'un autre nom pendant que OneUptime continue de tourner sur la sienne. Exécutez-le sans `--with-clickhouse`, qui remplacerait les tables de ClickHouse. Entre deux répétitions, `npm run backup -- --verify`, ou `BACKUP_VERIFY=weekly` dans `config.env`, restaure le dump dans un PostgreSQL temporaire et indique s'il se restaure : voir [Vérifier qu'une sauvegarde se restaure](/docs/installation/docker-compose#vérifier-quune-sauvegarde-se-restaure).
+
+:::steps
+#### Diriger la restauration vers une base temporaire
+
+Dans `config.env`, réglez `DATABASE_RESTORE_NAME` sur une base de données qui n'existe pas :
+
+```bash title="config.env"
+DATABASE_RESTORE_NAME=oneuptimedb_rehearsal
+```
+
+#### Y restaurer la sauvegarde la plus récente
+
+```bash
+time npm run restore
+```
+
+Avant qu'il ne pose la question, vérifiez qu'il nomme `oneuptimedb_rehearsal` comme base de données cible. Il vérifie que l'`ENCRYPTION_SECRET` de `config.env` est la clé avec laquelle la sauvegarde a été faite (avec `ENCRYPTION_SECRET_FILE` défini, il ne le peut pas, et le dit), restaure la sauvegarde dans `oneuptimedb_rehearsal`, et laisse OneUptime tourner. Pour répéter avec la copie sortie du serveur, mettez-la d'abord dans le dossier `Backups`, et nommez-la : `npm run restore -- db-<date>T<time>Z-v<version>.backup`.
+
+#### Vérifier ce que contient la base temporaire
+
+```bash
+echo 'SELECT (SELECT count(*) FROM "User") AS users, (SELECT count(*) FROM "Project") AS projects, (SELECT count(*) FROM "Monitor") AS monitors' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d oneuptimedb_rehearsal'
+```
+
+Les nombres sont ceux du jour où la sauvegarde a été faite.
+
+#### Supprimer la base temporaire
+
+```bash
+echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T postgres psql -U "$DATABASE_USERNAME" -d postgres'
+```
+
+Remettez ensuite `DATABASE_RESTORE_NAME` à `oneuptimedb` dans `config.env`, ou à votre `DATABASE_NAME` si vous l'avez changé.
+:::
+
+Une fois par an, répétez la perte du serveur entier : sur un autre serveur, suivez [De Docker Compose à Docker Compose](/docs/installation/move#de-docker-compose-à-docker-compose) avec seulement ce que vous gardez hors du serveur.
+
+### Répéter les sauvegardes de l'édition Enterprise
+
+Répétez sur une installation de préproduction, jamais en production : une restauration remplace les données de l'installation sur laquelle elle s'exécute. Une base de données restaurée apporte aussi les paramètres de sauvegarde de l'installation qui l'a faite : les étapes ci-dessous tiennent donc l'installation de préproduction à l'écart de vos sauvegardes de production. Entre deux répétitions, l'[exercice de restauration](/docs/installation/backups#exercices-de-restauration) hebdomadaire restaure la sauvegarde la plus récente dans des bases temporaires à côté des bases actives, et Configuration du serveur montre quand un exercice a réussi pour la dernière fois.
+
+:::steps
+#### Faire une sauvegarde avec le planning désactivé
+
+En production, dans **Paramètres → Sauvegardes**, cliquez sur **Désactiver les sauvegardes planifiées** dans le menu de la carte de statut, puis sur **Sauvegarder maintenant**. Une fois la sauvegarde terminée, cliquez sur **Activer**. Une installation de préproduction qui restaure cette sauvegarde ne fait aucune sauvegarde à elle.
+
+#### La copier vers un stockage à part
+
+Copiez le dossier de la sauvegarde, `oneuptime/backups/<backup>/` avec tout ce qu'il contient, depuis votre destination vers un bucket ou un conteneur qui ne sert à rien d'autre, au même chemin. L'installation de préproduction lit et écrit alors là, jamais dans vos sauvegardes de production.
+
+#### Installer un OneUptime de préproduction
+
+Installez l'édition Enterprise sur un autre serveur ou cluster, à la version qui a fait la sauvegarde ou à une version plus récente, avec l'`ENCRYPTION_SECRET` de production (voir [Déplacer OneUptime](/docs/installation/move)). Une restauration n'a besoin d'aucune licence : une nouvelle installation en période d'essai peut donc restaurer.
+
+#### Restaurer la sauvegarde en préproduction
+
+Dans **Paramètres → Sauvegardes** en préproduction, configurez son bucket à part comme destination. La sauvegarde y est listée : restaurez-la comme l'indique [Restaurer une sauvegarde](/docs/installation/backups#restaurer-une-sauvegarde), et notez combien de temps cela prend.
+
+#### Vérifier la préproduction, puis la supprimer
+
+Connectez-vous avec un compte de production, retrouvez vos moniteurs, et ouvrez **Santé OneUptime** : il ne liste aucun constat **Secret de chiffrement**. Ne sauvegardez, ne restaurez ni ne supprimez plus de sauvegardes en préproduction : ses paramètres de sauvegarde sont désormais ceux de production. Désinstallez-la, et supprimez son bucket.
+:::
+
+### Répéter sur Kubernetes
+
+- **Le PostgreSQL intégré :** restaurez un dump dans une nouvelle base de données à côté de celle de OneUptime, qui continue de tourner : exécutez les étapes 2 et 3 de [Restore the built-in PostgreSQL from a dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), vérifiez les lignes, puis supprimez la nouvelle base.
+- **CloudNativePG :** restaurez un instantané de volume dans un cluster à part, à côté de celui de OneUptime : exécutez les étapes 1 et 2 de [Restore the CloudNativePG cluster from a volume snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), comparez ses données avec celles de OneUptime, puis supprimez ce cluster : `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+
+## Garder ceci hors du serveur
+
+Une copie sur le propre disque du serveur est perdue avec ce disque. Gardez ceci ailleurs, par exemple dans une autre région ou un autre compte cloud :
+
+- **Les sauvegardes.** Sur Docker Compose, `BACKUP_OFFSITE_DESTINATION` copie chacune d'elles hors du serveur : voir [Copier les sauvegardes hors du serveur](/docs/installation/docker-compose#copier-les-sauvegardes-hors-du-serveur). L'édition Enterprise écrit ses sauvegardes dans le stockage que vous choisissez : choisissez un stockage qui n'est pas sur le même serveur ou cluster. Gardez les instantanés de votre cloud dans une autre région ou un autre compte quand votre cloud le permet.
+- **Les clés.** Sur Docker Compose, `config.env` : `BACKUP_OFFSITE_INCLUDE_CONFIG=true` le copie à côté de chaque sauvegarde, chiffré avec une phrase secrète que vous gardez ailleurs, comme dans un gestionnaire de mots de passe. Une clé que OneUptime lit depuis un fichier (voir [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files)) n'est pas dans cette copie : gardez aussi le fichier. Sur Kubernetes, vos valeurs et le Secret `<release>-secrets` : voir [Copier les valeurs et les clés](/docs/installation/move#copier-les-valeurs-et-les-clés). Sans `ENCRYPTION_SECRET`, OneUptime ne démarre pas sur une base de données restaurée.
+- **La destination des sauvegardes.** Sur l'édition Enterprise, le bucket, sa région ou son point de terminaison, et une clé qui peut le lire. OneUptime les stocke dans la base de données que restaurent les sauvegardes : une nouvelle installation en a donc besoin d'ailleurs pour trouver les sauvegardes.
+- **La licence.** Gardez votre clé de licence : une base de données restaurée ramène sa licence, et une nouvelle, vide, a besoin de la clé pour s'activer. Un jeton de licence hors ligne ne fonctionne que sur l'installation pour laquelle il a été émis. Voir [Licences](/docs/self-hosted/enterprise#licences).
+
+## Quand activer VALKEY_APPEND_ONLY
+
+Valkey contient les files d'attente de OneUptime : les tâches en attente d'exécution, et ce qu'elles lisent, comme la télémétrie déjà acceptée de son expéditeur, les fragments de relecture de session et les requêtes entrantes en attente d'évaluation. Tel qu'il est livré, Valkey ne garde rien sur disque : un redémarrage, par un reboot, une mise à jour de son image ou un plantage, les perd donc. Les tâches répétitives reviennent d'elles-mêmes.
+
+Activez-le quand ce travail compte plus qu'un peu d'espace disque : quand aucune télémétrie acceptée ne doit être perdue, ou quand le serveur redémarre souvent. Sur Docker Compose, définissez-le dans `config.env`, puis exécutez `npm start` :
+
+```bash title="config.env"
+VALKEY_APPEND_ONLY=yes
+```
+
+Valkey écrit alors un fichier append-only sur son volume, avec au plus une seconde de retard, qui prend de l'espace disque jusqu'à environ `VALKEY_MAX_MEMORY`, et de la mémoire pour la copie qu'il fait quand il réécrit le fichier. Mettez le volume sur un SSD : chaque lot mis en file d'attente y est écrit à mesure que la télémétrie arrive. L'activer redémarre Valkey une fois, ce qui perd ce qu'il contient à ce moment-là : faites-le donc pendant que **Santé OneUptime > Files d'attente en arrière-plan** montre des files courtes.
+
+Sur Kubernetes, donnez aux files d'attente un Valkey à elles, qui garde un fichier append-only sur un volume : `valkey.queue.enabled: true`. C'est activé par défaut pour une nouvelle installation avec `scale` réglé sur `medium`, `large` ou `petabyte`, ou avec `highAvailability`. Voir [A separate queue Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
+
+Quand Valkey ne peut pas écrire son fichier, **Santé OneUptime** liste **Persistance Valkey** (`valkey-persistence-failed`).
+
+## Étapes suivantes
+
+:::cards
+- [Sauvegarder et restaurer](/docs/installation/docker-compose#sauvegarder-et-restaurer): `npm run backup` et `npm run restore` sur Docker Compose.
+- [Sauvegardes](/docs/installation/backups): Les sauvegardes de l'édition Enterprise, selon un planning, vers un stockage à vous.
+- [Déplacer OneUptime](/docs/installation/move): Restaurer une installation sur un nouveau serveur ou cluster.
+:::

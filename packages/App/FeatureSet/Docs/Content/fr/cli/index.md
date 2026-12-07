@@ -100,7 +100,7 @@ La liste montre chaque type d'enregistrement avec lequel vous pouvez travailler,
 | `oneuptime login [api-key] [instance-url]` | Vérifie et enregistre une clé API et une adresse comme contexte | [Authentification](/docs/cli/authentication#se-connecter) |
 | `oneuptime context list`, `use`, `current`, `delete` | Liste, change, affiche et supprime les contextes enregistrés | [Authentification](/docs/cli/authentication#contextes) |
 | `oneuptime whoami` | Affiche l'URL et la clé API que la prochaine commande utilisera, et avec `--check` si OneUptime accepte la clé | [Authentification](/docs/cli/authentication#vérifier-ce-que-la-cli-va-utiliser) |
-| `oneuptime doctor` | Vérifie les identifiants, l'accessibilité du serveur, la correspondance de version de la CLI et la santé administrateur | [Référence des commandes](/docs/cli/command-reference#oneuptime-doctor) |
+| `oneuptime doctor` | Vérifie les identifiants, l'accessibilité du serveur et la correspondance de version de la CLI, et, avec une clé API principale, liste ce qu'ont trouvé les propres vérifications du serveur | [Référence des commandes](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Interroge ou suit les journaux applicatifs filtrés par service, gravité ou période | [Référence des commandes](/docs/cli/command-reference#oneuptime-logs) |
 | `oneuptime completion <shell>` | Affiche un script de complétion shell pour `bash`, `zsh` ou `fish` | [Référence des commandes](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Enregistre un déploiement, ou un autre changement, pour les graphiques et OneUptime AI | [Déploiements et changements](/docs/telemetry/change-events) |

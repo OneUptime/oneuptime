@@ -102,7 +102,13 @@ OneUptime은 시작하면서 먼저 데이터베이스를 마이그레이션하�
 kubectl get service --namespace <namespace>
 ```
 
-이름이 `-nginx`로 끝나는 서비스에 `EXTERNAL-IP`가 있습니다. 도메인 이름에 대해 이 주소를 가리키는 DNS 레코드를 만드세요. 도메인 이름을 열고 가입합니다. 새 설치의 첫 계정은 마스터 관리자가 되며, `/admin`에서 관리자 대시보드를 열 수 있습니다.
+이름이 `-nginx`로 끝나는 서비스에 `EXTERNAL-IP`가 있습니다. 도메인 이름에 대해 이 주소를 가리키는 DNS 레코드를 만드세요. 새 설치의 첫 계정은 마스터 관리자가 되며, `/admin`에서 관리자 대시보드를 열 수 있습니다. 이 계정은 설치의 설정 토큰이 들어 있는 가입 링크로만 만들 수 있습니다. 다음 명령은 `<name>` 자리에 설치에 붙인 이름을 넣어 링크를 출력합니다:
+
+```bash
+echo "https://<domain name>/accounts/register?setup=$(kubectl get secret <name>-secrets --namespace <namespace> -o jsonpath='{.data.setup-token}' | base64 -d)"
+```
+
+링크를 열고 가입하세요.
 
 1시간 안에 에디션 라벨에 마켓플레이스를 통해 라이선스를 받은 Enterprise Edition이 표시됩니다. 마스터 관리자는 관리자 대시보드 헤더와 Dashboard 바닥글에서 에디션 라벨을 봅니다.
 

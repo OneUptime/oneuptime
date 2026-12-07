@@ -1,0 +1,236 @@
+# The PROXY protocol, from a load balancer that ends each connection itself
+# (#12980).
+#
+# DigitalOcean's, Hetzner's and Linode's load balancers and an AWS Classic Load
+# Balancer hand the gateway every visitor from an address of their own,
+# whatever nginx.service.externalTrafficPolicy says, so OneUptime counted every
+# visitor as one. Most can send the PROXY protocol, which names the visitor.
+# nginx.proxyProtocol.enabled has the gateway take only connections that open
+# with it on its Service's ports, and the visitor's address from those that
+# come from nginx.proxyProtocol.trustedAddresses:
+#
+#   - nothing changes while it is off, so an upgrade restarts no gateway;
+#   - it is refused without an address to trust, and behind an ingress
+#     controller or a Gateway of yours, which sends the gateway none;
+#   - helm test opens its requests to the gateway with the protocol;
+#   - the note on node addresses is not said: the protocol names each visitor
+#     whatever the policy.
+suite: the PROXY protocol on the gateway
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: leaves the gateway as it was while it is off
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_PROXY_PROTOCOL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES
+          any: true
+
+  - it: leaves it as it was with addresses but the switch off
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.proxyProtocol.enabled: false
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_PROXY_PROTOCOL
+          any: true
+
+  - it: hands the gateway's script the switch and the addresses to trust, in one line
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+        - 192.0.2.10
+        - 2001:db8::/32
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_PROXY_PROTOCOL
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES
+            value: 10.0.0.0/8,192.0.2.10,2001:db8::/32
+
+  - it: keeps the probes on 7851, which takes no PROXY protocol
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+          value: 7851
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.port
+          value: 7851
+
+  - it: refuses the switch without an address to trust
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.proxyProtocol.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.proxyProtocol.enabled needs nginx.proxyProtocol.trustedAddresses: the addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8 for your nodes' network. The gateway takes the visitor's address from the PROXY protocol of those connections alone."
+
+  - it: refuses it with an empty list too
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses: []
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.proxyProtocol.enabled needs nginx.proxyProtocol.trustedAddresses: the addresses and CIDR ranges connections reach the gateway's pods from, such as 10.0.0.0/8 for your nodes' network. The gateway takes the visitor's address from the PROXY protocol of those connections alone."
+
+  - it: refuses a host name among the addresses
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - lb.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/proxyProtocol/trustedAddresses/0': 'lb.example.com' does not match pattern '^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$'
+
+  - it: refuses an address with a port, or a range with no prefix length after its slash
+    templates:
+      - templates/nginx.yaml
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+        - 192.0.2.10:443
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            oneuptime:
+            - at '/nginx/proxyProtocol/trustedAddresses/1': '192.0.2.10:443' does not match pattern '^([0-9]{1,3}([.][0-9]{1,3}){3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:]*(/[0-9]{1,3})?)$'
+
+  - it: takes IPv4 and IPv6 addresses and ranges
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 192.0.2.10
+        - 10.0.0.0/8
+        - 2001:db8::/32
+        - fd00::1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES
+            value: "192.0.2.10,10.0.0.0/8,2001:db8::/32,fd00::1"
+
+  - it: refuses it behind an ingress controller of yours, which sends the gateway no PROXY protocol
+    templates:
+      - templates/nginx.yaml
+    set:
+      ingress.enabled: true
+      ingress.className: nginx
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.proxyProtocol.enabled has the gateway take only connections that open with the PROXY protocol, and your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) sends it none, so the gateway would refuse everyone they pass on. Have the load balancer in front of your controller send the PROXY protocol to the controller instead, and turn nginx.proxyProtocol.enabled off."
+
+  - it: refuses it behind a Gateway of yours too
+    templates:
+      - templates/nginx.yaml
+    set:
+      host: oneuptime.example.com
+      gatewayApi.enabled: true
+      gatewayApi.parentRefs:
+        - name: eg
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - failedTemplate:
+          errorMessage: "nginx.proxyProtocol.enabled has the gateway take only connections that open with the PROXY protocol, and your ingress controller or Gateway (ingress.enabled, gatewayApi.enabled) sends it none, so the gateway would refuse everyone they pass on. Have the load balancer in front of your controller send the PROXY protocol to the controller instead, and turn nginx.proxyProtocol.enabled off."
+
+  - it: has helm test open its requests to the gateway with the protocol
+    templates:
+      - templates/tests/test.yaml
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_GATEWAY_PROXY_PROTOCOL
+            value: "true"
+
+  - it: has helm test ask the gateway as it always did while it is off
+    templates:
+      - templates/tests/test.yaml
+    asserts:
+      - notContains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_TEST_GATEWAY_PROXY_PROTOCOL
+          any: true
+
+  - it: does not say OneUptime sees visitors at a node's address, which the protocol names whatever the policy
+    templates:
+      - templates/NOTES.txt
+    set:
+      nginx.proxyProtocol.enabled: true
+      nginx.proxyProtocol.trustedAddresses:
+        - 10.0.0.0/8
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "OneUptime sees visitors at a node's address"
+
+  - it: names the setting in that note while it is off
+    templates:
+      - templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: 'A load balancer that ends the connection itself hides\s+the address from the cluster either way: have it send the PROXY protocol, and\s+set nginx\.proxyProtocol\.enabled'

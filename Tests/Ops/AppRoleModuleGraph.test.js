@@ -24,6 +24,11 @@
  *   - a worker loads its jobs, workflows and runbooks and the telemetry
  *     queues' consumers, and none of the HTTP API, MCP, the frontends,
  *     sign-in, the docs' routes or the telemetry routes;
+ *   - a critical worker (#12914) loads the workers' jobs, the telemetry
+ *     queues' consumers and the hooks of Notification and Runbook its jobs
+ *     need, and none of the workflows, the Runbook feature set, the HTTP
+ *     API, MCP, the frontends, sign-in, the docs' routes or the telemetry
+ *     routes;
  *   - a status page process loads the frontends, sign-in and the API, and
  *     none of the docs, MCP, the workers' jobs or the telemetry routes;
  *   - no role loads the schema migrations' list: every process waits on
@@ -67,11 +72,13 @@ const FEATURE_SET_FOLDERS = {
 
 /*
  * What Index.ts imports besides the feature sets, and when: Notification's
- * process hooks and the docs reader where the jobs run without those feature
- * sets (AppRole.needsNotificationHooks, AppRole.needsDocsReader), and the
- * telemetry queues' consumers wherever queue workers run.
+ * process hooks, Runbook's and the docs reader where the jobs run without
+ * those feature sets (AppRole.needsNotificationHooks,
+ * AppRole.needsRunbookHooks, AppRole.needsDocsReader), and the telemetry
+ * queues' consumers wherever queue workers run.
  */
 const NOTIFICATION_HOOKS = "./FeatureSet/Notification/ProcessHooks";
+const RUNBOOK_HOOKS = "./FeatureSet/Runbook/ProcessHooks";
 const DOCS_READER = "./FeatureSet/Docs/Utils/AIDocsReader";
 const DOCS_FEEDBACK_STORE = "./FeatureSet/Docs/Utils/DocsFeedbackStore";
 const TELEMETRY_CONSUMERS =
@@ -88,6 +95,7 @@ const ROLE_TIERS = {
   "telemetry-writer": { queueWorkers: false },
   "status-page": { queueWorkers: false },
   worker: { queueWorkers: true },
+  "critical-worker": { queueWorkers: true },
 };
 
 const NOT_CODE =
@@ -253,6 +261,9 @@ function importsOf(role) {
   ) {
     specifiers.push(NOTIFICATION_HOOKS);
   }
+  if (featureSets.includes("workers") && !featureSets.includes("runbook")) {
+    specifiers.push(RUNBOOK_HOOKS);
+  }
   if (featureSets.includes("workers") && !featureSets.includes("docs")) {
     specifiers.push(DOCS_READER);
   }
@@ -365,8 +376,9 @@ describe("App/Index.ts imports each feature set where it starts it", () => {
     },
   );
 
-  test("Notification's hooks and the docs reader, where the jobs run without those feature sets", () => {
+  test("Notification's hooks, Runbook's and the docs reader, where the jobs run without those feature sets", () => {
     const notification = ifOn(source, 'isFeatureSetEnabled("notification")');
+    const runbook = ifOn(source, 'isFeatureSetEnabled("runbook")');
     const docs = ifOn(source, 'isFeatureSetEnabled("docs")');
 
     expect(importsInside(notification.elseStatement)).toEqual([
@@ -374,6 +386,10 @@ describe("App/Index.ts imports each feature set where it starts it", () => {
     ]);
     expect(notification.elseStatement.expression.getText(source)).toBe(
       "AppRole.needsNotificationHooks(APP_ROLE_SETTINGS)",
+    );
+    expect(importsInside(runbook.elseStatement)).toEqual([RUNBOOK_HOOKS]);
+    expect(runbook.elseStatement.expression.getText(source)).toBe(
+      "AppRole.needsRunbookHooks(APP_ROLE_SETTINGS)",
     );
     expect(importsInside(docs.elseStatement)).toEqual([DOCS_READER]);
     expect(docs.elseStatement.expression.getText(source)).toBe(
@@ -396,6 +412,7 @@ describe("App/Index.ts imports each feature set where it starts it", () => {
         return `./FeatureSet/${folder}/Index`;
       }),
       NOTIFICATION_HOOKS,
+      RUNBOOK_HOOKS,
       DOCS_READER,
       DOCS_FEEDBACK_STORE,
       TELEMETRY_CONSUMERS,
@@ -472,6 +489,61 @@ describe("what each role loads", () => {
       expect({ specifier, loaded: files.has(repoPath(specifier)) }).toEqual({
         specifier,
         loaded: true,
+      });
+    }
+    expect(
+      under(
+        files,
+        [
+          "APIReference/",
+          "MCP/",
+          "Frontend/",
+          "Identity/",
+          "Install/",
+          "BaseAPI/",
+          "Telemetry/API/",
+          "Notification/API/",
+          "Docs/Index.ts",
+        ].map((folder) => {
+          return `${FEATURE_SET}${folder}`;
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  /*
+   * The critical worker (#12914) works the queues of incidents, paging and
+   * the probes' results: the Workers feature set, with Notification's and
+   * Runbook's hooks its jobs need - an incident's rules start runbooks, its
+   * notifications are written down - and the telemetry queues' consumers
+   * (MonitorIngest, TelemetryMonitorEvaluation), and nothing else: neither
+   * the workflows nor the Runbook feature set, whose queues the worker
+   * keeps.
+   */
+  test("critical-worker: the workers' jobs, the telemetry consumers and the hooks its jobs need, and none of the workflows, the Runbook feature set, the API, MCP, the frontends, sign-in or the telemetry routes", async () => {
+    const files = await reached("critical-worker");
+
+    for (const specifier of [
+      "./FeatureSet/Workers/Index",
+      TELEMETRY_CONSUMERS,
+      NOTIFICATION_HOOKS,
+      RUNBOOK_HOOKS,
+      DOCS_READER,
+    ]) {
+      expect({ specifier, loaded: files.has(repoPath(specifier)) }).toEqual({
+        specifier,
+        loaded: true,
+      });
+    }
+    for (const specifier of [
+      "./FeatureSet/Workflow/Index",
+      "./FeatureSet/Runbook/Index",
+      "./FeatureSet/Notification/Index",
+      "./FeatureSet/Telemetry/Index",
+    ]) {
+      expect({ specifier, loaded: files.has(repoPath(specifier)) }).toEqual({
+        specifier,
+        loaded: false,
       });
     }
     expect(
@@ -574,6 +646,7 @@ describe("the image keeps every feature set", () => {
         return `./FeatureSet/${folder}/Index`;
       }),
       NOTIFICATION_HOOKS,
+      RUNBOOK_HOOKS,
       DOCS_READER,
       DOCS_FEEDBACK_STORE,
       TELEMETRY_CONSUMERS,

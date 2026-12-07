@@ -314,6 +314,12 @@ Als de openbare notities van uw project goedgekeurd moeten worden en u Microsoft
 Microsoft weigerde het bericht omdat de bot niet in dat team zit. Voeg de app toe aan het team (zie [Microsoft Teams koppelen](#microsoft-teams-koppelen)) of, voor een privékanaal, aan het kanaal zelf. De app aan één team toevoegen doet niets voor de andere.
 :::
 
+:::details De Microsoft Teams-kaart of een regel zegt Werkt niet
+De Microsoft Teams-kaart van het project zegt **Werkt niet**, sinds wanneer en wat Microsoft Teams zei, wanneer Microsoft Teams elk bericht weigert dat OneUptime voor het project plaatst: een Teams-beheerder heeft de app geblokkeerd (`403 BotDisabledByAdmin`), of de verbinding is haar toegang kwijt (`401`, `403`). OneUptime merkt het bij het eerste bericht dat Microsoft weigert. De Projecteigenaren en Projectbeheerders krijgen elke keer dat het gebeurt één e-mail, en **Inrichtingsstatus** noemt het. Deblokkeer de app in het Teams-beheercentrum als hij geblokkeerd was, en druk dan op **Opnieuw verbinden** op de kaart, wat een Microsoft 365-beheerder opnieuw om toestemming vraagt: de meldingsregels blijven behouden.
+
+Een regel waarvan het team of het kanaal de berichten weigert, omdat de app niet in het team zit of het kanaal is verwijderd, zegt **Werkt niet** op zijn kaart en in **Meldingsregels**, met wat Microsoft zei. Voeg de app toe aan het team, of kies een ander kanaal in de regel. Het volgende bericht dat daar wordt geplaatst, wist dit, en het bewerken van de regel ook. Als Microsoft het druk heeft (`429`, `503`), wordt er niets gemarkeerd.
+:::
+
 :::details Microsoft Teams is niet gekoppeld
 Als Microsoft je zonder koppeling terugstuurt, zegt de pagina waarop je begon **Microsoft Teams is niet verbonden**, en één zin zegt waarom: je hebt het recht niet, de link was al gebruikt of verlopen, je bent bij een andere Microsoft 365-organisatie aangemeld, of je organisatie heeft nog geen teams. Zie [Het verbinden is niet afgerond](/docs/self-hosted/microsoft-teams-integration#het-verbinden-is-niet-afgerond) voor elke zin en wat je moet doen.
 :::

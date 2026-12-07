@@ -173,6 +173,16 @@ if [ -z "${INGEST_PORT:-}" ]; then
 fi
 export INGEST_PORT
 
+# Your own certificate for HOST (SSL_CERTIFICATE_FILE and
+# SSL_CERTIFICATE_KEY_FILE, #12971), copied where nginx's server for HOST
+# reads it before nginx starts, so it is served from the first connection
+# rather than a temporary one. A pair that cannot be served is said, and
+# nginx starts all the same; the certificate sidecar reads the files again
+# every minute after this (HostCertificate.js).
+if [ -n "${SSL_CERTIFICATE_FILE:-}${SSL_CERTIFICATE_KEY_FILE:-}" ]; then
+  node HostCertificate.js --install /etc/nginx/certs || true
+fi
+
 # Run envsubst on template
 /etc/nginx/envsubst-on-templates.sh
 
