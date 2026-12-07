@@ -571,6 +571,28 @@ export interface AIInsightImpactPriorityEvidence {
   scoredAt: string;
 }
 
+// One file matched in CODEOWNERS for an insight's broken or slow code.
+export interface CodeOwnersMatchedFileEvidence {
+  filePath: string;
+  owners: Array<string>;
+}
+
+/*
+ * Code-owner routing resolved from a connected repository's CODEOWNERS file
+ * during insight triage (#13184): tells engineers, AI triage, and downstream
+ * notifications which teams and handles own the code behind the finding.
+ */
+export interface CodeOwnersInsightEvidence {
+  codeRepositoryId?: string | undefined;
+  repositoryFullName: string;
+  codeOwnersPath: string;
+  owners: Array<string>;
+  userHandles: Array<string>;
+  teamHandles: Array<string>;
+  emails: Array<string>;
+  matchedFiles: Array<CodeOwnersMatchedFileEvidence>;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -584,6 +606,7 @@ export interface AIInsightEvidence {
   log?: LogInsightEvidence | undefined;
   metric?: MetricInsightEvidence | undefined;
   impactPriority?: AIInsightImpactPriorityEvidence | undefined;
+  codeOwners?: CodeOwnersInsightEvidence | undefined;
 }
 
 export default AIInsightEvidence;

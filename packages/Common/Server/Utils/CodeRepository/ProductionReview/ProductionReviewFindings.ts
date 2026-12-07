@@ -18,6 +18,10 @@ import {
   normalizeExceptionText,
   sanitizeStackTrace,
 } from "../../Telemetry/ExceptionSanitizer";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
+import { ResolvedStackFrame } from "../../../../Types/Telemetry/SourceMap";
 import {
   extractCandidatePathsFromStackTrace,
   findPathsWithLineNumber,
@@ -95,7 +99,45 @@ import PositiveNumber from "../../../../Types/PositiveNumber";
 
 // How far back an exception counts, and incidents and deploys.
 const EXCEPTION_GROUPS_PER_FILE: number = 25;
+const SOURCE_MAPPED_EXCEPTION_GROUPS_LIMIT: number = 50;
+const SOURCE_MAP_REVIEW_TIMEOUT_MS: number = 5000;
 const MAX_FILE_NAMES_SEARCHED: number = 20;
+
+const SOURCE_MAPPED_FILE_EXTENSIONS: ReadonlySet<string> = new Set<string>([
+  "js",
+  "mjs",
+  "cjs",
+  "jsx",
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "vue",
+  "svelte",
+]);
+
+function hasSourceMappedLanguageFiles(changed: ChangedCode): boolean {
+  for (const file of changed.files) {
+    const paths: Array<string> = file.previousPath
+      ? [file.path, file.previousPath]
+      : [file.path];
+
+    for (const filePath of paths) {
+      const lastDot: number = filePath.lastIndexOf(".");
+      const lastSlash: number = filePath.lastIndexOf("/");
+
+      if (lastDot > lastSlash && lastDot < filePath.length - 1) {
+        const ext: string = filePath.slice(lastDot + 1).toLowerCase();
+
+        if (SOURCE_MAPPED_FILE_EXTENSIONS.has(ext)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
 const MAX_INCIDENTS_READ: number = 50;
 const MAX_STACK_TRACE_LINES: number = 200;
 const MAX_STACK_TRACE_LINE_LENGTH: number = 2000;
@@ -242,20 +284,117 @@ function readFramePaths(frameLine: string): Array<string> {
 }
 
 /*
+ * Matches source-map-resolved stack frames against a pull request's changed
+ * files, base lines, and functions — preferring the closest match
+ * (ChangedLine < ChangedFunction < ChangedFile). Pure and deterministic.
+ */
+export function matchResolvedExceptionFrames(data: {
+  frames: Array<ResolvedStackFrame>;
+  changed: ChangedCode;
+}): ExceptionFrameMatch | null {
+  let best: ExceptionFrameMatch | null = null;
+
+  for (const frame of data.frames.slice(0, MAX_STACK_TRACE_LINES)) {
+    const isResolved: boolean = Boolean(
+      frame.resolved && frame.originalFileName,
+    );
+    const rawPath: string = isResolved
+      ? ExceptionStackFrameEnricher.stripSourcePathQueryAndHash(
+          frame.originalFileName!,
+        )
+      : frame.fileName;
+
+    if (!rawPath) {
+      continue;
+    }
+
+    const match: ChangedFileMatch | null = matchChangedFile(
+      rawPath,
+      data.changed.files,
+    );
+
+    if (!match) {
+      continue;
+    }
+
+    const lineNumber: number | undefined = isResolved
+      ? frame.originalLineNumber && frame.originalLineNumber > 0
+        ? frame.originalLineNumber
+        : undefined
+      : frame.lineNumber > 0
+        ? frame.lineNumber
+        : undefined;
+
+    const candidateFunction: string =
+      (isResolved ? frame.originalFunctionName : undefined) ||
+      frame.functionName ||
+      "";
+    const lastSegment: string = candidateFunction
+      ? lastNameSegment(candidateFunction)
+      : "";
+
+    const functionName: string | undefined = candidateFunction
+      ? match.file.functionNames.find((name: string): boolean => {
+          return (
+            name === lastSegment || containsIdentifier(candidateFunction, name)
+          );
+        })
+      : undefined;
+
+    const where: ProductionReviewWhere =
+      lineNumber !== undefined &&
+      isLineInRanges(lineNumber, match.file.baseLines)
+        ? ProductionReviewWhere.ChangedLine
+        : functionName
+          ? ProductionReviewWhere.ChangedFunction
+          : ProductionReviewWhere.ChangedFile;
+
+    if (!best || WHERE_RANK[where] < WHERE_RANK[best.where]) {
+      best = {
+        file: match.file,
+        path: match.file.path,
+        line: lineNumber,
+        functionName,
+        where,
+      };
+    }
+
+    if (best.where === ProductionReviewWhere.ChangedLine) {
+      return best;
+    }
+  }
+
+  return best;
+}
+
+/*
  * Where a stack trace runs through the change, at its closest: a frame at a
  * base line the change touches, else one in a function it changes, else one
  * anywhere in a changed file - the topmost of its kind. Null when no frame
  * runs through a changed file. Read line by line, in time in line with the
- * trace (a few hundred lines of it at most).
+ * trace (a few hundred lines of it at most). When source-map-resolved frames
+ * are provided, they are matched first and the closer match wins.
  */
 export function matchExceptionFrames(data: {
   stackTrace: string;
   changed: ChangedCode;
+  resolvedFrames?: Array<ResolvedStackFrame> | undefined;
 }): ExceptionFrameMatch | null {
+  let best: ExceptionFrameMatch | null =
+    data.resolvedFrames && data.resolvedFrames.length > 0
+      ? matchResolvedExceptionFrames({
+          frames: data.resolvedFrames,
+          changed: data.changed,
+        })
+      : null;
+
+  if (best?.where === ProductionReviewWhere.ChangedLine) {
+    return best;
+  }
+
   const lines: Array<string> = data.stackTrace
     .split("\n")
     .slice(0, MAX_STACK_TRACE_LINES);
-  let best: ExceptionFrameMatch | null = null;
 
   for (let index: number = 0; index < lines.length; index++) {
     const line: string = lines[index]!.slice(0, MAX_STACK_TRACE_LINE_LENGTH);
@@ -848,6 +987,21 @@ export default class ProductionReviewFindings {
     let groups: Array<TelemetryException>;
 
     try {
+      const exceptionSelect: Record<string, boolean> = {
+        _id: true,
+        primaryEntityId: true,
+        exceptionType: true,
+        stackTrace: true,
+        fingerprint: true,
+        occuranceCount: true,
+        firstSeenAt: true,
+        lastSeenAt: true,
+        firstSeenInRelease: true,
+        lastSeenInRelease: true,
+        unhandled: true,
+        isArchived: true,
+      };
+
       const reads: Array<Array<TelemetryException>> = await Promise.all(
         fileNames
           .slice(0, MAX_FILE_NAMES_SEARCHED)
@@ -859,18 +1013,7 @@ export default class ProductionReviewFindings {
                 lastSeenAt: QueryHelper.greaterThanEqualTo(since),
                 stackTrace: QueryHelper.search(fileName),
               } as never,
-              select: {
-                _id: true,
-                primaryEntityId: true,
-                exceptionType: true,
-                stackTrace: true,
-                fingerprint: true,
-                occuranceCount: true,
-                firstSeenAt: true,
-                lastSeenAt: true,
-                unhandled: true,
-                isArchived: true,
-              },
+              select: exceptionSelect as never,
               sort: { occuranceCount: SortOrder.Descending },
               limit: EXCEPTION_GROUPS_PER_FILE,
               skip: 0,
@@ -893,10 +1036,133 @@ export default class ProductionReviewFindings {
         }
       }
 
+      /*
+       * Minified JS/TS stack traces carry bundle paths (e.g.
+       * `dist/main.a8f1b2.js`), so a substring search for `charge.ts` never
+       * finds them. When the PR changes JS/TS/web files and any of this
+       * repository's services have uploaded source maps, pull a bounded slice
+       * of those services' top recent exceptions so their frames can be
+       * resolved through the source maps and matched against the PR diff.
+       */
+      if (hasSourceMappedLanguageFiles(data.changed) && serviceIds.length > 0) {
+        const sourceMappedServices: Array<ObjectID> =
+          await ExceptionStackFrameEnricher.getServicesWithSourceMaps({
+            projectId: data.projectId,
+            serviceIds,
+          });
+
+        if (sourceMappedServices.length > 0) {
+          const sourceMappedGroups: Array<TelemetryException> =
+            await TelemetryExceptionService.findBy({
+              query: {
+                projectId: data.projectId,
+                primaryEntityId: QueryHelper.any(sourceMappedServices),
+                lastSeenAt: QueryHelper.greaterThanEqualTo(since),
+              } as never,
+              select: exceptionSelect as never,
+              sort: { occuranceCount: SortOrder.Descending },
+              limit: SOURCE_MAPPED_EXCEPTION_GROUPS_LIMIT,
+              skip: 0,
+              props: { isRoot: true, tenantId: data.projectId },
+            }).catch((error: unknown): Array<TelemetryException> => {
+              logger.debug(
+                `Production review: could not read source-mapped service exceptions: ${error}`,
+              );
+              return [];
+            });
+
+          for (const group of sourceMappedGroups) {
+            if (group._id && group.isArchived !== true) {
+              byId.set(group._id.toString(), group);
+            }
+          }
+        }
+      }
+
       groups = Array.from(byId.values());
     } catch (error) {
       logger.warn(`Production review: could not read exceptions: ${error}`);
       return null;
+    }
+
+    const sanitizedTraces: Array<string> = groups.map(
+      (group: TelemetryException): string => {
+        return sanitizeStackTrace(group.stackTrace || "");
+      },
+    );
+
+    const initialMatches: Array<ExceptionFrameMatch | null> = groups.map(
+      (
+        _group: TelemetryException,
+        index: number,
+      ): ExceptionFrameMatch | null => {
+        return matchExceptionFrames({
+          stackTrace: sanitizedTraces[index]!,
+          changed: data.changed,
+        });
+      },
+    );
+
+    const pendingEnrichmentIndexes: Array<number> = [];
+
+    for (let i: number = 0; i < groups.length; i++) {
+      const group: TelemetryException = groups[i]!;
+
+      if (initialMatches[i]?.where === ProductionReviewWhere.ChangedLine) {
+        continue;
+      }
+
+      if (
+        group.primaryEntityId &&
+        data.servicesById.has(group.primaryEntityId.toString().toLowerCase()) &&
+        (group.lastSeenInRelease || group.firstSeenInRelease) &&
+        sanitizedTraces[i]!.trim().length > 0
+      ) {
+        pendingEnrichmentIndexes.push(i);
+      }
+    }
+
+    if (pendingEnrichmentIndexes.length > 0) {
+      const enrichments: Array<EnrichedExceptionStackTrace> =
+        await ExceptionStackFrameEnricher.enrichBatch(
+          pendingEnrichmentIndexes.map((idx: number) => {
+            const group: TelemetryException = groups[idx]!;
+            return {
+              projectId: data.projectId,
+              serviceId: group.primaryEntityId!,
+              serviceVersion: group.lastSeenInRelease || null,
+              fallbackServiceVersion: group.firstSeenInRelease || null,
+              stackTrace: sanitizedTraces[idx]!,
+              includeSnippets: false,
+            };
+          }),
+          { totalTimeoutMs: SOURCE_MAP_REVIEW_TIMEOUT_MS },
+        );
+
+      for (let i: number = 0; i < pendingEnrichmentIndexes.length; i++) {
+        const groupIndex: number = pendingEnrichmentIndexes[i]!;
+        const enriched: EnrichedExceptionStackTrace | undefined =
+          enrichments[i];
+
+        if (!enriched || enriched.resolvedCount === 0) {
+          continue;
+        }
+
+        const resolvedMatch: ExceptionFrameMatch | null = matchExceptionFrames({
+          stackTrace: sanitizedTraces[groupIndex]!,
+          resolvedFrames: enriched.frames,
+          changed: data.changed,
+        });
+
+        if (
+          resolvedMatch &&
+          (!initialMatches[groupIndex] ||
+            WHERE_RANK[resolvedMatch.where] <
+              WHERE_RANK[initialMatches[groupIndex]!.where])
+        ) {
+          initialMatches[groupIndex] = resolvedMatch;
+        }
+      }
     }
 
     const matched: Array<{
@@ -904,11 +1170,9 @@ export default class ProductionReviewFindings {
       match: ExceptionFrameMatch;
     }> = [];
 
-    for (const group of groups) {
-      const match: ExceptionFrameMatch | null = matchExceptionFrames({
-        stackTrace: sanitizeStackTrace(group.stackTrace || ""),
-        changed: data.changed,
-      });
+    for (let i: number = 0; i < groups.length; i++) {
+      const group: TelemetryException = groups[i]!;
+      const match: ExceptionFrameMatch | null = initialMatches[i] || null;
 
       if (
         match &&

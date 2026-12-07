@@ -37,6 +37,7 @@ import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import JobRotation, { JobRotationRun } from "Common/Server/Utils/JobRotation";
+import CiFailureAutoRepair from "Common/Server/Utils/AI/CodeFix/CiFailureAutoRepair";
 
 /**
  * Syncs the state of AI-agent-created pull requests from their host - GitHub,
@@ -254,6 +255,21 @@ export async function syncPullRequestOnCodeHost(data: {
       label: `${pullRequest.repoOrganizationName}/${pullRequest.repoName}#${pullRequest.pullRequestNumber}`,
       taskTypeByRunId: data.taskTypeByRunId,
     });
+
+    /*
+     * Polling backstop for GitLab/Forgejo CI auto-repair (#13179): when an
+     * open OneUptime-authored PR is observed with failing CI, ask
+     * CiFailureAutoRepair whether a bounded repair revision should be queued.
+     */
+    if (
+      read.state === PullRequestState.Open &&
+      read.ci?.conclusion === FixPullRequestCiStatus.Red
+    ) {
+      await CiFailureAutoRepair.tryEnqueueFromPolling({
+        pullRequest,
+        taskTypeByRunId: data.taskTypeByRunId,
+      });
+    }
   } catch (error) {
     // One unreachable pull request must not stop the sweep.
     logger.error(
@@ -292,9 +308,13 @@ RunCron(
           projectId: true,
           aiRunId: true,
           pullRequestNumber: true,
+          pullRequestState: true,
+          pullRequestUrl: true,
+          codeRepositoryId: true,
           repoOrganizationName: true,
           repoName: true,
           headRefName: true,
+          baseRefName: true,
           ciStatus: true,
           ciStatusAt: true,
           codeRepository: {
@@ -535,6 +555,24 @@ RunCron(
           label: `${organizationName}/${repositoryName}#${pullRequest.pullRequestNumber}`,
           taskTypeByRunId: taskTypeByRunId,
         });
+
+        /*
+         * Polling backstop for missed GitHub check_run / workflow_run webhooks
+         * (#13179): when an open OneUptime-authored PR is observed with red CI,
+         * ask CiFailureAutoRepair whether a bounded repair revision is due.
+         */
+        if (
+          merge.state === PullRequestState.Open &&
+          ci?.conclusion === FixPullRequestCiStatus.Red
+        ) {
+          await CiFailureAutoRepair.tryEnqueueFromPolling({
+            pullRequest,
+            installationId,
+            organizationName,
+            repositoryName,
+            taskTypeByRunId,
+          });
+        }
       } catch (error) {
         if (error instanceof GitHubInstallationNotFoundError) {
           deadInstallationIds.add(installationId);

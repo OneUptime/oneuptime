@@ -69,6 +69,7 @@ import { CodeHost } from "../../../../Types/CodeRepository/CodeHost";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import DataSecurityLinkedFixLive from "../../DataSecurity/DataSecurityLinkedFixLive";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
   CHECK_EVERY_MINUTES,
@@ -565,7 +566,7 @@ export default class FixProductionVerifier {
         }),
       ]);
 
-    const verdict: FixProductionVerdict = decideWatchVerdict({
+    const targetVerdict: FixProductionVerdict = decideWatchVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       occurrencesSinceDeploy,
@@ -573,6 +574,16 @@ export default class FixProductionVerifier {
       // The same words every check, so an unchanged watch writes nothing.
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId: exception.primaryEntityId,
+        shipped,
+        now: run.now,
+        excludeExceptionFingerprints: fingerprints,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -754,7 +765,7 @@ export default class FixProductionVerifier {
       }
     }
 
-    const verdict: FixProductionVerdict = decideOperationFailureVerdict({
+    const targetVerdict: FixProductionVerdict = decideOperationFailureVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: {
@@ -765,6 +776,15 @@ export default class FixProductionVerifier {
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
       operationName: baseline.spanName,
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
@@ -947,7 +967,7 @@ export default class FixProductionVerifier {
       props: { isRoot: true },
     });
 
-    const verdict: FixProductionVerdict = decideMissingStackTraceVerdict({
+    const targetVerdict: FixProductionVerdict = decideMissingStackTraceVerdict({
       deployedAt: shipped.deployedAt,
       now: run.now,
       baseline: {
@@ -958,6 +978,15 @@ export default class FixProductionVerifier {
       deployLabel: FixProductionVerifier.deployLabelOf(shipped),
       serviceLabel: service?.name ? quoteName(service.name) : "the service",
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
