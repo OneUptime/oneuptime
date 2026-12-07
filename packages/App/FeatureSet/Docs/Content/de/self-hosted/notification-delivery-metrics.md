@@ -133,7 +133,7 @@ Status kommen nur dort an, wo der Anbieter sie melden kann:
 - SMS und Anrufe: über Twilio, wenn Twilio Ihren Server unter seinem `HOST` erreichen kann (siehe [Twilio-Integration](/docs/self-hosted/twilio-integration#3-netzwerkzugriff-konfigurieren)). Das SMS- und Anruf-Gateway meldet keine.
 - WhatsApp: wenn der Webhook von Meta für Ihre Installation eingerichtet ist.
 - Push: aus den Quittungen von Expo, die OneUptime etwa 15 Minuten nach dem Push liest, auch über das Push-Relay. Die Installation, die den Push gesendet hat, zählt ihn.
-- E-Mail: für eine über die eigenen Einstellungen des Servers gesendete E-Mail, wenn der Server die Ereignisse seines Maildienstes liest (siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#read-bounces-and-spam-complaints)).
+- E-Mail: für eine über die eigenen Einstellungen des Servers gesendete E-Mail, wenn der Server die Ereignisse seines Maildienstes liest (siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen)).
 - Telegram, Webhooks, Chat und benutzerdefinierte Kanäle melden keinen endgültigen Status.
 
 ## Wie ein Alarm gemessen wird

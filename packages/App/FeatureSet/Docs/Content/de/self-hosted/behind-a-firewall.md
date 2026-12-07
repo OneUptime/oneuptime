@@ -82,7 +82,7 @@ Warnungen zu senden und zu bestätigen braucht keinen eingehenden Zugriff. Meta 
 
 ### E-Mail
 
-Zum Senden von E-Mails ist nichts eingehend nötig. Um Unzustellbarkeitsmeldungen und Spam-Beschwerden zu lesen, sendet der Maildienst des Servers sie an `POST /api/notification/email/events/<mail service>`, etwa `/api/notification/email/events/sendgrid`; ohne sie bleibt eine E-Mail, die nach der Annahme durch den Maildienst unzustellbar war, im E-Mail-Protokoll auf **Erfolg**. Jeder Maildienst signiert seine Ereignisse, und OneUptime lehnt jedes Ereignis ab, das nicht mit dem signiert ist, was Sie gespeichert haben: siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+Zum Senden von E-Mails ist nichts eingehend nötig. Um Unzustellbarkeitsmeldungen und Spam-Beschwerden zu lesen, sendet der Maildienst des Servers sie an `POST /api/notification/email/events/<mail service>`, etwa `/api/notification/email/events/sendgrid`; ohne sie bleibt eine E-Mail, die nach der Annahme durch den Maildienst unzustellbar war, im E-Mail-Protokoll auf **Erfolg**. Jeder Maildienst signiert seine Ereignisse, und OneUptime lehnt jedes Ereignis ab, das nicht mit dem signiert ist, was Sie gespeichert haben: siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen).
 
 ### Slack und Microsoft Teams
 
