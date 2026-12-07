@@ -53,6 +53,10 @@ import {
   sanitizeExceptionMessage,
   sanitizeStackTrace,
 } from "../Utils/Telemetry/ExceptionSanitizer";
+import { ResolvedStackFrame } from "../../Types/Telemetry/SourceMap";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../Utils/Telemetry/ExceptionStackFrameEnricher";
 import ToolResultSerializer from "../Utils/AI/Toolbox/Serializer";
 import OpenPullRequestCap, {
   OpenPullRequestCapDecision,
@@ -626,6 +630,8 @@ export default class AIAgentDataAPI {
                 aiClassification: true,
                 primaryEntityId: true,
                 primaryEntityType: true,
+                firstSeenInRelease: true,
+                lastSeenInRelease: true,
               },
               props: {
                 isRoot: true,
@@ -701,6 +707,34 @@ export default class AIAgentDataAPI {
               })
             : null;
 
+          const enrichedStack: EnrichedExceptionStackTrace | null =
+            exception.projectId &&
+            exception.primaryEntityId &&
+            exception.stackTrace &&
+            (exception.lastSeenInRelease || exception.firstSeenInRelease)
+              ? await ExceptionStackFrameEnricher.enrich({
+                  projectId: exception.projectId,
+                  serviceId: exception.primaryEntityId,
+                  serviceVersion: exception.lastSeenInRelease || null,
+                  fallbackServiceVersion: exception.firstSeenInRelease || null,
+                  stackTrace: exception.stackTrace,
+                  includeSnippets: true,
+                })
+              : null;
+
+          const hasResolvedSourceMaps: boolean = Boolean(
+            enrichedStack && enrichedStack.resolvedCount > 0,
+          );
+          const effectiveStackTrace: string = hasResolvedSourceMaps
+            ? enrichedStack!.enrichedStackTrace
+            : exception.stackTrace || "";
+          const sourceCodeContext: string = hasResolvedSourceMaps
+            ? ExceptionStackFrameEnricher.formatSourceSnippets(
+                enrichedStack!.frames,
+                { maxSnippets: 3 },
+              )
+            : "";
+
           /*
            * Sanitize at the choke point: everything the AI agent worker
            * sees — and therefore everything that can end up in an LLM
@@ -714,11 +748,63 @@ export default class AIAgentDataAPI {
             exception: {
               id: exception._id?.toString(),
               message: sanitizeExceptionMessage(exception.message || ""),
-              stackTrace: sanitizeStackTrace(exception.stackTrace || ""),
+              stackTrace: sanitizeStackTrace(effectiveStackTrace),
               // Legacy pre-batch-upsert rows can carry NULL here.
               exceptionType: exception.exceptionType || "",
               fingerprint: exception.fingerprint,
               aiClassification: exception.aiClassification || null,
+              ...(hasResolvedSourceMaps
+                ? {
+                    resolvedFrames: enrichedStack!.frames
+                      .slice(0, 30)
+                      .map((frame: ResolvedStackFrame): JSONObject => {
+                        return {
+                          functionName: ToolResultSerializer.redact(
+                            frame.functionName,
+                          ).text,
+                          fileName: ToolResultSerializer.redact(frame.fileName)
+                            .text,
+                          lineNumber: frame.lineNumber,
+                          ...(frame.columnNumber !== undefined
+                            ? { columnNumber: frame.columnNumber }
+                            : {}),
+                          inApp: frame.inApp,
+                          resolved: frame.resolved,
+                          ...(frame.originalFileName !== undefined
+                            ? {
+                                originalFileName: ToolResultSerializer.redact(
+                                  frame.originalFileName,
+                                ).text,
+                              }
+                            : {}),
+                          ...(frame.originalLineNumber !== undefined
+                            ? { originalLineNumber: frame.originalLineNumber }
+                            : {}),
+                          ...(frame.originalColumnNumber !== undefined
+                            ? {
+                                originalColumnNumber:
+                                  frame.originalColumnNumber,
+                              }
+                            : {}),
+                          ...(frame.originalFunctionName !== undefined
+                            ? {
+                                originalFunctionName:
+                                  ToolResultSerializer.redact(
+                                    frame.originalFunctionName,
+                                  ).text,
+                              }
+                            : {}),
+                          ...(frame.sourceCodeSnippet
+                            ? {
+                                sourceCodeSnippet:
+                                  frame.sourceCodeSnippet as unknown as JSONObject,
+                              }
+                            : {}),
+                        };
+                      }),
+                  }
+                : {}),
+              ...(sourceCodeContext ? { sourceCodeContext } : {}),
               ...(exception.projectId && exception.id
                 ? {
                     url: ExceptionFixStartedBy.getExceptionUrl({
@@ -794,6 +880,8 @@ export default class AIAgentDataAPI {
                 projectId: true,
                 stackTrace: true,
                 primaryEntityId: true,
+                firstSeenInRelease: true,
+                lastSeenInRelease: true,
               },
               props: {
                 isRoot: true,
@@ -845,6 +933,9 @@ export default class AIAgentDataAPI {
               projectId: exception.projectId,
               stackTrace: exception.stackTrace || null,
               serviceName: service?.name || null,
+              serviceId: exception.primaryEntityId || null,
+              serviceVersion: exception.lastSeenInRelease || null,
+              fallbackServiceVersion: exception.firstSeenInRelease || null,
             });
 
           if (!resolution) {
