@@ -209,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` er chartets database, `postgresql.auth.database`, som en egen `DATABASE_NAME` ble eksportert til. Disse trinnene gjelder chartets egen PostgreSQL. For CloudNativePG flytter du til den først, og følger så [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb` er chartets database, `postgresql.auth.database`, som en egen `DATABASE_NAME` ble eksportert til. Disse trinnene gjelder chartets egen PostgreSQL. For CloudNativePG flytter du til den først, og følger så [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
 
 ### Gjenopprett ClickHouse på Kubernetes
 

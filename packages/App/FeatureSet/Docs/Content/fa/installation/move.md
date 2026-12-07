@@ -209,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` پایگاه دادهٔ چارت است، یعنی `postgresql.auth.database`، که اگر `DATABASE_NAME` خودتان را داشتید، در همین مقدار نوشته شده است. این گام‌ها برای PostgreSQL خود چارت هستند. برای CloudNativePG، اول به همین PostgreSQL خود چارت منتقل شوید، سپس [مهاجرت به CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) را دنبال کنید.
+`oneuptimedb` پایگاه دادهٔ چارت است، یعنی `postgresql.auth.database`، که اگر `DATABASE_NAME` خودتان را داشتید، در همین مقدار نوشته شده است. این گام‌ها برای PostgreSQL خود چارت هستند. برای CloudNativePG، اول به همین PostgreSQL خود چارت منتقل شوید، سپس [مهاجرت به CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) را دنبال کنید.
 
 ### ClickHouse را روی Kubernetes بازیابی کنید
 

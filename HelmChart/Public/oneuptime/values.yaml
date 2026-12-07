@@ -87,8 +87,9 @@ tls: ""
 # An application that already runs keeps its keys: the hook marks its Secrets
 # for Argo CD to keep (Prune=false) before they leave the manifest. Leave it
 # empty for helm install / helm upgrade, and for Flux, which installs through
-# Helm itself and keeps the keys as helm upgrade does. See "Argo CD and helm
-# template" in docs/configuration.md.
+# Helm itself: as with helm upgrade, the chart reads the cluster, the release's
+# revision counts up, Helm's hooks run and the keys are kept. See "Argo CD and
+# helm template" in docs/configuration.md.
 gitops: ""
 
 # One-flag sizing profile: "" (stock single-node defaults), "small", "medium",
@@ -139,9 +140,9 @@ allowDatabaseLayoutChange: false
 # (postgresOperator.cnpg.migrateFrom, clickhouseOperator.altinity.migrateFrom);
 # its queues stay in the cache Valkey until valkey.queue.enabled: true. To tell
 # a new install from one with data, the chart looks at the cluster, which
-# `helm template` (Argo CD, Flux) cannot: rendered that way, the chart asks you
-# to set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled
-# yourself. Either of those, set, decides for its database; highAvailability
+# `helm template` (Argo CD, a pipe into kubectl) cannot: rendered that way, the
+# chart asks you to set postgresOperator.cnpg.enabled and
+# clickhouseOperator.altinity.enabled yourself. Either of those, set, decides for its database; highAvailability
 # then only sizes it. Turning it off later moves nothing back: while the data
 # is on the operators, the chart refuses the upgrade unless those two are set
 # true, and the queue Valkey stays only with valkey.queue.enabled: true.
@@ -890,9 +891,10 @@ postgresql:
     # Username is fixed to "postgres"
     # Will be auto-generated if not provided
     postgresPassword:
-    # Use an existing Secret for the PostgreSQL superuser password (recommended
-    # for GitOps tools such as Argo CD / Flux so passwords are never regenerated
-    # on `helm template`). Leave postgresPassword empty when using existingSecret.
+    # Use an existing Secret for the PostgreSQL superuser password, so a chart
+    # rendered with `helm template` (Argo CD without gitops: argocd, a pipe into
+    # kubectl) never generates a new one. Leave postgresPassword empty when
+    # using existingSecret.
     existingSecret:
       name:
       passwordKey:
@@ -1783,6 +1785,10 @@ clickhouseOperator:
         # Keep Keeper aligned with the ClickHouse server version pinned above.
         tag: "26.7.38.18-alpine"
         pullPolicy: IfNotPresent
+      # Each replica's volume. Once installed, the StatefulSet keeps the
+      # storage class and size its volumes were created with: a bigger size
+      # grows each replica's claim in place on helm upgrade, and a claim
+      # keeps the storage class it was made with (#13033).
       persistence:
         size: 10Gi
         storageClass: ""
@@ -1874,12 +1880,13 @@ migrate:
     # upgrade whose backup cannot be taken, with the database backed up some
     # other way. Set it back to false afterwards.
     skip: false
-  # GitOps-safe Job naming (for Argo CD / Flux, where `.Release.Revision` is
-  # always 1 under `helm template`). When false (default), the Job is named
-  # `<release>-migrate-<revision>`. When true, the Job is named from a short
-  # deterministic hash of the app image + chart version so each release gets a
-  # fresh Job name without immutable-field sync conflicts while identical
-  # re-syncs stay idempotent.
+  # GitOps-safe Job naming (for a tool that renders the chart with
+  # `helm template`, where `.Release.Revision` is always 1; with Argo CD,
+  # gitops: argocd makes the Job a Sync hook instead). When false (default),
+  # the Job is named `<release>-migrate-<revision>`. When true, the Job is
+  # named from a short deterministic hash of the app image + chart version so
+  # each release gets a fresh Job name without immutable-field sync conflicts
+  # while identical re-syncs stay idempotent.
   gitopsSafeNaming: false
   # How long each new runtime pod (app, worker, telemetry-writer, nginx) waits at
   # boot for the schema migrations its code needs, in seconds (rendered as
@@ -2527,8 +2534,10 @@ outboundConnections:
 # (#12973). Email and SMS providers, Slack, Microsoft Teams, webhooks, AI
 # providers and Let's Encrypt are then reached through it. Rendered as
 # HTTPS_PROXY, HTTP_PROXY and NO_PROXY on every pod that runs OneUptime's code:
-# the app, worker, telemetry writer, ingest, nginx, home, the migrate Job, the
-# global Runner, and each probe that sets no probes.<key>.proxy of its own.
+# the app, worker, critical worker, telemetry writer, ingest, nginx, home, the
+# test server, the migrate Job, the ENCRYPTION_SECRET rotation Job, the e2e
+# cron, the global Runner, and each probe that sets no probes.<key>.proxy of
+# its own.
 # OneUptime's own services are always reached directly, whatever NO_PROXY says.
 # A name set in extraEnv (chart-wide, a service's own, or
 # globalRunner.extraEnv) wins over the one rendered here.
@@ -3187,9 +3196,10 @@ probes:
     # Reference a Secret you manage for this probe's PROBE_KEY, instead of the
     # value the chart generates into `<release>-secrets`. PROBE_KEY is the probe's
     # identity: the server registers a brand-new probe whenever it sees a key it
-    # does not recognise. `helm template` (Argo CD, Flux) always takes the chart's
-    # install-mode randAlphaNum branch, so the rendered key changes on every
-    # reconcile and orphans the previous probe — and because a monitor's probe list
+    # does not recognise. Without gitops: argocd, `helm template` (Argo CD, a pipe
+    # into kubectl) takes the chart's install-mode randAlphaNum branch on every
+    # render, so the rendered key changes on every sync and orphans the previous
+    # probe — and because a monitor's probe list
     # is fixed when the monitor is created and never back-filled, the monitor keeps
     # pointing at the dead probe and monitoring silently stops. Ignored when `key`
     # is set. Serving the key this way also stops the chart writing a copy of it
@@ -3710,10 +3720,13 @@ dnsConfig:
 
 # This can be one of the following: DEBUG, INFO, WARN, ERROR, OFF
 # Please do not set this to DEBUG in production. This is only for development / debugging purposes.
-# app.logLevel, worker.logLevel, telemetryWriter.logLevel, ingest.logLevel,
-# globalRunner.logLevel and each probe's logLevel set one service's own. To
-# log more for a while without a rollout, raise a service's level in the
-# Admin Dashboard: OneUptime Health > Diagnostic Logs (#12835).
+# app.logLevel, worker.logLevel, criticalWorker.logLevel,
+# telemetryWriter.logLevel, ingest.logLevel, globalRunner.logLevel and each
+# probe's logLevel set one service's own. To log more for a while without a
+# rollout, raise a service's level in the Admin Dashboard: OneUptime Health >
+# Diagnostic Logs (#12835). A LOG_LEVEL in extraEnv or in a service's
+# extraEnv wins over both, and the notes and OneUptime Health name the pods
+# where it does (#13019).
 logLevel: INFO
 
 # What each line a OneUptime pod prints looks like (#12829): text or json.
@@ -4783,8 +4796,9 @@ globalRunner:
   # secrets when not provided). The server and the global Runner both read it.
   key:
   # Reference a Secret you manage for the key instead of the value the chart
-  # generates into `<release>-secrets` (`helm template` — Argo CD, Flux —
-  # generates a new one on every render). Ignored when `key` is set.
+  # generates into `<release>-secrets` (`helm template` — Argo CD without
+  # gitops: argocd, a pipe into kubectl — generates a new one on every render).
+  # Ignored when `key` is set.
   existingSecret:
     name:
     passwordKey:
@@ -5050,10 +5064,14 @@ vllm:
   # (VLLM_CACHE_ROOT). One PVC per replica; size it to ~2-3x the total model
   # weights. When disabled, a node-disk emptyDir capped at `size` is used
   # instead and weights re-download on every pod restart.
-  # NOTE: changing size/storageClass/enabled after install requires recreating
-  # the StatefulSet (kubectl delete statefulset <release>-vllm --cascade=orphan)
-  # because volumeClaimTemplates are immutable; a plain helm upgrade will fail.
-  # See HelmChart/Docs/Vllm.md for the resize procedure.
+  # Once installed, the StatefulSet keeps the storage class and size its
+  # volumes were created with, since Kubernetes does not let its
+  # volumeClaimTemplates change: a bigger size grows each replica's claim in
+  # place on helm upgrade (where its storage class allows expansion), and a
+  # claim keeps the storage class it was made with (#13033). Turning enabled
+  # on or off after install needs the StatefulSet deleted first
+  # (kubectl delete statefulset <release>-vllm --cascade=orphan); with
+  # gitops: argocd, the storage-sync hook does that. See HelmChart/Docs/Vllm.md.
   persistence:
     enabled: true
     size: 50Gi

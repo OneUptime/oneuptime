@@ -209,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb`는 차트의 데이터베이스(`postgresql.auth.database`)로, 직접 정한 `DATABASE_NAME`도 이 값으로 내보내졌습니다. 이 단계는 차트 자체의 PostgreSQL을 위한 것입니다. CloudNativePG를 쓰려면 먼저 차트의 PostgreSQL로 옮긴 다음 [CloudNativePG로 마이그레이션](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)을 따르세요.
+`oneuptimedb`는 차트의 데이터베이스(`postgresql.auth.database`)로, 직접 정한 `DATABASE_NAME`도 이 값으로 내보내졌습니다. 이 단계는 차트 자체의 PostgreSQL을 위한 것입니다. CloudNativePG를 쓰려면 먼저 차트의 PostgreSQL로 옮긴 다음 [CloudNativePG로 마이그레이션](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)을 따르세요.
 
 ### Kubernetes에서 ClickHouse 복원하기
 

@@ -209,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` चार्ट का डेटाबेस है, `postgresql.auth.database`, जिसमें आपका अपना `DATABASE_NAME` एक्सपोर्ट किया गया था। ये चरण चार्ट के अपने PostgreSQL के लिए हैं। CloudNativePG के लिए, पहले चार्ट के अपने PostgreSQL पर स्थानांतरित करें, फिर [CloudNativePG पर माइग्रेट करना](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) का पालन करें।
+`oneuptimedb` चार्ट का डेटाबेस है, `postgresql.auth.database`, जिसमें आपका अपना `DATABASE_NAME` एक्सपोर्ट किया गया था। ये चरण चार्ट के अपने PostgreSQL के लिए हैं। CloudNativePG के लिए, पहले चार्ट के अपने PostgreSQL पर स्थानांतरित करें, फिर [CloudNativePG पर माइग्रेट करना](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) का पालन करें।
 
 ### Kubernetes पर ClickHouse रीस्टोर करें
 

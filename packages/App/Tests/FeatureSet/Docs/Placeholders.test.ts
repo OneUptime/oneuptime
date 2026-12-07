@@ -2,10 +2,12 @@ import DocsPlaceholders, {
   CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
   IP_WHITELIST_PLACEHOLDER,
   PROBE_IMAGE_TAG_PLACEHOLDER,
+  RELEASE_GIT_REF_PLACEHOLDER,
   TERRAFORM_PROVIDER_MAJOR_PLACEHOLDER,
   TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
   TERRAFORM_PROVIDER_VERSION_PLACEHOLDER,
   getProbeImageTag,
+  getReleaseGitRef,
 } from "../../../FeatureSet/Docs/Utils/Placeholders";
 import {
   PermissionPlaceholder,
@@ -337,6 +339,37 @@ describe("DocsPlaceholders", () => {
     });
   });
 
+  /*
+   * The docs link to the Helm chart's guides of the release the OneUptime
+   * serving them runs, not to whatever main holds now (#13234).
+   */
+  describe("the release's git ref, in links to the chart's guides", () => {
+    it("is the release's tag on GitHub", () => {
+      expect(getReleaseGitRef("18.3.0")).toBe("18.3.0");
+      expect(getReleaseGitRef("v18.3.0")).toBe("18.3.0");
+    });
+
+    it("is main when OneUptime runs no release", () => {
+      for (const version of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+        expect({ version, ref: getReleaseGitRef(version) }).toEqual({
+          version,
+          ref: "main",
+        });
+      }
+    });
+
+    it("is what the token renders, in a link", () => {
+      expect(
+        DocsPlaceholders.render(
+          "See the [chart's installation guide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md).",
+          "en",
+        ),
+      ).toBe(
+        `See the [chart's installation guide](https://github.com/OneUptime/oneuptime/blob/${getReleaseGitRef()}/HelmChart/Public/oneuptime/docs/installation.md).`,
+      );
+    });
+  });
+
   describe("tokens that must be left alone", () => {
     it("does not touch documented request placeholders", () => {
       const markdown: string =
@@ -415,6 +448,7 @@ describe("DocsPlaceholders", () => {
       TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
       CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
       PROBE_IMAGE_TAG_PLACEHOLDER,
+      RELEASE_GIT_REF_PLACEHOLDER,
       CLI_RESOURCE_COMMANDS_PLACEHOLDER,
       AZURE_STREAM_KEPT_METRICS_PLACEHOLDER,
       ...Object.values(PermissionPlaceholder),

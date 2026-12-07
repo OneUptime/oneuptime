@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Het is gelukt als** `kubectl get pods` elke pod als `Running` toont en het adres dat `helm install` toonde OneUptime opent. De [installatiehandleiding van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) heeft alle details.
+**Het is gelukt als** `kubectl get pods` elke pod als `Running` toont en het adres dat `helm install` toonde OneUptime opent. De [installatiehandleiding van de chart](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) heeft alle details.
 :::
 
 ## HTTPS inschakelen
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Wilt u TLS liever beëindigen bij een eigen ingress-controller, laat dan `ssl.provision` uit, stel `httpProtocol: https` in, en stel `ingress.enabled: true` in met de `ingress.className` van uw controller. De chart maakt de Service van zijn gateway dan intern en stelt `trustedProxyHops` in, zodat OneUptime het eigen adres van elke bezoeker ziet.
 
-Wilt u in plaats daarvan een certificaat serveren dat u al hebt, laat dan `ssl.provision` uit en noem in `ssl.certificate.existingSecret` een `kubernetes.io/tls`-Secret dat het bevat: zie [Uw eigen certificaat gebruiken](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+Wilt u in plaats daarvan een certificaat serveren dat u al hebt, laat dan `ssl.provision` uit en noem in `ssl.certificate.existingSecret` een `kubernetes.io/tls`-Secret dat het bevat: zie [Uw eigen certificaat gebruiken](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam. Vanaf dan controleert OneUptime-gezondheid in het Admin Dashboard het certificaat dat mensen op dit adres krijgen, wie het ook aanbiedt, en mailt het de hoofdbeheerders wanneer browsers het weigeren of wanneer het bijna verloopt. Een server die zijn eigen adres niet kan openen, achter hairpin-NAT of split DNS, zegt dat hij het niet kon controleren: een SSL-certificaatmonitor op het adres, in welk project ook, bewaakt het certificaat dan van buitenaf.
@@ -146,7 +146,7 @@ npm run doctor
 
 Hij controleert elke container, `config.env`, of `HOST` deze server bereikt, het certificaat en de vrije schijfruimte, en vraagt OneUptime wat het van zichzelf ziet, zoals e-mail en sondes. Bij elk probleem hoort de oplossing: zie [Uw installatie controleren](/docs/installation/docker-compose#uw-installatie-controleren).
 @tab Kubernetes
-Voer het diagnosescript van de chart uit tegen uw cluster, zoals de [probleemoplossingsgids van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) laat zien. Het leest alleen, en eindigt met een samenvatting van wat het vond, het ergste eerst.
+Download het diagnosescript van de chart van uw OneUptime en voer het uit tegen uw cluster, zoals [Uw installatie controleren](/docs/installation/kubernetes#uw-installatie-controleren) laat zien. Het leest alleen, en eindigt met een samenvatting van wat het vond, het ergste eerst.
 :::
 
 **Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. Op Kubernetes stopt het diagnosescript op dezelfde manier: met `0` als de samenvatting geen bevinding `CRITICAL` heeft en elke controle is uitgevoerd, met `1` als er iets te verhelpen is, en met `2` als het een controle niet kon uitvoeren, die de samenvatting dan onder `COULD NOT CHECK` noemt.
