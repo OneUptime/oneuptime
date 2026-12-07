@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Já usa um proxy reverso, como Caddy, Nginx ou um balanceador de carga? Mantenha `PROVISION_SSL=false`, defina `HTTP_PROTOCOL=https` e `TRUSTED_PROXY_HOPS=2`, e veja [Usar seu próprio proxy reverso](/docs/installation/docker-compose#usar-seu-próprio-proxy-reverso).
 
-Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
+Já tem um certificado, da sua própria autoridade certificadora, um curinga ou um que você comprou? Mantenha `PROVISION_SSL=false` e veja [Usar seu próprio certificado](/docs/installation/docker-compose#usar-seu-próprio-certificado).
 @tab Kubernetes
 Defina estes valores no `values.yaml` e aplique-os:
 
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Para encerrar o TLS em um ingress controller seu, em vez disso, deixe `ssl.provision` desativado, defina `httpProtocol: https` e defina `ingress.enabled: true` com o `ingress.className` do seu controller. O chart então torna interno o Service do gateway dele e define `trustedProxyHops`, para que o OneUptime veja o endereço de cada visitante.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+Para servir um certificado que você já tem, mantenha `ssl.provision` desativado e indique em `ssl.certificate.existingSecret` um Secret `kubernetes.io/tls` que o contenha: veja [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Funcionou quando** `https://oneuptime.example.com` abre sem aviso de certificado. O primeiro certificado costuma chegar em poucos minutos. Está experimentando o OneUptime em `localhost`? Pule este passo: um certificado precisa de um nome de domínio. A partir daí, a Integridade do OneUptime no Admin Dashboard verifica o certificado que as pessoas recebem neste endereço, seja quem for que o sirva, e envia um e-mail aos administradores mestres quando os navegadores o recusam ou quando ele está para expirar. Um servidor que não consegue abrir o próprio endereço, atrás de NAT hairpin ou de DNS dividido, diz que não conseguiu verificar: um monitor de certificado SSL no endereço, em qualquer projeto, vigia então o certificado de fora.

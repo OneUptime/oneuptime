@@ -184,7 +184,7 @@ scrape_configs:
         port: 9464
 ```
 
-The probes share the server's own network, so each serves its metrics on `127.0.0.1` only, on a port of its own: set `GLOBAL_PROBE_1_PROMETHEUS_PORT`, and `GLOBAL_PROBE_2_PROMETHEUS_PORT` for a second probe, and set `DISABLE_TELEMETRY_FOR_PROBE=false` to turn their telemetry on. A Prometheus on the same server scrapes `127.0.0.1` on those ports.
+Le sonde condividono la rete del server stesso, quindi ciascuna serve le sue metriche solo su `127.0.0.1`, su una porta propria: imposta `GLOBAL_PROBE_1_PROMETHEUS_PORT`, e `GLOBAL_PROBE_2_PROMETHEUS_PORT` per una seconda sonda, e imposta `DISABLE_TELEMETRY_FOR_PROBE=false` per attivare la loro telemetria. Un Prometheus sullo stesso server fa lo scrape di `127.0.0.1` su quelle porte.
 
 #### La dashboard di Grafana
 
@@ -399,7 +399,7 @@ PostgreSQL, ClickHouse e Valkey di OneUptime stesso. `db.system.name` indica il 
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Counter | `1` | `redis.client` | Reconnections to Valkey, by `redis.client`: `primary`, `bullmq` for the queues, `bullmq-fail-fast` for jobs added outside a queue job, which are refused while the queue Valkey is away, or `job-data` for the data queued jobs read from a separate queue Valkey |
+| `oneuptime.redis.reconnect.count` | Contatore | `1` | `redis.client` | Riconnessioni a Valkey, per `redis.client`: `primary`, `bullmq` per le code, `bullmq-fail-fast` per i job aggiunti al di fuori di un job di una coda, che vengono rifiutati mentre il Valkey delle code non è disponibile, oppure `job-data` per i dati che i job in coda leggono da un Valkey delle code separato |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` mentre il client è connesso a Valkey, `0` mentre non lo è |
 | `oneuptime.cache.request.count` | Contatore | `1` | `cache.tier`, `outcome` | Ricerche nella cache, per `cache.tier` e `outcome`: `hit`, `miss` o `error` |
 | `oneuptime.cache.eviction.count` | Contatore | `1` | `cache.tier`, `reason` | Voci che una cache in memoria ha scartato o rifiutato, per `reason` |
@@ -529,7 +529,7 @@ Le registrano le sonde, tranne le metriche `probe.scheduling.*`, `probe.dispatch
 | `probe.scheduling.running` | Gauge | `1` | `lane` | Richieste di lavoro delle sonde in corso ora su questo server `app` |
 | `probe.scheduling.slot_wait` | Istogramma | `ms` | `lane` | Quanto ha atteso uno slot ogni richiesta di una sonda |
 | `probe.scheduling.refused.count` | Contatore | `1` | `lane`, `reason` | Richieste delle sonde a cui è stato risposto occupato, per `reason`: `queue-full` o `waited-too-long` |
-| `probe.scheduling.reconnect.count` | Counter | `1` | `lane` | Answers that asked a probe to reconnect because requests were waiting for a slot on this `app` server, so that its next requests can reach one with room, by `lane` |
+| `probe.scheduling.reconnect.count` | Contatore | `1` | `lane` | Risposte che hanno chiesto a una sonda di riconnettersi perché delle richieste attendevano uno slot su questo server `app`, così che le sue richieste successive possano raggiungerne uno con spazio, per `lane` |
 | `probe.dispatch.lag` | Istogramma | `ms` | — | Con quanto ritardo ogni monitor è stato assegnato alla sua sonda, oltre l'orario previsto: un intervallo intero o più è un controllo saltato |
 | `probe.monitor_test.wait` | Istogramma | `ms` | — | Quanto ha atteso una sonda ogni esecuzione di Testa il monitor |
 
@@ -563,7 +563,7 @@ Le pagine che le persone tengono aperte seguono i record che mostrano tramite ag
 | `oneuptime.realtime.rooms.active` | Gauge | `1` | — | Tipi di record che seguono ora |
 | `oneuptime.realtime.pending_events` | Gauge | `1` | — | Modifiche in attesa ora di essere inviate |
 | `oneuptime.realtime.join.count` | Contatore | `1` | `oneuptime.realtime.outcome` | Richieste di seguire dei record, per esito |
-| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
+| `oneuptime.realtime.connection.count` | Contatore | `1` | `oneuptime.realtime.transport` | Connessioni degli aggiornamenti in tempo reale, per il trasporto con cui si sono aperte (`websocket`, `polling`), e quelle in long polling passate a WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Contatore | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Modifiche messe in coda, inviate o scartate, per tabella, tipo di modifica ed esito |
 | `oneuptime.realtime.cluster.rpc.duration` | Istogramma | `ms` | `oneuptime.realtime.outcome` | Quanto hanno impiegato i server a sapere gli uni dagli altri chi segue una modifica |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Contatore | `1` | — | Di queste, quelle andate in timeout |

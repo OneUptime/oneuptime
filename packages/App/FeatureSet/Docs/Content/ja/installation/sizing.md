@@ -204,7 +204,7 @@ ClickHouse のボリュームは、測定したインストールではなく [�
 
 テレメトリの量は、アプリケーションログの詳細さ、namespace の数、スクレイプ間隔、どこかで DEBUG ログが有効になっているかどうかによって大きく変わります。上の段階は出発点として扱い、 **少なくとも 4 週間は自分の環境からデータを収集し**、シグナルごとに実際の 1 日あたりの GB を測定してから、実データに基づいて保持期間とストレージをサイジングしてください。
 
-Once OneUptime runs, **Admin Dashboard → OneUptime Health → Capacity** measures this for you, under **Capacity plan**. It adds up the telemetry each of the last 30 days took, works out what ClickHouse's disk settles at, and holds both, with the capacity checks, to the starting tiers above. It names the `scale` profile that fits, says what it measured and over which days, and prints the change: on Kubernetes, a `helm upgrade` that sets `scale` and, when ClickHouse's volume has no room for half again as much as its data settles at, the volume's size; on Docker Compose, the `config.env` lines to add before `npm start`.
+OneUptime が動き始めたら、 **Admin Dashboard → OneUptime のヘルス → 容量** の **容量計画** がこれを測定します。直近 30 日の各日のテレメトリの量を合計し、ClickHouse のディスク使用量が落ち着く値を割り出して、その両方を容量のチェックとあわせて上の開始時の段階と照らし合わせます。合う `scale` プロファイルを示し、何をどの日にわたって測定したかを示して、変更を出力します: Kubernetes では `scale` を設定する `helm upgrade` と、ClickHouse のボリュームにデータが落ち着く量とその半分を合わせた分の空きがない場合はボリュームのサイズ、Docker Compose では `npm start` の前に追加する `config.env` の行です。
 
 ## 次のステップ
 

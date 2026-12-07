@@ -101,26 +101,26 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 `helm list -n <namespace>` には、リリースとそのチャートが、バージョン `18.4.0` なら `oneuptime-18.4.0` のように表示されます。Argo CD では、Job を削除して同期します。`migrate.enabled: false` の場合は Pod が起動時にマイグレーションを実行するため、代わりに Pod を再起動します。
 :::
 
-### Upgrade with one command
+### 1 つのコマンドでアップグレードする
 
-On Docker Compose, `npm run upgrade` runs the whole upgrade, a step at a time, and stops at the first step that fails, saying what it left as it was:
+Docker Compose では、`npm run upgrade` がアップグレード全体をステップごとに実行し、最初に失敗したステップで止まって、何をそのままにしたかを表示します:
 
-1. **It checks before it changes anything**: the version that runs and the one it goes to, a skipped major version, room on the disk for the new images, the breaking changes between the two versions (at a terminal, it asks whether to go on), and `npm run doctor`. Each thing `npm run doctor` says to fix stops the upgrade, named. To upgrade with what it found, run `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade`. It also says how many database migrations the new version applies.
-2. **It backs up PostgreSQL**: with the Enterprise Edition's backups set up, the app that runs takes the backup, as in [The backup taken before an upgrade](#the-backup-taken-before-an-upgrade); otherwise `npm run backup` runs. `ONEUPTIME_SKIP_BACKUP=true` leaves the backup out.
-3. **It moves this folder to the new version**, as `npm run update` does, and pulls the new images, or loads them from the release bundle `ONEUPTIME_UPDATE_BUNDLE` names.
-4. **It applies the new version's migrations** in a container of their own, while the version that runs still serves, status pages too.
-5. **It starts the new version.** The app restarts first, with no migration left to run. Until it answers, the ingress serves status pages from its cache. Then `npm start` checks what started.
-6. **It runs `npm run doctor` again**, says what came and what went since the upgrade, and how to go back (`npm run rollback`) when something to fix came with the new version.
+1. **何かを変更する前にチェックします**: 実行中のバージョンと移行先のバージョン、メジャーバージョンの飛ばし、新しいイメージを置くディスクの空き容量、両バージョン間の破壊的な変更 (ターミナルでは、続けるかどうかを尋ねます)、そして `npm run doctor` です。`npm run doctor` が直すべきとするものは、どれもその名前を示してアップグレードを止めます。見つかったものを残したままアップグレードするには、`ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade` を実行します。新しいバージョンが適用するデータベースマイグレーションの数も表示します。
+2. **PostgreSQL をバックアップします**: Enterprise Edition のバックアップを設定している場合は、 [アップグレードの前に取るバックアップ](#アップグレードの前に取るバックアップ) のとおり、実行中のアプリがバックアップを取ります。そうでなければ `npm run backup` が実行されます。`ONEUPTIME_SKIP_BACKUP=true` でバックアップを省けます。
+3. **このフォルダーを新しいバージョンに移します**。`npm run update` と同じように行い、新しいイメージを取得するか、`ONEUPTIME_UPDATE_BUNDLE` が指定するリリースバンドルからイメージを読み込みます。
+4. **新しいバージョンのマイグレーションを適用します**。専用のコンテナーで実行し、その間も実行中のバージョンが、ステータスページも含めて応答し続けます。
+5. **新しいバージョンを起動します。** 最初にアプリが再起動しますが、実行するマイグレーションはもう残っていません。アプリが応答するまで、ingress はキャッシュからステータスページを返します。その後、`npm start` が起動したものをチェックします。
+6. **もう一度 `npm run doctor` を実行します**。アップグレード以降に現れたものと消えたもの、そして直すべきものが新しいバージョンとともに現れた場合は、戻す方法 (`npm run rollback`) を表示します。
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, and `docker compose pull` followed by `npm start`, still work. With them the app applies the migrations as it starts, and status pages do not answer until it has.
+`npm run update` と、`docker compose pull` に続く `npm start` も、引き続き使えます。その場合はアプリが起動時にマイグレーションを適用し、それが終わるまでステータスページは応答しません。
 
-### The upgrade report
+### アップグレードのレポート
 
-Each upgrade leaves a report in **Admin Dashboard → OneUptime Health → Health log**, whichever way it ran, 15 minutes after the new version started. It gives the version it came from and the one it went to, and how long it took: from the backup taken before it, or the start of its migrations, to the new version starting. It lists the database migrations the new version applied, and the findings of OneUptime Health that came or went since the upgrade. Master admins get it by email too. Going back to an older version leaves a report as well.
+どの方法で実行したかにかかわらず、各アップグレードは、新しいバージョンが起動した 15 分後に **管理者ダッシュボード → OneUptime のヘルス → ヘルスログ** にレポートを残します。レポートには、移行元と移行先のバージョンと、かかった時間 (アップグレード前に取ったバックアップ、またはマイグレーションの開始から、新しいバージョンの起動まで) が示されます。新しいバージョンが適用したデータベースマイグレーションと、アップグレード以降に現れたり消えたりした OneUptime のヘルスの検出事項も一覧表示されます。マスター管理者にはメールでも届きます。古いバージョンに戻したときもレポートが残ります。
 
 ### バージョンごとのノートを見つける
 
@@ -306,17 +306,17 @@ helm rollback my-oneuptime
 
 CloudNativePG では、`helm.sh/resource-policy: keep` によって、チャートの `Cluster` とそのボリュームは `helm rollback` や `helm uninstall` の後もそのまま残ります。CloudNativePG はボリュームスナップショットを、そこから始まる新しいクラスターとして復元します（`bootstrap.recovery`）。チャートの [PostgreSQL のノート](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) を参照してください。
 
-#### The backup taken before an upgrade
+#### アップグレードの前に取るバックアップ
 
-With the Enterprise Edition's [backups](/docs/installation/backups) set up and scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, and runs none of them until that backup has succeeded. The release that runs takes it, so OneUptime keeps serving meanwhile. **Settings → Backups** lists it as **Before an upgrade**. It is the backup to restore when the older release cannot run on the newer database: restore it as any other, and what was written since it is lost. It is kept however old it is, until the next upgrade's backup succeeds.
+Enterprise Edition の [バックアップ](/docs/installation/backups) を設定し、スケジュールされたバックアップがオンになっている場合、実行するデータベースマイグレーションがあるアップグレードは、先に PostgreSQL をバックアップし、そのバックアップが成功するまでマイグレーションを一つも実行しません。バックアップは実行中のリリースが取るため、その間も OneUptime は応答し続けます。 **設定 → バックアップ** には **アップグレードの前** として一覧表示されます。古いリリースが新しいデータベースの上で動かないときに復元するのが、このバックアップです: ほかのバックアップと同じように復元し、バックアップ以降に書き込まれたものは失われます。どれほど古くても、次のアップグレードのバックアップが成功するまで残ります。
 
-An upgrade with no migration to run takes none. When the backup fails, is cancelled, or is not done within `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` (60), no migration runs, and the upgrade stops with the backup's error. To upgrade once without it, with your data backed up some other way, set `SKIP_PRE_UPGRADE_BACKUP=true` for that upgrade.
+実行するマイグレーションがないアップグレードでは、バックアップは取られません。バックアップが失敗した、キャンセルされた、または `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` で決まる時間 (60 分) 以内に終わらなかった場合は、マイグレーションは一つも実行されず、アップグレードはバックアップのエラーとともに止まります。データを別の方法でバックアップしたうえで、一度だけバックアップなしでアップグレードするには、そのアップグレードに限り `SKIP_PRE_UPGRADE_BACKUP=true` を設定します。
 
 :::tabs
 @tab Docker Compose
-`npm run update` has the backup taken before it changes anything, while the app that runs still serves, and says how it goes every 30 seconds. The new release finds that backup as it starts, and migrates at once. Without it, as with `docker compose pull` and `npm start`, no release runs to take the backup when the new one starts: it waits three minutes for one, then migrates without it, and says so in its log.
+`npm run update` は、何かを変更する前に、実行中のアプリが応答している間にバックアップを取らせ、30 秒ごとに進み具合を表示します。新しいリリースは起動時にそのバックアップを見つけ、すぐにマイグレーションを行います。`docker compose pull` と `npm start` の場合のようにそれがないと、新しいリリースの起動時にバックアップを取るリリースが動いていません: 新しいリリースはバックアップを三分間待ってから、バックアップなしでマイグレーションを行い、そのことをログに記録します。
 @tab Kubernetes
-The migration Job waits for the backup, which the pods of the release that runs take. With `migrate.hook: true` the Job is a pre-upgrade hook, so `helm upgrade` waits for the backup as well: give it a `--timeout` that allows for it. The Job's `activeDeadlineSeconds`, when you set one, is lengthened by `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` upgrades once without the backup.
+マイグレーションの Job は、実行中のリリースの Pod が取るバックアップを待ちます。`migrate.hook: true` の場合、Job は pre-upgrade フックになるため、`helm upgrade` もバックアップを待ちます: その時間を見込んだ `--timeout` を指定してください。Job の `activeDeadlineSeconds` を設定している場合は、`migrate.preUpgradeBackup.timeoutMinutes` (60) の分だけ延長されます。`migrate.preUpgradeBackup.skip: true` を設定すると、一度だけバックアップなしでアップグレードします。
 :::
 
 #### メジャーバージョンをまたいで戻す
