@@ -38,6 +38,7 @@ import ProjectService from "../../../../Server/Services/ProjectService";
 import RunbookRuleEngineService from "../../../../Server/Services/RunbookRuleEngineService";
 import RunnerJobService from "../../../../Server/Services/RunnerJobService";
 import ScheduledMaintenanceService from "../../../../Server/Services/ScheduledMaintenanceService";
+import ScheduledMaintenanceStateService from "../../../../Server/Services/ScheduledMaintenanceStateService";
 import AIInvestigationQueue from "../../../../Server/Utils/AI/SRE/InvestigationQueue";
 import GitHubUtil from "../../../../Server/Utils/CodeRepository/GitHub/GitHub";
 import GitHubInstallationBinding from "../../../../Server/Utils/CodeRepository/GitHub/GitHubInstallationBinding";
@@ -369,6 +370,12 @@ describe("PolicyGatewayService — fail-closed error handling & live database co
     jest
       .spyOn(ScheduledMaintenanceService, "findBy")
       .mockResolvedValue([ongoingMaintenance]);
+    jest
+      .spyOn(
+        ScheduledMaintenanceStateService,
+        "getOverScheduledMaintenanceStateIds",
+      )
+      .mockResolvedValue([ObjectID.generate()]);
 
     const openStateId: ObjectID = ObjectID.generate();
     jest
@@ -448,6 +455,60 @@ describe("PolicyGatewayService — fail-closed error handling & live database co
 
     expect(dbFailure.decision.effect).toBe(PolicyDecisionEffect.Deny);
     expect(dbFailure.decision.failClosed).toBe(true);
+  });
+
+  test("an event that is over freezes nothing, though its window is still open", async () => {
+    jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
+
+    const project: Project = new Project();
+    project.id = PROJECT_ID;
+    project.requireTwoApprovalsForRiskierFixes = false;
+    jest.spyOn(ProjectService, "findOneById").mockResolvedValue(project);
+
+    // In a state of the project's own after Ended, such as "Reviewing".
+    const reviewingStateId: ObjectID = ObjectID.generate();
+    const reviewedMaintenance: ScheduledMaintenance =
+      new ScheduledMaintenance();
+    reviewedMaintenance.id = ObjectID.generate();
+    reviewedMaintenance.title = "Database Upgrade Window";
+    reviewedMaintenance.startsAt = new Date("2026-12-07T14:00:00.000Z");
+    reviewedMaintenance.endsAt = new Date("2026-12-07T16:00:00.000Z");
+    reviewedMaintenance.currentScheduledMaintenanceStateId = reviewingStateId;
+    jest
+      .spyOn(ScheduledMaintenanceService, "findBy")
+      .mockResolvedValue([reviewedMaintenance]);
+    jest
+      .spyOn(
+        ScheduledMaintenanceStateService,
+        "getOverScheduledMaintenanceStateIds",
+      )
+      .mockResolvedValue([reviewingStateId]);
+    jest
+      .spyOn(IncidentStateService, "getUnresolvedIncidentStateIds")
+      .mockResolvedValue([]);
+
+    const featureChange: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: PROJECT_ID.toString(),
+        plane: PolicyExecutionPlane.CodeWrite,
+        action: "open_code_pull_request",
+        riskTier: PolicyRiskTier.StandardWrite,
+        category: PolicyActionCategory.FeatureChange,
+        evaluatedAt: FIXED_TIME,
+        target: {
+          repository: "acme/checkout",
+          branchName: "oneuptime-ai/feat",
+        },
+      });
+
+    expect(featureChange.decision.failClosed).toBe(false);
+    expect(
+      featureChange.decision.reasons.map(
+        (r: PolicyDecisionReason): PolicyDecisionReasonCode => {
+          return r.code;
+        },
+      ),
+    ).not.toContain(PolicyDecisionReasonCode.ChangeFreezeActive);
   });
 
   test("invokes registered P4.6 SLO error-budget freeze provider hook", async () => {

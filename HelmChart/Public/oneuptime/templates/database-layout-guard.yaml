@@ -23,6 +23,8 @@
   tests/database-move-*_test.yaml.
 */}}
 {{- include "oneuptime.databaseMove.validate" . }}
+{{- /* The upgrade that finishes a move takes its database over as it runs, so it must not change it (#13023). */}}
+{{- include "oneuptime.databaseMove.validateAdoption" . }}
 {{- $release := .Release.Name }}
 {{- $namespace := .Release.Namespace }}
 {{- $cnpgCluster := include "oneuptime.cnpg.liveCluster" . | fromYaml }}

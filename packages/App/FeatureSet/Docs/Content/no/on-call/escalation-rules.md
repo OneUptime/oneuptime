@@ -88,10 +88,10 @@ En hendelse, et varsel eller en episode som opprettes allerede bekreftet eller l
 
 Et nivå som ikke har noen å varsle når det nås, hoppes over med en gang: neste nivå varsles straks, uten å vente. Det er et nivå uten mottakere, og et nivå der mottakerne ikke gir noen å varsle akkurat da: et team uten medlemmer, en vaktplan der ingen har vakt, eller folk som er borte uten noen til å dekke, har forlatt prosjektet eller ikke kan nås i det hele tatt. Har ingen nivåer noen å varsle, stopper policyen med en gang og gjentas ikke.
 
-Et nivå der ingen av varslingene ble levert, hoppes også over med en gang. Når operatøren eller push-tjenesten melder at hver varsling nivået sendte, mislyktes (en SMS som ikke ble levert, et anrop som mislyktes, en push-varsling telefonen aldri fikk), og personene det varslet ikke har noe mer å sende, varsles neste nivå straks, uten å vente ut nivåets ventetid. Feeden til hendelsen eller varselet sier det. Nivået venter som før når noen av varslingene fortsatt kan nå noen:
+Et nivå der ingen av varslingene ble levert, hoppes også over med en gang. Når operatøren, push-tjenesten eller e-posttjenesten melder at hver varsling nivået sendte, mislyktes (en SMS som ikke ble levert, et anrop som mislyktes, en push-varsling telefonen aldri fikk, en e-post som ble returnert), og personene det varslet ikke har noe mer å sende, varsles neste nivå straks, uten å vente ut nivåets ventetid. Feeden til hendelsen eller varselet sier det. Nivået venter som før når noen av varslingene fortsatt kan nå noen:
 
 - en varsling som ikke er rapportert ennå, eller som fortsatt sendes;
-- en e-post e-postserveren godtok: OneUptime kan ikke vite om den kom frem, så den regnes som levert;
+- en e-post e-postserveren godtok, med mindre serverens egen e-posttjeneste melder at den ble returnert, noe den gjør når den er satt opp til det: se [Les returnerte e-poster og spamklager](/docs/emails/email-providers#les-returnerte-e-poster-og-spamklager). Om en e-post som ble sendt gjennom et prosjekts egen SMTP-server, kommer det aldri noen melding, så den regnes som levert;
 - et anrop som ringte, men ikke ble besvart: Det nådde telefonen;
 - en person der reglene fortsatt har noe å sende, for eksempel et anrop etter 5 minutter, eller en varsling som gjentas til den bekreftes.
 

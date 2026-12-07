@@ -43,11 +43,15 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
  */
 
 // The column of a person's page's notification that names the method of each channel judged.
+type MethodColumn = "userSmsId" | "userWhatsAppId" | "userEmailId";
+
 const METHOD_COLUMNS: Readonly<
-  Partial<Record<ReadinessMethodType, "userSmsId" | "userWhatsAppId">>
+  Partial<Record<ReadinessMethodType, MethodColumn>>
 > = {
   [ReadinessMethodType.SMS]: "userSmsId",
   [ReadinessMethodType.WhatsApp]: "userWhatsAppId",
+  // A bounce is written onto the notification of the email's page (#13086).
+  [ReadinessMethodType.Email]: "userEmailId",
 };
 
 // A page sent to a method, with what it was.
@@ -159,8 +163,7 @@ export default class OnCallMethodDeliveries {
     methodIds: Array<string>;
     since: Date;
   }): Promise<Map<string, Array<SentPage>>> {
-    const column: "userSmsId" | "userWhatsAppId" =
-      METHOD_COLUMNS[data.methodType]!;
+    const column: MethodColumn = METHOD_COLUMNS[data.methodType]!;
 
     const notifications: Array<UserOnCallLogTimeline> =
       await UserOnCallLogTimelineService.findBy({

@@ -21,6 +21,7 @@ import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import SmsStatus from "Common/Types/SmsStatus";
 import SafeWebhookRequest from "Common/Server/Utils/SafeWebhookRequest";
+import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 import HttpTemplateSmsProvider from "../../FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateSmsProvider";
 import HttpTemplateCallProvider from "../../FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateCallProvider";
 import {
@@ -191,6 +192,29 @@ describe("HttpTemplateRenderer", () => {
     expect(() => {
       matchesSuccessBodyPattern("OK", "[invalid");
     }).toThrow(BadDataException);
+  });
+
+  test("matchesSuccessBodyPattern runs the pattern in linear time, and says why it cannot run one that refers back", () => {
+    /*
+     * Backtracking, this pattern tried every way to split the run of "a"s
+     * between its groups: a time that doubled with each "a".
+     */
+    const answer: string = `${"a".repeat(50_000)}!`;
+    const checked: FastestRun<boolean> = fastestRun({
+      run: (): boolean => {
+        return matchesSuccessBodyPattern(answer, "^(a+)+$");
+      },
+      limitInMs: 2000,
+    });
+
+    expect(checked.result).toBe(false);
+    expect(checked.inMs).toBeLessThan(2000);
+
+    expect(() => {
+      matchesSuccessBodyPattern("OK OK", "^(OK) \\1$");
+    }).toThrow(
+      "HTTP Template: Invalid successBodyPattern regular expression (this pattern refers back to what an earlier group matched",
+    );
   });
 });
 

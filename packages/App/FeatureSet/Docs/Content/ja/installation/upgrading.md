@@ -165,6 +165,9 @@ npm run upgrade
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`（18.4.0 まで） | 空 | 空の場合、`npm run restore` は最新のバックアップを復元し、確認する前にその作成日時を表示します。 | 新しい既定値を設定する |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` と `1610612736`（18.4.0 まで） | 空 | `probe-1` は合成チェックをメモリの上限に合わせます。両方が空の間、メモリが 16 GB 未満のサーバーでは `npm start` がこの上限を与えます。 | そう伝えて、そのままにする |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` と `1610612736`（18.4.0 まで） | 空 | `probe-2` は合成チェックを与えられたメモリの上限に合わせ、上限がなければこれまでどおり動きます。 | 新しい既定値を設定する |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`（18.4.0 まで） | `true` | TLS では、OneUptime は `DATABASE_SSL_CA` の CA か公開 CA が `DATABASE_HOST` に対して署名した証明書だけを受け入れます。 | 新しい既定値を設定する。ただし `config.env` が PostgreSQL への TLS を有効にしている場合は、そう伝えて、そのままにする |
+
+The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#クイックスタートをアップデートする) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 古い既定値を残すには、`config.env` の `ONEUPTIME_KEEP_OLD_DEFAULTS` にその設定を指定します。二つ以上ならカンマで区切って `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL` のように書き、すべてを残すなら `true` を設定します。そうすると `npm run update` はそれらの設定をそのままにし、`npm run doctor` もそれらを一覧表示しなくなります。一回の更新に限ってすべてを残すには、`ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update` を実行します。
 
@@ -216,7 +219,9 @@ postgresql:
     tag: "17"
 ```
 
-CloudNativePG では、クラスターのプライマリの `psql` で `SHOW server_version;` を実行するとバージョンがわかり、`ghcr.io/cloudnative-pg/postgresql:18` のように `postgresOperator.cnpg.imageName` でそれを指定し続けられます。先にアップグレードして PostgreSQL が起動しない場合は、そのログにデータを作ったバージョンが示されます。タグをそれに設定して、もう一度 `helm upgrade` を実行してください。PostgreSQL は、起動しないデータには何も変更を加えません。
+先にアップグレードした場合、PostgreSQL の Pod は PostgreSQL が起動する前に `Init:Error` で止まり、`kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` に設定すべきタグが示されます。そのタグを設定して、もう一度 `helm upgrade` を実行してください。データは何も変わりません。
+
+CloudNativePG では、クラスターのプライマリの `psql` で `SHOW server_version;` を実行するとバージョンがわかり、`ghcr.io/cloudnative-pg/postgresql:18` のように `postgresOperator.cnpg.imageName` でそれを指定し続けられます。`helm upgrade` はそれより古いバージョンを拒否し、維持すべきイメージを示して、何も変更しません。
 
 #### 自分のデータストア
 

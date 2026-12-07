@@ -168,9 +168,10 @@ export enum WhoIsToldPersonProblem {
   // Every method a page would use is switched off in the project.
   ChannelsOff = "ChannelsOff",
   /*
-   * Every method a page would use is an SMS or WhatsApp number whose last
-   * pages were not delivered, which On-Call Readiness counts as reaching
-   * nobody (#12946, #13085). Pages are still sent to it.
+   * Every method a page would use is an SMS or WhatsApp number, or an
+   * email address, whose last pages were not delivered, which On-Call
+   * Readiness counts as reaching nobody (#12946, #13085, #13086). Pages are
+   * still sent to it.
    */
   PagesNotDelivered = "PagesNotDelivered",
 }
@@ -784,17 +785,17 @@ export function getChannelsSwitchedOff(
  * phone was texted and called too, when a page only emails them. A channel
  * the project switched off sends nothing.
  *
- * And an SMS or WhatsApp number whose last pages were not delivered reaches
- * nobody, as On-Call Readiness counts it (ReadinessMethod.isUndelivered,
- * #12946): a page still texts it, but nothing says the text arrives
- * (#13085). Somebody a page reaches only by such numbers can't be paged
- * (PagesNotDelivered); anybody else is reached by the rest, and only the
- * rest is said.
+ * And an SMS or WhatsApp number, or an email address, whose last pages
+ * were not delivered reaches nobody, as On-Call Readiness counts it
+ * (ReadinessMethod.isUndelivered, #12946, #13086): a page still goes to it,
+ * but nothing says it arrives (#13085). Somebody a page reaches only by
+ * such methods can't be paged (PagesNotDelivered); anybody else is reached
+ * by the rest, and only the rest is said.
  */
 export function getWhoIsToldPersonReach(data: {
   /*
    * The verified and unverified methods their rules for the severity use,
-   * each a number whose last pages were not delivered or not.
+   * each one whose last pages were not delivered or not.
    */
   ruleMethods: ReadonlyArray<{
     channel: OnCallPageChannel;
@@ -810,7 +811,7 @@ export function getWhoIsToldPersonReach(data: {
    */
   fallbackChannels: ReadonlyArray<OnCallPageChannel>;
   /*
-   * The channels of fallbackChannels by which it picks only numbers whose
+   * The channels of fallbackChannels by which it picks only methods whose
    * last pages were not delivered (getFallbackRuleUndeliveredChannels).
    * Left out, none.
    */
@@ -905,9 +906,9 @@ export function getWhoIsToldPersonReach(data: {
   }
 
   /*
-   * The channels a page still gets through by: one with a method that is
-   * not a number whose last pages were not delivered - of two numbers on
-   * one channel, one still delivered is enough (#13085).
+   * The channels a page still gets through by: one with a method whose
+   * last pages were delivered - of two numbers on one channel, one still
+   * delivered is enough (#13085).
    */
   const delivered: Array<OnCallPageChannel> = channels.filter(
     (channel: OnCallPageChannel): boolean => {
@@ -931,7 +932,7 @@ export function getWhoIsToldPersonReach(data: {
     },
   );
 
-  // Every number a page goes to has stopped getting it: the channels, to name.
+  // Every method a page goes to has stopped getting it: the channels, to name.
   if (delivered.length === 0) {
     return {
       channels: channels,
@@ -988,7 +989,7 @@ export const WHO_IS_TOLD_PERSON_PROBLEM_CLAUSES: Readonly<
   [WhoIsToldPersonProblem.ChannelsOff]:
     "is reached only by channels that are off in this project",
   [WhoIsToldPersonProblem.PagesNotDelivered]:
-    "is paged only on numbers whose last pages were not delivered",
+    "is paged only where their last pages were not delivered",
 };
 
 /*

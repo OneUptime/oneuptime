@@ -60,6 +60,8 @@ interface ChangedDefault {
   newDefault: string;
   lastShippedIn: string;
   migrate: "auto" | "tell";
+  // When it holds for config.env, an "auto" default is told and left (#13107).
+  tellWhen?: unknown;
 }
 
 const changedDefaultsScript: {
@@ -468,7 +470,22 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
 
     expect(job).toContain("{{- $useHook := .Values.migrate.hook }}");
     expect(job).toContain(
-      '"helm.sh/hook": {{ ternary "post-install" "pre-upgrade" .Release.IsInstall }}',
+      '{{- $hookEvent := include "oneuptime.migrate.hook" . }}',
+    );
+    expect(job).toContain('"helm.sh/hook": {{ $hookEvent }}');
+
+    /*
+     * post-install on an install and pre-upgrade on an upgrade, but
+     * post-upgrade on one that brings the database the Job waits for, which
+     * Helm applies only after every pre-upgrade hook (#13023): helm upgrade
+     * waits for it all the same.
+     */
+    const helpers: string = source(`${CHART}/templates/_helpers.tpl`);
+
+    expect(
+      helpers.slice(helpers.indexOf('{{- define "oneuptime.migrate.hook" -}}')),
+    ).toMatch(
+      /^\{\{- define "oneuptime\.migrate\.hook" -\}\}\n\{\{- if \.Values\.migrate\.hook -\}\}\n\{\{- if \.Release\.IsInstall -\}\}\npost-install\n\{\{- else if include "oneuptime\.migrate\.databaseComesLater" \. -\}\}\npost-upgrade\n\{\{- else -\}\}\npre-upgrade\n/,
     );
   });
 
@@ -702,9 +719,11 @@ describe("Upgrading: settings whose default changed, held to the list npm run up
         entry.newDefault === "" ? "empty" : `\`${entry.newDefault}\``,
       );
       expect(row![4]).toMatch(
-        entry.migrate === "auto"
-          ? /^Sets the new default$/
-          : /^Says so, and leaves (it|them)$/,
+        entry.migrate === "tell"
+          ? /^Says so, and leaves (it|them)$/
+          : entry.tellWhen
+            ? /^Sets the new default, unless .+: then says so, and leaves (it|them)$/
+            : /^Sets the new default$/,
       );
     }
   });

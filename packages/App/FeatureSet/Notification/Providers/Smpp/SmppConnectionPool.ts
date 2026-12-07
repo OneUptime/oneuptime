@@ -396,7 +396,7 @@ export class SmppSession {
             }
             reject(
               new BadDataException(
-                `SMPP socket write failed: ${writeErr.message}`,
+                `OneUptime could not write to its connection to the SMPP server (${writeErr.message}). Check that the SMPP server is reachable and accepts connections.`,
               ).asUserError(),
             );
           }

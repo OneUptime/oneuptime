@@ -129,7 +129,7 @@ const DOCUMENTED: Readonly<
     fixes: [WhoIsToldFix.OnCallPolicy],
   },
   [WhoIsToldBreakKind.PersonUnreachable]: {
-    row: "Someone a policy pages can't be reached: they opted out, have no verified method, are paged only on numbers whose last pages were not delivered, or have no rule for the severity in a project that doesn't fall back.",
+    row: "Someone a policy pages can't be reached: they opted out, have no verified method, are paged only where their last pages were not delivered, or have no rule for the severity in a project that doesn't fall back.",
     fixes: [WhoIsToldFix.OnCallReadiness],
   },
   [WhoIsToldBreakKind.ChannelOff]: {
@@ -161,7 +161,7 @@ const PERSON_PROBLEM_WORDS: Readonly<
   [WhoIsToldPersonProblem.OptedOut]: "they opted out",
   [WhoIsToldPersonProblem.NoVerifiedMethod]: "have no verified method",
   [WhoIsToldPersonProblem.PagesNotDelivered]:
-    "are paged only on numbers whose last pages were not delivered",
+    "are paged only where their last pages were not delivered",
   [WhoIsToldPersonProblem.NoRuleNoFallback]:
     "have no rule for the severity in a project that doesn't fall back",
 };

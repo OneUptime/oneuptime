@@ -88,10 +88,10 @@ Um incidente, alerta ou episódio criado já confirmado ou resolvido — registr
 
 Um nível que não tem ninguém para acionar quando é alcançado é pulado na hora: o próximo nível é acionado imediatamente, sem esperar. É um nível sem destinatários, e um cujos destinatários não deixam ninguém para acionar naquele momento: uma equipe sem membros, um agendamento sem ninguém de plantão, ou pessoas ausentes sem ninguém para cobrir, que saíram do projeto ou que não podem ser contatadas de forma alguma. Quando nenhum nível tem alguém para acionar, a política para na hora e não se repete.
 
-Um nível do qual nenhum acionamento foi entregue também é pulado na hora. Quando a operadora ou o serviço de push informa que todos os acionamentos que um nível enviou falharam (um SMS não entregue, uma chamada que falhou, uma notificação push que o telefone nunca recebeu) e as pessoas que ele acionou não têm mais nada a enviar, o próximo nível é acionado imediatamente, sem cumprir a espera do nível. O feed do incidente ou do alerta diz isso. O nível espera como antes quando algum dos acionamentos dele ainda pode alcançar alguém:
+Um nível do qual nenhum acionamento foi entregue também é pulado na hora. Quando a operadora, o serviço de push ou o serviço de e-mail informa que todos os acionamentos que um nível enviou falharam (um SMS não entregue, uma chamada que falhou, uma notificação push que o telefone nunca recebeu, um e-mail devolvido) e as pessoas que ele acionou não têm mais nada a enviar, o próximo nível é acionado imediatamente, sem cumprir a espera do nível. O feed do incidente ou do alerta diz isso. O nível espera como antes quando algum dos acionamentos dele ainda pode alcançar alguém:
 
 - um acionamento ainda não informado, ou ainda sendo enviado;
-- um e-mail que o servidor de e-mail aceitou: o OneUptime não consegue saber se ele chegou, então ele conta como entregue;
+- um e-mail que o servidor de e-mail aceitou, a menos que o serviço de e-mail do próprio servidor informe que ele foi devolvido, o que ele faz depois de configurado para isso: consulte [Ler devoluções e denúncias de spam](/docs/emails/email-providers#ler-devoluções-e-denúncias-de-spam). Um e-mail enviado pelo servidor SMTP próprio de um projeto nunca é informado, então ele conta como entregue;
 - uma chamada que tocou, mas não foi atendida: ela chegou ao telefone;
 - uma pessoa cujas regras ainda têm algo a enviar, como uma chamada depois de 5 minutos, ou uma notificação que se repete até ser confirmada.
 

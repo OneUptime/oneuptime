@@ -10,6 +10,7 @@ import {
 import type { SpyInstance } from "jest-mock";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import EmailLogService from "Common/Server/Services/EmailLogService";
+import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -34,6 +35,10 @@ import {
 } from "Common/Types/Email/EmailEvents";
 import MailStatus from "Common/Types/Mail/MailStatus";
 import ObjectID from "Common/Types/ObjectID";
+import { getOnCallMethodPageRecipientCode } from "Common/Types/OnCallDutyPolicy/OnCallMethodDelivery";
+import { ReadinessMethodType } from "Common/Types/OnCallDutyPolicy/OnCallReadiness";
+import { readProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
+import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import { ServerDeliveryFailureKind } from "Common/Types/ServerSending/ServerDeliveryHealth";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import {
@@ -68,6 +73,11 @@ import crypto from "crypto";
  * Success, a complaint from Delivered; a bounce SendGrid sends again is
  * handled once, and one of a row another event moved first changes
  * nothing.
+ *
+ * A bounce of an email sent for an on-call page is written onto the page's
+ * notification its row names (#13086), as not delivered, with what the
+ * recipient's mail server answered - once more when the mail service sends
+ * it again after a write that failed, and counted once.
  *
  * The database is stood in for by the Email Log's service, Valkey by a
  * map, and the counts are watched where they are recorded.
@@ -180,6 +190,10 @@ const SECRETS: EmailEventSecrets = {
 };
 
 const ROW_ID: ObjectID = new ObjectID("3a3a0000-0000-4000-8000-0000000000e1");
+// The on-call page's notification an email was sent for (EmailLog.userOnCallLogTimelineId).
+const TIMELINE_ID: ObjectID = new ObjectID(
+  "3a3a0000-0000-4000-8000-0000000000e3",
+);
 const PROJECT_ID: ObjectID = new ObjectID(
   "3a3a0000-0000-4000-8000-0000000000e2",
 );
@@ -193,6 +207,9 @@ const DELIVERED_MESSAGE: string =
   "Email sent successfully. SendGrid reported that the recipient's mail server accepted the email.";
 const SPAM_REPORTED: string =
   "SendGrid reported that the recipient marked the email as spam.";
+// What the page's notification is left with: a provider's report, as an SMS's carrier's is.
+const PAGE_BOUNCE_MESSAGE: string =
+  "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550 5.1.1 The email account that you tried to reach does not exist.";
 
 function sendGridEvent(
   event: string,
@@ -282,6 +299,9 @@ function row(status: MailStatus, statusMessage?: string): EmailLog {
   log.projectId = PROJECT_ID;
   log.toEmail = new Email(RECIPIENT);
   log.createdAt = SENT_AT;
+  if (rowTimelineId) {
+    log.userOnCallLogTimelineId = rowTimelineId;
+  }
   return log;
 }
 
@@ -292,6 +312,10 @@ const writeRow: jest.Mock =
 
 let rowStatus: MailStatus | null;
 let rowMessage: string | undefined;
+let rowTimelineId: ObjectID | undefined;
+let pageReports: SpyInstance<
+  typeof OnCallNotificationStatus.recordProviderReport
+>;
 let outcomes: Array<ServerSendingOutcome>;
 let deliveries: SpyInstance<typeof NotificationDeliveryMetrics.recordDelivery>;
 let complaints: SpyInstance<typeof NotificationDeliveryMetrics.recordComplaint>;
@@ -305,6 +329,7 @@ beforeEach(() => {
   // One row, written as Postgres would: a compare-and-set on its status.
   rowStatus = MailStatus.Success;
   rowMessage = EMAIL_SENT_STATUS_MESSAGE;
+  rowTimelineId = undefined;
   findRow.mockReset();
   findRow.mockImplementation((() => {
     return Promise.resolve(rowStatus ? row(rowStatus, rowMessage) : null);
@@ -336,6 +361,11 @@ beforeEach(() => {
   complaints = jest
     .spyOn(NotificationDeliveryMetrics, "recordComplaint")
     .mockImplementation((): void => {});
+
+  // The page's notification, as OnCallNotificationStatus writes it: over Sent or Sending only.
+  pageReports = jest
+    .spyOn(OnCallNotificationStatus, "recordProviderReport")
+    .mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -365,6 +395,16 @@ describe("a SendGrid bounce of an email the server sent", () => {
       expectedData: { status: MailStatus.Success },
     });
     expect(rowStatus).toBe(MailStatus.Bounced);
+
+    // Read with the row: the page's notification it was sent for, if any (#13086).
+    expect(
+      (findRow.mock.calls[0]![0] as { select: Record<string, boolean> }).select[
+        "userOnCallLogTimelineId"
+      ],
+    ).toBe(true);
+
+    // Sent for no page: written onto none.
+    expect(pageReports).not.toHaveBeenCalled();
   });
 
   test("is counted as an email of the server's settings not delivered, with its reply code", async () => {
@@ -458,6 +498,210 @@ describe("a SendGrid bounce of an email the server sent", () => {
 
     expect(deliveries).not.toHaveBeenCalled();
     expect(outcomes).toEqual([]);
+  });
+});
+
+describe("a bounce of an email sent for an on-call page (#13086)", () => {
+  beforeEach(() => {
+    rowTimelineId = TIMELINE_ID;
+  });
+
+  test("is written onto the page's notification as not delivered, with what the recipient's mail server answered", async () => {
+    const answer: Answer = await post({
+      events: [BOUNCE],
+      signWith: SENDGRID_KEYS.privateKey,
+    });
+
+    expect(answer).toEqual({ status: null, isEmptySuccess: true });
+    expect(rowStatus).toBe(MailStatus.Bounced);
+    expect(pageReports).toHaveBeenCalledTimes(1);
+    expect(pageReports.mock.calls[0]![0]).toEqual({
+      userOnCallLogTimelineId: TIMELINE_ID,
+      status: UserNotificationStatus.Error,
+      statusMessage: PAGE_BOUNCE_MESSAGE,
+    });
+
+    // Read back as a provider's report: what On-Call Readiness reads the code of.
+    expect(readProviderDeliveryStatusMessage(PAGE_BOUNCE_MESSAGE)).toEqual({
+      status: MailStatus.Bounced,
+      errorCode: "5.1.1",
+      providerError:
+        "550 5.1.1 The email account that you tried to reach does not exist",
+    });
+  });
+
+  test("is read by On-Call Readiness as the address's: what it counts the address no longer getting its pages by", () => {
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: {
+          status: UserNotificationStatus.Error,
+          statusMessage: PAGE_BOUNCE_MESSAGE,
+        },
+      }),
+    ).toBe("550 5.1.1");
+
+    // A bounce refused as spam is not the address's.
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: {
+          status: UserNotificationStatus.Error,
+          statusMessage: EmailEventRecorder.getPageBounceMessage({
+            provider: EmailEventProvider.SendGrid,
+            kind: EmailEventKind.HardBounce,
+            messageIds: [X_MESSAGE_ID],
+            recipient: RECIPIENT,
+            detail: "550 5.7.1 Message rejected as spam.",
+            code: "5.7.1",
+            at: null,
+          }),
+        },
+      }),
+    ).toBeNull();
+  });
+
+  test("is counted as an on-call page's email not delivered, as its send was", async () => {
+    await post({ events: [BOUNCE], signWith: SENDGRID_KEYS.privateKey });
+
+    expect(deliveries).toHaveBeenCalledTimes(1);
+    expect(deliveries.mock.calls[0]![0].isOnCallPage).toBe(true);
+    expect(deliveries.mock.calls[0]![0].status).toBe(
+      NotificationDeliveryStatus.Undelivered,
+    );
+  });
+
+  test("written after it is counted and its address kept, so a write onto the page that fails loses neither", async () => {
+    const order: Array<string> = [];
+    deliveries.mockImplementation((): void => {
+      order.push("counted");
+    });
+    pageReports.mockImplementation(async (): Promise<boolean> => {
+      order.push(`written, with ${outcomes.length} address kept`);
+      return true;
+    });
+
+    await post({ events: [BOUNCE], signWith: SENDGRID_KEYS.privateKey });
+
+    expect(order).toEqual(["counted", "written, with 1 address kept"]);
+  });
+
+  test("a delivery or a complaint of it writes nothing onto the page, and a complaint is counted as an on-call page's", async () => {
+    await post({
+      events: [sendGridEvent("delivered")],
+      signWith: SENDGRID_KEYS.privateKey,
+    });
+    await post({
+      events: [sendGridEvent("spamreport")],
+      signWith: SENDGRID_KEYS.privateKey,
+    });
+
+    expect(rowStatus).toBe(MailStatus.Complained);
+    expect(pageReports).not.toHaveBeenCalled();
+    expect(deliveries.mock.calls[0]![0].isOnCallPage).toBe(true);
+    expect(complaints.mock.calls[0]![0].isOnCallPage).toBe(true);
+  });
+
+  test("of a row marked as spam - the email arrived - writes nothing onto the page", async () => {
+    rowStatus = MailStatus.Complained;
+
+    await post({ events: [BOUNCE], signWith: SENDGRID_KEYS.privateKey });
+
+    expect(writeRow).not.toHaveBeenCalled();
+    expect(pageReports).not.toHaveBeenCalled();
+    expect(deliveries).not.toHaveBeenCalled();
+  });
+
+  test("of a row another bounce of its email moved first, is written onto the page - which changes nothing once it was - and not counted again", async () => {
+    rowStatus = MailStatus.Bounced;
+    rowMessage = BOUNCE_MESSAGE;
+    // Written already: the notification says Error, so the report writes nothing.
+    pageReports.mockResolvedValue(false);
+
+    await expect(
+      EmailEventRecorder.record({
+        provider: EmailEventProvider.SendGrid,
+        kind: EmailEventKind.HardBounce,
+        messageIds: [X_MESSAGE_ID],
+        recipient: RECIPIENT,
+        detail:
+          "550 5.1.1 The email account that you tried to reach does not exist.",
+        code: "5.1.1",
+        at: null,
+      }),
+    ).resolves.toBe(EmailEventRecordOutcome.Unchanged);
+
+    expect(writeRow).not.toHaveBeenCalled();
+    expect(pageReports).toHaveBeenCalledTimes(1);
+    expect(deliveries).not.toHaveBeenCalled();
+    expect(outcomes).toEqual([]);
+  });
+
+  test("a line too long for its column is cut so that it is still read back whole", () => {
+    const long: string = `550 5.1.1 ${"The mailbox you wrote to is gone. ".repeat(30)}`;
+
+    const line: string = EmailEventRecorder.getPageBounceMessage({
+      provider: EmailEventProvider.SendGrid,
+      kind: EmailEventKind.HardBounce,
+      messageIds: [X_MESSAGE_ID],
+      recipient: RECIPIENT,
+      detail: long,
+      code: "5.1.1",
+      at: null,
+    });
+
+    expect(line.length).toBeLessThanOrEqual(MAX_EMAIL_STATUS_MESSAGE_LENGTH);
+    expect(line.length).toBeGreaterThan(MAX_EMAIL_STATUS_MESSAGE_LENGTH - 3);
+    expect(line.endsWith("….")).toBe(true);
+    expect(readProviderDeliveryStatusMessage(line)?.errorCode).toBe("5.1.1");
+    expect(
+      readProviderDeliveryStatusMessage(line)?.providerError?.startsWith(
+        "550 5.1.1 The mailbox you wrote to is gone.",
+      ),
+    ).toBe(true);
+  });
+
+  test("an answer on several lines is written on one, and one with no words or no code says what it has", () => {
+    const bounce: {
+      provider: EmailEventProvider;
+      kind: EmailEventKind;
+      messageIds: Array<string>;
+      recipient: string;
+      at: null;
+    } = {
+      provider: EmailEventProvider.Postmark,
+      kind: EmailEventKind.HardBounce,
+      messageIds: [X_MESSAGE_ID],
+      recipient: RECIPIENT,
+      at: null,
+    };
+
+    expect(
+      EmailEventRecorder.getPageBounceMessage({
+        ...bounce,
+        detail:
+          "550-5.1.1 The email account that you tried to reach does not exist.\r\n550 5.1.1 Please try double-checking the recipient's email address.",
+        code: "5.1.1",
+      }),
+    ).toBe(
+      "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550-5.1.1 The email account that you tried to reach does not exist. 550 5.1.1 Please try double-checking the recipient's email address.",
+    );
+    expect(
+      EmailEventRecorder.getPageBounceMessage({
+        ...bounce,
+        detail: "The server was unable to deliver your message.",
+        code: null,
+      }),
+    ).toBe(
+      "Delivery status: Bounced. Provider error: The server was unable to deliver your message.",
+    );
+    expect(
+      EmailEventRecorder.getPageBounceMessage({
+        ...bounce,
+        detail: null,
+        code: null,
+      }),
+    ).toBe("Delivery status: Bounced.");
   });
 });
 
@@ -704,5 +948,36 @@ describe("sent again", () => {
     expect(second).toEqual({ status: null, isEmptySuccess: true });
     expect(rowStatus).toBe(MailStatus.Bounced);
     expect(deliveries).toHaveBeenCalledTimes(1);
+  });
+
+  test("a bounce whose write onto its page failed is asked for again, written onto the page then, and counted once (#13086)", async () => {
+    rowTimelineId = TIMELINE_ID;
+    pageReports.mockRejectedValueOnce(new Error("connection terminated"));
+
+    const first: Answer = await post({
+      events: [BOUNCE],
+      signWith: SENDGRID_KEYS.privateKey,
+    });
+
+    // The row moved, and the bounce was counted, before the page's write failed.
+    expect(first).toEqual({ status: 503, isEmptySuccess: false });
+    expect(kept.size).toBe(0);
+    expect(rowStatus).toBe(MailStatus.Bounced);
+
+    const second: Answer = await post({
+      events: [BOUNCE],
+      signWith: SENDGRID_KEYS.privateKey,
+    });
+
+    expect(second).toEqual({ status: null, isEmptySuccess: true });
+    expect(writeRow).toHaveBeenCalledTimes(1);
+    expect(pageReports).toHaveBeenCalledTimes(2);
+    expect(pageReports.mock.calls[1]![0]).toEqual({
+      userOnCallLogTimelineId: TIMELINE_ID,
+      status: UserNotificationStatus.Error,
+      statusMessage: PAGE_BOUNCE_MESSAGE,
+    });
+    expect(deliveries).toHaveBeenCalledTimes(1);
+    expect(outcomes).toHaveLength(1);
   });
 });
