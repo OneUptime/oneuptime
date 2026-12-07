@@ -970,6 +970,7 @@ export default class InsightTriageRunner {
       "rumWebVitals",
       "productFunnel",
       "codeOwners",
+      "correlation",
     ];
 
     for (const section of sections) {

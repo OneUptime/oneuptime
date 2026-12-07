@@ -1,5 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import AIInsightEvidence, {
+  AIInsightCorrelationEvidence,
   AIInsightImpactPriorityEvidence,
   DeployRegressionInsightEvidence,
   ExceptionInsightEvidence,
@@ -27,7 +28,10 @@ import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
  * section survives a JSON round trip with its real numbers intact.
  */
 
-type EvidenceSection = Exclude<keyof AIInsightEvidence, "impactPriority">;
+type EvidenceSection = Exclude<
+  keyof AIInsightEvidence,
+  "impactPriority" | "codeOwners" | "correlation"
+>;
 
 /*
  * The compiler rejects this map if an AIInsightType is added without deciding
@@ -717,6 +721,56 @@ describe("AIInsightEvidence", () => {
     const combined: AIInsightEvidence = {
       exception: exceptionEvidence,
       impactPriority,
+    };
+
+    expect(roundTrip(combined)).toEqual(combined);
+  });
+
+  test("correlation metadata round-trips cleanly alongside a per-type evidence section", () => {
+    const correlation: AIInsightCorrelationEvidence = {
+      episodeKey: "ep-1a2b3c4d5e6f7890",
+      isPrimary: false,
+      primaryFingerprint: "deploy-regression:svc-checkout:chg-42",
+      correlatedCount: 4,
+      correlatedTypes: [
+        AIInsightType.DeployRegression,
+        AIInsightType.NewException,
+        AIInsightType.TraceLatencyRegression,
+        AIInsightType.ErrorLogSpike,
+      ],
+      correlatedSummaries: [
+        {
+          fingerprint: "deploy-regression:svc-checkout:chg-42",
+          insightType: AIInsightType.DeployRegression,
+          title: "Deploy 2.3.1 regressed checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: true,
+        },
+        {
+          fingerprint: "new-exception:typeerror-checkout",
+          insightType: AIInsightType.NewException,
+          title: "New exception: TypeError in checkout",
+          severity: "High",
+          serviceId: "7e6a3c1a-1111-4222-8333-944455556666",
+          serviceName: "checkout",
+          isPrimary: false,
+        },
+      ],
+      unifiedSummary:
+        "Correlated episode (4 findings across checkout): primary DeployRegression — Deploy 2.3.1 regressed checkout.",
+      correlatedServices: ["checkout"],
+      commitSha: "1a2b3c4",
+      releaseVersion: "2.3.1",
+      suppressDuplicateFixDispatch: true,
+      truncatedSiblingCount: 2,
+      correlatedAt: "2026-12-07T14:00:00.000Z",
+    };
+
+    const combined: AIInsightEvidence = {
+      exception: exceptionEvidence,
+      correlation,
     };
 
     expect(roundTrip(combined)).toEqual(combined);

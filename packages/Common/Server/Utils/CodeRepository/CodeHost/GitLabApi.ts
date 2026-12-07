@@ -1824,6 +1824,90 @@ export default class GitLabApi {
     };
   }
 
+  // One commit, and the files it changed with unified diff patches when available.
+  public async getCommitWithPatches(data: {
+    project: string;
+    sha: string;
+  }): Promise<{
+    commit: CodeHostCommitSummary;
+    files: Array<CodeHostChangedFile>;
+  }> {
+    const path: string = `${GitLabApi.projectPath(data.project)}/repository/commits/${encodeURIComponent(data.sha)}`;
+    const answer: CodeHostApiAnswer = await this.client.getJson(path);
+    const commit: CodeHostCommitSummary | null = GitLabApi.readCommit(
+      answer.json,
+    );
+
+    if (!commit) {
+      throw GitLabApi.badAnswer("the commit");
+    }
+
+    const diff: CodeHostApiAnswer = await this.client.getJson(`${path}/diff`, {
+      per_page: GITLAB_PAGE_SIZE,
+      page: 1,
+    });
+
+    const entries: JSONArray = Array.isArray(diff.json)
+      ? (diff.json as JSONArray)
+      : [];
+    const files: Array<CodeHostChangedFile> = [];
+
+    for (const entry of entries) {
+      const parsed: CodeHostChangedFile | null = GitLabApi.readDiff(entry);
+
+      if (parsed) {
+        files.push(parsed);
+      }
+
+      if (files.length >= CODE_HOST_MAX_FILES) {
+        break;
+      }
+    }
+
+    return { commit, files };
+  }
+
+  // Recent commits touching a specific repository file path, newest first.
+  public async listCommitsForFile(data: {
+    project: string;
+    filePath: string;
+    ref?: string | undefined;
+    limit?: number | undefined;
+  }): Promise<Array<CodeHostCommitSummary>> {
+    const perPage: number = Math.max(
+      1,
+      Math.min(CODE_HOST_MAX_COMMITS, Math.floor(data.limit ?? 10)),
+    );
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${GitLabApi.projectPath(data.project)}/repository/commits`,
+      {
+        path: data.filePath,
+        per_page: perPage,
+        page: 1,
+        ...(data.ref && data.ref.trim() ? { ref_name: data.ref.trim() } : {}),
+      },
+    );
+
+    const entries: JSONArray = Array.isArray(answer.json)
+      ? (answer.json as JSONArray)
+      : [];
+    const commits: Array<CodeHostCommitSummary> = [];
+
+    for (const entry of entries) {
+      const commit: CodeHostCommitSummary | null = GitLabApi.readCommit(entry);
+
+      if (commit) {
+        commits.push(commit);
+      }
+
+      if (commits.length >= perPage) {
+        break;
+      }
+    }
+
+    return commits;
+  }
+
   // The merge requests a commit is in, as GitLab lists them.
   public async listMergeRequestsOfCommit(data: {
     project: string;

@@ -736,6 +736,54 @@ export interface ProductFunnelDropInsightEvidence {
   correlation?: ProductFunnelCorrelationEvidence | undefined;
 }
 
+// One correlated finding summarized inside an Insight Episode's unified evidence.
+export interface AIInsightCorrelatedFindingSummary {
+  fingerprint: string;
+  insightType: string;
+  title: string;
+  severity: string;
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  isPrimary: boolean;
+}
+
+/*
+ * Multi-detector correlation metadata computed deterministically by
+ * InsightCorrelator (#13195) and persisted inside the existing
+ * AIInsight.evidence JSONB column. Clusters co-occurring findings sharing a
+ * service (or 1-hop connected Service Map edge) and overlapping time/deploy
+ * window into one Insight Episode with a single primary root finding and
+ * single coordinated fix dispatch.
+ */
+export interface AIInsightCorrelationEvidence {
+  // Stable deterministic identifier shared by every insight in this episode.
+  episodeKey: string;
+  // True for the single primary root finding of the episode; false for secondary siblings.
+  isPrimary: boolean;
+  // Fingerprint of the episode's primary root finding (equals own fingerprint when isPrimary is true).
+  primaryFingerprint: string;
+  // Total number of correlated insights in the episode (primary + siblings).
+  correlatedCount: number;
+  // Distinct AIInsightType values observed across the episode, in primary-priority order.
+  correlatedTypes: Array<string>;
+  // Bounded summaries of findings in the episode (primary first, then siblings in priority order).
+  correlatedSummaries: Array<AIInsightCorrelatedFindingSummary>;
+  // Concise unified episode summary listing correlated signals and affected services (capped).
+  unifiedSummary?: string | undefined;
+  // Deduplicated affected service names or ids across the episode (capped).
+  correlatedServices?: Array<string> | undefined;
+  // Commit SHA anchoring the episode, when present.
+  commitSha?: string | undefined;
+  // Release version anchoring the episode, when present.
+  releaseVersion?: string | undefined;
+  // True on secondary siblings so only ONE coordinated fix PR / triage is dispatched per episode.
+  suppressDuplicateFixDispatch: boolean;
+  // Number of findings omitted from correlatedSummaries when the cap was reached.
+  truncatedSiblingCount?: number | undefined;
+  // ISO-8601 timestamp when correlation was computed.
+  correlatedAt?: string | undefined;
+}
+
 export interface AIInsightEvidence {
   exception?: ExceptionInsightEvidence | undefined;
   logSpike?: LogSpikeInsightEvidence | undefined;
@@ -753,6 +801,7 @@ export interface AIInsightEvidence {
   productFunnel?: ProductFunnelDropInsightEvidence | undefined;
   impactPriority?: AIInsightImpactPriorityEvidence | undefined;
   codeOwners?: CodeOwnersInsightEvidence | undefined;
+  correlation?: AIInsightCorrelationEvidence | undefined;
 }
 
 export default AIInsightEvidence;

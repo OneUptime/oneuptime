@@ -69,6 +69,7 @@ import AIAgentTaskPullRequest from "Common/Models/DatabaseModels/AIAgentTaskPull
 import FixProductionReport, {
   parseFixProductionReport,
 } from "Common/Types/AI/FixProductionReport";
+import FixProductionStatus from "Common/Types/AI/FixProductionStatus";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -372,6 +373,8 @@ const AIInsightViewPage: FunctionComponent<
           skip: 0,
           select: {
             _id: true,
+            codeRepositoryId: true,
+            mergeCommitSha: true,
             productionStatus: true,
             productionCheck: true,
             productionSummary: true,
@@ -381,11 +384,21 @@ const AIInsightViewPage: FunctionComponent<
         });
 
       for (const pullRequest of result.data) {
+        const isRegressed: boolean =
+          pullRequest.productionStatus === FixProductionStatus.Regressed;
         const report: FixProductionReport | undefined =
           parseFixProductionReport({
             status: pullRequest.productionStatus,
             check: pullRequest.productionCheck,
             summary: pullRequest.productionSummary,
+            ...(isRegressed && pullRequest.id
+              ? { pullRequestId: pullRequest.id.toString() }
+              : {}),
+            ...(isRegressed &&
+            pullRequest.mergeCommitSha &&
+            pullRequest.codeRepositoryId
+              ? { canRevert: true }
+              : {}),
           });
 
         if (report && isCurrent) {
