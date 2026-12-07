@@ -814,6 +814,15 @@ const PROVIDER_FIELDS: Readonly<
       advanced: true,
     },
     {
+      key: "inboundPhoneNumbers",
+      title: "Inbound SIP DIDs",
+      exampleValue: "+14155550100, +14155550101",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+    },
+    {
       key: "customCaPem",
       title: "Custom CA Certificate",
       exampleValue: "-----BEGIN CERTIFICATE-----",

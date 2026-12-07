@@ -213,6 +213,7 @@ export interface SinchProviderSecrets {
 export interface SipVoiceGatewayProviderConfig {
   gatewayUrl: string;
   fromNumber?: string | undefined;
+  inboundPhoneNumbers?: string | undefined;
   sipPbxHost?: string | undefined;
   sipPbxPort?: number | undefined;
   sipTransport?: "udp" | "tcp" | "tls" | undefined;

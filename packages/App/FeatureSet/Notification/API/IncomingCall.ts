@@ -102,6 +102,7 @@ function getIncomingCallResponseContentType(provider: ICallProvider): string {
 function extractWebhookSignature(req: ExpressRequest): string {
   return (
     (req.headers["x-twilio-signature"] as string) ||
+    (req.headers["x-oneuptime-signature"] as string) ||
     (req.headers["telnyx-signature-ed25519"] as string) ||
     (req.headers["x-plivo-signature-v3"] as string) ||
     (req.headers["x-plivo-signature-v2"] as string) ||

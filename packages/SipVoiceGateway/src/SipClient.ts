@@ -3,7 +3,7 @@ import dgram from "dgram";
 import net from "net";
 import os from "os";
 import tls from "tls";
-import { RtpSession } from "./RtpSession";
+import { bridgeRtpSessions, RtpSession } from "./RtpSession";
 import { buildSdpOffer, parseSdpAnswer, ParsedSdpAnswer } from "./SdpParser";
 import {
   buildSipDigestAuthorization,
@@ -68,6 +68,21 @@ export interface SipCallResult {
   statusMessage: string;
   dtmfDigit?: string | undefined;
   durationSeconds: number;
+}
+
+export interface SipBridgeLegInput {
+  to: string;
+  from?: string | undefined;
+  timeoutSeconds: number;
+  callerRtp: RtpSession;
+  abortSignal?: AbortSignal | undefined;
+}
+
+export interface SipBridgeLegResult {
+  status: "completed" | "busy" | "no-answer" | "failed" | "canceled";
+  sipStatusCode: number;
+  durationSeconds: number;
+  callerHungUp: boolean;
 }
 
 interface SipTransportHandle {
@@ -749,6 +764,455 @@ export default class SipClient {
       };
     } finally {
       rtp.close();
+      transport.close();
+    }
+  }
+
+  /*
+   * Places an outbound B2BUA SIP leg to an on-call responder and bridges
+   * bidirectional G.711 RTP audio with an already-answered inbound caller leg.
+   * Sends RFC 3261 CANCEL if timeoutSeconds expires or caller hangs up mid-ring,
+   * and sends BYE when either side terminates after answer.
+   */
+  public async dialBridgeLeg(
+    input: SipBridgeLegInput,
+  ): Promise<SipBridgeLegResult> {
+    if (input.abortSignal?.aborted) {
+      return {
+        status: "canceled",
+        sipStatusCode: 487,
+        durationSeconds: 0,
+        callerHungUp: true,
+      };
+    }
+
+    const ringTimeoutMs: number = Math.max(1_000, input.timeoutSeconds * 1000);
+    const transport: SipTransportHandle = await openSipTransport(
+      this.endpoint,
+      Math.min(10_000, ringTimeoutMs),
+    );
+    const calleeRtp: RtpSession = new RtpSession();
+
+    const domain: string = this.endpoint.domain || this.endpoint.pbxHost;
+    const toUser: string = stripNonSipUserChars(input.to);
+    const fromUser: string = stripNonSipUserChars(
+      input.from ||
+        this.endpoint.fromNumber ||
+        this.endpoint.username ||
+        "oneuptime",
+    );
+    const sipCallId: string = `${crypto.randomUUID()}@${transport.localAddress}`;
+    const fromTag: string = randomTag();
+    const requestUri: string = `sip:${toUser}@${domain}`;
+    const fromHeader: string = `<sip:${fromUser}@${domain}>;tag=${fromTag}`;
+    const toHeaderBase: string = `<sip:${toUser}@${domain}>`;
+    const contactHeader: string = `<sip:${fromUser}@${transport.localAddress}:${transport.localPort}>`;
+
+    let cseq: number = 1;
+    let unbridge: (() => void) | null = null;
+
+    try {
+      const localRtpPort: number = await calleeRtp.open({
+        bindIp: this.endpoint.pbxHost === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0",
+        portMin: this.endpoint.rtpPortMin,
+        portMax: this.endpoint.rtpPortMax,
+      });
+
+      const sdpOffer: string = buildSdpOffer({
+        localIp: transport.localAddress,
+        localRtpPort,
+      });
+
+      const sendAck: (
+        ackCSeq: number,
+        ackToHeader: string,
+      ) => Promise<void> = async (
+        ackCSeq: number,
+        ackToHeader: string,
+      ): Promise<void> => {
+        const ackPdu: Buffer = serializeSipRequest({
+          method: "ACK",
+          requestUri,
+          headers: [
+            [
+              "Via",
+              `SIP/2.0/${transport.transportName} ${transport.localAddress}:${transport.localPort};branch=${randomBranch()};rport`,
+            ],
+            ["Max-Forwards", "70"],
+            ["From", fromHeader],
+            ["To", ackToHeader],
+            ["Call-ID", sipCallId],
+            ["CSeq", `${ackCSeq} ACK`],
+            ["Contact", contactHeader],
+          ],
+        });
+        await transport.send(ackPdu).catch(() => {});
+      };
+
+      const sendCancel: (
+        cancelCSeq: number,
+        inviteBranch: string,
+      ) => Promise<void> = async (
+        cancelCSeq: number,
+        inviteBranch: string,
+      ): Promise<void> => {
+        const cancelPdu: Buffer = serializeSipRequest({
+          method: "CANCEL",
+          requestUri,
+          headers: [
+            [
+              "Via",
+              `SIP/2.0/${transport.transportName} ${transport.localAddress}:${transport.localPort};branch=${inviteBranch};rport`,
+            ],
+            ["Max-Forwards", "70"],
+            ["From", fromHeader],
+            ["To", toHeaderBase],
+            ["Call-ID", sipCallId],
+            ["CSeq", `${cancelCSeq} CANCEL`],
+          ],
+        });
+        await transport.send(cancelPdu).catch(() => {});
+      };
+
+      interface InviteOutcome {
+        response?: SipMessage | undefined;
+        timedOut?: boolean | undefined;
+        abortedByCaller?: boolean | undefined;
+      }
+
+      const sendInvite: (
+        authHeader?: [string, string],
+      ) => Promise<InviteOutcome> = (
+        authHeader?: [string, string],
+      ): Promise<InviteOutcome> => {
+        const inviteCSeq: number = cseq++;
+        const branch: string = randomBranch();
+        const headers: Array<[string, string]> = [
+          [
+            "Via",
+            `SIP/2.0/${transport.transportName} ${transport.localAddress}:${transport.localPort};branch=${branch};rport`,
+          ],
+          ["Max-Forwards", "70"],
+          ["From", fromHeader],
+          ["To", toHeaderBase],
+          ["Call-ID", sipCallId],
+          ["CSeq", `${inviteCSeq} INVITE`],
+          ["Contact", contactHeader],
+          ["User-Agent", "OneUptime-SipVoiceGateway/1.0"],
+          ["Content-Type", "application/sdp"],
+        ];
+
+        if (authHeader) {
+          headers.push(authHeader);
+        }
+
+        const invitePdu: Buffer = serializeSipRequest({
+          method: "INVITE",
+          requestUri,
+          headers,
+          body: sdpOffer,
+        });
+
+        return new Promise<InviteOutcome>(
+          (resolve: (r: InviteOutcome) => void) => {
+            let done: boolean = false;
+
+            const finish: (outcome: InviteOutcome) => void = (
+              outcome: InviteOutcome,
+            ): void => {
+              if (done) {
+                return;
+              }
+              done = true;
+              clearTimeout(timer);
+              input.abortSignal?.removeEventListener("abort", onAbort);
+              resolve(outcome);
+            };
+
+            const onAbort: () => void = (): void => {
+              void sendCancel(inviteCSeq, branch).finally(() => {
+                finish({ abortedByCaller: true });
+              });
+            };
+
+            if (input.abortSignal?.aborted) {
+              finish({ abortedByCaller: true });
+              return;
+            }
+
+            input.abortSignal?.addEventListener("abort", onAbort, {
+              once: true,
+            });
+
+            const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+              void sendCancel(inviteCSeq, branch).finally(() => {
+                finish({ timedOut: true });
+              });
+            }, ringTimeoutMs);
+            timer.unref?.();
+
+            transport.onMessage((msg: SipMessage) => {
+              if (done || !msg.isResponse) {
+                return;
+              }
+
+              if (getSipHeader(msg, "call-id") !== sipCallId) {
+                return;
+              }
+
+              const parsedCSeq: { seq: number; method: string } | null =
+                parseCSeqHeader(getSipHeader(msg, "cseq"));
+
+              if (
+                !parsedCSeq ||
+                parsedCSeq.seq !== inviteCSeq ||
+                parsedCSeq.method !== "INVITE"
+              ) {
+                return;
+              }
+
+              const code: number = msg.statusCode || 0;
+              if (code >= 100 && code < 200) {
+                return;
+              }
+
+              finish({ response: msg });
+            });
+
+            void transport.send(invitePdu).catch(() => {
+              finish({});
+            });
+          },
+        );
+      };
+
+      let outcome: InviteOutcome = await sendInvite();
+
+      if (outcome.abortedByCaller) {
+        return {
+          status: "canceled",
+          sipStatusCode: 487,
+          durationSeconds: 0,
+          callerHungUp: true,
+        };
+      }
+
+      if (outcome.timedOut) {
+        return {
+          status: "no-answer",
+          sipStatusCode: 408,
+          durationSeconds: 0,
+          callerHungUp: false,
+        };
+      }
+
+      let finalResp: SipMessage | undefined = outcome.response;
+      let statusCode: number = finalResp?.statusCode || 500;
+
+      if (finalResp && (statusCode === 401 || statusCode === 407)) {
+        const respTo: string = getSipHeader(finalResp, "to") || toHeaderBase;
+        await sendAck(cseq - 1, respTo);
+
+        const challengeHeaderName: string =
+          statusCode === 401 ? "www-authenticate" : "proxy-authenticate";
+        const authHeaderName: string =
+          statusCode === 401 ? "Authorization" : "Proxy-Authorization";
+        const rawChallenge: string | undefined = getSipHeader(
+          finalResp,
+          challengeHeaderName,
+        );
+
+        if (
+          !rawChallenge ||
+          !this.endpoint.username ||
+          this.endpoint.password === undefined
+        ) {
+          return {
+            status: "failed",
+            sipStatusCode: statusCode,
+            durationSeconds: 0,
+            callerHungUp: false,
+          };
+        }
+
+        const challenge: SipDigestChallenge =
+          parseSipDigestChallenge(rawChallenge);
+        const authValue: string = buildSipDigestAuthorization({
+          challenge,
+          username: this.endpoint.username,
+          password: this.endpoint.password,
+          method: "INVITE",
+          uri: requestUri,
+        });
+
+        outcome = await sendInvite([authHeaderName, authValue]);
+        if (outcome.abortedByCaller) {
+          return {
+            status: "canceled",
+            sipStatusCode: 487,
+            durationSeconds: 0,
+            callerHungUp: true,
+          };
+        }
+        if (outcome.timedOut) {
+          return {
+            status: "no-answer",
+            sipStatusCode: 408,
+            durationSeconds: 0,
+            callerHungUp: false,
+          };
+        }
+        finalResp = outcome.response;
+        statusCode = finalResp?.statusCode || 500;
+      }
+
+      if (!finalResp) {
+        return {
+          status: "failed",
+          sipStatusCode: 500,
+          durationSeconds: 0,
+          callerHungUp: false,
+        };
+      }
+
+      const finalToHeader: string =
+        getSipHeader(finalResp, "to") || toHeaderBase;
+
+      if (statusCode < 200 || statusCode >= 300) {
+        await sendAck(cseq - 1, finalToHeader);
+        const status: SipBridgeLegResult["status"] =
+          statusCode === 486 || statusCode === 600
+            ? "busy"
+            : statusCode === 480 || statusCode === 408 || statusCode === 404
+              ? "no-answer"
+              : statusCode === 487
+                ? "canceled"
+                : "failed";
+        return {
+          status,
+          sipStatusCode: statusCode,
+          durationSeconds: 0,
+          callerHungUp: Boolean(input.abortSignal?.aborted),
+        };
+      }
+
+      // 200 OK -> configure callee RTP, send ACK, and bridge bidirectional audio!
+      const answeredAt: number = Date.now();
+      const sdpAnswer: ParsedSdpAnswer = parseSdpAnswer(finalResp.body);
+      calleeRtp.configureRemote({
+        remoteIp: sdpAnswer.remoteIp,
+        remotePort: sdpAnswer.remoteRtpPort,
+        codec: sdpAnswer.codec,
+        codecPayloadType: sdpAnswer.codecPayloadType,
+        telephoneEventPayloadType: sdpAnswer.telephoneEventPayloadType,
+      });
+
+      await sendAck(cseq - 1, finalToHeader);
+      unbridge = bridgeRtpSessions(input.callerRtp, calleeRtp);
+
+      const toTag: string = extractTagFromHeader(finalToHeader);
+      const callerHungUpAfterAnswer: boolean = await new Promise<boolean>(
+        (resolve: (callerEnded: boolean) => void) => {
+          let ended: boolean = false;
+
+          const finishCall: (callerEnded: boolean) => void = (
+            callerEnded: boolean,
+          ): void => {
+            if (ended) {
+              return;
+            }
+            ended = true;
+            input.abortSignal?.removeEventListener("abort", onCallerBye);
+            resolve(callerEnded);
+          };
+
+          const onCallerBye: () => void = (): void => {
+            const byeCSeq: number = cseq++;
+            const byeTo: string = toTag
+              ? `${toHeaderBase};tag=${toTag}`
+              : finalToHeader;
+            const byePdu: Buffer = serializeSipRequest({
+              method: "BYE",
+              requestUri,
+              headers: [
+                [
+                  "Via",
+                  `SIP/2.0/${transport.transportName} ${transport.localAddress}:${transport.localPort};branch=${randomBranch()};rport`,
+                ],
+                ["Max-Forwards", "70"],
+                ["From", fromHeader],
+                ["To", byeTo],
+                ["Call-ID", sipCallId],
+                ["CSeq", `${byeCSeq} BYE`],
+                ["Contact", contactHeader],
+              ],
+            });
+            void transport
+              .send(byePdu)
+              .catch(() => {})
+              .finally(() => {
+                finishCall(true);
+              });
+          };
+
+          if (input.abortSignal?.aborted) {
+            onCallerBye();
+            return;
+          }
+
+          input.abortSignal?.addEventListener("abort", onCallerBye, {
+            once: true,
+          });
+
+          transport.onMessage((msg: SipMessage) => {
+            if (
+              !msg.isResponse &&
+              msg.method === "BYE" &&
+              getSipHeader(msg, "call-id") === sipCallId
+            ) {
+              const okBye: Buffer = serializeSipResponse({
+                statusCode: 200,
+                reasonPhrase: "OK",
+                headers: [
+                  ["Via", getSipHeader(msg, "via") || ""],
+                  ["From", getSipHeader(msg, "from") || ""],
+                  ["To", getSipHeader(msg, "to") || ""],
+                  ["Call-ID", sipCallId],
+                  ["CSeq", getSipHeader(msg, "cseq") || "1 BYE"],
+                ],
+              });
+              void transport
+                .send(okBye)
+                .catch(() => {})
+                .finally(() => {
+                  finishCall(false);
+                });
+            }
+          });
+        },
+      );
+
+      const durationSeconds: number = Math.max(
+        1,
+        Math.round((Date.now() - answeredAt) / 1000),
+      );
+
+      return {
+        status: "completed",
+        sipStatusCode: 200,
+        durationSeconds,
+        callerHungUp: callerHungUpAfterAnswer,
+      };
+    } catch {
+      return {
+        status: "failed",
+        sipStatusCode: 500,
+        durationSeconds: 0,
+        callerHungUp: Boolean(input.abortSignal?.aborted),
+      };
+    } finally {
+      unbridge?.();
+      calleeRtp.close();
       transport.close();
     }
   }
