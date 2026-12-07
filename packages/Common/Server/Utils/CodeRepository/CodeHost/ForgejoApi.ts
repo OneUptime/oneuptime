@@ -45,6 +45,24 @@ import {
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
 import CodeHostFilesMovedError from "./CodeHostFilesMovedError";
+import CiFailureLogSanitizer, {
+  CiFailureSection,
+  DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+} from "../../AI/CodeFix/CiFailureLogSanitizer";
+
+export interface ForgejoFailingStatus {
+  context: string;
+  state: string;
+  description?: string | undefined;
+  targetUrl?: string | undefined;
+}
+
+export interface ForgejoFailingStatusReport {
+  headSha?: string | undefined;
+  failingCheckNames: Array<string>;
+  failingStatuses: Array<ForgejoFailingStatus>;
+  summaryText: string;
+}
 
 /*
  * What Forgejo and Gitea say when they refuse a commit held to the files
@@ -664,6 +682,96 @@ export default class ForgejoApi {
       : [];
 
     return ForgejoApi.summarizeStatuses(statuses);
+  }
+
+  /*
+   * Reads bounded, redacted failing commit statuses for a Forgejo/Gitea ref
+   * so CI auto-repair can see which checks failed and their status text.
+   */
+  public async getFailingStatuses(data: {
+    owner: string;
+    name: string;
+    ref: string;
+    maxStatuses?: number | undefined;
+  }): Promise<ForgejoFailingStatusReport> {
+    const answer: CodeHostApiAnswer = await this.client.getJson(
+      `${ForgejoApi.repositoryPath(data.owner, data.name)}/commits/${CodeHostUrl.encodePath(data.ref)}/status`,
+    );
+
+    const combined: JSONObject = ForgejoApi.asObject(
+      answer.json,
+      "the commit's status",
+    );
+    const headSha: string = CodeHostText.readString(combined["sha"]);
+    const rawStatuses: JSONArray = Array.isArray(combined["statuses"])
+      ? (combined["statuses"] as JSONArray)
+      : [];
+    const maxStatuses: number = Math.max(
+      1,
+      Math.min(20, data.maxStatuses ?? 5),
+    );
+    const failingStatuses: Array<ForgejoFailingStatus> = [];
+    const sections: Array<CiFailureSection> = [];
+
+    for (const entry of rawStatuses) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+
+      const item: JSONObject = entry as JSONObject;
+      const state: string = CodeHostText.readString(
+        item["status"] ?? item["state"],
+      ).toLowerCase();
+
+      if (!FAILED_STATES.includes(state)) {
+        continue;
+      }
+
+      const context: string =
+        CiFailureLogSanitizer.redactText(
+          CodeHostText.readString(item["context"]),
+        ).trim() || "CI check";
+      const description: string = CiFailureLogSanitizer.redactText(
+        CodeHostText.readString(item["description"]),
+      ).trim();
+      const targetUrl: string = CodeHostText.readString(item["target_url"]);
+
+      failingStatuses.push({
+        context,
+        state,
+        ...(description ? { description } : {}),
+        ...(targetUrl ? { targetUrl } : {}),
+      });
+
+      const bodyLines: Array<string> = [`State: ${state}`];
+
+      if (description) {
+        bodyLines.push(`Description: ${description}`);
+      }
+
+      sections.push({
+        title: `Status: ${context}`,
+        body: bodyLines.join("\n"),
+      });
+
+      if (failingStatuses.length >= maxStatuses) {
+        break;
+      }
+    }
+
+    return {
+      ...(headSha ? { headSha } : {}),
+      failingCheckNames: failingStatuses.map(
+        (status: ForgejoFailingStatus): string => {
+          return status.context;
+        },
+      ),
+      failingStatuses,
+      summaryText: CiFailureLogSanitizer.formatFailureSummary(
+        sections,
+        DEFAULT_CI_FAILURE_SUMMARY_MAX_CHARS,
+      ),
+    };
   }
 
   public static summarizeStatuses(statuses: JSONArray): CodeHostCiSummary {

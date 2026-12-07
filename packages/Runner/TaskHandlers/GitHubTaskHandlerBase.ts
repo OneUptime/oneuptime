@@ -121,6 +121,7 @@ export default abstract class GitHubTaskHandlerBase extends BaseTaskHandler {
           this.getBranchToCheckout(details) ||
           details.repository.mainBranchName ||
           undefined,
+        ...(tokenData.codeHost ? { codeHost: tokenData.codeHost } : {}),
       };
 
       const repositoryManager: RepositoryManager = new RepositoryManager(

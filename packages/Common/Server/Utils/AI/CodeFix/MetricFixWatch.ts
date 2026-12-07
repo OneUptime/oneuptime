@@ -27,6 +27,7 @@ import MetricAggregationService, {
   MetricShapeRow,
 } from "../../../Services/MetricAggregationService";
 import ServiceService from "../../../Services/ServiceService";
+import FixProductionSideEffectGuard from "./FixProductionSideEffectGuard";
 import FixProductionTelemetry from "./FixProductionTelemetry";
 import {
   FixProductionVerdict,
@@ -265,7 +266,7 @@ export default class MetricFixWatch {
       }
     }
 
-    const verdict: FixProductionVerdict = decideMetricVerdict({
+    const targetVerdict: FixProductionVerdict = decideMetricVerdict({
       kind: baseline.kind,
       deployedAt: shipped.deployedAt,
       now: run.now,
@@ -285,6 +286,15 @@ export default class MetricFixWatch {
         serviceName: await MetricFixWatch.serviceNameOf(fix, baseline),
       }),
     });
+
+    const verdict: FixProductionVerdict =
+      await FixProductionSideEffectGuard.guardVerdict({
+        verdict: targetVerdict,
+        projectId: fix.projectId!,
+        serviceId,
+        shipped,
+        now: run.now,
+      });
 
     await FixProductionVerifier.settle(
       fix,
