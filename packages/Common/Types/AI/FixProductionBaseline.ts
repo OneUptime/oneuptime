@@ -1,4 +1,5 @@
 import { IncidentAlertAiSubjectKind } from "./IncidentAlertAiLogs";
+import FixProductionCheck from "./FixProductionCheck";
 import FixProductionStatus from "./FixProductionStatus";
 import { FixReproductionEvidence } from "./FixReproductionStatus";
 
@@ -314,6 +315,54 @@ export interface MissingStackTraceFixBaseline {
   to: string;
 }
 
+// What a RumUx production check measures (#13208).
+export enum RumUxFixKind {
+  Frustration = "Frustration",
+  WebVitals = "WebVitals",
+  Funnel = "Funnel",
+}
+
+// RumUx: a frontend UX regression (frustration, Web Vitals, or funnel drop) before merge.
+export interface RumUxFixBaseline {
+  kind: RumUxFixKind;
+  // The RUM application whose browser telemetry is measured.
+  rumApplicationId: string;
+  rumApplicationName?: string | undefined;
+  // The originating RUM AIInsight, resolved on Verified and reopened on Regressed.
+  insightId?: string | undefined;
+  // Scrubbed route pattern (e.g. "/checkout", "/products/:id"); absent for app-wide checks.
+  route?: string | undefined;
+  // Frustration: dominant spiking signal and optional custom element/signal target.
+  dominantSignal?: string | undefined;
+  elementOrSignal?: string | undefined;
+  // WebVitals: canonical vital key ("lcp" | "inp" | "cls") and exact ClickHouse metric name.
+  vitalKey?: "lcp" | "inp" | "cls" | undefined;
+  vitalName?: string | undefined;
+  // Funnel: saved funnel view id or inferred step transition details.
+  savedViewId?: string | undefined;
+  funnelName?: string | undefined;
+  funnelSource?: "saved-funnel" | "inferred-transition" | undefined;
+  stepIndex?: number | undefined;
+  fromStepKind?: string | undefined;
+  fromStepName?: string | undefined;
+  toStepKind?: string | undefined;
+  toStepName?: string | undefined;
+  /*
+   * Pre-merge baseline figures over [from, to]:
+   * - Frustration: baselineFrustrationRate (frustration events per session), baselineSampleCount (sessions).
+   * - WebVitals: baselineP75 (ms for LCP/INP, score for CLS), baselineSampleCount (observations).
+   * - Funnel: baselineConversionRatePercent (regressed rate, 0-100), priorHealthyConversionRatePercent (pre-drop rate, 0-100), baselineSampleCount (entered sessions).
+   */
+  baselineFrustrationRate?: number | undefined;
+  baselineP75?: number | undefined;
+  baselineConversionRatePercent?: number | undefined;
+  priorHealthyConversionRatePercent?: number | undefined;
+  baselineSampleCount: number;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
 // Which kind of resource a CostOptimization production watch tracks.
 export enum CostOptimizationBaselineKind {
   KubernetesWorkload = "KubernetesWorkload",
@@ -404,6 +453,77 @@ export interface FixProductionFollowUpEvidence {
   queuedAt: string;
 }
 
+/*
+ * Mode of an externally registered PR production watch (Issue #13203):
+ *   - TargetCheck: verifies a specific target (exception, performance
+ *     operation, incident/alert/monitor recurrence, telemetry arrival,
+ *     profile function, log pattern, or metric health).
+ *   - DeployGuardrail: verifies general service/monitor health after deploy
+ *     using FixProductionSideEffectGuard (error rate, p99 latency, new
+ *     exceptions, SLO error-budget burn rate).
+ */
+export enum ExternalPullRequestWatchMode {
+  TargetCheck = "TargetCheck",
+  DeployGuardrail = "DeployGuardrail",
+}
+
+/*
+ * Check types accepted by watch_pull_request_in_production (Issue #13203).
+ */
+export enum ExternalPullRequestCheckType {
+  Exception = "Exception",
+  Performance = "Performance",
+  Recurrence = "Recurrence",
+  Telemetry = "Telemetry",
+  Profile = "Profile",
+  LogPattern = "LogPattern",
+  MetricHealth = "MetricHealth",
+  DeployGuardrail = "DeployGuardrail",
+}
+
+/*
+ * Metadata recorded when a human developer, CI job, or external coding agent
+ * (Claude Code, Cursor, Codex, Antigravity, etc.) registers an arbitrary PR
+ * for automated merge -> deploy -> production verification (Issue #13203).
+ * Persisted inside productionBaseline JSONB so zero Postgres schema changes
+ * are needed.
+ */
+export interface ExternalPullRequestWatchMetadata {
+  registeredByExternalAgent: boolean;
+  mode: ExternalPullRequestWatchMode;
+  productionCheck: FixProductionCheck;
+  postVerdictComment: boolean;
+  registeredBySource?: string | undefined;
+  registeredByUserId?: string | undefined;
+  registeredAt: string;
+
+  // Target-specific fields (only those relevant to the chosen check are set):
+  targetExceptionId?: string | undefined;
+  targetExceptionFingerprint?: string | undefined;
+  targetServiceId?: string | undefined;
+  targetSpanName?: string | undefined;
+  targetIncidentId?: string | undefined;
+  targetAlertId?: string | undefined;
+  targetMonitorIds?: Array<string> | undefined;
+  targetSubjectKind?: IncidentAlertAiSubjectKind | undefined;
+  targetInsightId?: string | undefined;
+  targetTelemetrySignals?: Array<TelemetryFixSignal> | undefined;
+  targetTelemetryCandidates?: Array<string> | undefined;
+  targetFunctionName?: string | undefined;
+  targetFileName?: string | undefined;
+  targetProfileType?: string | undefined;
+  targetLogKind?: LogPatternFixKind | undefined;
+  targetLogPattern?: string | undefined;
+  targetLogSearchText?: string | undefined;
+  targetMetricKind?: MetricHealthFixKind | undefined;
+  targetMetricName?: string | undefined;
+  targetMetricAttributeKey?: string | undefined;
+  targetMetricNamePattern?: string | undefined;
+  targetMetricBucketProblem?: string | undefined;
+  targetMetricTargetValue?: number | undefined;
+  guardrailWatchHours?: number | undefined;
+}
+
 export interface FixProductionBaseline {
   performance?: PerformanceFixBaseline | undefined;
   recurrence?: RecurrenceFixBaseline | undefined;
@@ -415,6 +535,7 @@ export interface FixProductionBaseline {
   metricHealth?: MetricHealthFixBaseline | undefined;
   operationFailure?: OperationFailureFixBaseline | undefined;
   missingStackTrace?: MissingStackTraceFixBaseline | undefined;
+  rumUx?: RumUxFixBaseline | undefined;
   costOptimization?: CostOptimizationFixBaseline | undefined;
   verdictComment?: FixProductionVerdictCommentEvidence | undefined;
   revert?: FixProductionRevertEvidence | undefined;
@@ -425,6 +546,11 @@ export interface FixProductionBaseline {
    * baseline is written alongside it.
    */
   reproduction?: FixReproductionEvidence | undefined;
+  /*
+   * External / human-authored PR watch registration metadata (issue #13203).
+   * Preserved when post-merge baselines or verdict comments are written.
+   */
+  externalWatch?: ExternalPullRequestWatchMetadata | undefined;
 }
 
 export default FixProductionBaseline;

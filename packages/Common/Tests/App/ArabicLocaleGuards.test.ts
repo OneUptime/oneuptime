@@ -310,6 +310,16 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "ingress-nginx",
     // A title and its full stop, as the Server list keeps it: Arabic's full stop is the same.
     "{{title}}.",
+    /*
+     * The SMS and call provider forms (#13352), as every language writes
+     * them (the Dashboard's i18n/SameAsEnglish.json): a request's HTTP
+     * method, kept in Latin letters as HTTPS is, and two providers' names.
+     */
+    "GET",
+    "POST",
+    "PUT",
+    "SMSEagle",
+    "Teltonika",
   ],
 };
 

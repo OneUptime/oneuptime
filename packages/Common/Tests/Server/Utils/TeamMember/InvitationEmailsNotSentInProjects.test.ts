@@ -278,6 +278,59 @@ describe("whose latest invitation email to their project failed", () => {
     ).resolves.toEqual([]);
   });
 
+  /*
+   * #13093: refused for good by the recipient's mail server after the mail
+   * service took it - Bounced (#12950), never Error. Nothing reached them.
+   */
+  test("a bounce is named with its project and their mail server's answer, as bounced", async () => {
+    findBySpy.mockResolvedValue([
+      logRow(ACME, GRACE, MailStatus.Bounced, "550 5.1.1 User unknown"),
+    ]);
+
+    await expect(
+      InvitationEmailsNotSent.readInProjects({
+        invitees: [{ projectId: ACME, userId: GRACE }],
+        props: MASTER_ADMIN,
+      }),
+    ).resolves.toEqual([
+      {
+        projectId: ACME.toString(),
+        userId: GRACE.toString(),
+        statusMessage: "550 5.1.1 User unknown",
+        isBounced: true,
+      },
+    ]);
+  });
+
+  test("an email that went after a bounce decides: nobody is named; one marked as spam went too", async () => {
+    findBySpy.mockResolvedValue([
+      logRow(ACME, GRACE, MailStatus.Delivered),
+      logRow(ACME, GRACE, MailStatus.Bounced, "550 5.1.1 User unknown"),
+      logRow(GLOBEX, GRACE, MailStatus.Complained),
+      logRow(GLOBEX, GRACE, MailStatus.Bounced, "550 5.1.1 User unknown"),
+    ]);
+
+    await expect(
+      InvitationEmailsNotSent.readInProjects({
+        invitees: [
+          { projectId: ACME, userId: GRACE },
+          { projectId: GLOBEX, userId: GRACE },
+        ],
+        props: MASTER_ADMIN,
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  test("a failure is not said to have bounced", () => {
+    const [notSent]: Array<ProjectInvitationEmailNotSent> =
+      InvitationEmailsNotSent.getLatestFailuresInProjects({
+        rows: [logRow(ACME, GRACE, MailStatus.Error, REFUSAL)],
+        invitees: [{ projectId: ACME.toString(), userId: GRACE.toString() }],
+      });
+
+    expect(notSent).not.toHaveProperty("isBounced");
+  });
+
   test("each project's latest decides for that project alone", async () => {
     findBySpy.mockResolvedValue([
       logRow(GLOBEX, GRACE, MailStatus.Success),

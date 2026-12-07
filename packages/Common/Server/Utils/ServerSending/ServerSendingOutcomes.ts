@@ -32,6 +32,12 @@ export interface ServerSendingDeliveryReport {
   kind?: ServerDeliveryFailureKind | undefined;
   // The way it went: the number it was sent from, the kind of phone.
   path?: string | undefined;
+  /*
+   * Where it was going: the calling code of the number it was sent to
+   * (#13031) - for one not delivered, only when the carriers there refused
+   * it (TwilioSendFailure.isBoundToDestination).
+   */
+  destination?: string | undefined;
 }
 
 export interface ServerSendingOutcome {
@@ -134,16 +140,20 @@ export default class ServerSendingOutcomes {
   /*
    * One of the server's messages was delivered, as the provider said after
    * it took it (#12936): on its way - the number it went out from, the kind
-   * of phone - and to whom.
+   * of phone - where to (#13031), and to whom.
    */
   public static async recordDelivered(
     channel: ServerSendingHealthChannel,
-    data: { path?: string | undefined; recipient?: string | undefined } = {},
+    data: {
+      path?: string | undefined;
+      destination?: string | undefined;
+      recipient?: string | undefined;
+    } = {},
   ): Promise<void> {
     const outcome: ServerSendingOutcome = {
       channel: channel,
       succeeded: true,
-      delivery: data.path ? { path: data.path } : {},
+      delivery: ServerSendingOutcomes.getDelivery(data),
     };
 
     if (data.recipient) {
@@ -155,9 +165,9 @@ export default class ServerSendingOutcomes {
 
   /*
    * One of the server's messages was not delivered, as the provider said
-   * after it took it (#12936): why, whose it is, on its way, and to whom -
-   * the recipient a recipient's failure is kept with, and the one the
-   * others are counted by.
+   * after it took it (#12936): why, whose it is, on its way, where to when
+   * the carriers there refused it (#13031), and to whom - the recipient a
+   * recipient's failure is kept with, and the one the others are counted by.
    */
   public static async recordNotDelivered(
     channel: ServerSendingHealthChannel,
@@ -165,6 +175,7 @@ export default class ServerSendingOutcomes {
     data: {
       kind: ServerDeliveryFailureKind;
       path?: string | undefined;
+      destination?: string | undefined;
       recipient?: string | undefined;
     },
   ): Promise<void> {
@@ -172,9 +183,10 @@ export default class ServerSendingOutcomes {
       channel: channel,
       succeeded: false,
       reason: reason,
-      delivery: data.path
-        ? { kind: data.kind, path: data.path }
-        : { kind: data.kind },
+      delivery: {
+        kind: data.kind,
+        ...ServerSendingOutcomes.getDelivery(data),
+      },
     };
 
     if (data.recipient) {
@@ -182,5 +194,23 @@ export default class ServerSendingOutcomes {
     }
 
     await ServerSendingOutcomes.record(outcome);
+  }
+
+  // The way and where to of a report, each only when it says.
+  private static getDelivery(data: {
+    path?: string | undefined;
+    destination?: string | undefined;
+  }): ServerSendingDeliveryReport {
+    const delivery: ServerSendingDeliveryReport = {};
+
+    if (data.path) {
+      delivery.path = data.path;
+    }
+
+    if (data.destination) {
+      delivery.destination = data.destination;
+    }
+
+    return delivery;
   }
 }

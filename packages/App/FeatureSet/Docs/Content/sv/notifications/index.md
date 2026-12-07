@@ -93,7 +93,7 @@ När du ingår i en jourpolicy och din konfiguration inte är klar visar klockan
 
 Ett larm kan nå dig för en typ och en allvarlighetsgrad som du inte har någon regel för, till exempel en allvarlighetsgrad som lades till efter att du gick med. OneUptime larmar dig ändå, via det du har verifierat:
 
-1. Varje kostnadsfri metod du har: push-enheter, e-postadresser, Slack, Microsoft Teams och Mattermost.
+1. Varje kostnadsfri metod du har: push-enheter, e-postadresser, Slack, Microsoft Teams och Mattermost. Slack och Microsoft Teams används bara så länge projektets anslutning till dem fungerar.
 2. Har du ingen av dem, en betald metod, i den här ordningen: SMS, ett telefonsamtal, WhatsApp, Telegram. Det är den första som du har verifierat, på en kanal som projektet har slagit på.
 3. Har du ingen av dem heller, en webhook.
 

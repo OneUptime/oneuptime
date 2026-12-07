@@ -303,6 +303,26 @@ export default class CallAndSmsProviderTypes {
       : DEFAULT_CALL_AND_SMS_PROVIDER_TYPE;
   }
 
+  public static listAll(): Array<CallAndSmsProviderCapabilities> {
+    return CALL_AND_SMS_PROVIDER_TYPES.map(
+      (type: CallAndSmsProviderType): CallAndSmsProviderCapabilities => {
+        return CALL_AND_SMS_PROVIDER_CATALOG[type];
+      },
+    );
+  }
+
+  public static getSmsProviders(): Array<CallAndSmsProviderType> {
+    return [...SMS_CAPABLE_PROVIDER_TYPES];
+  }
+
+  public static getCallProviders(): Array<CallAndSmsProviderType> {
+    return [...CALL_CAPABLE_PROVIDER_TYPES];
+  }
+
+  public static getIncomingCallProviders(): Array<CallAndSmsProviderType> {
+    return [...INCOMING_CALL_CAPABLE_PROVIDER_TYPES];
+  }
+
   public static getCapabilities(
     type: CallAndSmsProviderType,
   ): CallAndSmsProviderCapabilities {

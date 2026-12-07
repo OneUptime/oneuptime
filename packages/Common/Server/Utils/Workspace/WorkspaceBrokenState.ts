@@ -11,6 +11,7 @@ import WorkspacePostRefusalUtil, {
   WorkspacePostRefusal,
   WorkspacePostRefusalScope,
 } from "./WorkspacePostRefusal";
+import WorkspaceAppOutcomes from "./WorkspaceAppOutcomes";
 import Project from "../../../Models/DatabaseModels/Project";
 import User from "../../../Models/DatabaseModels/User";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
@@ -41,7 +42,11 @@ import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
  *   - a channel's on the rules that post in it
  *     (WorkspaceNotificationRule.brokenSince, brokenReason);
  *   - a post that goes out clears both, as connecting again clears the
- *     connection's (WorkspaceProjectAuthTokenService.refreshAuthToken).
+ *     connection's (WorkspaceProjectAuthTokenService.refreshAuthToken);
+ *   - the Bot Framework refusing the server's own Teams bot - a 401,
+ *     BotNotRegistered - on neither: every project posts as that bot, so
+ *     it is told to OneUptime Health (WorkspaceAppOutcomes, #13054), and a
+ *     Teams post that goes out tells it the bot is taken again.
  *
  * A message is judged whole, once all its posts are made: a rule that
  * names two channels, one archived, stays marked while the other takes
@@ -118,6 +123,10 @@ export default class WorkspaceBrokenState {
       >();
       const rules: Map<string, RuleOutcome> = new Map<string, RuleOutcome>();
 
+      // How the server's own Teams bot fared in this message (#13054).
+      let isTeamsBotPosted: boolean = false;
+      let teamsBotRefusal: string | null = null;
+
       for (const post of data.posts) {
         if (!post.connection.id) {
           continue;
@@ -127,6 +136,16 @@ export default class WorkspaceBrokenState {
           WorkspaceBrokenState.getRefusals(post);
 
         const isPosted: boolean = (post.response?.threads.length || 0) > 0;
+
+        if (post.workspaceType === WorkspaceType.MicrosoftTeams) {
+          isTeamsBotPosted = isTeamsBotPosted || isPosted;
+          teamsBotRefusal =
+            teamsBotRefusal ||
+            refusals.find((refusal: PostRefusal): boolean => {
+              return refusal.refusal.scope === WorkspacePostRefusalScope.App;
+            })?.refusal.code ||
+            null;
+        }
 
         const connectionRefusal: PostRefusal | undefined = refusals.find(
           (refusal: PostRefusal): boolean => {
@@ -178,6 +197,20 @@ export default class WorkspaceBrokenState {
           outcome.isPosted = outcome.isPosted || isPosted;
           rules.set(rule.id, outcome);
         }
+      }
+
+      /*
+       * Told, never waited for: a post that went out says the Bot Framework
+       * takes the bot, and clears a refusal OneUptime Health says; a
+       * refusal of the bot itself says it does not, for every project.
+       */
+      if (isTeamsBotPosted) {
+        void WorkspaceAppOutcomes.microsoftTeamsPost({ isPosted: true });
+      } else if (teamsBotRefusal) {
+        void WorkspaceAppOutcomes.microsoftTeamsPost({
+          isPosted: false,
+          refusal: teamsBotRefusal,
+        });
       }
 
       for (const connection of connections.values()) {
