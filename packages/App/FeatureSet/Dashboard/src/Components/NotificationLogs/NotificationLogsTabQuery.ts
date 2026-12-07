@@ -65,6 +65,21 @@ export const readNotificationLogsTab: (
     : null;
 };
 
+// The tab whose name this is, for syncing the reader's tab selection back to the URL.
+export const getNotificationLogsTabByName: (
+  name: string,
+) => NotificationLogsTab | null = (
+  name: string,
+): NotificationLogsTab | null => {
+  const found: [string, string] | undefined = Object.entries(
+    NOTIFICATION_LOGS_TAB_NAMES,
+  ).find(([, tabName]: [string, string]): boolean => {
+    return tabName === name;
+  });
+
+  return found ? (found[0] as NotificationLogsTab) : null;
+};
+
 // "?tab=sms": what opens a tab, or nothing for the first, the bare address.
 export const getNotificationLogsTabQueryString: (
   tab: NotificationLogsTab,
