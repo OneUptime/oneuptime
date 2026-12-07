@@ -7,6 +7,7 @@ import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../../../Types/AI/CodeFixTaskType";
 import {
+  ExternalPullRequestWatchMetadata,
   TelemetryFixBaseline,
   TelemetryFixSignal,
 } from "../../../../Types/AI/FixProductionBaseline";
@@ -90,8 +91,10 @@ export default class TelemetryFixWatch {
     if (!baseline) {
       // The run says where the improvement shows; it is read once, here.
       const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+      const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+        fix.productionBaseline?.externalWatch;
 
-      if (!aiRun) {
+      if (!aiRun && !externalWatch) {
         await FixProductionVerifier.settle(fix, run, {
           status: FixProductionStatus.Unverifiable,
           summary:
@@ -101,7 +104,11 @@ export default class TelemetryFixWatch {
       }
 
       const texts: Array<string> | null =
-        await TelemetryFixWatch.readAddedTexts(fix, run);
+        !aiRun &&
+        externalWatch?.targetTelemetryCandidates &&
+        externalWatch.targetTelemetryCandidates.length > 0
+          ? externalWatch.targetTelemetryCandidates
+          : await TelemetryFixWatch.readAddedTexts(fix, run);
 
       if (!texts) {
         // GitHub could not be read: asked again next time, while a deploy is waited for.
@@ -115,10 +122,23 @@ export default class TelemetryFixWatch {
         return;
       }
 
-      const target: TelemetryTarget = await TelemetryFixWatch.resolveTarget(
-        fix,
-        aiRun,
-      );
+      const target: TelemetryTarget = aiRun
+        ? await TelemetryFixWatch.resolveTarget(fix, aiRun)
+        : {
+            ...(externalWatch?.targetServiceId &&
+            ObjectID.isValidUUID(externalWatch.targetServiceId)
+              ? { serviceId: new ObjectID(externalWatch.targetServiceId) }
+              : {}),
+            signals:
+              externalWatch?.targetTelemetrySignals &&
+              externalWatch.targetTelemetrySignals.length > 0
+                ? externalWatch.targetTelemetrySignals
+                : [TelemetryFixSignal.Spans, TelemetryFixSignal.Logs],
+            ...(externalWatch?.targetInsightId &&
+            ObjectID.isValidUUID(externalWatch.targetInsightId)
+              ? { insightId: new ObjectID(externalWatch.targetInsightId) }
+              : {}),
+          };
       const read: TelemetryFixBaseline | null =
         await FixProductionVerifier.readOrSettle({
           fix,
