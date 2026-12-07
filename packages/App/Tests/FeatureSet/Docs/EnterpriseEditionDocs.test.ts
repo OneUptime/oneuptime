@@ -132,6 +132,8 @@ const MATRIX_ROW_FOR_FEATURE: Record<EnterpriseFeature, string> = {
     "[Custom notification channels](/docs/self-hosted/custom-notification-channels)",
   [EnterpriseFeature.SessionLength]:
     "[Session length](/docs/self-hosted/session-length)",
+  [EnterpriseFeature.HelpAndSupport]:
+    "[Help and Support](/docs/self-hosted/help-and-support)",
 };
 
 /*

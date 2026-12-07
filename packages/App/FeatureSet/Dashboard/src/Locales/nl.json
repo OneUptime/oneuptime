@@ -69031,5 +69031,9 @@
   "off hours": "buiten diensttijd",
   "{{count}} in off hours": "{{count}} buiten diensttijd",
   "{{count}} in off hours_one": "{{count}} buiten diensttijd",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% van de bereikbaarheidsuren gedekt in de komende {{window}}"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% van de bereikbaarheidsuren gedekt in de komende {{window}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise-licentie vereist: instellingen voor hulp en ondersteuning kunnen niet worden gewijzigd en de standaardwaarden van OneUptime worden getoond.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Uw Enterprise-licentie omvat geen instellingen voor hulp en ondersteuning: ze kunnen niet worden gewijzigd en de standaardwaarden van OneUptime worden getoond.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Geen geldige Enterprise-licentie: links voor hulp en ondersteuning keren terug naar de standaardwaarden van OneUptime wanneer de proef- of respijtperiode afloopt.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Elke plek toont de standaardlinks en -berichten van OneUptime. Uw opgeslagen instellingen blijven bewaard en gelden weer zodra een licentie is geactiveerd."
 }

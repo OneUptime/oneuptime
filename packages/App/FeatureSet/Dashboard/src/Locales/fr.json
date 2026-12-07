@@ -69031,5 +69031,9 @@
   "off hours": "hors astreinte",
   "{{count}} in off hours": "{{count}} hors astreinte",
   "{{count}} in off hours_one": "{{count}} hors astreinte",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}} % des heures d'astreinte couvertes sur les {{window}} à venir"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}} % des heures d'astreinte couvertes sur les {{window}} à venir",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Licence Enterprise requise : les paramètres d'aide et de support ne peuvent pas être modifiés, et les valeurs par défaut de OneUptime s'affichent.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Votre licence Enterprise n'inclut pas les paramètres d'aide et de support : ils ne peuvent pas être modifiés, et les valeurs par défaut de OneUptime s'affichent.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "Aucune licence Enterprise valide : les liens d'aide et de support reviennent aux valeurs par défaut de OneUptime à la fin de l'essai ou du délai de grâce.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Chaque emplacement affiche les liens et messages par défaut de OneUptime. Vos paramètres enregistrés sont conservés et s'appliquent de nouveau dès qu'une licence est activée."
 }

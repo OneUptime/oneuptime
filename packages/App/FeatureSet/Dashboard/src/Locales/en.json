@@ -69031,5 +69031,9 @@
   "off hours": "off hours",
   "{{count}} in off hours": "{{count}} in off hours",
   "{{count}} in off hours_one": "{{count}} in off hours",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% of on-call hours covered over the next {{window}}"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% of on-call hours covered over the next {{window}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated."
 }

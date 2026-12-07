@@ -100,6 +100,63 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
     expect(navigate.mock.calls[1]![0].toString()).toBe("/admin/more/email");
   });
 
+  test("omits Help and Support on Community Edition, skips unavailable EE pages, and matches NavBar billing visibility", () => {
+    const navigate: ReturnType<typeof jest.fn<(route: Route) => void>> =
+      jest.fn<(route: Route) => void>();
+
+    const selfHostedCommands: Array<PaletteCommand> = buildAdminPageCommands({
+      navigate,
+      isBillingEnabled: false,
+      enterpriseSettingsPages: [
+        {
+          path: "visible-plugin",
+          component: (): React.ReactElement => {
+            return <div />;
+          },
+          title: "Visible Plugin",
+          section: "Basic",
+          isAvailable: (): boolean => {
+            return true;
+          },
+        },
+        {
+          path: "hidden-plugin",
+          component: (): React.ReactElement => {
+            return <div />;
+          },
+          title: "Hidden Plugin",
+          section: "Basic",
+          isAvailable: (): boolean => {
+            return false;
+          },
+        },
+      ],
+    });
+
+    const selfHostedIds: Array<string> = selfHostedCommands.map(
+      (c: PaletteCommand) => {
+        return c.id;
+      },
+    );
+    expect(selfHostedIds).not.toContain("admin-settings-help-and-support");
+    expect(selfHostedIds).toContain("admin-ee-settings-visible-plugin");
+    expect(selfHostedIds).not.toContain("admin-ee-settings-hidden-plugin");
+    expect(selfHostedIds).toContain("admin-page-server-setup");
+    expect(selfHostedIds).not.toContain("admin-page-enterprise-licenses");
+
+    const cloudCommands: Array<PaletteCommand> = buildAdminPageCommands({
+      navigate,
+      isBillingEnabled: true,
+      enterpriseSettingsPages: [],
+    });
+
+    const cloudIds: Array<string> = cloudCommands.map((c: PaletteCommand) => {
+      return c.id;
+    });
+    expect(cloudIds).toContain("admin-page-enterprise-licenses");
+    expect(cloudIds).not.toContain("admin-page-server-setup");
+  });
+
   test("opens on Cmd/Ctrl+K and Header Search button, filters settings, and searches live Users and Projects", async () => {
     const alice: User = new User();
     alice.id = USER_ID;
