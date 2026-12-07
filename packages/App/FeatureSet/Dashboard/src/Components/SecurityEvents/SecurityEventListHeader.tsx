@@ -18,7 +18,7 @@ export interface SecurityEventListHeaderProps {
 }
 
 const SORT_BUTTON_CLASS_NAME: string =
-  "group/sort inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-medium text-gray-900 transition-colors duration-150 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11";
+  "group/sort -ms-1.5 inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-medium text-gray-900 transition-colors duration-150 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11";
 
 /*
  * Column header bar aligned directly above `SecurityEventListRow` rows:
@@ -46,7 +46,7 @@ const SecurityEventListHeader: FunctionComponent<
         {/* Spacer matching SecurityEventListRow's severity dot. */}
         <span aria-hidden="true" className="h-2 w-2 flex-shrink-0" />
 
-        <div className="flex flex-shrink-0 items-center">
+        <div className="flex flex-shrink-0 items-center sm:w-[10.5rem]">
           <button
             type="button"
             data-testid={SECURITY_EVENTS_SORT_TIME_TEST_ID}

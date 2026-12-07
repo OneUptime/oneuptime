@@ -17,7 +17,7 @@ export interface TraceListHeaderProps {
 }
 
 const SORT_BUTTON_BASE_CLASS_NAME: string =
-  "group/sort inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-medium transition-colors duration-150 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11";
+  "group/sort -me-1.5 inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-medium transition-colors duration-150 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11";
 
 /*
  * Column header bar aligned directly above `TraceRow` rows:
