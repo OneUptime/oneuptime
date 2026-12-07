@@ -47,7 +47,9 @@
     "Offline",
     "Status",
     "Status:",
+    "Valkey",
     "[Incident] {{title}}"
   ],
-  "ru": ["Valkey"]
+  "ru": ["Valkey"],
+  "zh-CN": ["Valkey"]
 }
