@@ -54,6 +54,7 @@ import { ObservabilityAssistantResult } from "../Chat/ObservabilityAssistant";
 import ToolOutputPager from "../Chat/ToolOutputPager";
 import ToolResultSerializer from "../Toolbox/Serializer";
 import ExternalMcpServerConnection from "../Mcp/ExternalMcpServerConnection";
+import { getExternalMcpToolCallTimeoutMs } from "../Mcp/ExternalMcpTimeouts";
 import McpRunToolkit, {
   CALL_MCP_TOOL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
@@ -130,6 +131,24 @@ const DEFAULT_VERIFICATION_WINDOW_MINUTES: number = 15;
 
 const APPROVED_CALLS_LOCK_NAMESPACE: string = "AutoRemediationMcpToolCalls";
 const APPROVED_CALLS_LOCK_TIMEOUT_MS: number = 15 * 60 * 1000;
+const APPROVED_CALLS_LOCK_RENEW_INTERVAL_MS: number = 60 * 1000;
+
+/*
+ * Lock duration for executeApprovedCalls: at least 15 minutes, scaled up when
+ * the deployment raises EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS so up to
+ * MAX_MCP_TOOL_CALLS_PER_FIX sequential calls do not outlive their lock.
+ * A periodic Semaphore.keepLock timer also renews the lock while calls run
+ * (for servers with an even longer per-server toolCallTimeoutInSeconds).
+ */
+export function getApprovedCallsLockTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  return Math.max(
+    APPROVED_CALLS_LOCK_TIMEOUT_MS,
+    getExternalMcpToolCallTimeoutMs(env) * MAX_MCP_TOOL_CALLS_PER_FIX +
+      60 * 1000,
+  );
+}
 
 // How the fix handles a tool that may change something.
 export type McpFixMode = "Propose" | "MakeChanges";
@@ -884,6 +903,7 @@ export default class McpRemediationRunner {
     suggestionId: ObjectID;
   }): Promise<void> {
     let mutex: SemaphoreMutex | null = null;
+    let lockRenewTimer: ReturnType<typeof setInterval> | undefined = undefined;
     const connections: Map<string, ExternalMcpServerConnection> = new Map<
       string,
       ExternalMcpServerConnection
@@ -894,12 +914,23 @@ export default class McpRemediationRunner {
         mutex = await Semaphore.lock({
           key: data.suggestionId.toString(),
           namespace: APPROVED_CALLS_LOCK_NAMESPACE,
-          lockTimeout: APPROVED_CALLS_LOCK_TIMEOUT_MS,
+          lockTimeout: getApprovedCallsLockTimeoutMs(),
           acquireTimeout: 1000,
         });
       } catch {
         // Another executor holds it: that one makes the calls.
         return;
+      }
+
+      const activeMutex: SemaphoreMutex = mutex;
+      lockRenewTimer = setInterval(() => {
+        Semaphore.keepLock(activeMutex).catch(() => {
+          // Best effort: the initial lock timeout still guards the plan.
+        });
+      }, APPROVED_CALLS_LOCK_RENEW_INTERVAL_MS);
+
+      if (typeof lockRenewTimer.unref === "function") {
+        lockRenewTimer.unref();
       }
 
       const suggestion: AutoRemediationSuggestion | null =
@@ -1069,6 +1100,10 @@ export default class McpRemediationRunner {
         `McpRemediationRunner: failed to make the approved calls of suggestion ${data.suggestionId.toString()}: ${error}`,
       );
     } finally {
+      if (lockRenewTimer) {
+        clearInterval(lockRenewTimer);
+      }
+
       for (const connection of connections.values()) {
         await connection.close();
       }
