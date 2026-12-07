@@ -106,7 +106,7 @@ Telegram은 봇 하나가 보내는 속도를, 특히 그룹으로 보낼 때 �
 ## 다음 단계
 
 :::cards
-- [Telegram 통합](/docs/self-hosted/telegram-integration): 자체 호스팅 서버에 Telegram 봇을 연결해 개인 온콜 알림을 받습니다.
+- [Telegram 통합](/docs/self-hosted/telegram-integration): 자체 호스팅 서버에 Telegram 봇을 연결해 개인 온콜 경고를 받습니다.
 - [워크플로우 구성 요소](/docs/workflows/components#telegram): 단계의 모든 설정과 출력의 의미.
 - [Discord](/docs/integrations/discord): 같은 아이디어를 Discord 채널에서.
 - [워크플로우 실행 기록](/docs/workflows/runs-and-logs): 워크플로의 각 실행이 무엇을 했는지 확인합니다.

@@ -1324,10 +1324,7 @@ describe("Settings > Call & SMS", () => {
 });
 
 describe("Settings > WhatsApp", () => {
-  const editButton: string = text(
-    ENGLISH,
-    "pages.settings.whatsapp.metaEditButton",
-  );
+  const manualEditButton: string = "Save credentials without verifying";
 
   const FOLDED: Array<string> = [
     "Webhook Verify Token",
@@ -1339,7 +1336,7 @@ describe("Settings > WhatsApp", () => {
   test("edits the two values a message is sent with on one page, and folds the rest", async () => {
     await renderWithLocale(<WhatsAppSettings />);
 
-    const dialog: HTMLElement = await openEditDialog(editButton);
+    const dialog: HTMLElement = await openEditDialog(manualEditButton);
 
     await waitFor(
       () => {
@@ -1377,7 +1374,7 @@ describe("Settings > WhatsApp", () => {
 
     await renderWithLocale(<WhatsAppSettings />);
 
-    const dialog: HTMLElement = await openEditDialog(editButton);
+    const dialog: HTMLElement = await openEditDialog(manualEditButton);
 
     await waitFor(
       () => {
@@ -1390,18 +1387,35 @@ describe("Settings > WhatsApp", () => {
     expect(hasSetChip(advancedHeader(dialog, "More fields"))).toBe(true);
   });
 
-  test("the setup guide says the webhook settings are under More fields", async () => {
+  test("the setup guide says the webhook settings are under More settings and More fields", async () => {
     await renderWithLocale(<WhatsAppSettings />);
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("button", { name: "Setup Guide" }),
+        ).toBeInTheDocument();
+      },
+      { timeout: WAIT_FOR_TIMEOUT },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Setup Guide" }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("setup-guide")).toBeInTheDocument();
+      },
+      { timeout: WAIT_FOR_TIMEOUT },
+    );
 
     const guide: string = screen.getByTestId("setup-guide").textContent || "";
 
     expect(guide).toContain(
-      "Paste the access token and phone number ID into the **Meta WhatsApp Settings** card above, then save. The Business Account ID, App ID and App Secret from the next steps go under **More fields** in the same form.",
+      "Paste the **Access Token** and numeric **Phone Number ID** on this page and click **Connect WhatsApp**.",
     );
     expect(guide).toContain(
-      "open **Settings → WhatsApp → Meta WhatsApp Settings**, expand **More fields** and enter a strong value in **Webhook Verify Token**",
+      "Expand **More settings** on this page and click **Generate Verify Token**",
     );
-    expect(guide).toContain("Save the **App Secret** under **More fields**");
+    expect(guide).toContain("**More fields**");
     // The fold is not called Advanced any more, here either.
     expect(guide).not.toContain("**Advanced**");
     // No step tells anyone to look for the verify token beside the token.

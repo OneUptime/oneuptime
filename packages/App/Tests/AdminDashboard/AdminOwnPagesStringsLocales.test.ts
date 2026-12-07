@@ -89,6 +89,8 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Twilio: "a product name",
   SendGrid: "a product name",
   WhatsApp: "a product name",
+  "Meta WhatsApp": "a product name",
+  "Meta Business Manager": "a vendor console name",
   Telegram: "a product name",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
