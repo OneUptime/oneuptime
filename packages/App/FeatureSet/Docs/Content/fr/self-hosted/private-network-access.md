@@ -12,7 +12,7 @@ Cette page explique comment l'autoriser, délibérément et de façon restreinte
 | --- | --- | --- |
 | Flux de travail, webhooks de projet, webhooks utilisateur d'astreinte | L'environnement du **serveur d'API** | Adresses privées refusées |
 | Sources de données, fournisseurs de LLM, serveurs SMTP, découverte OIDC et autres connexions | L'environnement du **serveur d'API** | Adresses privées autorisées |
-| **Moniteurs** API, Website, Page de statut externe et Code JavaScript personnalisé | L'environnement propre de la **sonde** | Adresses privées refusées |
+| **Moniteurs** de type API, Site web, Page de statut externe, Code JavaScript personnalisé et Moniteur synthétique | L'environnement propre de la **sonde** | Adresses privées refusées |
 
 ```mermaid title="Trois interrupteurs, chacun pour son type de connexion"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Sources de<br/>données,<br/>fournisseurs<br/>de LLM,<br/>SMTP et autres<br/>connexions"]
     end
     subgraph Probe["Chaque sonde"]
-        Monitors["Moniteurs<br/>API, Website,<br/>External<br/>Status Page et<br/>Custom<br/>JavaScript Code"]
+        Monitors["Moniteurs de type<br/>API, Site web,<br/>Page de statut externe,<br/>Code JavaScript<br/>personnalisé et<br/>Moniteur synthétique"]
     end
     Private["Votre réseau privé"]
     Webhooks -->|"désactivé<br/>par défaut"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"désactivé<br/>par défaut"| Private
 ```
 
-Les types de moniteurs natifs du réseau, comme Ping, Port, Certificat SSL, DNS, DNSSEC, SNMP / Équipement réseau, Requête SQL, Santé de base de données, Synthetic et Network Path, utilisent leurs propres transports. Le réglage de cette page régit les transports HTTP qui renvoient un contenu de réponse arbitraire à un projet : les moniteurs API, Website, Page de statut externe et Code JavaScript personnalisé.
+Les types de moniteurs natifs du réseau, comme Ping, Port, Certificat SSL, DNS, DNSSEC, SNMP / Équipement réseau, Requête SQL, Santé de base de données et Network Path, utilisent leurs propres transports. Le réglage de cette page régit les requêtes qui renvoient un contenu de réponse arbitraire à un projet : celles des moniteurs de type API, Site web, Page de statut externe, Code JavaScript personnalisé et Moniteur synthétique, celles du navigateur d'un moniteur synthétique comme les requêtes HTTP de son script.
 
 :::cards
 - [Webhooks et flux de travail](#webhooks-et-flux-de-travail): Autoriser un webhook à publier dans votre réseau.

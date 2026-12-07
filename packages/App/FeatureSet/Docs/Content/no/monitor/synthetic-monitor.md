@@ -269,7 +269,7 @@ I hendelses- og varslingsmaler ligger hver kjøring i `{{syntheticResponses}}`: 
 | `https` | HTTPS-motstykket til fasaden `http` som bare er for klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Og `clear`-funksjonene deres. |
 
-Skriptet kjører i en nettleser-worker, ikke i Node.js, og kan ikke åpne egne nettverkstilkoblinger: `fetch`, `XMLHttpRequest` og `WebSocket` er blokkert. Bruk `axios` til HTTP-forespørsler.
+Skriptet kjører i en nettleser-worker, ikke i Node.js, og kan ikke åpne egne nettverkstilkoblinger: `fetch`, `XMLHttpRequest` og `WebSocket` er blokkert. Bruk `axios` til HTTP-forespørsler. Alt nettleseren laster inn og hver HTTP-forespørsel fra skriptet går gjennom sonden, som holder dem til sin policy for private nettverk, den samme som monitorer av typen API og Nettsted holdes til. En navigering sonden avviser, feiler med årsaken som skriptets feil, og avvisningen nevnes i loggen for kjøringen.
 
 ## Grenser
 

@@ -12,7 +12,7 @@ Denne side forklarer, hvordan du tillader det, bevidst og snævert. Tre kontakte
 | --- | --- | --- |
 | Arbejdsgange, projekt-webhooks, bruger-webhooks til vagt | Miljøet for **API-serveren** | Private adresser afvist |
 | Datakilder, LLM-udbydere, SMTP-servere, OIDC-discovery og andre forbindelser | Miljøet for **API-serveren** | Private adresser tilladt |
-| **Monitorer** af typen API, Website, Ekstern statusside og Brugerdefineret JavaScript-kode | **Sondens** eget miljø | Private adresser afvist |
+| **Monitorer** af typen API, Websted, Ekstern statusside, Brugerdefineret JavaScript-kode og Syntetisk monitor | **Sondens** eget miljø | Private adresser afvist |
 
 ```mermaid title="Tre kontakter, hver for sin slags forbindelse"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Datakilder,<br/>LLM-udbydere,<br/>SMTP og andre<br/>forbindelser"]
     end
     subgraph Probe["Hver sonde"]
-        Monitors["Monitorer af typen<br/>API, Website,<br/>External<br/>Status Page og<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitorer af typen<br/>API, Websted,<br/>Ekstern statusside,<br/>Brugerdefineret<br/>JavaScript-kode og<br/>Syntetisk monitor"]
     end
     Private["Dit private<br/>netværk"]
     Webhooks -->|"slået fra<br/>som standard"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"slået fra<br/>som standard"| Private
 ```
 
-Netværksnære monitortyper som Ping, Port, SSL-certifikat, DNS, DNSSEC, SNMP / Netværksenhed, SQL-forespørgsel, Databasesundhed, Synthetic og Network Path bruger deres egne transporter. Indstillingen på denne side styrer de HTTP-transporter, der returnerer vilkårligt svarindhold til et projekt: monitorer af typen API, Website, Ekstern statusside og Brugerdefineret JavaScript-kode.
+Netværksnære monitortyper som Ping, Port, SSL-certifikat, DNS, DNSSEC, SNMP / Netværksenhed, SQL-forespørgsel, Databasesundhed og Network Path bruger deres egne transporter. Indstillingen på denne side styrer de forespørgsler, der returnerer vilkårligt svarindhold til et projekt: dem fra monitorer af typen API, Websted, Ekstern statusside, Brugerdefineret JavaScript-kode og Syntetisk monitor, både dem fra en syntetisk monitors browser og dens scripts HTTP-forespørgsler.
 
 :::cards
 - [Webhooks og arbejdsgange](#webhooks-og-arbejdsgange): Lad en webhook sende ind i dit netværk.

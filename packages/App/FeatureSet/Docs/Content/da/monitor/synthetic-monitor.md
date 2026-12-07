@@ -269,7 +269,7 @@ I hændelses- og advarselsskabeloner findes hver kørsel i `{{syntheticResponses
 | `https` | HTTPS-modstykket til facaden `http`, der kun er til klienter. |
 | `Buffer`, `setTimeout`, `setInterval` | Og deres `clear`-funktioner. |
 
-Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne netværksforbindelser: `fetch`, `XMLHttpRequest` og `WebSocket` er blokeret. Brug `axios` til HTTP-anmodninger.
+Scriptet kører i en browser-worker, ikke i Node.js, og kan ikke åbne sine egne netværksforbindelser: `fetch`, `XMLHttpRequest` og `WebSocket` er blokeret. Brug `axios` til HTTP-anmodninger. Alt, hvad browseren indlæser, og hver HTTP-anmodning fra scriptet går gennem sonden, der holder dem til sin politik for private netværk, den samme, som monitorer af typen API og Websted er underlagt. En navigation, som sonden afviser, fejler med årsagen som scriptets fejl, og afvisningen nævnes i kørslens log.
 
 ## Grænser
 

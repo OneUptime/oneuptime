@@ -269,7 +269,7 @@ En las plantillas de incidentes y alertas, cada ejecución está en `{{synthetic
 | `https` | El equivalente HTTPS de la fachada `http` solo de cliente. |
 | `Buffer`, `setTimeout`, `setInterval` | Y sus funciones `clear`. |
 
-El script se ejecuta en un worker de navegador, no en Node.js, y no puede abrir sus propias conexiones de red: `fetch`, `XMLHttpRequest` y `WebSocket` están bloqueados. Use `axios` para las solicitudes HTTP.
+El script se ejecuta en un worker de navegador, no en Node.js, y no puede abrir sus propias conexiones de red: `fetch`, `XMLHttpRequest` y `WebSocket` están bloqueados. Use `axios` para las solicitudes HTTP. Todo lo que carga el navegador y cada solicitud HTTP del script pasan por la sonda, que los somete a su política de red privada, la misma a la que están sujetos los monitores API y Sitio web. Una navegación que rechaza falla con el motivo como error del script, y el rechazo se nombra en el registro de la ejecución.
 
 ## Límites
 

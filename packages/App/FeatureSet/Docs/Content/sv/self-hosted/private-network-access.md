@@ -12,7 +12,7 @@ Den här sidan förklarar hur du tillåter det, medvetet och snävt. Tre reglage
 | --- | --- | --- |
 | Arbetsflöden, projektwebhooks, användarwebhooks för jour | Miljön för **API-servern** | Privata adresser nekas |
 | Datakällor, LLM-leverantörer, SMTP-servrar, OIDC-discovery och andra anslutningar | Miljön för **API-servern** | Privata adresser tillåts |
-| **Monitorer** av typen API, Website, Extern statussida och Anpassad JavaScript-kod | **Sondens** egen miljö | Privata adresser nekas |
+| **Monitorer** av typen API, Webbplats, Extern statussida, Anpassad JavaScript-kod och Syntetisk monitor | **Sondens** egen miljö | Privata adresser nekas |
 
 ```mermaid title="Tre reglage, vart och ett för sin typ av anslutning"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Datakällor,<br/>LLM-leverantörer,<br/>SMTP och andra<br/>anslutningar"]
     end
     subgraph Probe["Varje sond"]
-        Monitors["Monitorer<br/>av typen<br/>API, Website,<br/>External<br/>Status Page och<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitorer<br/>av typen<br/>API, Webbplats,<br/>Extern statussida,<br/>Anpassad JavaScript-kod<br/>och Syntetisk monitor"]
     end
     Private["Ditt privata<br/>nätverk"]
     Webhooks -->|"av som<br/>standard"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"av som<br/>standard"| Private
 ```
 
-Nätverksnära monitortyper som Ping, Port, SSL-certifikat, DNS, DNSSEC, SNMP / Nätverksenhet, SQL-fråga, Databashälsa, Synthetic och Network Path använder sina egna transporter. Inställningen på den här sidan styr de HTTP-transporter som returnerar godtyckligt svarsinnehåll till ett projekt: monitorer av typen API, Website, Extern statussida och Anpassad JavaScript-kod.
+Nätverksnära monitortyper som Ping, Port, SSL-certifikat, DNS, DNSSEC, SNMP / Nätverksenhet, SQL-fråga, Databashälsa och Network Path använder sina egna transporter. Inställningen på den här sidan styr de förfrågningar som returnerar godtyckligt svarsinnehåll till ett projekt: de från monitorer av typen API, Webbplats, Extern statussida, Anpassad JavaScript-kod och Syntetisk monitor, både de från en syntetisk monitors webbläsare och skriptets HTTP-förfrågningar.
 
 :::cards
 - [Webhooks och arbetsflöden](#webhooks-och-arbetsflöden): Låt en webhook posta in i ditt nätverk.

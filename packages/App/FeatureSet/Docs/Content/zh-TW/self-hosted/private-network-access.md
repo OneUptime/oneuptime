@@ -12,7 +12,7 @@ OneUptime 會拒絕向解析到私有、回送或連結本機範圍的主機傳�
 | --- | --- | --- |
 | 工作流程、專案 Webhook、待命使用者 Webhook | **API 伺服器**的環境 | 拒絕私有位址 |
 | 資料來源、LLM 供應商、SMTP 伺服器、OIDC 探索及其他連線 | **API 伺服器**的環境 | 允許私有位址 |
-| API、Website、外部狀態頁面 和 自訂 JavaScript 程式碼 **監測器** | **探測器**本身的環境 | 拒絕私有位址 |
+| API、網站、外部狀態頁面、自訂 JavaScript 程式碼和合成監測器類型的**監測器** | **探測器**本身的環境 | 拒絕私有位址 |
 
 ```mermaid title="三個開關，各自負責一類連線"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["資料來源、LLM 供應商、<br/>SMTP 及其他連線"]
     end
     subgraph Probe["每個探測器"]
-        Monitors["API、Website、<br/>External Status Page 和<br/>Custom JavaScript Code<br/>監測器"]
+        Monitors["API、網站、<br/>外部狀態頁面、<br/>自訂 JavaScript 程式碼<br/>和合成監測器<br/>類型的監測器"]
     end
     Private["你的私有網路"]
     Webhooks -->|"預設關閉"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"預設關閉"| Private
 ```
 
-Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資料庫健康狀態、Synthetic 和 Network Path 等網路原生監測器類型使用各自的傳輸方式。本頁的設定管理的是會把任意回應內容傳回給專案的 HTTP 傳輸，也就是 API、Website、外部狀態頁面 和 自訂 JavaScript 程式碼 監測器。
+Ping、Port、SSL 憑證、DNS、DNSSEC、SNMP / 網路裝置、SQL 查詢、資料庫健康狀態和 Network Path 等網路原生監測器類型使用各自的傳輸方式。本頁的設定管理的是會把任意回應內容傳回給專案的請求，也就是 API、網站、外部狀態頁面、自訂 JavaScript 程式碼和合成監測器類型的監測器發出的請求，合成監測器的瀏覽器發出的請求及其指令碼的 HTTP 請求都包括在內。
 
 :::cards
 - [Webhook 和工作流程](#webhook-和工作流程): 允許 Webhook 向你的網路內傳送請求。

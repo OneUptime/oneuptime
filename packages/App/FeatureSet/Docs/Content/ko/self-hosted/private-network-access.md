@@ -12,7 +12,7 @@ OneUptime은 프라이빗, 루프백 또는 링크 로컬 범위로 확인되는
 | --- | --- | --- |
 | 워크플로, 프로젝트 웹후크, 온콜 사용자 웹후크 | **API 서버**의 환경 | 프라이빗 주소 거부 |
 | 데이터 소스, LLM 공급자, SMTP 서버, OIDC 검색 및 기타 연결 | **API 서버**의 환경 | 프라이빗 주소 허용 |
-| API, Website, 외부 상태 페이지, 사용자 지정 JavaScript 코드 **모니터** | **프로브** 자체의 환경 | 프라이빗 주소 거부 |
+| API, 웹사이트, 외부 상태 페이지, 사용자 지정 JavaScript 코드, 합성 모니터 유형의 **모니터** | **프로브** 자체의 환경 | 프라이빗 주소 거부 |
 
 ```mermaid title="세 개의 스위치, 각각 자기 종류의 연결을 담당"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["데이터 소스,<br/>LLM 공급자,<br/>SMTP 및<br/>기타 연결"]
     end
     subgraph Probe["각 프로브"]
-        Monitors["API, Website,<br/>External Status Page,<br/>Custom JavaScript Code<br/>모니터"]
+        Monitors["API, 웹사이트,<br/>외부 상태 페이지,<br/>사용자 지정 JavaScript 코드,<br/>합성 모니터 유형의<br/>모니터"]
     end
     Private["사용자의<br/>프라이빗<br/>네트워크"]
     Webhooks -->|"기본값은 꺼짐"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"기본값은 꺼짐"| Private
 ```
 
-Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 데이터베이스 상태, Synthetic, Network Path 같은 네트워크 기반 모니터 유형은 자체 전송 방식을 사용합니다. 이 페이지의 설정은 임의의 응답 내용을 프로젝트에 돌려주는 HTTP 전송, 즉 API, Website, 외부 상태 페이지, 사용자 지정 JavaScript 코드 모니터를 관리합니다.
+Ping, Port, SSL 인증서, DNS, DNSSEC, SNMP / 네트워크 장치, SQL 쿼리, 데이터베이스 상태, Network Path 같은 네트워크 기반 모니터 유형은 자체 전송 방식을 사용합니다. 이 페이지의 설정은 임의의 응답 내용을 프로젝트에 돌려주는 요청, 즉 API, 웹사이트, 외부 상태 페이지, 사용자 지정 JavaScript 코드, 합성 모니터 유형의 모니터가 보내는 요청을 관리하며, 합성 모니터의 브라우저가 보내는 요청과 스크립트의 HTTP 요청도 마찬가지입니다.
 
 :::cards
 - [웹후크와 워크플로](#웹후크와-워크플로): 웹후크가 네트워크 안으로 요청을 보낼 수 있게 합니다.

@@ -12,7 +12,7 @@ Diese Seite erklärt, wie Sie das bewusst und eng begrenzt erlauben. Drei Schalt
 | --- | --- | --- |
 | Workflows, Projekt-Webhooks, Benutzer-Webhooks der Bereitschaft | Die Umgebung des **API-Servers** | Private Adressen verweigert |
 | Datenquellen, LLM-Anbieter, SMTP-Server, OIDC-Discovery und andere Verbindungen | Die Umgebung des **API-Servers** | Private Adressen erlaubt |
-| **Monitore** vom Typ API, Website, Externe Statusseite und Benutzerdefinierter JavaScript-Code | Die eigene Umgebung der **Sonde** | Private Adressen verweigert |
+| **Monitore** vom Typ API, Website, Externe Statusseite, Benutzerdefinierter JavaScript-Code und Synthetischer Monitor | Die eigene Umgebung der **Sonde** | Private Adressen verweigert |
 
 ```mermaid title="Drei Schalter, jeder für seine eigene Art von Verbindung"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Datenquellen,<br/>LLM-Anbieter,<br/>SMTP und andere<br/>Verbindungen"]
     end
     subgraph Probe["Jede Sonde"]
-        Monitors["Monitore vom Typ<br/>API, Website,<br/>External<br/>Status Page und<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitore vom Typ<br/>API, Website,<br/>Externe Statusseite,<br/>Benutzerdefinierter<br/>JavaScript-Code und<br/>Synthetischer Monitor"]
     end
     Private["Ihr privates<br/>Netzwerk"]
     Webhooks -->|"standardmäßig aus"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"standardmäßig aus"| Private
 ```
 
-Netzwerknahe Monitortypen wie Ping, Port, SSL-Zertifikat, DNS, DNSSEC, SNMP / Netzwerkgerät, SQL-Abfrage, Datenbankzustand, Synthetic und Network Path nutzen ihre eigenen Transporte. Die Einstellung auf dieser Seite regelt die HTTP-Transporte, die beliebige Antwortinhalte an ein Projekt zurückgeben: Monitore vom Typ API, Website, Externe Statusseite und Benutzerdefinierter JavaScript-Code.
+Netzwerknahe Monitortypen wie Ping, Port, SSL-Zertifikat, DNS, DNSSEC, SNMP / Netzwerkgerät, SQL-Abfrage, Datenbankzustand und Network Path nutzen ihre eigenen Transporte. Die Einstellung auf dieser Seite regelt die Anfragen, die beliebige Antwortinhalte an ein Projekt zurückgeben: die von Monitoren vom Typ API, Website, Externe Statusseite, Benutzerdefinierter JavaScript-Code und Synthetischer Monitor, die des Browsers eines synthetischen Monitors ebenso wie die HTTP-Anfragen seines Skripts.
 
 :::cards
 - [Webhooks und Workflows](#webhooks-und-workflows): Einem Webhook erlauben, in Ihr Netzwerk zu senden.

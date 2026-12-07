@@ -269,7 +269,7 @@ In Vorfall- und Warnungsvorlagen steht jeder Lauf in `{{syntheticResponses}}`: s
 | `https` | Das HTTPS-Gegenstück zur reinen Client-Fassade `http`. |
 | `Buffer`, `setTimeout`, `setInterval` | Und ihre `clear`-Funktionen. |
 
-Das Skript läuft in einem Browser-Worker, nicht in Node.js, und kann keine eigenen Netzwerkverbindungen öffnen: `fetch`, `XMLHttpRequest` und `WebSocket` sind blockiert. Verwenden Sie `axios` für HTTP-Anfragen.
+Das Skript läuft in einem Browser-Worker, nicht in Node.js, und kann keine eigenen Netzwerkverbindungen öffnen: `fetch`, `XMLHttpRequest` und `WebSocket` sind blockiert. Verwenden Sie `axios` für HTTP-Anfragen. Alles, was der Browser lädt, und jede HTTP-Anfrage des Skripts gehen über die Sonde, die sie ihrer Richtlinie für private Netzwerke unterwirft, derselben, der Monitore vom Typ API und Website unterliegen. Eine Navigation, die sie ablehnt, schlägt mit dem Grund als Fehler des Skripts fehl, und die Ablehnung wird im Protokoll des Laufs genannt.
 
 ## Grenzen
 

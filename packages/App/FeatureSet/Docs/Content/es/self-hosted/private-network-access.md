@@ -12,7 +12,7 @@ Esta página explica cómo permitirlo, de forma deliberada y acotada. Lo deciden
 | --- | --- | --- |
 | Workflows, webhooks de proyecto, webhooks de usuario de guardia | El entorno del **servidor de API** | Direcciones privadas rechazadas |
 | Fuentes de datos, proveedores de LLM, servidores SMTP, descubrimiento OIDC y otras conexiones | El entorno del **servidor de API** | Direcciones privadas permitidas |
-| **Monitores** API, Website, Página de estado externa y Código JavaScript personalizado | El entorno propio de la **sonda** | Direcciones privadas rechazadas |
+| **Monitores** de tipo API, Sitio web, Página de estado externa, Código JavaScript personalizado y Monitor sintético | El entorno propio de la **sonda** | Direcciones privadas rechazadas |
 
 ```mermaid title="Tres interruptores, cada uno para su propio tipo de conexión"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Fuentes de datos,<br/>proveedores<br/>de LLM,<br/>SMTP y otras<br/>conexiones"]
     end
     subgraph Probe["Cada sonda"]
-        Monitors["Monitores<br/>API, Website,<br/>External<br/>Status Page y<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitores de tipo<br/>API, Sitio web,<br/>Página de estado externa,<br/>Código JavaScript<br/>personalizado y<br/>Monitor sintético"]
     end
     Private["Tu red privada"]
     Webhooks -->|"desactivado<br/>por defecto"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"desactivado<br/>por defecto"| Private
 ```
 
-Los tipos de monitor nativos de red, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de red, Consulta SQL, Salud de base de datos, Synthetic y Network Path, usan sus propios transportes. El ajuste de esta página rige los transportes HTTP que devuelven contenido de respuesta arbitrario a un proyecto: los monitores API, Website, Página de estado externa y Código JavaScript personalizado.
+Los tipos de monitor nativos de red, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de red, Consulta SQL, Salud de base de datos y Network Path, usan sus propios transportes. El ajuste de esta página rige las solicitudes que devuelven contenido de respuesta arbitrario a un proyecto: las de los monitores de tipo API, Sitio web, Página de estado externa, Código JavaScript personalizado y Monitor sintético, tanto las del navegador de un monitor sintético como las solicitudes HTTP de su script.
 
 :::cards
 - [Webhooks y workflows](#webhooks-y-workflows): Permite que un webhook publique en tu red.

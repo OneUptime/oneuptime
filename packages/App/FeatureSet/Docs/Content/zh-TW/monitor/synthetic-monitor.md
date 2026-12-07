@@ -269,7 +269,7 @@ return {
 | `https` | 僅限用戶端的 `http` 外觀層的 HTTPS 版本。 |
 | `Buffer`、`setTimeout`、`setInterval` | 以及它們對應的 `clear` 函式。 |
 
-指令碼在瀏覽器 Worker 中執行，而不是在 Node.js 中，而且無法開啟自己的網路連線：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都會被封鎖。HTTP 請求請使用 `axios`。
+指令碼在瀏覽器 Worker 中執行，而不是在 Node.js 中，而且無法開啟自己的網路連線：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都會被封鎖。HTTP 請求請使用 `axios`。瀏覽器載入的所有內容以及指令碼的每個 HTTP 請求都會經過探測器，探測器會對它們套用其私有網路政策，也就是 API 和網站監測器所遵循的同一政策。被它拒絕的瀏覽會失敗，以原因作為指令碼的錯誤，並在該次執行的日誌中指出這次拒絕。
 
 ## 限制
 

@@ -269,7 +269,7 @@ return {
 | `https` | 仅限客户端的 `http` 外观层的 HTTPS 版本。 |
 | `Buffer`、`setTimeout`、`setInterval` | 以及它们对应的 `clear` 函数。 |
 
-脚本在浏览器 Worker 中运行，而不是在 Node.js 中，并且无法打开自己的网络连接：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都被阻止。HTTP 请求请使用 `axios`。
+脚本在浏览器 Worker 中运行，而不是在 Node.js 中，并且无法打开自己的网络连接：`fetch`、`XMLHttpRequest` 和 `WebSocket` 都被阻止。HTTP 请求请使用 `axios`。浏览器加载的一切内容和脚本的每个 HTTP 请求都经过探测器，探测器对它们执行其私有网络策略，也就是 API 和网站监视器所遵循的同一策略。被它拒绝的导航会失败，并以拒绝原因作为脚本的错误，运行日志中也会记下这次拒绝。
 
 ## 限制
 

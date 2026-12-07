@@ -269,7 +269,7 @@ Dans les modèles d'incident et d'alerte, chaque exécution se trouve dans `{{sy
 | `https` | L'équivalent HTTPS de la façade `http` côté client. |
 | `Buffer`, `setTimeout`, `setInterval` | Et leurs fonctions `clear`. |
 
-Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut pas ouvrir ses propres connexions réseau : `fetch`, `XMLHttpRequest` et `WebSocket` sont bloqués. Utilisez `axios` pour les requêtes HTTP.
+Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut pas ouvrir ses propres connexions réseau : `fetch`, `XMLHttpRequest` et `WebSocket` sont bloqués. Utilisez `axios` pour les requêtes HTTP. Tout ce que charge le navigateur et chaque requête HTTP du script passent par la sonde, qui les soumet à sa politique de réseau privé, celle à laquelle sont soumis les moniteurs API et Site web. Une navigation qu'elle refuse échoue avec la raison comme erreur du script, et le refus est nommé dans le journal de l'exécution.
 
 ## Limites
 

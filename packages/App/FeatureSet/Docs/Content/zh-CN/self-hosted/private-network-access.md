@@ -12,7 +12,7 @@ OneUptime 会拒绝向解析到私有、环回或链路本地范围的主机发�
 | --- | --- | --- |
 | 工作流、项目 Webhook、值班用户 Webhook | **API 服务器**的环境 | 拒绝私有地址 |
 | 数据源、LLM 提供商、SMTP 服务器、OIDC 发现及其他连接 | **API 服务器**的环境 | 允许私有地址 |
-| API、Website、外部状态页 和 自定义 JavaScript 代码 **监视器** | **探测器**自身的环境 | 拒绝私有地址 |
+| API、网站、外部状态页、自定义 JavaScript 代码和合成监视器类型的**监视器** | **探测器**自身的环境 | 拒绝私有地址 |
 
 ```mermaid title="三个开关，各自负责一类连接"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["数据源、LLM 提供商、<br/>SMTP 及其他连接"]
     end
     subgraph Probe["每个探测器"]
-        Monitors["API、Website、<br/>External Status Page 和<br/>Custom JavaScript Code<br/>监视器"]
+        Monitors["API、网站、<br/>外部状态页、<br/>自定义 JavaScript 代码<br/>和合成监视器<br/>类型的监视器"]
     end
     Private["你的私有网络"]
     Webhooks -->|"默认关闭"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"默认关闭"| Private
 ```
 
-Ping、Port、SSL 证书、DNS、DNSSEC、SNMP / 网络设备、SQL 查询、数据库健康、Synthetic 和 Network Path 等网络原生监视器类型使用各自的传输方式。本页的设置管理的是会把任意响应内容返回给项目的 HTTP 传输，即 API、Website、外部状态页 和 自定义 JavaScript 代码 监视器。
+Ping、Port、SSL 证书、DNS、DNSSEC、SNMP / 网络设备、SQL 查询、数据库健康和 Network Path 等网络原生监视器类型使用各自的传输方式。本页的设置管理的是会把任意响应内容返回给项目的请求，即 API、网站、外部状态页、自定义 JavaScript 代码和合成监视器类型的监视器发出的请求，合成监视器的浏览器发出的请求和其脚本的 HTTP 请求都包括在内。
 
 :::cards
 - [Webhook 和工作流](#webhook-和工作流): 允许 Webhook 向你的网络内发送请求。

@@ -269,7 +269,7 @@ return {
 | `https` | 클라이언트 전용 `http` 파사드의 HTTPS 버전입니다. |
 | `Buffer`, `setTimeout`, `setInterval` | 그리고 각각의 `clear` 함수. |
 
-스크립트는 Node.js가 아니라 브라우저 워커에서 실행되며, 자체 네트워크 연결을 열 수 없습니다. `fetch`, `XMLHttpRequest`, `WebSocket` 은 차단되어 있습니다. HTTP 요청에는 `axios` 를 사용하세요.
+스크립트는 Node.js가 아니라 브라우저 워커에서 실행되며, 자체 네트워크 연결을 열 수 없습니다. `fetch`, `XMLHttpRequest`, `WebSocket` 은 차단되어 있습니다. HTTP 요청에는 `axios` 를 사용하세요. 브라우저가 불러오는 모든 것과 스크립트의 모든 HTTP 요청은 프로브를 거치며, 프로브는 API와 웹사이트 모니터에 적용하는 것과 같은 프라이빗 네트워크 정책을 이들에 적용합니다. 프로브가 거부한 탐색은 그 이유를 스크립트의 오류로 내며 실패하고, 거부 사실은 실행 로그에도 나옵니다.
 
 ## 제한
 

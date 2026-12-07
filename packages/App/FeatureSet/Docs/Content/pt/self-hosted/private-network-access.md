@@ -12,7 +12,7 @@ Esta página explica como permitir isso, de forma deliberada e restrita. Três c
 | --- | --- | --- |
 | Workflows, webhooks de projeto, webhooks de usuário do plantão | O ambiente do **servidor de API** | Endereços privados recusados |
 | Fontes de dados, provedores de LLM, servidores SMTP, descoberta OIDC e outras conexões | O ambiente do **servidor de API** | Endereços privados permitidos |
-| **Monitores** API, Website, Página de status externa e Código JavaScript personalizado | O ambiente próprio da **sonda** | Endereços privados recusados |
+| **Monitores** do tipo API, Site, Página de status externa, Código JavaScript personalizado e Monitor sintético | O ambiente próprio da **sonda** | Endereços privados recusados |
 
 ```mermaid title="Três chaves, cada uma para o seu tipo de conexão"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Fontes de dados,<br/>provedores de LLM,<br/>SMTP e outras<br/>conexões"]
     end
     subgraph Probe["Cada sonda"]
-        Monitors["Monitores<br/>API, Website,<br/>External<br/>Status Page e<br/>Custom<br/>JavaScript Code"]
+        Monitors["Monitores do tipo<br/>API, Site,<br/>Página de status externa,<br/>Código JavaScript<br/>personalizado e<br/>Monitor sintético"]
     end
     Private["Sua rede privada"]
     Webhooks -->|"desligado<br/>por padrão"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"desligado<br/>por padrão"| Private
 ```
 
-Os tipos de monitor nativos de rede, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de rede, Consulta SQL, Saúde do banco de dados, Synthetic e Network Path, usam os seus próprios transportes. A configuração desta página rege os transportes HTTP que devolvem conteúdo de resposta arbitrário a um projeto: os monitores API, Website, Página de status externa e Código JavaScript personalizado.
+Os tipos de monitor nativos de rede, como Ping, Port, Certificado SSL, DNS, DNSSEC, SNMP / Dispositivo de rede, Consulta SQL, Saúde do banco de dados e Network Path, usam os seus próprios transportes. A configuração desta página rege as requisições que devolvem conteúdo de resposta arbitrário a um projeto: as dos monitores do tipo API, Site, Página de status externa, Código JavaScript personalizado e Monitor sintético, tanto as do navegador de um monitor sintético quanto as requisições HTTP do script dele.
 
 :::cards
 - [Webhooks e workflows](#webhooks-e-workflows): Permita que um webhook publique na sua rede.

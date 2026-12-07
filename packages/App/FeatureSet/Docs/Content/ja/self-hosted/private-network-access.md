@@ -12,7 +12,7 @@ OneUptime は、プライベート、ループバック、リンクローカル�
 | --- | --- | --- |
 | ワークフロー、プロジェクトの Webhook、オンコールのユーザー Webhook | **API サーバー**の環境 | プライベートアドレスは拒否 |
 | データソース、LLM プロバイダー、SMTP サーバー、OIDC ディスカバリー、その他の接続 | **API サーバー**の環境 | プライベートアドレスは許可 |
-| API、Website、外部ステータスページ、カスタム JavaScript コード の**モニター** | **プローブ**自身の環境 | プライベートアドレスは拒否 |
+| API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプの**モニター** | **プローブ**自身の環境 | プライベートアドレスは拒否 |
 
 ```mermaid title="三つのスイッチ、それぞれが独自の種類の接続を担当"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["データソース、LLM<br/>プロバイダー、<br/>SMTP、<br/>その他の接続"]
     end
     subgraph Probe["各プローブ"]
-        Monitors["API、Website、<br/>External Status Page、<br/>Custom JavaScript Code の<br/>モニター"]
+        Monitors["API、ウェブサイト、<br/>外部ステータスページ、<br/>カスタム JavaScript コード、<br/>シンセティックモニターの<br/>各タイプのモニター"]
     end
     Private["あなたのプ<br/>ライベート<br/>ネットワーク"]
     Webhooks -->|"デフォル<br/>トでオフ"| Private
@@ -30,7 +30,7 @@ flowchart LR
     Monitors -->|"デフォル<br/>トでオフ"| Private
 ```
 
-Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイス、SQL クエリ、データベースのヘルス、Synthetic、Network Path といったネットワークネイティブなモニタータイプは、独自のトランスポートを使います。このページの設定が管理するのは、任意のレスポンス内容をプロジェクトに返す HTTP トランスポート、つまり API、Website、外部ステータスページ、カスタム JavaScript コード のモニターです。
+Ping、Port、SSL 証明書、DNS、DNSSEC、SNMP / ネットワークデバイス、SQL クエリ、データベースのヘルス、Network Path といったネットワークネイティブなモニタータイプは、独自のトランスポートを使います。このページの設定が管理するのは、任意のレスポンス内容をプロジェクトに返すリクエスト、つまり API、ウェブサイト、外部ステータスページ、カスタム JavaScript コード、シンセティックモニターの各タイプのモニターのリクエストで、シンセティックモニターのブラウザーのリクエストも、そのスクリプトの HTTP リクエストも同様です。
 
 :::cards
 - [Webhook とワークフロー](#webhook-とワークフロー): Webhook からネットワーク内に送信できるようにします。
