@@ -4,6 +4,7 @@ import { processAwsSmsStatusCallback } from "../Providers/Aws/AwsDeliveryCallbac
 import { processTelnyxSmsStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
 import { processVonageSmsStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
 import { processPlivoSmsStatusCallback } from "../Providers/Plivo/PlivoDeliveryCallback";
+import { processAzureEventGridSmsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -795,6 +796,35 @@ router.post(
               : undefined,
         });
       res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/azure-acs-events/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const token: string = (req.params["token"] || "").toString();
+      const events: Array<JSONObject> = Array.isArray(req.body)
+        ? (req.body as Array<JSONObject>)
+        : req.body && typeof req.body === "object"
+          ? [req.body as JSONObject]
+          : [];
+
+      const outcome: {
+        statusCode: number;
+        jsonBody?: JSONObject | undefined;
+        text?: string | undefined;
+      } = await processAzureEventGridSmsWebhook({ token, events });
+
+      if (outcome.jsonBody) {
+        res.status(outcome.statusCode).json(outcome.jsonBody);
+        return;
+      }
+
+      res.status(outcome.statusCode).send(outcome.text || "OK");
     } catch (err) {
       return next(err);
     }

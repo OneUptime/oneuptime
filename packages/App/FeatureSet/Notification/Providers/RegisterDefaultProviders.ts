@@ -16,6 +16,8 @@ import VonageCallProvider from "./Vonage/VonageCallProvider";
 import PlivoSmsProvider from "./Plivo/PlivoSmsProvider";
 import PlivoOutboundCallProvider from "./Plivo/PlivoOutboundCallProvider";
 import PlivoCallProvider from "./Plivo/PlivoCallProvider";
+import AzureAcsSmsProvider from "./AzureAcs/AzureAcsSmsProvider";
+import AzureAcsCallProvider from "./AzureAcs/AzureAcsCallProvider";
 import CallProviderFactory, {
   IncomingCallProviderBuilder,
 } from "./CallProviderFactory";
@@ -66,6 +68,7 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerSmsIfMissing(TelnyxSmsProvider);
   registerSmsIfMissing(VonageSmsProvider);
   registerSmsIfMissing(PlivoSmsProvider);
+  registerSmsIfMissing(AzureAcsSmsProvider);
 
   registerCallIfMissing(GatewayOutboundCallProvider);
   registerCallIfMissing(HttpTemplateCallProvider);
@@ -73,6 +76,7 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerCallIfMissing(TelnyxOutboundCallProvider);
   registerCallIfMissing(VonageOutboundCallProvider);
   registerCallIfMissing(PlivoOutboundCallProvider);
+  registerCallIfMissing(AzureAcsCallProvider);
 
   registerIncomingIfMissing(
     CallAndSmsProviderType.Telnyx,

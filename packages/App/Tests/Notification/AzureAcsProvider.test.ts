@@ -1,0 +1,440 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import crypto from "crypto";
+import type { SpyInstance } from "jest-mock";
+import CallLog from "Common/Models/DatabaseModels/CallLog";
+import SmsLog from "Common/Models/DatabaseModels/SmsLog";
+import CallLogService from "Common/Server/Services/CallLogService";
+import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
+import SmsLogService from "Common/Server/Services/SmsLogService";
+import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryProvider,
+  NotificationDeliveryStatus,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import URL from "Common/Types/API/URL";
+import CallRequest from "Common/Types/Call/CallRequest";
+import CallStatus from "Common/Types/Call/CallStatus";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import ObjectID from "Common/Types/ObjectID";
+import Phone from "Common/Types/Phone";
+import SmsStatus from "Common/Types/SmsStatus";
+import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
+import * as NotificationConfig from "../../FeatureSet/Notification/Config";
+import {
+  isValidAzureAcsEndpoint,
+  signAzureAcsRequest,
+} from "../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsAuth";
+import AzureAcsCallProvider, {
+  clearAzureAcsInMemoryCallState,
+  resolveAzureNeuralVoice,
+} from "../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsCallProvider";
+import {
+  mapAzureDtmfTonesToDigits,
+  processAzureAcsCallEventsWebhook,
+  processAzureEventGridSmsWebhook,
+} from "../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback";
+import AzureAcsSmsProvider from "../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsSmsProvider";
+import { CallProviderSendResult } from "../../FeatureSet/Notification/Providers/IOutboundCallProvider";
+import { SmsProviderSendResult } from "../../FeatureSet/Notification/Providers/ISmsProvider";
+import OutboundCallProviderRegistry from "../../FeatureSet/Notification/Providers/OutboundCallProviderRegistry";
+import { ensureDefaultCallAndSmsProvidersRegistered } from "../../FeatureSet/Notification/Providers/RegisterDefaultProviders";
+import SmsProviderRegistry from "../../FeatureSet/Notification/Providers/SmsProviderRegistry";
+import ProviderHttpClient, {
+  ProviderHttpRequest,
+  ProviderHttpResponse,
+} from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+
+const TEST_ACCESS_KEY: string = Buffer.from(
+  "azure-acs-super-secret-32-byte-key!!",
+  "utf8",
+).toString("base64");
+
+describe("AzureAcsAuth HMAC-SHA256 & Sovereign Cloud Endpoints", () => {
+  test("computes exact canonical ACS HMAC-SHA256 signature and validates commercial & Azure Gov endpoints", () => {
+    expect(
+      isValidAzureAcsEndpoint("https://oneuptime.communication.azure.com"),
+    ).toBe(true);
+    expect(
+      isValidAzureAcsEndpoint("https://oneuptime-gov.communication.azure.us"),
+    ).toBe(true);
+    expect(isValidAzureAcsEndpoint("https://evil.example.com")).toBe(false);
+    expect(
+      isValidAzureAcsEndpoint("http://oneuptime.communication.azure.com"),
+    ).toBe(false);
+
+    const fixedDate: Date = new Date("2026-12-07T19:00:00.000Z");
+    const body: string = '{"from":"+14155550100"}';
+    const signed: {
+      headers: Record<string, string>;
+      stringToSign: string;
+      signature: string;
+    } = signAzureAcsRequest({
+      method: "POST",
+      url: "https://oneuptime-gov.communication.azure.us/sms?api-version=2021-03-07",
+      body,
+      accessKey: TEST_ACCESS_KEY,
+      date: fixedDate,
+    });
+
+    const expectedHash: string = crypto
+      .createHash("sha256")
+      .update(body, "utf8")
+      .digest("base64");
+    const expectedStringToSign: string = `POST\n/sms?api-version=2021-03-07\nMon, 07 Dec 2026 19:00:00 GMT;oneuptime-gov.communication.azure.us;${expectedHash}`;
+    const expectedSig: string = crypto
+      .createHmac("sha256", Buffer.from(TEST_ACCESS_KEY, "base64"))
+      .update(expectedStringToSign, "utf8")
+      .digest("base64");
+
+    expect(signed.stringToSign).toBe(expectedStringToSign);
+    expect(signed.signature).toBe(expectedSig);
+    expect(signed.headers["Authorization"]).toBe(
+      `HMAC-SHA256 SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature=${expectedSig}`,
+    );
+  });
+});
+
+describe("Azure Communication Services SMS, Call Automation & Event Grid", () => {
+  let httpSpy: SpyInstance<typeof ProviderHttpClient.request>;
+
+  beforeEach(() => {
+    httpSpy = jest.spyOn(ProviderHttpClient, "request");
+    clearAzureAcsInMemoryCallState();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearAzureAcsInMemoryCallState();
+  });
+
+  test("registers AzureCommunicationServices in SMS and Outbound Call registries", () => {
+    ensureDefaultCallAndSmsProvidersRegistered();
+    expect(
+      SmsProviderRegistry.has(
+        CallAndSmsProviderType.AzureCommunicationServices,
+      ),
+    ).toBe(true);
+    expect(
+      OutboundCallProviderRegistry.has(
+        CallAndSmsProviderType.AzureCommunicationServices,
+      ),
+    ).toBe(true);
+  });
+
+  test("AzureAcsSmsProvider sends HMAC-signed SMS to Azure Gov and rejects unsuccessful recipient items", async () => {
+    httpSpy.mockResolvedValueOnce({
+      status: 202,
+      headers: {},
+      bodyText: JSON.stringify({
+        value: [
+          {
+            to: "+15551234567",
+            messageId: "acs-sms-msg-501",
+            httpStatusCode: 202,
+            successful: true,
+          },
+        ],
+      }),
+      attempts: 1,
+    } satisfies ProviderHttpResponse);
+
+    const smsLogId: ObjectID = ObjectID.generate();
+    const res: SmsProviderSendResult = await AzureAcsSmsProvider.sendSms({
+      to: new Phone("+15551234567"),
+      message: "Azure Gov outage alert",
+      config: {
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        providerConfig: {
+          endpoint: "https://my-agency.communication.azure.us",
+          fromNumber: "+14155550100",
+        },
+        providerSecrets: {
+          accessKey: TEST_ACCESS_KEY,
+        },
+      },
+      smsLogId,
+      isSensitive: false,
+    });
+
+    expect(res.status).toBe(SmsStatus.Sent);
+    expect(res.providerMessageId).toBe("acs-sms-msg-501");
+    expect(res.awaitsCallback).toBe(true);
+
+    const req: ProviderHttpRequest = httpSpy.mock.calls[0]![0];
+    expect(req.url).toBe(
+      "https://my-agency.communication.azure.us/sms?api-version=2021-03-07",
+    );
+    expect(req.headers!["Authorization"]).toMatch(
+      /^HMAC-SHA256 SignedHeaders=/,
+    );
+    const body: Record<string, unknown> = JSON.parse(req.body!) as Record<
+      string,
+      unknown
+    >;
+    expect(body["smsSendOptions"]).toEqual({
+      enableDeliveryReport: true,
+      tag: smsLogId.toString(),
+    });
+
+    // Recipient rejected
+    httpSpy.mockResolvedValueOnce({
+      status: 202,
+      headers: {},
+      bodyText: JSON.stringify({
+        value: [
+          {
+            to: "+15551234567",
+            httpStatusCode: 400,
+            successful: false,
+            errorMessage: "Opted out",
+          },
+        ],
+      }),
+      attempts: 1,
+    });
+    await expect(
+      AzureAcsSmsProvider.sendSms({
+        to: new Phone("+15551234567"),
+        message: "Test",
+        config: {
+          providerType: CallAndSmsProviderType.AzureCommunicationServices,
+          providerConfig: {
+            endpoint: "https://my-agency.communication.azure.com",
+            fromNumber: "+14155550100",
+          },
+          providerSecrets: { accessKey: TEST_ACCESS_KEY },
+        },
+        isSensitive: false,
+      }),
+    ).rejects.toBeInstanceOf(BadDataException);
+  });
+
+  test("AzureAcsCallProvider places Call Automation call and handles CallConnected -> :recognize DTMF -> RecognizeCompleted -> :terminate", async () => {
+    expect(resolveAzureNeuralVoice("", "ja-JP")).toBe("ja-JP-NanamiNeural");
+    expect(mapAzureDtmfTonesToDigits(["one", "pound"])).toBe("1#");
+
+    const callLogId: ObjectID = ObjectID.generate();
+    const timelineId: ObjectID = ObjectID.generate();
+
+    httpSpy.mockResolvedValueOnce({
+      status: 201,
+      headers: {},
+      bodyText: JSON.stringify({ callConnectionId: "acs-conn-900" }),
+      attempts: 1,
+    });
+
+    const callRequest: CallRequest = {
+      to: new Phone("+15559876543"),
+      data: [
+        { sayMessage: "Payment gateway down." },
+        {
+          introMessage: "Press 1 to acknowledge.",
+          numDigits: 1,
+          timeoutInSeconds: 10,
+          responseUrl: URL.fromString(
+            "https://oneuptime.example/api/on-call/keypad/99",
+          ),
+          noInputMessage: "Goodbye.",
+        },
+      ],
+    };
+
+    const callRes: CallProviderSendResult = await AzureAcsCallProvider.makeCall(
+      {
+        callRequest,
+        spokenMessage: "Payment gateway down.",
+        config: {
+          providerType: CallAndSmsProviderType.AzureCommunicationServices,
+          providerConfig: {
+            endpoint: "https://my-org.communication.azure.com",
+            fromNumber: "+14155550100",
+            cognitiveServicesEndpoint:
+              "https://my-speech.cognitiveservices.azure.com",
+          },
+          providerSecrets: { accessKey: TEST_ACCESS_KEY },
+        },
+        callLogId,
+        statusCallbackUrl: `https://oneuptime.example/notification/call/status-callback/${callLogId.toString()}/acs-tok-1`,
+        isSensitive: false,
+      },
+    );
+
+    expect(callRes.status).toBe(CallStatus.Success);
+    expect(callRes.providerCallId).toBe("acs-conn-900");
+
+    // Now simulate CloudEvents callbacks: CallConnected -> :recognize, then RecognizeCompleted -> keypad bridge + :terminate
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      status: CallStatus.Ringing,
+      statusCallbackToken: "acs-tok-1",
+      userOnCallLogTimelineId: timelineId,
+      createdAt: new Date(Date.now() - 1000),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        providerConfig: {
+          endpoint: "https://my-org.communication.azure.com",
+        },
+        providerSecrets: { accessKey: TEST_ACCESS_KEY },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+
+    httpSpy.mockResolvedValue({
+      status: 202,
+      headers: {},
+      bodyText: "{}",
+      attempts: 1,
+    });
+
+    // Event 1: CallConnected -> calls :recognize
+    const connectedOutcome: { statusCode: number; message: string } =
+      await processAzureAcsCallEventsWebhook({
+        callLogIdRaw: callLogId.toString(),
+        token: "acs-tok-1",
+        events: [
+          {
+            type: "Microsoft.Communication.CallConnected",
+            data: { callConnectionId: "acs-conn-900" },
+          },
+        ],
+      });
+    expect(connectedOutcome.statusCode).toBe(200);
+    expect(httpSpy.mock.calls[1]![0].url).toContain(
+      "/calling/callConnections/acs-conn-900:recognize",
+    );
+
+    // Event 2: RecognizeCompleted with DTMF "one" -> POSTs Digits=1 to keypad URL and terminates call
+    const recOutcome: { statusCode: number; message: string } =
+      await processAzureAcsCallEventsWebhook({
+        callLogIdRaw: callLogId.toString(),
+        token: "acs-tok-1",
+        events: [
+          {
+            type: "Microsoft.Communication.RecognizeCompleted",
+            data: {
+              callConnectionId: "acs-conn-900",
+              dtmfResult: { tones: ["one"] },
+            },
+          },
+        ],
+      });
+    expect(recOutcome.statusCode).toBe(200);
+    expect(httpSpy.mock.calls[2]![0].url).toBe(
+      "https://oneuptime.example/api/on-call/keypad/99",
+    );
+    expect(httpSpy.mock.calls[2]![0].body).toBe("Digits=1");
+    expect(httpSpy.mock.calls[3]![0].url).toContain(
+      "/calling/callConnections/acs-conn-900:terminate",
+    );
+  });
+
+  test("Event Grid webhook handles SubscriptionValidation handshake and SMSDeliveryReportReceived", async () => {
+    const smsLogId: ObjectID = ObjectID.generate();
+    const timelineId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        providerConfig: { endpoint: "https://my-org.communication.azure.com" },
+        providerSecrets: { webhookSecret: "eg-secret-77" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+
+    // 1. Unauthorized token -> 403
+    const denied: { statusCode: number } =
+      await processAzureEventGridSmsWebhook({
+        token: "bad-tok",
+        events: [],
+      });
+    expect(denied.statusCode).toBe(403);
+
+    // 2. Event Grid SubscriptionValidation handshake
+    const handshake: {
+      statusCode: number;
+      jsonBody?: Record<string, unknown> | undefined;
+    } = await processAzureEventGridSmsWebhook({
+      token: "eg-secret-77",
+      events: [
+        {
+          eventType: "Microsoft.EventGrid.SubscriptionValidationEvent",
+          data: { validationCode: "VAL-CODE-999" },
+        },
+      ],
+    });
+    expect(handshake.statusCode).toBe(200);
+    expect(handshake.jsonBody).toEqual({ validationResponse: "VAL-CODE-999" });
+
+    // 3. SMSDeliveryReportReceived -> updates SmsLog, metrics, and on-call timeline
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
+      id: smsLogId,
+      status: SmsStatus.Sent,
+      userOnCallLogTimelineId: timelineId,
+      createdAt: new Date(Date.now() - 500),
+    } as unknown as SmsLog);
+    const casSpy: SpyInstance<
+      typeof SmsLogService.compareAndSetColumnsByIdWithoutHooks
+    > = jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+    const timelineSpy: SpyInstance<
+      typeof OnCallNotificationStatus.recordProviderReport
+    > = jest
+      .spyOn(OnCallNotificationStatus, "recordProviderReport")
+      .mockResolvedValue(true);
+
+    const report: { statusCode: number } =
+      await processAzureEventGridSmsWebhook({
+        token: "eg-secret-77",
+        events: [
+          {
+            eventType: "Microsoft.Communication.SMSDeliveryReportReceived",
+            data: {
+              messageId: "acs-sms-msg-501",
+              deliveryStatus: "Delivered",
+              deliveryStatusDetails: "Message delivered to handset",
+              tag: smsLogId.toString(),
+            },
+          },
+        ],
+      });
+
+    expect(report.statusCode).toBe(200);
+    expect(casSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: smsLogId,
+        data: expect.objectContaining({ status: SmsStatus.Delivered }),
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+    expect(timelineSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userOnCallLogTimelineId: timelineId,
+        status: UserNotificationStatus.Sent,
+      }),
+    );
+  });
+});

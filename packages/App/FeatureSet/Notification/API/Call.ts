@@ -5,6 +5,7 @@ import {
   processPlivoAnswerWebhook,
   processPlivoCallStatusCallback,
 } from "../Providers/Plivo/PlivoDeliveryCallback";
+import { processAzureAcsCallEventsWebhook } from "../Providers/AzureAcs/AzureAcsEventCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -1129,6 +1130,27 @@ router.post(
               ? req.headers["x-plivo-signature-v3-nonce"]
               : undefined,
         });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/azure-acs-events/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const events: Array<JSONObject> = Array.isArray(req.body)
+        ? (req.body as Array<JSONObject>)
+        : req.body && typeof req.body === "object"
+          ? [req.body as JSONObject]
+          : [];
+
+      const outcome: { statusCode: number; message: string } =
+        await processAzureAcsCallEventsWebhook({ callLogIdRaw, token, events });
       res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
