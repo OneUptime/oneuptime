@@ -87,6 +87,8 @@ const NAMED_CHECKS: Array<FixProductionCheck> = [
   FixProductionCheck.Profile,
   FixProductionCheck.LogPattern,
   FixProductionCheck.MetricHealth,
+  // Frontend RUM UX regressions: frustration, Web Vitals, funnels (#13208).
+  FixProductionCheck.RumUx,
 ];
 
 const DECIDED_STATUSES: Array<FixProductionStatus> = [
@@ -378,6 +380,7 @@ export class Service extends ProjectReferencesService<Model> {
         [FixProductionCheck.Profile]: toOutcome(named[5]!),
         [FixProductionCheck.LogPattern]: toOutcome(named[6]!),
         [FixProductionCheck.MetricHealth]: toOutcome(named[7]!),
+        [FixProductionCheck.RumUx]: toOutcome(named[8]!),
       };
     };
 

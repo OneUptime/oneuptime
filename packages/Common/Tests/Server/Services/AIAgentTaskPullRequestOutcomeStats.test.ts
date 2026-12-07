@@ -251,9 +251,9 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
       open: 0,
       merged: 40,
       closed: 0,
-      verifiedInProduction: 18,
-      regressedInProduction: 8,
-      unverifiableInProduction: 12,
+      verifiedInProduction: 20,
+      regressedInProduction: 9,
+      unverifiableInProduction: 13,
       byCheck: {
         [FixProductionCheck.Performance]: {
           [FixProductionStatus.Verified]: 3,
@@ -289,6 +289,12 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         },
         [FixProductionCheck.MetricHealth]: {
           [FixProductionStatus.Verified]: 1,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        // RUM UX regression checks (#13208).
+        [FixProductionCheck.RumUx]: {
+          [FixProductionStatus.Verified]: 2,
           [FixProductionStatus.Regressed]: 1,
           [FixProductionStatus.Unverifiable]: 1,
         },
@@ -347,9 +353,14 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         regressed: 1,
         unverifiable: 1,
       },
+      [FixProductionCheck.RumUx]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
     });
-    expect(stats.verifiedInProduction).toBe(18);
-    expect(stats.regressedInProduction).toBe(8);
+    expect(stats.verifiedInProduction).toBe(20);
+    expect(stats.regressedInProduction).toBe(9);
   });
 
   test("throws without a tenant", async () => {

@@ -783,6 +783,8 @@ export default class CodeTaskAgentBrief {
         return "improve a service's tracing";
       case CodeFixTaskType.FixPerformance:
         return "fix a slow trace";
+      case CodeFixTaskType.FixRumUx:
+        return "fix a frontend UX regression";
       case CodeFixTaskType.FixFromIncident:
         return "fix the cause an investigation found";
       case CodeFixTaskType.GitHubIssueFix:
