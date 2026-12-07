@@ -526,6 +526,71 @@ describe("OneUptime's own findings, said as on Docker Compose (#12819)", () => {
     expect(entry.fix).toContain("Set oneuptimeSecret in your Helm values");
   });
 
+  /*
+   * #13114: the app pod reads its key from the file ONEUPTIME_SECRET_FILE
+   * names, which wins over oneuptimeSecret (#12881), and only as it starts.
+   * The script in the pod reads the same file, and its answer names it: a
+   * key in it the app refuses is a file that changed since, not pods with
+   * different values of oneuptimeSecret.
+   */
+  test("a key the app refuses, read from ONEUPTIME_SECRET_FILE, says to restart OneUptime's pods, and names the file", async () => {
+    const { report } = await reportOf(
+      clusterOf({
+        exec: () => {
+          return answered({
+            keyFile: "/mnt/secrets/oneuptime-secret",
+            status: 400,
+            body: '{"message":"Invalid cluster key provided"}',
+          });
+        },
+      }),
+    );
+    const entry = report.findings.find((each) => {
+      return each.id === "server-key-refused";
+    });
+
+    expect(entry.level).toBe("warn");
+    expect(entry.title).toBe(
+      "OneUptime did not accept ONEUPTIME_SECRET, read from /mnt/secrets/oneuptime-secret (ONEUPTIME_SECRET_FILE) where it runs, so the doctor cannot ask it how it is: OneUptime reads that file only as it starts, and it held another key then.",
+    );
+    expect(entry.fix).toBe(
+      `Restart OneUptime's pods, so that each reads the file again: kubectl -n oneuptime rollout restart deployment. Then run ${DOCTOR_COMMAND} again.`,
+    );
+  });
+
+  test("a key file the app pod cannot read is server-key-file-unreadable, naming the file and why", async () => {
+    const { report } = await reportOf(
+      clusterOf({
+        exec: () => {
+          return answered({
+            keyFile: "/mnt/secrets/oneuptime-secret",
+            skipped: true,
+            keyFileError: "EACCES",
+          });
+        },
+      }),
+    );
+    const entry = report.findings.find((each) => {
+      return each.id === "server-key-file-unreadable";
+    });
+
+    expect(entry.level).toBe("warn");
+    expect(entry.title).toBe(
+      "Could not ask OneUptime how it is: ONEUPTIME_SECRET_FILE names /mnt/secrets/oneuptime-secret, which could not be read where OneUptime runs (EACCES).",
+    );
+    expect(entry.fix).toContain(
+      "make it readable by the user OneUptime runs as",
+    );
+    expect(entry.fix).toContain(
+      "kubectl -n oneuptime rollout restart deployment",
+    );
+    expect(
+      report.findings.some((each) => {
+        return each.id === "server-key-placeholder";
+      }),
+    ).toBe(false);
+  });
+
   test("an app that does not answer in time is server-not-answering, to fix", async () => {
     const { code, report } = await reportOf(
       clusterOf({

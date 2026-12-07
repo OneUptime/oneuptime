@@ -3593,7 +3593,9 @@ check_ingress() {
 # that does not answer, or not within 20 seconds (#12760) - it answers
 # within about 10, every read it makes under a deadline, so one that takes
 # longer is stuck - one too old to answer, one that refuses the key or
-# whose answer cannot be read; SKIP|WHY|FIX when the pod's key is one the
+# whose answer cannot be read, and a key's file the pod could not read
+# (ONEUPTIME_SECRET_FILE, which the script reads the key from when it is
+# set, as the app does, #13114); SKIP|WHY|FIX when the pod's key is one the
 # app refuses, so nothing is asked. Then UNCHECKED_CHECK|CHECK|TITLE|WHY
 # for each check that could not run and is no finding of its own, for
 # --json, UNCHECKED|CHECKS|WHY|FIX for each reason, and
@@ -3806,14 +3808,22 @@ const PRODUCTS_ADMIN_PATH = "/admin/settings/products";
 const PRODUCTS_NAMED = 6;
 const composeWordsOf = (given) => {
     const configFile = (given && given.configFile) || "config.env";
+    const keyFile = String((given && given.keyFile) || "").trim();
+    const restartApp = "restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app";
     return {
         answerSeconds: (given && given.answerSeconds) || 10,
         notAnsweringFix: "Read the app\x27s log with npm run logs --services=app, then run npm run doctor again.",
         tooOldFix: "Update OneUptime with npm run update, then run npm run doctor again.",
-        keyRefused: `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so it runs with another one and the doctor cannot ask it how it is.`,
-        keyRefusedFix: `Run npm start, so OneUptime runs with the settings in ${configFile}.`,
+        keyRefused: keyFile
+            ? `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so the doctor cannot ask it how it is: OneUptime reads its key from ${keyFile}, the file ONEUPTIME_SECRET_FILE in ${configFile} names, which holds another.`
+            : `OneUptime did not accept ONEUPTIME_SECRET from ${configFile}, so it runs with another one and the doctor cannot ask it how it is.`,
+        keyRefusedFix: keyFile
+            ? `Set ONEUPTIME_SECRET in ${configFile} to the key in that file, as npm run doctor and the ingress present it. Then run npm start, and ${restartApp}.`
+            : `Run npm start, so OneUptime runs with the settings in ${configFile}.`,
         keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
         keyPlaceholderFix: `Set ONEUPTIME_SECRET in ${configFile} to a long random value (openssl rand -hex 32) and run npm start, so OneUptime runs with it.`,
+        keyFileRefusedFix: "Restart the app, so that it reads the file again: sh Scripts/Install/WithConfig.sh docker compose restart app. Then run npm run doctor again.",
+        keyFileFix: `Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as (UID 1000), and the same in ONEUPTIME_SECRET in ${configFile}, as npm run doctor presents it. Then run npm start, and ${restartApp}.`,
         unreadableFix: "Read the app\x27s log with npm run logs --services=app.",
         uncheckedFix: null,
         productsSetBy: `set by SERVER_PRODUCTS in ${configFile}`,
@@ -3835,6 +3845,8 @@ const quickstartWordsOf = (given) => {
         keyRefusedFix: `Run ${withTheKey}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,
         keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
         keyPlaceholderFix: `Set ONEUPTIME_SECRET in .env to a long random value (openssl rand -hex 32) and run ${withTheKey}, so OneUptime runs with it.`,
+        keyFileRefusedFix: `Run ${withTheKey}, so OneUptime reads the file again.`,
+        keyFileFix: `Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as, then run ${withTheKey}.`,
         unreadableFix: `Read the app\x27s log: ${appLog}`,
         uncheckedFix: null,
         productsSetBy: "set by SERVER_PRODUCTS in .env",
@@ -3857,6 +3869,8 @@ const kubernetesWordsOf = (given) => {
         keyRefusedFix: `Restart the app so every pod runs with the same key: ${kubectl} -n ${namespace} rollout restart deploy/${release}-app. Then run ${doctor} again.`,
         keyPlaceholder: "Could not ask OneUptime how it is: oneuptimeSecret (ONEUPTIME_SECRET in the app pod) is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.",
         keyPlaceholderFix: `Set oneuptimeSecret in your Helm values to a long random value, such as the output of openssl rand -hex 32, or put one in the Secret that externalSecrets.oneuptimeSecret names. Then run helm upgrade, and ${doctor} again.`,
+        keyFileRefusedFix: `Restart OneUptime\x27s pods, so that each reads the file again: ${kubectl} -n ${namespace} rollout restart deployment. Then run ${doctor} again.`,
+        keyFileFix: `Put a long random value, such as the output of openssl rand -hex 32, in the secret store that file comes from, and make it readable by the user OneUptime runs as. Then restart OneUptime\x27s pods, which read the file only as they start: ${kubectl} -n ${namespace} rollout restart deployment.`,
         unreadableFix: `Read the app pod\x27s log: ${appLog}.`,
         uncheckedFix: `See Admin > OneUptime Health, and read the app pod\x27s log: ${appLog}`,
         productsSetBy: "set by products.onThisServer in your Helm values (SERVER_PRODUCTS)",
@@ -3913,6 +3927,9 @@ const serverGuideOf = (entry, fix) => {
 };
 const serverFindings = (response, publicUrl, words) => {
     const said = words || composeWordsOf();
+    const keyFile = response && typeof response.keyFile === "string"
+        ? response.keyFile.trim()
+        : "";
     if (!response || response.error) {
         return [
             finding("server-not-answering", "fix", response && response.error === "ETIMEDOUT"
@@ -3927,12 +3944,21 @@ const serverFindings = (response, publicUrl, words) => {
     }
     if (response.status === 400 || response.status === 401) {
         return [
-            finding("server-key-refused", "warn", said.keyRefused, said.keyRefusedFix),
+            keyFile
+                ? finding("server-key-refused", "warn", `OneUptime did not accept ONEUPTIME_SECRET, read from ${keyFile} (ONEUPTIME_SECRET_FILE) where it runs, so the doctor cannot ask it how it is: OneUptime reads that file only as it starts, and it held another key then.`, said.keyFileRefusedFix)
+                : finding("server-key-refused", "warn", said.keyRefused, said.keyRefusedFix),
+        ];
+    }
+    if (response.skipped && keyFile && response.keyFileError) {
+        return [
+            finding("server-key-file-unreadable", "warn", `Could not ask OneUptime how it is: ONEUPTIME_SECRET_FILE names ${keyFile}, which could not be read where OneUptime runs (${response.keyFileError}).`, said.keyFileFix),
         ];
     }
     if (response.skipped) {
         return [
-            finding("server-key-placeholder", "warn", said.keyPlaceholder, said.keyPlaceholderFix),
+            keyFile
+                ? finding("server-key-placeholder", "warn", `Could not ask OneUptime how it is: ONEUPTIME_SECRET, read from ${keyFile} (ONEUPTIME_SECRET_FILE), is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.`, said.keyFileFix)
+                : finding("server-key-placeholder", "warn", said.keyPlaceholder, said.keyPlaceholderFix),
         ];
     }
     if (response.status !== 200 || !response.json) {
@@ -4059,12 +4085,29 @@ return modules;
 })();
 /* END doctorRenderer */
 /*
+ * The key, as the app reads it (#12881, #13114): from the file
+ * ONEUPTIME_SECRET_FILE names when it is set, without the spaces and line
+ * breaks around it, else ONEUPTIME_SECRET. readKey keeps why it could not.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+const readKey = (file) => {
+  try {
+    return require("fs").readFileSync(file, "utf8").trim();
+  } catch (error) {
+    keyFileError = String((error && (error.code || error.message)) || error);
+    return "";
+  }
+};
+/*
  * Prints what the app answered, as every doctor says it
  * (ServerFindings.serverFindings): response is { status, json }, { error }
- * (an error code) or { skipped: true }. The kubectl commands of its fixes
- * name the namespace and release diagnose.sh checks.
+ * (an error code) or { skipped: true }, with the file the key was read from
+ * and why it could not be, when there is one. The kubectl commands of its
+ * fixes name the namespace and release diagnose.sh checks.
  */
-const printAnswer = (response) => {
+const printAnswer = (answered) => {
+  const response = keyFile ? Object.assign({ keyFile: keyFile }, keyFileError ? { keyFileError: keyFileError } : {}, answered) : answered;
   const renderer = doctorModules["./ServerFindings"];
   const unchecked = doctorModules["./UncheckedChecks"];
   const words = renderer.kubernetesWordsOf({
@@ -4135,7 +4178,7 @@ const isShippedSecretValue = (value) => {
   const trimmed = String(value || "").trim();
   return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1;
 };
-const secret = process.env.ONEUPTIME_SECRET || "";
+const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 if (!isShippedSecretValue(secret)) {
   /*
    * The app answers within about 10 seconds, each read it makes under a
@@ -4945,7 +4988,21 @@ const isShippedSecretValue = (value) => {
   const trimmed = String(value || "").trim();
   return trimmed === "" || trimmed === "secret" || trimmed.indexOf("please-change-this") !== -1;
 };
-const secret = process.env.ONEUPTIME_SECRET || "";
+/*
+ * The key, as the app reads it and SERVER_FINDINGS_SCRIPT asks with it: from
+ * the file ONEUPTIME_SECRET_FILE names when it is set (#13114), else
+ * ONEUPTIME_SECRET. A file it cannot read, as a key the app refuses, is said
+ * by those checks: this one is then not asked.
+ */
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+const readKey = (file) => {
+  try {
+    return require("fs").readFileSync(file, "utf8").trim();
+  } catch (error) {
+    return "";
+  }
+};
+const secret = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 if (!isShippedSecretValue(secret)) {
   /*
    * A timer, not a signal on the request: ClusterKeyGuard holds the request
@@ -5445,15 +5502,20 @@ RULES
 # a POST to /api/admin/health/support-bundle with the key the pod holds, as
 # SERVER_FINDINGS_SCRIPT asks for its checks, and prints BUNDLE, then the
 # bundle, then DOCTOR, then OneUptime's own checks from it, each as JSON on
-# lines of its own; SKIP|WHY when the pod's key is one the app refuses, so
-# nothing is asked; ERROR|WHY when the app does not answer. The key never
-# leaves the pod.
+# lines of its own; SKIP|WHY when the pod's key is one the app refuses, or
+# in a file it cannot read (ONEUPTIME_SECRET_FILE, #13114), so nothing is
+# asked; ERROR|WHY when the app does not answer. The key never leaves the
+# pod.
 SUPPORT_BUNDLE_SCRIPT='
 const port = process.env.PORT || "3002";
 // EnvironmentConfig.isShippedSecretValue, as SERVER_FINDINGS_SCRIPT copies it.
 const isShippedSecretValue = (value) => { const text = String(value || "").trim(); return text === "" || text === "secret" || text.indexOf("please-change-this") !== -1; };
 const said = (text) => String(text || "").replace(/[|\s]+/g, " ").trim();
-const key = process.env.ONEUPTIME_SECRET || "";
+// The key, as the app reads it: from the file ONEUPTIME_SECRET_FILE names when it is set (#13114), else ONEUPTIME_SECRET.
+const keyFile = String(process.env.ONEUPTIME_SECRET_FILE || "").trim();
+let keyFileError = "";
+const readKey = (file) => { try { return require("fs").readFileSync(file, "utf8").trim(); } catch (error) { keyFileError = String((error && (error.code || error.message)) || error); return ""; } };
+const key = keyFile ? readKey(keyFile) : process.env.ONEUPTIME_SECRET || "";
 // The bundle reads every datastore: two minutes at most, as npm run doctor waits.
 setTimeout(() => {
   console.log("ERROR|the app did not answer within 2 minutes");
@@ -5481,6 +5543,10 @@ if (!isShippedSecretValue(key)) {
     .catch((error) => {
       console.log("ERROR|" + said(error && error.message));
     });
+} else if (keyFileError) {
+  console.log("SKIP|the app pod could not read the key file " + said(keyFile) + " (ONEUPTIME_SECRET_FILE: " + said(keyFileError) + "), so it was not asked");
+} else if (keyFile) {
+  console.log("SKIP|the key in " + said(keyFile) + ", which ONEUPTIME_SECRET_FILE names in the app pod, is one OneUptime refuses from every caller, so it was not asked");
 } else {
   console.log("SKIP|the app pod runs with a key OneUptime refuses from every caller, so it was not asked");
 }

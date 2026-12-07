@@ -3610,7 +3610,10 @@ topologySpreadConstraints: []
 # app, worker, ingest, every probe, home, telemetry-writer, nginx, pgbouncer,
 # the migrate Job, the encryption key's rotation Job, test-server, the e2e
 # cron, and vLLM. Empty by default, so an install that leaves them alone
-# renders exactly the manifests it always did.
+# renders exactly the manifests it always did. helm test, the doctor CronJob
+# and the CloudNativePG backup report, which present the cluster key, take
+# only an ONEUPTIME_SECRET_FILE of extraEnv, with the extraVolumeMounts that
+# hold its file and their extraVolumes, so they read the key OneUptime reads.
 #
 # A service that sets its own extraEnv / extraVolumes / extraVolumeMounts is
 # MERGED with the chart-wide list (distinct names/mountPaths from both are

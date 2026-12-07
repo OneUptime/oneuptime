@@ -193,6 +193,8 @@ extraEnv:
 
 The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
 
+Mit `ONEUPTIME_SECRET_FILE` lesen `helm test`, der doctor-CronJob und der CloudNativePG-Backup-Bericht den Cluster-Schlüssel aus derselben Datei, deshalb bindet das Chart das Volume, das sie enthält, auch in ihre Pods ein. Die beiden CronJobs laufen unter eigenen Service Accounts, `<release>-doctor` und `<release>-postgresql-cnpg-backup-report`: Ein Speicher, der Service Accounts nach Namen zulässt, muss auch diese zulassen.
+
 Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
 
 ```bash

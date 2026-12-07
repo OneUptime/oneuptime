@@ -193,6 +193,8 @@ extraEnv:
 
 最上位の `extraVolumes`、`extraVolumeMounts`、`extraEnv` は、これらのシークレットを読むすべてのサービスに届くため、どのサービスも同じキーを読み取ります。チャートは引き続きその Secret から `ENCRYPTION_SECRET` を設定しますが、ファイルが優先され、各ポッドのログは起動時にそのファイルを示します。
 
+`ONEUPTIME_SECRET_FILE` を使うと、`helm test`、doctor CronJob、CloudNativePG のバックアップレポートも同じファイルからクラスターキーを読むため、チャートはそのファイルを含むボリュームをそれらのポッドにもマウントします。2 つの CronJob はそれぞれ専用のサービスアカウント `<release>-doctor` と `<release>-postgresql-cnpg-backup-report` で動きます。サービスアカウントを名前で許可するストアでは、これらも許可してください。
+
 インストールが使っているキーをストアに入れてください。新しいキーでは、OneUptime が暗号化したものを読めません。チャートが作成したキーは次で表示できます:
 
 ```bash
