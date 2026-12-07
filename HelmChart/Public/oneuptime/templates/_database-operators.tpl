@@ -422,6 +422,96 @@ Not skipped by allowDatabaseLayoutChange: none of these is a layout change.
 {{- end -}}
 
 {{/*
+Refuses the upgrade that finishes a move (#13023) when its values change the
+database the cutover made. Removing migrateFrom and migrateStep takes the
+CloudNativePG Cluster (or the ClickHouseInstallation) into the release, and
+Helm takes over an object that is there already as it runs: it records the
+rendered object as its previous state and sends no change, so a value this
+upgrade changes in it (the instances, the image, the volume's size) is in the
+release but never reaches the object, and later upgrades patch from that
+record, so it stays so until the value changes again. The finish upgrade is
+the one whose move is done (the cutover's oneuptime.com/move-state: done on
+the object) while the built-in StatefulSet it replaces is still there, which
+this upgrade removes. Against a real cluster only. Renders nothing.
+Tested in tests/database-move-postgres_test.yaml and
+tests/database-move-clickhouse_test.yaml.
+*/}}
+{{- define "oneuptime.databaseMove.validateAdoption" -}}
+{{- $release := .Release.Name -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $finish := "Finish the move with the values the cutover ran with, changing nothing else, and change these in the upgrade after it, which applies them like any other change." -}}
+{{- if and (include "oneuptime.cnpg.on" .) (not (include "oneuptime.cnpg.moving" .)) (eq (include "oneuptime.cnpg.moveState" .) "done") (lookup "apps/v1" "StatefulSet" $namespace (printf "%s-postgresql" $release)) -}}
+{{- $live := (include "oneuptime.cnpg.liveCluster" . | fromYaml).spec | default dict -}}
+{{- $rendered := (include "oneuptime.cnpg.cluster" . | fromYaml).spec | default dict -}}
+{{- /* Each field the cluster has: one it lacks says nothing. */ -}}
+{{- $diffs := list -}}
+{{- if and $live.instances (ne (int $live.instances) (int (default 0 $rendered.instances))) -}}
+{{- $diffs = append $diffs (printf "instances %d there, %d in this upgrade" (int (default 0 $live.instances)) (int (default 0 $rendered.instances))) -}}
+{{- end -}}
+{{- if and $live.imageName (ne (toString $live.imageName) (toString (default "" $rendered.imageName))) -}}
+{{- $diffs = append $diffs (printf "imageName %s there, %s in this upgrade" (toString (default "none" $live.imageName)) (toString (default "none" $rendered.imageName))) -}}
+{{- end -}}
+{{- if and ($live.storage).size (ne (toString ($live.storage).size) (toString (default "" ($rendered.storage).size))) -}}
+{{- $diffs = append $diffs (printf "storage size %s there, %s in this upgrade" (toString (default "none" ($live.storage).size)) (toString (default "none" ($rendered.storage).size))) -}}
+{{- end -}}
+{{- if $diffs -}}
+{{- fail (printf "postgresOperator.cnpg.migrateFrom is removed, so this upgrade takes the CloudNativePG cluster %s-postgresql-cnpg, which the cutover made, into the release as it runs, and Helm does not change an object it takes over: what this upgrade's values change in it would never reach it (%s). %s" $release (join "; " $diffs) $finish) -}}
+{{- end -}}
+{{- end -}}
+{{- $installation := dict -}}
+{{- if and (include "oneuptime.altinity.on" .) (not (include "oneuptime.altinity.moving" .)) (lookup "apps/v1" "StatefulSet" $namespace (printf "%s-clickhouse-shard0" $release)) -}}
+{{- $installation = include "oneuptime.altinity.liveInstallation" . | fromYaml -}}
+{{- end -}}
+{{- if eq (index ((($installation).metadata).annotations | default dict) "oneuptime.com/move-state" | default "") "done" -}}
+{{- $rendered := include "oneuptime.altinity.installation" . | fromYaml -}}
+{{- $diffs := list -}}
+{{- /* The chart's installation has one cluster. */ -}}
+{{- $layouts := list -}}
+{{- range $object := list $installation $rendered -}}
+{{- $layout := dict -}}
+{{- with ((($object).spec).configuration).clusters -}}
+{{- $layout = (first .).layout | default dict -}}
+{{- end -}}
+{{- $layouts = append $layouts $layout -}}
+{{- end -}}
+{{- range $field := list "shardsCount" "replicasCount" -}}
+{{- $there := int (default 0 (index (index $layouts 0) $field)) -}}
+{{- $here := int (default 0 (index (index $layouts 1) $field)) -}}
+{{- if and $there (ne $there $here) -}}
+{{- $diffs = append $diffs (printf "%s %d there, %d in this upgrade" $field $there $here) -}}
+{{- end -}}
+{{- end -}}
+{{- $images := list -}}
+{{- range $object := list $installation $rendered -}}
+{{- $image := "" -}}
+{{- range ((($object).spec).templates).podTemplates | default list -}}
+{{- range ((.spec).containers | default list) -}}
+{{- if eq (toString .name) "clickhouse" -}}{{- $image = toString .image -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $images = append $images $image -}}
+{{- end -}}
+{{- if and (index $images 0) (ne (index $images 0) (index $images 1)) -}}
+{{- $diffs = append $diffs (printf "image %s there, %s in this upgrade" (default "none" (index $images 0)) (default "none" (index $images 1))) -}}
+{{- end -}}
+{{- $sizes := list -}}
+{{- range $object := list $installation $rendered -}}
+{{- $size := "" -}}
+{{- range ((($object).spec).templates).volumeClaimTemplates | default list -}}
+{{- if eq (toString .name) "data-volume-template" -}}{{- $size = toString ((((.spec).resources).requests).storage) -}}{{- end -}}
+{{- end -}}
+{{- $sizes = append $sizes $size -}}
+{{- end -}}
+{{- if and (index $sizes 0) (ne (index $sizes 0) (index $sizes 1)) -}}
+{{- $diffs = append $diffs (printf "storage %s there, %s in this upgrade" (default "none" (index $sizes 0)) (default "none" (index $sizes 1))) -}}
+{{- end -}}
+{{- if $diffs -}}
+{{- fail (printf "clickhouseOperator.altinity.migrateFrom is removed, so this upgrade takes the ClickHouseInstallation %s-clickhouse-altinity, which the cutover made, into the release as it runs, and Helm does not change an object it takes over: what this upgrade's values change in it would never reach it (%s). %s" $release (join "; " $diffs) $finish) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 What `helm install` and `helm upgrade` print about the operator-managed
 databases (NOTES.txt). Each block starts with a blank line, as the other notes
 do, and nothing is printed when there is nothing to say.

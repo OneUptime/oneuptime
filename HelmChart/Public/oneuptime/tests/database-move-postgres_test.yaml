@@ -893,3 +893,161 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  # The upgrade that finishes the move (migrateFrom removed) takes the Cluster
+  # the cutover made into the release as it runs: Helm records the rendered
+  # object as its previous state and sends no change, so a value changed in
+  # that upgrade never reached the cluster (#13023).
+  - it: refuses the upgrade that finishes the move when its values change the cluster the cutover made
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+          spec:
+            instances: 1.0
+            imageName: ghcr.io/cloudnative-pg/postgresql:17
+            storage:
+              size: 25Gi
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    release:
+      upgrade: true
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 3
+      postgresOperator.cnpg.persistence.size: 50Gi
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "postgresOperator.cnpg.migrateFrom is removed, so this upgrade takes the CloudNativePG cluster ou-postgresql-cnpg, which the cutover made, into the release as it runs, and Helm does not change an object it takes over: what this upgrade's values change in it would never reach it (instances 1 there, 3 in this upgrade; storage size 25Gi there, 50Gi in this upgrade). Finish the move with the values the cutover ran with, changing nothing else, and change these in the upgrade after it, which applies them like any other change."
+
+  - it: lets the upgrade that finishes the move through when it changes nothing in the cluster
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+          spec:
+            instances: 1.0
+            imageName: ghcr.io/cloudnative-pg/postgresql:17
+            storage:
+              size: 25Gi
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    release:
+      upgrade: true
+    set:
+      postgresOperator.cnpg.enabled: true
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets a later upgrade change the cluster, once the built-in StatefulSet is gone
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+            annotations:
+              oneuptime.com/move-state: done
+          spec:
+            instances: 1.0
+            imageName: ghcr.io/cloudnative-pg/postgresql:17
+            storage:
+              size: 25Gi
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    release:
+      upgrade: true
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.instances: 3
+    template: templates/database-layout-guard.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
