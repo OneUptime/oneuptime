@@ -277,6 +277,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    /*
+     * As the Danish Dashboard writes them (Dashboard/i18n/Progress/da.json):
+     * a Network & domains row's and a capacity plan fit's state, the alert
+     * destination kind (#12789), and a diagnostic log line's reference.
+     */
+    "OK",
+    "Webhook",
+    "Reference {{reference}}",
+    // Danish's one form, as the Dashboard writes "{{count}} monitors_one".
+    "{{count}} monitor",
   ],
   no: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
