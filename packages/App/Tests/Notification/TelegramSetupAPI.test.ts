@@ -81,8 +81,11 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
   const actual: Record<string, unknown> = jest.requireActual(
     "Common/Server/EnvironmentConfig",
   ) as Record<string, unknown>;
-  const URLClass: typeof import("Common/Types/API/URL").default =
-    jest.requireActual("Common/Types/API/URL").default;
+  const URLClass: typeof import("Common/Types/API/URL").default = (
+    jest.requireActual("Common/Types/API/URL") as {
+      default: typeof import("Common/Types/API/URL").default;
+    }
+  ).default;
 
   return {
     ...actual,
@@ -256,7 +259,11 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
         ),
       );
 
-      const identity = await TelegramService.verifyBotToken(VALID_BOT_TOKEN);
+      const identity: {
+        id: number;
+        username: string;
+        firstName: string;
+      } = await TelegramService.verifyBotToken(VALID_BOT_TOKEN);
 
       expect(identity).toEqual({
         id: 8012345678,
@@ -264,7 +271,10 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
         firstName: "OneUptime Alerts",
       });
       expect(apiMock.post).toHaveBeenCalledTimes(1);
-      const callArg = apiMock.post.mock.calls[0]![0] as { url: { toString(): string } };
+      const callArg: { url: { toString(): string } } = apiMock.post.mock
+        .calls[0]![0] as {
+        url: { toString(): string };
+      };
       expect(callArg.url.toString()).toBe(
         `https://api.telegram.org/bot${VALID_BOT_TOKEN}/getMe`,
       );
@@ -312,9 +322,9 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
       globalConfigService.updateOneById.mockResolvedValue(undefined);
 
       const { handler } = getPostRoute("/connect");
-      const req = createReq({ botToken: VALID_BOT_TOKEN });
-      const res = createRes();
-      const next = jest.fn();
+      const req: ExpressRequest = createReq({ botToken: VALID_BOT_TOKEN });
+      const res: ExpressResponse = createRes();
+      const next: ReturnType<typeof jest.fn> = jest.fn();
 
       await handler(req, res, next);
 
@@ -340,7 +350,8 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
         },
       );
       // Second call is deleteWebhook to make polling work immediately.
-      const secondCall = apiMock.post.mock.calls[1]![0] as {
+      const secondCall: { url: { toString(): string } } = apiMock.post.mock
+        .calls[1]![0] as {
         url: { toString(): string };
       };
       expect(secondCall.url.toString()).toContain("/deleteWebhook");
@@ -370,9 +381,9 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
       globalConfigService.updateOneById.mockResolvedValue(undefined);
 
       const { handler } = getPostRoute("/connect");
-      const req = createReq({ botToken: VALID_BOT_TOKEN });
-      const res = createRes();
-      const next = jest.fn();
+      const req: ExpressRequest = createReq({ botToken: VALID_BOT_TOKEN });
+      const res: ExpressResponse = createRes();
+      const next: ReturnType<typeof jest.fn> = jest.fn();
 
       await handler(req, res, next);
 
@@ -401,15 +412,18 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
       );
 
       const { handler } = getPostRoute("/register-webhook");
-      const req = createReq({});
-      const res = createRes();
-      const next = jest.fn();
+      const req: ExpressRequest = createReq({});
+      const res: ExpressResponse = createRes();
+      const next: ReturnType<typeof jest.fn> = jest.fn();
 
       await handler(req, res, next);
 
       expect(next).not.toHaveBeenCalled();
       expect(globalConfigService.updateOneById).toHaveBeenCalledTimes(1);
-      const savedData = (
+      const savedData: {
+        telegramWebhookSecretToken: string;
+        telegramPollForUpdates: boolean;
+      } = (
         globalConfigService.updateOneById.mock.calls[0]![0] as {
           data: {
             telegramWebhookSecretToken: string;
@@ -424,10 +438,11 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
         ),
       ).toBe(true);
 
-      const setWebhookCall = apiMock.post.mock.calls[0]![0] as {
-        url: { toString(): string };
-        data: JSONObject;
-      };
+      const setWebhookCall: { url: { toString(): string }; data: JSONObject } =
+        apiMock.post.mock.calls[0]![0] as {
+          url: { toString(): string };
+          data: JSONObject;
+        };
       expect(setWebhookCall.url.toString()).toBe(
         `https://api.telegram.org/bot${VALID_BOT_TOKEN}/setWebhook`,
       );
@@ -464,9 +479,9 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
       );
 
       const { handler } = getPostRoute("/register-webhook");
-      const req = createReq({});
-      const res = createRes();
-      const next = jest.fn();
+      const req: ExpressRequest = createReq({});
+      const res: ExpressResponse = createRes();
+      const next: ReturnType<typeof jest.fn> = jest.fn();
 
       await handler(req, res, next);
 
@@ -490,9 +505,9 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
       globalConfigService.findOneBy.mockResolvedValue({});
 
       const { handler } = getPostRoute("/register-webhook");
-      const req = createReq({});
-      const res = createRes();
-      const next = jest.fn();
+      const req: ExpressRequest = createReq({});
+      const res: ExpressResponse = createRes();
+      const next: ReturnType<typeof jest.fn> = jest.fn();
 
       await handler(req, res, next);
 
@@ -522,9 +537,9 @@ describe("Telegram setup endpoints & Bot API helpers", () => {
       );
 
       const { handler } = getPostRoute("/webhook-info");
-      const req = createReq({});
-      const res = createRes();
-      const next = jest.fn();
+      const req: ExpressRequest = createReq({});
+      const res: ExpressResponse = createRes();
+      const next: ReturnType<typeof jest.fn> = jest.fn();
 
       await handler(req, res, next);
 
