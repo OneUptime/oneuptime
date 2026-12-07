@@ -188,7 +188,7 @@ export class VonageSmsProvider implements ISmsProvider {
         [cfg.apiSecret],
       );
       throw new BadDataException(
-        `Vonage SMS rejected: ${errText}`,
+        `Vonage did not send the SMS (${errText}). Check the provider's API Key, API Secret and From Number, and the number the SMS was sent to.`,
       ).asUserError();
     }
 

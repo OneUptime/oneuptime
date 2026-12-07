@@ -265,9 +265,19 @@ const TEXT_SCRUB_PATTERNS: ReadonlyArray<{
     replacement: `$1${MCP_EVENT_REDACTED_PLACEHOLDER}`,
   },
   {
+    /*
+     * A JWT, looked for once per run of the characters it is made of: at the
+     * first place in the run one may begin (the run's start, or just after a
+     * "-" in it, where the word boundary allowed one), with the text of the
+     * run before that place put back ($1). Tried from every word boundary,
+     * a long run of those characters was read again from each "eyJ" in it,
+     * in time that grew with the square of the text's length
+     * (TokenPatternsGuard; LogRedaction says how this redacts the same
+     * tokens).
+     */
     regex:
-      /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?![A-Za-z0-9_-])/g,
-    replacement: MCP_EVENT_REDACTED_PLACEHOLDER,
+      /(?<![A-Za-z0-9_-])(?=((?:[A-Za-z0-9_-]*?-)??)eyJ)\1eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g,
+    replacement: `$1${MCP_EVENT_REDACTED_PLACEHOLDER}`,
   },
   {
     regex: /\b([a-z][a-z0-9+.-]{0,31}:\/\/)([^\s/:@]+):[^\s/@]+@/gi,

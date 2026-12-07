@@ -10,6 +10,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import { APP_API_URL } from "Common/UI/Config";
@@ -351,7 +352,7 @@ const FixProductionVerdict: FunctionComponent<ComponentProps> = (
           data-testid="fix-production-action-error"
           className="mt-2 text-xs font-medium text-red-700"
         >
-          {actionError}
+          <ErrorInSentence message={actionError} showWhereToLook={true} />
         </p>
       ) : (
         <></>

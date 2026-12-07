@@ -15,6 +15,7 @@ import PolicyGatewayEvaluator, {
   matchPolicyGlob,
   normalizePolicyFilePath,
 } from "../../../Utils/Policy/PolicyGatewayEvaluator";
+import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 import { describe, expect, test } from "@jest/globals";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -52,12 +53,18 @@ describe("matchPolicyGlob and normalizePolicyFilePath", () => {
   });
 
   test("is ReDoS-safe on adversarial wildcard patterns", () => {
-    const startMs: number = Date.now();
     const evilPattern: string = "*a*a*a*a*a*a*a*a*a*a*a*a*b";
     const evilInput: string = `${"a".repeat(500)}c`;
 
-    expect(matchPolicyGlob(evilPattern, evilInput)).toBe(false);
-    expect(Date.now() - startMs).toBeLessThan(100);
+    const matched: FastestRun<boolean> = fastestRun({
+      run: (): boolean => {
+        return matchPolicyGlob(evilPattern, evilInput);
+      },
+      limitInMs: 100,
+    });
+
+    expect(matched.result).toBe(false);
+    expect(matched.inMs).toBeLessThan(100);
   });
 
   test("normalizes repository paths and rejects traversal or null bytes", () => {

@@ -12,6 +12,8 @@ import {
   getProvidersByCategory,
   isProviderTitleProductName,
 } from "./CallAndSmsProviderFormFields";
+import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
+import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
 import useTranslator from "../../Utils/UseTranslator";
 import { Translator } from "../../Utils/TranslateTemplate";
 
@@ -91,8 +93,11 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
         className={`rounded-lg border p-3 text-left transition ${
           isSelected
             ? "border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600"
-            : "border-gray-200 bg-white hover:border-gray-300"
-        } ${props.disableProviderSelection ? "cursor-not-allowed opacity-70" : ""}`}
+            : "border-gray-200 bg-white"
+        } ${getHandDrawnButtonStateClassName({
+          isLocked: props.disableProviderSelection,
+          hoverClassName: isSelected ? "" : "hover:border-gray-300",
+        })}`}
       >
         <div className="text-sm font-semibold text-gray-900">{title}</div>
         <div className="mt-0.5 text-xs text-gray-500">
@@ -137,30 +142,45 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
     }
 
     if (spec.inputType === "select") {
-      const options: ReadonlyArray<ProviderFieldSelectOption> =
-        spec.options || [];
+      const options: Array<DropdownOption> = (spec.options || []).map(
+        (opt: ProviderFieldSelectOption): DropdownOption => {
+          return { value: opt.value, label: opt.label };
+        },
+      );
+      const inputId: string = `provider-field-${spec.key}-input`;
+
+      /*
+       * A field never set shows its first choice, the one the provider
+       * uses when none is given, as the browser's own select did.
+       */
+      const selected: DropdownOption | undefined =
+        options.find((option: DropdownOption): boolean => {
+          return option.value === rawValue;
+        }) || options[0];
 
       return (
         <div key={spec.key}>
-          <label className="block text-sm font-medium text-gray-700">
+          <label
+            htmlFor={inputId}
+            className="block text-sm font-medium text-gray-700"
+          >
             {labelText}
           </label>
-          <select
-            value={typeof rawValue === "string" ? rawValue : ""}
-            data-testid={`provider-field-${spec.key}`}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-              updateField(spec.key, e.target.value);
+          <Dropdown
+            inputId={inputId}
+            className="mt-1"
+            options={options}
+            value={selected}
+            dataTestId={`provider-field-${spec.key}`}
+            isClearable={false}
+            onChange={(value: DropdownValue | Array<DropdownValue> | null) => {
+              if (value === null || Array.isArray(value)) {
+                return;
+              }
+
+              updateField(spec.key, String(value));
             }}
-            className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-indigo-500 focus:outline-none"
-          >
-            {options.map((opt: ProviderFieldSelectOption): ReactElement => {
-              return (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              );
-            })}
-          </select>
+          />
         </div>
       );
     }
@@ -221,8 +241,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
           {grouped.cloud.length > 0 ? (
             <div>
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                {translator.translateText("Cloud Providers") ||
-                  "Cloud Providers"}
+                {translator.translateText("Cloud Providers")}
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {grouped.cloud.map(renderProviderButton)}
@@ -234,8 +253,7 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
           {grouped.selfHosted.length > 0 ? (
             <div>
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                {translator.translateText("Self-Hosted and Air-Gapped") ||
-                  "Self-Hosted and Air-Gapped"}
+                {translator.translateText("Self-Hosted and Air-Gapped")}
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {grouped.selfHosted.map(renderProviderButton)}
@@ -268,8 +286,8 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
             className="text-sm font-medium text-indigo-600 hover:text-indigo-500"
           >
             {showAdvanced
-              ? translator.translateText("Hide Advanced") || "Hide Advanced"
-              : translator.translateText("Advanced") || "Advanced"}
+              ? translator.translateText("Hide Advanced")
+              : translator.translateText("Advanced")}
           </button>
           {showAdvanced ? (
             <div className="mt-3 space-y-3">
