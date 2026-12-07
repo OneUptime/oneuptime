@@ -221,6 +221,20 @@ const CASES = [
     { migrate: { runtimeWaitTimeoutSeconds: 100000 } },
     "migrate-wait-exceeds-startup-probe",
   ],
+  /*
+   * The notes say nothing of visitors at a node's address while the gateway
+   * takes the PROXY protocol (#12980), which names each visitor: the
+   * findings said it all the same.
+   */
+  [
+    "a gateway that takes the PROXY protocol",
+    {
+      nginx: {
+        proxyProtocol: { enabled: true, trustedAddresses: ["10.0.0.0/8"] },
+      },
+    },
+    "image-tag-floating",
+  ],
   [
     "the ClickHouse operator with the password its chart ships",
     {

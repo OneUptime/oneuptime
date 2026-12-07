@@ -237,8 +237,8 @@ and cluster, so a GitOps tool sees no change.
 ) -}}
 {{- end -}}
 {{- end -}}
-{{- /* ACTION RECOMMENDED -- OneUptime sees visitors at a node's address. */ -}}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) -}}
+{{- /* ACTION RECOMMENDED -- OneUptime sees visitors at a node's address: when NOTES.txt says so, which a gateway that takes the PROXY protocol does not. */ -}}
+{{- if include "oneuptime.gateway.visitorsAtNode" . -}}
 {{- $findings = append $findings (dict
   "id" "visitor-addresses-at-node"
   "severity" "warn"

@@ -708,10 +708,10 @@ Helm before 3.14:
   controller of yours fronts the gateway: the note above says what matters
   then. Nor while the gateway takes the PROXY protocol
   (nginx.proxyProtocol.enabled, #12980), which names each visitor whatever
-  the policy.
+  the policy. oneuptime.gateway.visitorsAtNode (templates/_edge.tpl) says
+  when, for the chart's findings too.
 */}}
-{{- $proxyProtocolOn := eq (toString (dig "enabled" false (.Values.nginx.proxyProtocol | default (dict)))) "true" }}
-{{- if and .Values.nginx.enabled (not .Values.deployment.disableDeployments) $gatewayService.external (not $gatewayFronted) (not .Values.nginx.service.externalTrafficPolicy) (not $proxyProtocolOn) }}
+{{- if include "oneuptime.gateway.visitorsAtNode" . }}
 
 ACTION RECOMMENDED -- OneUptime sees visitors at a node's address.
 
