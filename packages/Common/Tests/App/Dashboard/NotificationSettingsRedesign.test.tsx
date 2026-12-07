@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -65,6 +66,7 @@ import {
   Sky500,
 } from "../../../Types/BrandColors";
 import IconProp from "../../../Types/Icon/IconProp";
+import Route from "../../../Types/API/Route";
 import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../Types/ObjectID";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
@@ -368,6 +370,11 @@ const SAMPLE_EVENTS: ReadonlyArray<NotificationSettingEventType> = [
   NotificationSettingEventType.SEND_INCIDENT_NOTE_POSTED_OWNER_NOTIFICATION,
 ];
 
+// How NotificationPresetsCard saves a preset: how many rows the plan changed.
+type ApplyBatch = (
+  plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
+) => Promise<number>;
+
 const SAMPLE_SECTION: NotificationMatrixSection = {
   title: "Incidents",
   description: "Notify me about incidents on resources I own.",
@@ -501,13 +508,11 @@ describe("Notification Settings UX redesign (#13132)", () => {
 
   describe("NotificationPresetsCard segmented strip", () => {
     test("renders all 4 presets as interactive full-cell buttons in one hairline grid without nested cards", () => {
-      const applyBatch: jest.Mock<
-        (
-          plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
-        ) => Promise<number>
-      > = jest.fn(async (): Promise<number> => {
-        return 0;
-      });
+      const applyBatch: Mock<ApplyBatch> = jest.fn<ApplyBatch>(
+        async (): Promise<number> => {
+          return 0;
+        },
+      );
 
       render(
         <NotificationPresetsCard
@@ -546,13 +551,11 @@ describe("Notification Settings UX redesign (#13132)", () => {
           eventTypes: SAMPLE_EVENTS,
         }),
       );
-      const applyBatch: jest.Mock<
-        (
-          plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
-        ) => Promise<number>
-      > = jest.fn(async (): Promise<number> => {
-        return 0;
-      });
+      const applyBatch: Mock<ApplyBatch> = jest.fn<ApplyBatch>(
+        async (): Promise<number> => {
+          return 0;
+        },
+      );
 
       render(
         <NotificationPresetsCard
@@ -582,15 +585,13 @@ describe("Notification Settings UX redesign (#13132)", () => {
 
     test("shows Saving… on the clicked preset, disables sibling buttons while saving, and toasts on completion", async () => {
       let resolveSave: ((count: number) => void) | null = null;
-      const applyBatch: jest.Mock<
-        (
-          plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
-        ) => Promise<number>
-      > = jest.fn((): Promise<number> => {
-        return new Promise<number>((resolve: (count: number) => void) => {
-          resolveSave = resolve;
-        });
-      });
+      const applyBatch: Mock<ApplyBatch> = jest.fn<ApplyBatch>(
+        (): Promise<number> => {
+          return new Promise<number>((resolve: (count: number) => void) => {
+            resolveSave = resolve;
+          });
+        },
+      );
       const toastSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(Toast, "success")
         .mockImplementation(() => {
@@ -630,13 +631,11 @@ describe("Notification Settings UX redesign (#13132)", () => {
     });
 
     test("shows a friendly inline error message if applying a preset fails", async () => {
-      const applyBatch: jest.Mock<
-        (
-          plan: ReadonlyMap<NotificationSettingEventType, EventChannelPlan>,
-        ) => Promise<number>
-      > = jest.fn(async (): Promise<number> => {
-        throw new Error("Could not update notification settings.");
-      });
+      const applyBatch: Mock<ApplyBatch> = jest.fn<ApplyBatch>(
+        async (): Promise<number> => {
+          throw new Error("Could not update notification settings.");
+        },
+      );
 
       render(
         <NotificationPresetsCard
@@ -746,7 +745,7 @@ describe("Notification Settings UX redesign (#13132)", () => {
 
       // Channel column headers use compact widths, align-top, and keep the label as the first <span>.
       const channelHeaders: Array<HTMLTableCellElement> = Array.from(
-        table.querySelectorAll("thead th"),
+        table.querySelectorAll<HTMLTableCellElement>("thead th"),
       ).slice(1);
       expect(channelHeaders.length).toBe(4); // Email, SMS, Push, Webhook (shown because 1 row is ON)
       for (const header of channelHeaders) {
@@ -885,9 +884,10 @@ describe("Notification Settings UX redesign (#13132)", () => {
     });
 
     test("toggling an individual event or All events calls setChannel with exact event list", async () => {
-      const setChannel: jest.Mock<
-        (request: SetChannelRequest) => Promise<void>
-      > = jest.fn(async (): Promise<void> => {});
+      const setChannel: Mock<(request: SetChannelRequest) => Promise<void>> =
+        jest.fn<(request: SetChannelRequest) => Promise<void>>(
+          async (): Promise<void> => {},
+        );
 
       render(
         <MemoryRouter>
@@ -1045,13 +1045,9 @@ describe("Notification Settings UX redesign (#13132)", () => {
           ]}
         >
           <UserSettingsNotificationSettings
-            pageRoute={
-              {
-                toString: () => {
-                  return "";
-                },
-              } as never
-            }
+            pageRoute={new Route("/user-settings/notification-settings")}
+            currentProject={null}
+            hasPaymentMethod={true}
           />
         </MemoryRouter>,
       );
