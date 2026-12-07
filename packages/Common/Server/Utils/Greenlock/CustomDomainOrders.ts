@@ -16,6 +16,8 @@ import CustomDomainVerification, {
   CustomDomainVerificationResult,
 } from "../../../Types/CustomDomain/CustomDomainVerification";
 import { CustomDomainCertificate } from "../../../Types/CustomDomain/CustomDomainCertificates";
+import JobDeadline from "../JobDeadline";
+import QueueJobContext from "../QueueJobContext";
 
 // What these read of a custom domain's row, a status page's or a dashboard's.
 export interface CustomDomainToOrder {
@@ -273,7 +275,12 @@ export default class CustomDomainOrders {
     recordAsOrdered: (domainIds: Array<ObjectID>) => Promise<void>;
     // The domain's first-order door: its service's orderCertIfMissing.
     orderIfMissing: (domain: TDomain) => Promise<CertificateOrderOutcome>;
+    // Cooperative job deadline; stops starting new orders once passed.
+    deadline?: JobDeadline | undefined;
   }): Promise<void> {
+    const effectiveDeadline: JobDeadline | null =
+      data.deadline ?? QueueJobContext.getCurrentDeadline();
+
     const domainsWithName: Array<TDomain> = data.domains.filter(
       (domain: TDomain) => {
         return (
@@ -285,8 +292,13 @@ export default class CustomDomainOrders {
     );
 
     if (domainsWithName.length === 0) {
+      QueueJobContext.log("No verified domains pending SSL order.");
       return;
     }
+
+    QueueJobContext.setPhase(
+      `Checking existing certificates for ${domainsWithName.length} verified domain(s)`,
+    );
 
     const now: Date = OneUptimeDate.getCurrentDate();
 
@@ -342,14 +354,52 @@ export default class CustomDomainOrders {
       },
     });
 
-    for (const domain of batch) {
+    const missingCertCount: number = domainsWithName.filter(
+      (domain: TDomain) => {
+        return !hasCertificate(domain);
+      },
+    ).length;
+    const waitingBackoffCount: number = Math.max(
+      0,
+      missingCertCount - domainsToOrder.length,
+    );
+
+    QueueJobContext.log(
+      `Found ${domainsWithName.length} verified domain(s): ${domainsToRecord.length} already issued, ${waitingBackoffCount} in retry backoff, ordering batch of ${batch.length}.`,
+    );
+
+    for (let i: number = 0; i < batch.length; i++) {
+      const domain: TDomain = batch[i]!;
+
+      if (effectiveDeadline?.hasPassed()) {
+        QueueJobContext.log(
+          `Time limit reached after ${i}/${batch.length} domain(s); stopping cleanly so the next run continues.`,
+        );
+        break;
+      }
+
       try {
+        QueueJobContext.setPhase(
+          `Ordering SSL for ${domain.fullDomain} (${i + 1}/${batch.length})`,
+        );
+
         logger.debug("Ordering SSL for domain: " + domain.fullDomain, {
           fullDomain: domain.fullDomain,
         } as LogAttributes);
 
-        await data.orderIfMissing(domain);
+        const outcome: CertificateOrderOutcome =
+          await data.orderIfMissing(domain);
+
+        QueueJobContext.log(
+          `Finished ${domain.fullDomain} (${i + 1}/${batch.length}): ${outcome}.`,
+        );
       } catch (err) {
+        const errorText: string =
+          err instanceof Error ? err.message : String(err);
+        QueueJobContext.log(
+          `Failed ${domain.fullDomain} (${i + 1}/${batch.length}): ${errorText}`,
+        );
+
         // one domain whose order fails must not stop the rest.
         logger.error("Cannot order cert for domain: " + domain.fullDomain, {
           fullDomain: domain.fullDomain,
