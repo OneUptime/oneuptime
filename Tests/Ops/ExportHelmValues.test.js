@@ -600,9 +600,11 @@ describe("what the export carries", () => {
       TEMPLATE,
     );
 
+    // And config.example.env's certificate check, which the export always carries (#13107).
     expect(result.values.externalPostgres.ssl).toEqual({
       ca: "postgres-ca",
       enabled: true,
+      verify: true,
     });
     expect(result.values.externalClickhouse.tls).toEqual({
       ca: "clickhouse-ca",
