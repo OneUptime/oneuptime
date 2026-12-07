@@ -549,7 +549,9 @@ read_nodes() {
       gk3-*) AUTOPILOT="yes" ;;
     esac
     # As scale: auto counts them (templates/_scale.tpl): ready, schedulable,
-    # and without a NoSchedule or NoExecute taint.
+    # and without a NoSchedule or NoExecute taint. The chart also counts what
+    # its chart-wide nodeSelector, affinity and tolerations allow, which this
+    # script does not write.
     usable="yes"
     [ "$unschedulable" = "true" ] && usable="no"
     case " $taints " in
