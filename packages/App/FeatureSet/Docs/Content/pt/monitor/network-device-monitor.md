@@ -1064,7 +1064,7 @@ Um dispositivo adicionado pelo nome DNS é associado pelo endereço para o qual 
 
 #### Exemplo: abrir um incidente com linkDown
 
-- **Tipo de filtro**: SNMP Trap Received (Trap OID)
+- **Tipo de filtro**: Trap SNMP recebido (OID do trap)
 - **Condição do filtro**: Igual a
 - **Valor**: `1.3.6.1.6.3.1.1.5.3`
 

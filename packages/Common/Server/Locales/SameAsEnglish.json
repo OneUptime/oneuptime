@@ -13,7 +13,7 @@
   ],
   "es": ["Monitor: {{monitorName}}", "No"],
   "it": ["Monitor: {{monitorName}}", "No", "Offline", "Single sign-on:"],
-  "pt": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:"],
+  "pt": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:", "Valkey"],
   "nl": [
     "Details",
     "Incident",
@@ -47,6 +47,11 @@
     "Offline",
     "Status",
     "Status:",
+    "Valkey",
     "[Incident] {{title}}"
-  ]
+  ],
+  "ar": ["Valkey"],
+  "ja": ["Valkey"],
+  "ru": ["Valkey"],
+  "zh-CN": ["Valkey"]
 }
