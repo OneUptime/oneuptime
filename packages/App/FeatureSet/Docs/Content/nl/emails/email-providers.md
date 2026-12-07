@@ -276,7 +276,7 @@ OneUptime meldt het hun ook, op dezelfde manier, wanneer een globale sonde niet 
 
 Ook de eigen sms, telefoonoproepen, pushmeldingen, WhatsApp en Telegram van de server worden gemeld wanneer ze niet meer worden verstuurd, nooit via het kanaal dat stopte. Een bericht over sms of oproepen geeft de foutcode van Twilio en wat die betekent.
 
-Een back-up die mislukt, of een week zonder back-up, wordt ook gemeld, zoals **Serverinstelling** in het Admin Dashboard het zegt, en net zo alles wat OneUptime-gezondheid verder te verhelpen vindt: zodra twee controles het hebben gezien, één keer per dag zolang het blijft, en zodra het is opgelost, met hoe lang het duurde. Wat een capaciteitsmail al aan elke hoofdbeheerder heeft gemeld, wordt hun niet nog eens gemaild.
+Een back-up die mislukt, of een week zonder back-up, wordt ook gemeld, zoals **Serverinstelling** in het Admin Dashboard het zegt, en net zo alles wat OneUptime-gezondheid verder te verhelpen vindt: zodra twee controles het hebben gezien, één keer per dag zolang het blijft, en zodra het is opgelost, met hoe lang het duurde. Als de geplande back-ups van de Enterprise Edition stoppen, zegt het bericht waarom, en als een hoofdbeheerder ze heeft uitgeschakeld, wordt het één keer verzonden, niet elke dag. Wat een capaciteitsmail al aan elke hoofdbeheerder heeft gemeld, wordt hun niet nog eens gemaild.
 
 Onder de keuzes somt de kaart alles op wat ze meldt, wanneer ze dat voor het laatst deed, en waar haar volgende bericht heen gaat. Ze zegt hoeveel apparaten push bereikt, en waarschuwt wanneer niemand zou horen dat e-mail is gestopt. **Test verzenden** stuurt een test via elke gekozen weg, en zegt wat elke weg deed.
 

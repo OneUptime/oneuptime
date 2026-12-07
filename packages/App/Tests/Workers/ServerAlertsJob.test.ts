@@ -60,6 +60,7 @@ import {
   ServerSendingState,
   ServerSendingStatusAnswer,
 } from "Common/Types/ServerSending/ServerSendingStatus";
+import { ServerSetupBackupScheduleStop } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   afterEach,
@@ -1786,6 +1787,95 @@ describe("backups, and what OneUptime Health finds to fix (#12788)", () => {
       (stored.serverAlertState as JSONObject)[ServerAlertSubject.Backups],
     ).toBeUndefined();
   });
+
+  /*
+   * #13089: the Enterprise Edition's scheduled backups that stop making
+   * backups are told once they stop, with why, and once more when backups
+   * work again. Turned off by a master admin, they are told once, and not
+   * a day on: one of them chose it. The license, or a schedule that runs
+   * late, is told a day on too, as anything that stays stopped is.
+   */
+  test.each<[ServerSetupBackupScheduleStop, string, boolean]>([
+    [
+      ServerSetupBackupScheduleStop.Unlicensed,
+      "Scheduled backups of oneuptime.acme.io stopped: the license no longer includes backups. The last one finished 8 hours ago. See Server Setup in the Admin Dashboard.",
+      true,
+    ],
+    [
+      ServerSetupBackupScheduleStop.TurnedOff,
+      "Scheduled backups of oneuptime.acme.io were turned off. The last one finished 8 hours ago. See Server Setup in the Admin Dashboard.",
+      false,
+    ],
+    [
+      ServerSetupBackupScheduleStop.Late,
+      "The last scheduled backup of oneuptime.acme.io finished 8 hours ago, longer ago than its schedule allows. See Server Setup in the Admin Dashboard.",
+      true,
+    ],
+  ])(
+    "scheduled backups that stopped (%s) are told with why",
+    async (
+      stop: ServerSetupBackupScheduleStop,
+      text: string,
+      isRemindedDaily: boolean,
+    ) => {
+      readBackupsSignal.mockResolvedValue(BACKED_UP as never);
+      await runAt(NOW, standing());
+      expect(sent).toEqual([]);
+
+      readBackupsSignal.mockResolvedValue({
+        ...BACKED_UP,
+        isFailing: true,
+        isStale: true,
+        scheduleStop: stop,
+      } as never);
+      await runAt(later(5), standing());
+
+      expect(channels()).toEqual([
+        "push",
+        "sms +15550100",
+        "email ops@example.test",
+      ]);
+      expect(sent[0]).toEqual({
+        channel: "push",
+        title: "Backups of oneuptime.acme.io stopped",
+        text: text,
+        clickAction: "/admin/health",
+      });
+      expect(sent[1]!.text).toBe(text);
+
+      // A day on, stopped still.
+      sent = [];
+      await runAt(
+        new Date(later(5).getTime() + SERVER_ALERT_REMINDER_MS),
+        standing(),
+      );
+
+      expect(pushTitles()).toEqual(
+        isRemindedDaily
+          ? ["Still, after 24 hours: Backups of oneuptime.acme.io stopped"]
+          : [],
+      );
+
+      // Backed up again, or a master admin's word that it is: told once.
+      sent = [];
+      readBackupsSignal.mockResolvedValue({
+        isFailing: false,
+        isStale: false,
+        reason: null,
+        lastBackupAt: null,
+        isConfirmed: true,
+      } as never);
+      await runAt(
+        new Date(later(5).getTime() + 2 * SERVER_ALERT_REMINDER_MS),
+        standing(),
+      );
+
+      expect(pushTitles()).toEqual(["Backups of oneuptime.acme.io work again"]);
+      expect(sent[0]!.text).toBe(
+        "A master admin confirmed oneuptime.acme.io is backed up.",
+      );
+    },
+  );
 
   test("a finding to fix is told once it opens, and once it clears with how long it lasted, kept under findings", async () => {
     await runAt(NOW, standing());

@@ -1304,6 +1304,9 @@ const PERSON_PROBLEM_REASONS: Readonly<
   [WhoIsToldPersonProblem.NoRuleNoFallback]:
     SetupHealthResponderReason.NoRuleNoFallback,
   [WhoIsToldPersonProblem.OptedOut]: SetupHealthResponderReason.OptedOut,
+  // Paged only on numbers whose last pages were not delivered (#13085), as Readiness says it (#12946).
+  [WhoIsToldPersonProblem.PagesNotDelivered]:
+    SetupHealthResponderReason.PagesNotDelivered,
 };
 
 // A responder who can't be paged, for one reason.

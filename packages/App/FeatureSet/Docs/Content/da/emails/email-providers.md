@@ -276,7 +276,7 @@ OneUptime giver dem også besked på samme måde, når en global sonde holder op
 
 Serverens egne SMS, telefonopkald, push-notifikationer, WhatsApp og Telegram meldes også, når de holder op med at blive sendt, aldrig gennem den, der er stoppet. En besked om SMS eller opkald giver Twilios fejlkode, og hvad den betyder.
 
-En sikkerhedskopiering, der mislykkes, eller ingen sikkerhedskopi i en uge, meldes også, som **Serveropsætning** i Admin-dashboardet siger det, og det gør alt andet, OneUptime-tilstand finder, der skal rettes: når to tjek har set det, én gang om dagen, så længe det varer, og når det er rettet, med hvor længe det varede. Det, en kapacitets-e-mail allerede har fortalt hver masteradministrator, sendes ikke til dem igen.
+En sikkerhedskopiering, der mislykkes, eller ingen sikkerhedskopi i en uge, meldes også, som **Serveropsætning** i Admin-dashboardet siger det, og det gør alt andet, OneUptime-tilstand finder, der skal rettes: når to tjek har set det, én gang om dagen, så længe det varer, og når det er rettet, med hvor længe det varede. Når Enterprise Editions planlagte sikkerhedskopier stopper, siger beskeden hvorfor, og når en masteradministrator har slået dem fra, sendes den én gang, ikke hver dag. Det, en kapacitets-e-mail allerede har fortalt hver masteradministrator, sendes ikke til dem igen.
 
 Under sine valg viser kortet alt, hvad det melder, hvornår det sidst gjorde det, og hvor dets næste besked sendes hen. Det siger, hvor mange enheder push når, og advarer, når ingen ville få besked om, at e-mail er stoppet. **Send test** sender en test ad alle valgte veje og siger, hvad hver gjorde.
 

@@ -113,8 +113,9 @@ import ServerSendingStatusUtil, {
  *     server's own channels that pages people, working -> failing, and
  *     back (ServerChannelAlerts), with for how long and, for SMS and
  *     calls, Twilio's error code and what it means.
- *   - backups (#12788): backed up -> the last backup failed, or none for
- *     a week, and back (BackupAlerts), as the server setup checklist's
+ *   - backups (#12788): backed up -> the last backup failed, none for a
+ *     week, or the Enterprise Edition's schedule stopped making them
+ *     (#13089), and back (BackupAlerts), as the server setup checklist's
  *     Backups step says it. Never set up says nothing.
  *   - what OneUptime Health finds to fix (#12788): each finding nothing
  *     above tells, once it opens, once a day while it stays and once it
@@ -143,7 +144,8 @@ import ServerSendingStatusUtil, {
  * no channel can carry is not told, nothing is thrown, and it goes out once
  * a channel can carry it. A thing master admins were told stopped, and
  * that fails still, is told again a day after it was last told
- * (SERVER_ALERT_REMINDER_MS, #12788), with for how long. What was last
+ * (SERVER_ALERT_REMINDER_MS, #12788), with for how long - but scheduled
+ * backups a master admin turned off, told once (#13089). What was last
  * told is kept on the server (GlobalConfig.serverAlertState), written only
  * when it changes.
  *
@@ -1169,11 +1171,13 @@ export default class ServerAlertsUtil {
 
       /*
        * Failing still, a day after it was told: told once more (#12788) -
-       * unless a global probe stopped since, which is a change (#12953).
+       * unless a global probe stopped since, which is a change (#12953),
+       * or a master admin turned scheduled backups off, told once (#13089).
        */
       const isReminder: boolean =
         !notice?.tell &&
-        ServerAlertsUtil.isReminderDue(told, condition, data.now);
+        ServerAlertsUtil.isReminderDue(told, condition, data.now) &&
+        ServerAlertsUtil.isRemindedDaily(subject, data.clusterSignals);
 
       if (notice) {
         const kept: ServerAlertSubjectState =
@@ -1382,6 +1386,22 @@ export default class ServerAlertsUtil {
       !Number.isNaN(toldAt) &&
       now.getTime() - toldAt >= SERVER_ALERT_REMINDER_MS
     );
+  }
+
+  /*
+   * Whether a thing that stays stopped is told again a day on (#12788):
+   * each is, but scheduled backups a master admin turned off, which are
+   * told once (BackupAlerts.isRemindedDaily, #13089).
+   */
+  private static isRemindedDaily(
+    subject: ServerAlertSubject,
+    clusterSignals: ServerAlertClusterSignals | null | undefined,
+  ): boolean {
+    if (subject === ServerAlertSubject.Backups) {
+      return BackupAlerts.isRemindedDaily(clusterSignals?.backups);
+    }
+
+    return true;
   }
 
   /*

@@ -276,7 +276,7 @@ OneUptime meddelar dem också, på samma sätt, när en global sond slutar rappo
 
 Serverns egna sms, telefonsamtal, push-aviseringar, WhatsApp och Telegram meddelas också när de slutar skickas, aldrig via den som slutade fungera. Ett meddelande om sms eller samtal anger Twilios felkod och vad den betyder.
 
-En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, meddelas också, så som **Serverkonfiguration** i administratörspanelen säger det, och det gör även allt annat som OneUptime-hälsa hittar att åtgärda: när två kontroller har sett det, en gång om dagen medan det består, och när det är åtgärdat, med hur länge det varade. Det som ett e-postmeddelande om kapacitet redan har berättat för varje huvudadministratör skickas inte till dem igen med e-post.
+En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, meddelas också, så som **Serverkonfiguration** i administratörspanelen säger det, och det gör även allt annat som OneUptime-hälsa hittar att åtgärda: när två kontroller har sett det, en gång om dagen medan det består, och när det är åtgärdat, med hur länge det varade. När Enterprise Editions schemalagda säkerhetskopior upphör säger meddelandet varför, och när en huvudadministratör har stängt av dem skickas det en gång, inte varje dag. Det som ett e-postmeddelande om kapacitet redan har berättat för varje huvudadministratör skickas inte till dem igen med e-post.
 
 Under sina val listar kortet allt som det meddelar, när det senast gjorde det och vart dess nästa meddelande går. Det säger hur många enheter push når, och varnar när ingen skulle få veta att e-posten slutade fungera. **Skicka test** skickar ett test via varje valt sätt och säger vad vart och ett gjorde.
 

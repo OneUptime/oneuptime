@@ -202,7 +202,7 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | Uma política de plantão não alcança ninguém agora. | **Abrir política de plantão** |
 | Uma política de plantão não alcança ninguém agora em um nível de escalonamento posterior. | **Abrir política de plantão** |
 | Uma política de plantão tem a repetição ativada com 0 repetições, portanto para após uma passagem. | **Abrir política de plantão** |
-| Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
+| Alguém que uma política aciona não pode ser alcançado: cancelou a inscrição, não tem método verificado, só recebe acionamentos em números cujos últimos acionamentos não foram entregues, ou não tem regra para a gravidade em um projeto sem alternativa. | **Abrir prontidão** |
 | SMS, chamadas, WhatsApp ou Telegram estão desativados no projeto. | **Abrir canais de notificação** |
 | O projeto não tem mais saldo para SMS e chamadas (OneUptime Cloud). | **Abrir faturamento** |
 | O servidor ainda não consegue enviar e-mails nem SMS, nem fazer chamadas. | **Abrir o Painel do administrador**, para os administradores do servidor |

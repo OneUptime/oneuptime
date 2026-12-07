@@ -5,6 +5,7 @@ import {
   ServerSetupCheckResult,
   ServerSetupStatus,
 } from "../ServerSetup/ServerSetupChecklist";
+import { ServerSetupBackupScheduleStop } from "../ServerSetup/ServerSetupBackupSchedule";
 import { forHowLong } from "./ServerChannelAlerts";
 
 /*
@@ -27,7 +28,12 @@ import { forHowLong } from "./ServerChannelAlerts";
  *
  * A scheduled backup of the Enterprise Edition that fails is emailed to
  * master admins by its own BackupNotifications, so it is not said again
- * here: on that path this subject says only that backups stopped.
+ * here: on that path this subject says only that backups stopped. The step
+ * is read with the schedule that made them (#13089), as the whole
+ * checklist reads it, so it says why they stopped: the license no longer
+ * includes backups, a master admin turned them off, or none ran for longer
+ * than the schedule allows. Turned off is told once, not every day
+ * (isRemindedDaily): a master admin chose it.
  *
  * Pure. Kept apart from ServerAlerts, which reads it.
  */
@@ -35,7 +41,10 @@ import { forHowLong } from "./ServerChannelAlerts";
 // Where backups stand, for outage notifications (ServerAlertClusterSignals.backups).
 export interface ServerAlertBackupsSignal {
   isFailing: boolean;
-  // Out of date: no backup for longer than SERVER_SETUP_BACKUP_STALE_AFTER_DAYS.
+  /*
+   * Out of date: no backup for longer than SERVER_SETUP_BACKUP_STALE_AFTER_DAYS,
+   * or scheduled backups that stopped (scheduleStop).
+   */
   isStale: boolean;
   // Why the last backup failed, in OneUptime's own words; null otherwise.
   reason: string | null;
@@ -43,6 +52,11 @@ export interface ServerAlertBackupsSignal {
   lastBackupAt: string | null;
   // Working on a master admin's word that the server is backed up.
   isConfirmed: boolean;
+  /*
+   * Why the Enterprise Edition's scheduled backups made no backup lately,
+   * when that is why it is out of date (#13089); left out otherwise.
+   */
+  scheduleStop?: ServerSetupBackupScheduleStop | undefined;
 }
 
 const SEE_WHY: string = "See Server Setup in the Admin Dashboard.";
@@ -81,6 +95,9 @@ export default class BackupAlerts {
         reason: null,
         lastBackupAt: check.time || null,
         isConfirmed: false,
+        ...(check.backupScheduleStop
+          ? { scheduleStop: check.backupScheduleStop }
+          : {}),
       };
     }
 
@@ -138,6 +155,17 @@ export default class BackupAlerts {
       };
     }
 
+    if (signal?.isStale && signal.scheduleStop) {
+      return {
+        title: `Backups of ${server} stopped`,
+        body: `${BackupAlerts.getScheduleStopText({
+          stop: signal.scheduleStop,
+          server: server,
+          ago: ago,
+        })} ${SEE_WHY}`,
+      };
+    }
+
     if (signal?.isStale) {
       return {
         title: `Backups of ${server} stopped`,
@@ -153,5 +181,44 @@ export default class BackupAlerts {
         ? `On ${server}: ${signal.reason} ${SEE_WHY}`
         : `On ${server}, the last backup did not finish. ${SEE_WHY}`,
     };
+  }
+
+  /*
+   * Whether backups that stay stopped are told again a day after they were
+   * last told, as anything that stays stopped is (#12788). Not scheduled
+   * backups a master admin turned off (#13089): one of them chose it, so it
+   * is told once, and left till they are on again or a master admin
+   * confirms, on the Backups step, that the server is backed up another way.
+   */
+  public static isRemindedDaily(
+    signal: ServerAlertBackupsSignal | null | undefined,
+  ): boolean {
+    return signal?.scheduleStop !== ServerSetupBackupScheduleStop.TurnedOff;
+  }
+
+  /*
+   * Why scheduled backups stopped (#13089), as the Backups step says it
+   * (getBackupScheduleStopWords), and for how long since the last one
+   * finished, when that is known.
+   */
+  private static getScheduleStopText(data: {
+    stop: ServerSetupBackupScheduleStop;
+    server: string;
+    ago: string | null;
+  }): string {
+    const lastOne: string = data.ago
+      ? ` The last one finished ${data.ago} ago.`
+      : "";
+
+    switch (data.stop) {
+      case ServerSetupBackupScheduleStop.Unlicensed:
+        return `Scheduled backups of ${data.server} stopped: the license no longer includes backups.${lastOne}`;
+      case ServerSetupBackupScheduleStop.TurnedOff:
+        return `Scheduled backups of ${data.server} were turned off.${lastOne}`;
+      default:
+        return data.ago
+          ? `The last scheduled backup of ${data.server} finished ${data.ago} ago, longer ago than its schedule allows.`
+          : `Scheduled backups of ${data.server} are late: none ran when its schedule said.`;
+    }
   }
 }

@@ -276,7 +276,7 @@ O OneUptime também os avisa, da mesma forma, quando uma sonda global para de re
 
 O SMS, as chamadas telefônicas, as notificações push, o WhatsApp e o Telegram do próprio servidor também são avisados quando deixam de sair, nunca pelo que parou. Uma mensagem sobre SMS ou chamadas dá o código de erro do Twilio e o que ele significa.
 
-Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz a **Configuração do servidor** no Admin Dashboard, assim como qualquer outra coisa que a Integridade do OneUptime encontre para corrigir: depois que duas verificações a viram, uma vez por dia enquanto continuar, e uma vez quando for corrigida, com quanto tempo durou. O que um e-mail de capacidade já disse a todos os administradores mestres não é enviado a eles de novo por e-mail.
+Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz a **Configuração do servidor** no Admin Dashboard, assim como qualquer outra coisa que a Integridade do OneUptime encontre para corrigir: depois que duas verificações a viram, uma vez por dia enquanto continuar, e uma vez quando for corrigida, com quanto tempo durou. Quando os backups agendados da Edição Enterprise param, a mensagem diz por quê, e quando um administrador mestre os desativou, ela é enviada uma vez, não todo dia. O que um e-mail de capacidade já disse a todos os administradores mestres não é enviado a eles de novo por e-mail.
 
 Abaixo das escolhas, o cartão lista tudo o que ele avisa, quando avisou pela última vez e para onde vai a próxima mensagem dele. Ele diz quantos dispositivos o push alcança, e avisa quando ninguém seria avisado de que o e-mail parou. **Enviar teste** envia um teste por cada forma escolhida e diz o que cada uma fez.
 
