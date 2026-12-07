@@ -92,6 +92,7 @@
 
 :::cards
 - [Интеграция с Telegram](/docs/self-hosted/telegram-integration): Подключите бота Telegram через опрос без настройки или через вебхук.
+- [Интеграция с WhatsApp](/docs/self-hosted/whatsapp-integration): Подключите Meta WhatsApp Business с необязательными вебхуками доставки.
 - [Интеграция с Twilio](/docs/self-hosted/twilio-integration): SMS и звонки через вашу собственную учётную запись Twilio.
 - [Push-уведомления](/docs/self-hosted/push-notifications): Push-ретранслятор и то, к чему обращаются ваш сервер и телефоны.
 - [Обзор приложений](/docs/mobile-desktop-apps/index): Подключите приложение OneUptime On-Call к вашему серверу.

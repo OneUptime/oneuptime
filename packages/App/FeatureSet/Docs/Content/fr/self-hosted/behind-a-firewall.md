@@ -92,6 +92,7 @@ Les boutons, menus et commandes de leurs messages appellent votre serveur, depui
 
 :::cards
 - [Intégration Telegram](/docs/self-hosted/telegram-integration): Connectez un bot Telegram par interrogation sans configuration ou par webhook.
+- [Intégration WhatsApp](/docs/self-hosted/whatsapp-integration): Connectez Meta WhatsApp Business avec des webhooks de livraison facultatifs.
 - [Intégration Twilio](/docs/self-hosted/twilio-integration): Les SMS et les appels via votre propre compte Twilio.
 - [Notifications push](/docs/self-hosted/push-notifications): Le relais push, et ce que joignent votre serveur et les téléphones.
 - [Vue d'ensemble des applications](/docs/mobile-desktop-apps/index): Connecter l'application OneUptime On-Call à votre serveur.

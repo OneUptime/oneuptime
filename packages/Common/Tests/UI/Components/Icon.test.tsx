@@ -653,3 +653,126 @@ describe("Icon sizing and className handling", () => {
     expect(svg!.querySelectorAll("path")).toHaveLength(1);
   });
 });
+
+/*
+ * Regression suite for issue #13010 ("Improve Icons"):
+ * Sixteen glyphs in Icon.tsx were either copying an unrelated icon (Activity
+ * drew ChatBubbleLeftRight, Brain duplicated Sparkles, Circle drew
+ * EllipsisHorizontalCircle), drawing unfilled 20x20 solid paths (Home,
+ * UpDownArrow), missing their second Heroicons path (Cog/Cog6Tooth, Cog8Tooth,
+ * Fire, Tag, Camera, QrCode), swapped with each other (PresentationChartBar /
+ * PresentationChartLine), overflowing the 24x24 viewBox (InboxStack), drawing
+ * ErrorSolid as an outline, or drawing a redundant quarter-arc on Gauge.
+ */
+describe("Icon glyph audit fixes (issue #13010)", () => {
+  const renderSvg: (icon: IconProp) => SVGElement = (
+    icon: IconProp,
+  ): SVGElement => {
+    const { container } = render(<Icon icon={icon} />);
+    const svg: SVGElement | null = container.querySelector("svg");
+
+    expect(svg).not.toBeNull();
+    return svg!;
+  };
+
+  const getAllPaths: (icon: IconProp) => Array<string> = (
+    icon: IconProp,
+  ): Array<string> => {
+    return Array.from(renderSvg(icon).querySelectorAll("path")).map(
+      (pathElement: Element): string => {
+        return pathElement.getAttribute("d") || "";
+      },
+    );
+  };
+
+  it("draws a centered ECG pulse for Activity instead of chat bubbles", () => {
+    const activityPaths: Array<string> = getAllPaths(IconProp.Activity);
+    const chatBubblePaths: Array<string> = getAllPaths(
+      IconProp.ChatBubbleLeftRight,
+    );
+
+    expect(activityPaths).toEqual(["M2.25 12H6l3-8.25 6 16.5L18 12h3.75"]);
+    expect(activityPaths).not.toEqual(chatBubblePaths);
+    expect(activityPaths).not.toEqual(getAllPaths(IconProp.Chat));
+  });
+
+  it("draws a distinct brain outline for Brain instead of duplicating Sparkles", () => {
+    const brainSvg: SVGElement = renderSvg(IconProp.Brain);
+    const sparklesSvg: SVGElement = renderSvg(IconProp.Sparkles);
+
+    expect(brainSvg.innerHTML).not.toBe(sparklesSvg.innerHTML);
+    expect(brainSvg.querySelectorAll("path").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("draws 24x24 outline paths for Home and UpDownArrow instead of unfilled 20x20 solids", () => {
+    for (const icon of [IconProp.Home, IconProp.UpDownArrow]) {
+      const svg: SVGElement = renderSvg(icon);
+      const pathElement: Element | null = svg.querySelector("path");
+
+      expect(svg.getAttribute("viewBox")).toBe("0 0 24 24");
+      expect(pathElement).not.toBeNull();
+      expect(pathElement!.getAttribute("stroke-linecap")).toBe("round");
+      expect(pathElement!.getAttribute("fill-rule")).toBeNull();
+    }
+  });
+
+  it.each([
+    IconProp.Cog,
+    IconProp.Cog6Tooth,
+    IconProp.Cog8Tooth,
+    IconProp.Fire,
+    IconProp.Tag,
+    IconProp.Camera,
+    IconProp.QrCode,
+  ])("draws all required Heroicons sub-paths for %s", (icon: IconProp) => {
+    expect(getAllPaths(icon).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("draws Tag with its pinhole dot matching Label", () => {
+    expect(getAllPaths(IconProp.Tag).join(" ")).toContain(
+      "M6 6h.008v.008H6V6Z",
+    );
+  });
+
+  it("draws bar columns for PresentationChartBar and a line graph for PresentationChartLine", () => {
+    const barPath: string = getIconPath(IconProp.PresentationChartBar);
+    const linePath: string = getIconPath(IconProp.PresentationChartLine);
+
+    expect(barPath).not.toBe(linePath);
+    // Bar chart draws three vertical column strokes inside the screen
+    expect(barPath).toContain("M9 11.25v1.5M12 9v3.75m3-6v6");
+    // Line chart draws the ascending polyline inside the screen
+    expect(linePath).toContain("m.75-9 3-3 2.148 2.148");
+  });
+
+  it("draws a clean 24x24 InboxStack glyph without coordinates clipping outside the viewBox", () => {
+    const d: string = getIconPath(IconProp.InboxStack);
+
+    expect(d).toContain("M7.875 14.25l1.214 1.942");
+    expect(d).not.toContain("23.25");
+  });
+
+  it("draws a plain ring for Circle rather than the ellipsis-in-circle More glyph", () => {
+    const circlePath: string = getIconPath(IconProp.Circle);
+    const morePath: string = getIconPath(IconProp.More);
+
+    expect(circlePath).toBe("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z");
+    expect(circlePath).not.toBe(morePath);
+  });
+
+  it("renders ErrorSolid as a solid filled icon instead of a double-stroked outline", () => {
+    const svg: SVGElement = renderSvg(IconProp.ErrorSolid);
+    const pathElement: Element | null = svg.querySelector("path");
+
+    expect(pathElement).not.toBeNull();
+    expect(pathElement!.getAttribute("fill")).toBe("currentColor");
+    expect(pathElement!.getAttribute("stroke")).toBe("none");
+  });
+
+  it("renders Gauge without a redundant overlaid quarter-arc", () => {
+    const paths: Array<string> = getAllPaths(IconProp.Gauge);
+
+    expect(paths).toContain("M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z");
+    expect(paths).not.toContain("M12 21c-4.97 0-9-4.03-9-9");
+  });
+});

@@ -92,6 +92,7 @@
 
 :::cards
 - [Telegram 統合](/docs/self-hosted/telegram-integration): 設定不要のポーリングまたは Webhook で Telegram ボットを接続します。
+- [WhatsApp 統合](/docs/self-hosted/whatsapp-integration): オプションの配信 Webhook とともに Meta WhatsApp Business を接続します。
 - [Twilio 統合](/docs/self-hosted/twilio-integration): 自分の Twilio アカウントを通じた SMS と通話。
 - [プッシュ通知](/docs/self-hosted/push-notifications): プッシュリレーと、サーバーとスマートフォンが到達する先。
 - [アプリの概要](/docs/mobile-desktop-apps/index): OneUptime On-Call アプリをサーバーに接続します。

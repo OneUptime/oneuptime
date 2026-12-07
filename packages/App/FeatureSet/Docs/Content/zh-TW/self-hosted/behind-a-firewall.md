@@ -92,6 +92,7 @@
 
 :::cards
 - [Telegram 整合](/docs/self-hosted/telegram-integration): 透過零設定輪詢或 Webhook 連接 Telegram 機器人。
+- [WhatsApp 整合](/docs/self-hosted/whatsapp-integration): 連接 Meta WhatsApp Business 並可選啟用送達狀態 Webhook。
 - [Twilio 整合](/docs/self-hosted/twilio-integration): 透過你自己的 Twilio 帳戶傳送簡訊和撥打電話。
 - [推播通知](/docs/self-hosted/push-notifications): 推播中繼，以及你的伺服器和手機需要連到的位址。
 - [應用程式概觀](/docs/mobile-desktop-apps/index): 將 OneUptime On-Call 應用程式連線到你的伺服器。

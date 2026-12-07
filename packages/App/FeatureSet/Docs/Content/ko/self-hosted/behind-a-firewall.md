@@ -92,6 +92,7 @@
 
 :::cards
 - [Telegram 통합](/docs/self-hosted/telegram-integration): 별도 설정 없는 폴링이나 웹훅으로 Telegram 봇을 연결합니다.
+- [WhatsApp 통합](/docs/self-hosted/whatsapp-integration): 선택적 전송 웹훅과 함께 Meta WhatsApp Business를 연결합니다.
 - [Twilio 통합](/docs/self-hosted/twilio-integration): 자체 Twilio 계정으로 SMS와 통화를 보냅니다.
 - [푸시 알림](/docs/self-hosted/push-notifications): 푸시 릴레이, 그리고 서버와 휴대폰이 연결하는 곳.
 - [앱 개요](/docs/mobile-desktop-apps/index): OneUptime On-Call 앱을 서버에 연결합니다.

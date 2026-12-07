@@ -93,6 +93,8 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Twilio: "a product name",
   SendGrid: "a product name",
   WhatsApp: "a product name",
+  "Meta WhatsApp": "a product name",
+  "Meta Business Manager": "a vendor console name",
   Telegram: "a product name",
   // The apps a OneUptime Health finding is about (#12944).
   Slack: "a product name",

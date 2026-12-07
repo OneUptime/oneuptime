@@ -1,4 +1,6 @@
-import BackgroundQueues from "../../../AdminDashboard/Health/BackgroundQueues";
+import BackgroundQueues, {
+  resolveQueueDelayedAndScheduled,
+} from "../../../AdminDashboard/Health/BackgroundQueues";
 import Clipboard from "Common/UI/Utils/Clipboard";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import "@testing-library/jest-dom";
@@ -70,8 +72,21 @@ const SAMPLE_QUEUES: JSONArray = [
     completed: 92_410,
     failed: 0,
     delayed: 0,
+    scheduled: 0,
     repeatable: 0,
     total: 92_428,
+    error: false,
+  },
+  {
+    name: "Workflow",
+    waiting: 0,
+    active: 1,
+    completed: 1_240,
+    failed: 0,
+    delayed: 11,
+    scheduled: 1,
+    repeatable: 1,
+    total: 1_253,
     error: false,
   },
   {
@@ -80,9 +95,10 @@ const SAMPLE_QUEUES: JSONArray = [
     active: 2,
     completed: 4_128,
     failed: 4,
-    delayed: 127,
-    repeatable: 127,
-    total: 4_264,
+    delayed: 0,
+    scheduled: 277,
+    repeatable: 277,
+    total: 4_414,
     error: false,
   },
   {
@@ -91,9 +107,10 @@ const SAMPLE_QUEUES: JSONArray = [
     active: 1,
     completed: 500,
     failed: 1,
-    delayed: 10,
-    repeatable: 10,
-    total: 512,
+    delayed: 0,
+    scheduled: 19,
+    repeatable: 19,
+    total: 522,
     error: false,
   },
   {
@@ -235,14 +252,15 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
     );
 
     // Fleet health roll-up subtitles.
-    expect(screen.getByText("1/4 queues healthy")).toBeInTheDocument();
-    expect(screen.getByText("Across 3 active queues")).toBeInTheDocument();
+    expect(screen.getByText("2/5 queues healthy")).toBeInTheDocument();
+    expect(screen.getByText("Across 4 active queues")).toBeInTheDocument();
     expect(screen.getByText("3 queues need attention")).toBeInTheDocument();
     expect(
-      screen.getByText("137 scheduled repeatable jobs"),
+      screen.getByText("Retries & deferred in 1 queue"),
     ).toBeInTheDocument();
+    expect(screen.getByText("Cron schedules in 3 queues")).toBeInTheDocument();
 
-    // Problems-first order: BrokenQueue (error), Worker (4 failed), WorkerNotifications (1 failed), Telemetry (0 failed).
+    // Problems-first order: BrokenQueue (error), Worker (4 failed), WorkerNotifications (1 failed), Workflow (11 delayed), Telemetry (0 delayed).
     const rows: Array<HTMLElement> = screen.getAllByRole("row").slice(1);
     const orderedNames: Array<string> = rows.map((row: HTMLElement): string => {
       return within(row).getAllByRole("cell")[0]!.textContent || "";
@@ -251,16 +269,24 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
       "BrokenQueue",
       "Worker",
       "WorkerNotifications",
+      "Workflow",
       "Telemetry",
     ]);
 
-    // Filter to Needs attention only (drops Telemetry).
+    // Filter to Needs attention only (drops Workflow and Telemetry).
     fireEvent.click(
       screen.getByRole("button", { name: "Needs attention (3)" }),
     );
     expect(screen.queryByText("Telemetry")).not.toBeInTheDocument();
+    expect(screen.queryByText("Workflow")).not.toBeInTheDocument();
     expect(screen.getByText("Worker")).toBeInTheDocument();
     expect(screen.getByText("BrokenQueue")).toBeInTheDocument();
+
+    // Filter to Delayed only (keeps only Workflow with genuine delayed retries, never Worker with 277 scheduled crons).
+    fireEvent.click(screen.getByRole("button", { name: "Delayed (1)" }));
+    expect(screen.getByText("Workflow")).toBeInTheDocument();
+    expect(screen.queryByText("Worker")).not.toBeInTheDocument();
+    expect(screen.queryByText("Telemetry")).not.toBeInTheDocument();
 
     // Search for a non-matching queue shows empty state and Reset filters restores everything.
     const searchInput: HTMLElement = screen.getByLabelText(
@@ -274,9 +300,10 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     expect(screen.getByText("Telemetry")).toBeInTheDocument();
     expect(screen.getByText("Worker")).toBeInTheDocument();
+    expect(screen.getByText("Workflow")).toBeInTheDocument();
   });
 
-  test("renders mobile cards on compact viewports without duplicating controls", async () => {
+  test("renders mobile cards on compact viewports with separate Delayed and Scheduled stats", async () => {
     Object.defineProperty(window, "matchMedia", {
       writable: true,
       configurable: true,
@@ -295,7 +322,7 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
     render(
       <I18nextProvider i18n={i18nInstance}>
         <BackgroundQueues
-          queues={[SAMPLE_QUEUES[1]!]}
+          queues={[SAMPLE_QUEUES[2]!, SAMPLE_QUEUES[1]!]}
           isRefreshing={false}
           onRefresh={(): void => {
             return undefined;
@@ -306,6 +333,11 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
 
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.getAllByText("View failures")).toHaveLength(1);
+    // Both Delayed and Scheduled labels appear on each mobile card (plus summary tiles).
+    expect(screen.getAllByText("Delayed").length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText("Scheduled").length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText("277").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("11").length).toBeGreaterThanOrEqual(1);
   });
 
   test("opens Failed Jobs modal with timing strip, category filters, execution logs, synthetic timer note, and clipboard copy", async () => {
@@ -417,7 +449,7 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
       render(
         <I18nextProvider i18n={i18nInstance}>
           <BackgroundQueues
-            queues={[SAMPLE_QUEUES[1]!]}
+            queues={[SAMPLE_QUEUES[2]!]}
             isRefreshing={false}
             onRefresh={(): void => {
               return undefined;
@@ -438,5 +470,241 @@ describe("BackgroundQueues diagnostics & Failed Jobs modal (#13007)", () => {
         screen.getAllByText(locale["Copy diagnostics"]!).length,
       ).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("BackgroundQueues — Delayed vs Scheduled separation (#13006)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  test("resolveQueueDelayedAndScheduled handles separated API payloads and legacy payloads cleanly", () => {
+    // New API payload: already separated.
+    expect(
+      resolveQueueDelayedAndScheduled({
+        delayed: 11,
+        scheduled: 1,
+        repeatable: 1,
+      }),
+    ).toEqual({ delayed: 11, scheduled: 1 });
+
+    expect(
+      resolveQueueDelayedAndScheduled({
+        delayed: 0,
+        scheduled: 277,
+        repeatable: 277,
+      }),
+    ).toEqual({ delayed: 0, scheduled: 277 });
+
+    // Legacy API payload during rolling upgrade (no `scheduled` field, `delayed` includes `repeatable`).
+    expect(
+      resolveQueueDelayedAndScheduled({
+        delayed: 12,
+        repeatable: 1,
+      }),
+    ).toEqual({ delayed: 11, scheduled: 1 });
+
+    expect(
+      resolveQueueDelayedAndScheduled({
+        delayed: 277,
+        repeatable: 277,
+      }),
+    ).toEqual({ delayed: 0, scheduled: 277 });
+
+    // Legacy mid-promotion window where raw delayed temporarily dips below repeatable: clamps to 0.
+    expect(
+      resolveQueueDelayedAndScheduled({
+        delayed: 122,
+        repeatable: 127,
+      }),
+    ).toEqual({ delayed: 0, scheduled: 127 });
+
+    // Missing / null fields.
+    expect(resolveQueueDelayedAndScheduled({ delayed: 4 })).toEqual({
+      delayed: 4,
+      scheduled: null,
+    });
+    expect(resolveQueueDelayedAndScheduled({})).toEqual({
+      delayed: null,
+      scheduled: null,
+    });
+  });
+
+  test("displays separate Delayed and Scheduled columns without inflating Delayed with recurring crons", async () => {
+    const i18nInstance: i18n = await createI18nFor("en");
+
+    render(
+      <I18nextProvider i18n={i18nInstance}>
+        <BackgroundQueues
+          queues={[
+            {
+              name: "Workflow",
+              waiting: 0,
+              active: 1,
+              completed: 1_240,
+              failed: 0,
+              delayed: 11,
+              scheduled: 1,
+              repeatable: 1,
+              total: 1_253,
+              error: false,
+            },
+            {
+              name: "Worker",
+              waiting: 0,
+              active: 0,
+              completed: 4_128,
+              failed: 0,
+              delayed: 0,
+              scheduled: 277,
+              repeatable: 277,
+              total: 4_405,
+              error: false,
+            },
+          ]}
+          isRefreshing={false}
+          onRefresh={(): void => {
+            return undefined;
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("row");
+    /*
+     * Column headers include Delayed and Scheduled as separate columns
+     * (positions 5 and 6), after the Workers column (#12927).
+     */
+    const headers: Array<string> = within(rows[0]!)
+      .getAllByRole("columnheader")
+      .map((cell: HTMLElement): string => {
+        return cell.getAttribute("aria-label") || cell.textContent || "";
+      });
+    expect(headers.slice(0, 9)).toEqual([
+      "Queue",
+      "Status",
+      "Workers",
+      "Waiting",
+      "Active",
+      "Delayed",
+      "Scheduled",
+      "Failed",
+      "Completed",
+    ]);
+
+    // Row 1 (sorted first because delayed=11 > 0): Workflow -> Delayed: 11, Scheduled: 1.
+    const workflowCells: Array<HTMLElement> = within(rows[1]!).getAllByRole(
+      "cell",
+    );
+    expect(workflowCells[0]!.textContent).toBe("Workflow");
+    expect(workflowCells[5]!.textContent).toBe("11");
+    expect(workflowCells[6]!.textContent).toBe("1");
+
+    // Row 2: Worker -> Delayed: 0, Scheduled: 277.
+    const workerCells: Array<HTMLElement> = within(rows[2]!).getAllByRole(
+      "cell",
+    );
+    expect(workerCells[0]!.textContent).toBe("Worker");
+    expect(workerCells[5]!.textContent).toBe("0");
+    expect(workerCells[6]!.textContent).toBe("277");
+
+    // KPI summaries show 11 Delayed and 278 Scheduled (not 289 Delayed).
+    expect(
+      screen.getByText("Retries & deferred in 1 queue"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Cron schedules in 2 queues")).toBeInTheDocument();
+    expect(screen.getByText("278")).toBeInTheDocument();
+    expect(screen.queryByText("289")).not.toBeInTheDocument();
+  });
+
+  test("hides the Delayed filter pill and shows calm empty subtitles when only scheduled crons exist", async () => {
+    const i18nInstance: i18n = await createI18nFor("en");
+
+    render(
+      <I18nextProvider i18n={i18nInstance}>
+        <BackgroundQueues
+          queues={[
+            {
+              name: "Worker",
+              waiting: 0,
+              active: 0,
+              completed: 4_128,
+              failed: 0,
+              delayed: 0,
+              scheduled: 277,
+              repeatable: 277,
+              total: 4_405,
+              error: false,
+            },
+          ]}
+          isRefreshing={false}
+          onRefresh={(): void => {
+            return undefined;
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(screen.getByText("No jobs running")).toBeInTheDocument();
+    expect(screen.getByText("No retries or deferred jobs")).toBeInTheDocument();
+    expect(screen.getByText("Cron schedules in 1 queue")).toBeInTheDocument();
+    expect(screen.getByText("No failing queues")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^Delayed \(/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("handles legacy API payloads without a scheduled field gracefully during rolling upgrades", async () => {
+    const i18nInstance: i18n = await createI18nFor("en");
+
+    render(
+      <I18nextProvider i18n={i18nInstance}>
+        <BackgroundQueues
+          queues={[
+            {
+              name: "Workflow",
+              waiting: 0,
+              active: 0,
+              completed: 100,
+              failed: 0,
+              delayed: 12,
+              repeatable: 1,
+              total: 112,
+              error: false,
+            },
+            {
+              name: "Worker",
+              waiting: 0,
+              active: 0,
+              completed: 200,
+              failed: 0,
+              delayed: 277,
+              repeatable: 277,
+              total: 477,
+              error: false,
+            },
+          ]}
+          isRefreshing={false}
+          onRefresh={(): void => {
+            return undefined;
+          }}
+        />
+      </I18nextProvider>,
+    );
+
+    const rows: Array<HTMLElement> = screen.getAllByRole("row").slice(1);
+    const workflowCells: Array<HTMLElement> = within(rows[0]!).getAllByRole(
+      "cell",
+    );
+    expect(workflowCells[0]!.textContent).toBe("Workflow");
+    expect(workflowCells[5]!.textContent).toBe("11");
+    expect(workflowCells[6]!.textContent).toBe("1");
+
+    const workerCells: Array<HTMLElement> = within(rows[1]!).getAllByRole(
+      "cell",
+    );
+    expect(workerCells[0]!.textContent).toBe("Worker");
+    expect(workerCells[5]!.textContent).toBe("0");
+    expect(workerCells[6]!.textContent).toBe("277");
   });
 });

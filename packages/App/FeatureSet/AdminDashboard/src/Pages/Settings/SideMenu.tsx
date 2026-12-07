@@ -222,7 +222,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_DATA_RETENTION] as Route,
             ),
           }}
-          icon={IconProp.Database}
+          icon={IconProp.Archive}
         />
         <SideMenuItem
           link={{
@@ -242,7 +242,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_API_KEY] as Route,
             ),
           }}
-          icon={IconProp.Code}
+          icon={IconProp.Key}
         />
         {/*
          * Every setting the server runs with, where each value comes from

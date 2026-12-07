@@ -1905,6 +1905,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/self-hosted/telegram-integration",
       },
       {
+        title: "WhatsApp Integration",
+        url: "/docs/self-hosted/whatsapp-integration",
+      },
+      {
         title: "GitHub Integration",
         url: "/docs/self-hosted/github-integration",
       },
