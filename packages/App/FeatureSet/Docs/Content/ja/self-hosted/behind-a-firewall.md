@@ -86,6 +86,7 @@
 ## 次のステップ
 
 :::cards
+- [Telegram 統合](/docs/self-hosted/telegram-integration): 設定不要のポーリングまたは Webhook で Telegram ボットを接続します。
 - [Twilio 統合](/docs/self-hosted/twilio-integration): 自分の Twilio アカウントを通じた SMS と通話。
 - [プッシュ通知](/docs/self-hosted/push-notifications): プッシュリレーと、サーバーとスマートフォンが到達する先。
 - [アプリの概要](/docs/mobile-desktop-apps/index): OneUptime On-Call アプリをサーバーに接続します。
