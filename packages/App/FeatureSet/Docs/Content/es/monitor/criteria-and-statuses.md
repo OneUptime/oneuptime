@@ -202,7 +202,7 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | Una política de guardia no alcanza a nadie ahora mismo. | **Abrir política de guardia** |
 | Una política de guardia no llega a nadie ahora mismo en un nivel de escalado posterior. | **Abrir política de guardia** |
 | Una política de guardia tiene la repetición activada con 0 repeticiones, por lo que se detiene tras una pasada. | **Abrir política de guardia** |
-| No se puede localizar a alguien a quien avisa una política: se dio de baja, no tiene ningún método verificado, solo recibe avisos en números cuyos últimos avisos no se entregaron, o no tiene ninguna regla para la gravedad en un proyecto sin alternativa. | **Abrir preparación** |
+| No se puede localizar a alguien a quien avisa una política: se dio de baja, no tiene ningún método verificado, solo recibe avisos donde sus últimos avisos no se entregaron, o no tiene ninguna regla para la gravedad en un proyecto sin alternativa. | **Abrir preparación** |
 | Los SMS, las llamadas, WhatsApp o Telegram están desactivados en el proyecto. | **Abrir canales de notificación** |
 | Al proyecto no le queda saldo para SMS y llamadas (OneUptime Cloud). | **Abrir facturación** |
 | El servidor aún no puede enviar correos ni SMS, ni hacer llamadas. | **Abrir el Panel de administración**, para los administradores del servidor |

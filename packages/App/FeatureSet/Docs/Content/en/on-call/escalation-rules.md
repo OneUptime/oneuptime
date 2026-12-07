@@ -88,10 +88,10 @@ An incident, alert or episode that is created already acknowledged or resolved â
 
 A level that has nobody to page when it is reached is passed at once: the next level is paged straight away, without waiting. That is a level with no responders, and one whose responders give it nobody to page at that moment: a team with no members, a schedule with nobody on call, or people who are away with nobody to cover, have left the project, or cannot be reached at all. When no level has anybody to page, the policy stops at once and does not repeat.
 
-A level none of whose pages was delivered is passed at once too. When the carrier or the push service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:
+A level none of whose pages was delivered is passed at once too. When the carrier, the push service or the mail service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got, an email that bounced) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:
 
 - a page not reported yet, or still being sent;
-- an email the mail server accepted: OneUptime cannot tell whether it arrived, so it counts as delivered;
+- an email the mail server accepted, unless the server's own mail service reports that it bounced, which it does once it is set up to: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints). An email sent through a project's own SMTP server is never reported on, so it counts as delivered;
 - a call that rang but was not answered: it reached the phone;
 - a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.
 

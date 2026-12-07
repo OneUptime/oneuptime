@@ -27,6 +27,11 @@ import UserNotificationStatus from "../../../Types/UserNotification/UserNotifica
  * and readiness says so, with the code. Only on what is certain: one page
  * among the last 3 that may have arrived, or that failed for a reason that
  * is not her number's, keeps the method usable, as it always was.
+ *
+ * Her email address is judged so too (#13086), by the bounces the server's
+ * own mail service reported onto her pages: the mailbox gone (5.1.1), full
+ * (5.2.2) or its domain taking no email - never a refusal as spam, or a
+ * bounce whose answer names no code.
  */
 
 // What a carrier's report writes on the notification (API/SMS.ts).
@@ -61,6 +66,26 @@ function whatsAppReport(providerError: string): OnCallMethodPage {
     }),
   };
 }
+
+// What a bounce the mail service reported writes on an email's notification (EmailEventRecorder).
+function emailBounce(
+  code: string | undefined,
+  answer: string | undefined,
+): OnCallMethodPage {
+  return {
+    status: UserNotificationStatus.Error,
+    statusMessage: getProviderDeliveryStatusMessage({
+      status: "Bounced",
+      errorCode: code,
+      providerError: answer,
+    }),
+  };
+}
+
+const MAILBOX_GONE: OnCallMethodPage = emailBounce(
+  "5.1.1",
+  "550 5.1.1 The email account that you tried to reach does not exist",
+);
 
 const DELIVERED: OnCallMethodPage = {
   status: UserNotificationStatus.Sent,
@@ -117,6 +142,66 @@ describe("a page that failed for a reason that is the recipient's", () => {
         ),
       }),
     ).toBe("131047");
+  });
+
+  test("an email the recipient's mail server refused for good, for a reason that is the address's (#13086)", () => {
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: MAILBOX_GONE,
+      }),
+    ).toBe("550 5.1.1");
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: emailBounce(
+          "5.2.2",
+          "552 5.2.2 The email account that you tried to reach is over quota",
+        ),
+      }),
+    ).toBe("552 5.2.2");
+    // An answer with no enhanced code, by its reply code.
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: emailBounce(
+          "550",
+          "550 Requested action not taken: no such user",
+        ),
+      }),
+    ).toBe("550");
+  });
+
+  test("never an email refused as spam or for its sender, a bounce with no code, or one that is not a bounce", () => {
+    for (const page of [
+      emailBounce("5.7.1", "550 5.7.1 Message rejected as spam"),
+      emailBounce("5.7.26", "550 5.7.26 Unauthenticated email is not accepted"),
+      emailBounce(undefined, "The server was unable to deliver your message"),
+      emailBounce(undefined, undefined),
+      // Refused as it was sent: the mail service's words, no report.
+      {
+        status: UserNotificationStatus.Error,
+        statusMessage: "550 5.1.1 <ana@acme.test>: Recipient address rejected",
+      },
+      // Sent, and not reported bounced.
+      { status: UserNotificationStatus.Sent, statusMessage: "Email sent." },
+      { ...MAILBOX_GONE, status: UserNotificationStatus.Acknowledged },
+    ]) {
+      expect(
+        getOnCallMethodPageRecipientCode({
+          methodType: ReadinessMethodType.Email,
+          page: page,
+        }),
+      ).toBeNull();
+    }
+
+    // A carrier's code is never an address's.
+    expect(
+      getOnCallMethodPageRecipientCode({
+        methodType: ReadinessMethodType.Email,
+        page: smsReport("30003"),
+      }),
+    ).toBeNull();
   });
 
   test("never a failure of the account or the sending number, one the carrier did not explain, or one with no code", () => {
@@ -251,7 +336,32 @@ describe("a method that no longer gets its person's pages", () => {
     ).toEqual({ pageCount: 3, codes: ["30003"] });
   });
 
-  test("calls, emails and push notifications are not judged here", () => {
+  test("an email address whose last 3 emails bounced, for the address's reasons (#13086)", () => {
+    expect(isOnCallMethodDeliveryJudged(ReadinessMethodType.Email)).toBe(true);
+    expect(
+      getOnCallMethodUndelivered({
+        methodType: ReadinessMethodType.Email,
+        pages: [MAILBOX_GONE, MAILBOX_GONE, MAILBOX_GONE],
+      }),
+    ).toEqual({ pageCount: 3, codes: ["550 5.1.1"] });
+
+    // One that went and was not reported bounced keeps it usable.
+    expect(
+      getOnCallMethodUndelivered({
+        methodType: ReadinessMethodType.Email,
+        pages: [
+          MAILBOX_GONE,
+          {
+            status: UserNotificationStatus.Sent,
+            statusMessage: "Email sent.",
+          },
+          MAILBOX_GONE,
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  test("calls and push notifications are not judged here", () => {
     expect(isOnCallMethodDeliveryJudged(ReadinessMethodType.SMS)).toBe(true);
     expect(isOnCallMethodDeliveryJudged(ReadinessMethodType.WhatsApp)).toBe(
       true,
@@ -259,7 +369,6 @@ describe("a method that no longer gets its person's pages", () => {
 
     for (const methodType of [
       ReadinessMethodType.Call,
-      ReadinessMethodType.Email,
       ReadinessMethodType.Push,
       ReadinessMethodType.Telegram,
     ]) {
@@ -312,6 +421,27 @@ describe("what readiness says of it", () => {
       }),
     ).toBe(
       "The last 3 WhatsApp messages to +44 •••• 0199 were not delivered (Meta error 131026: Meta could not deliver the message to this number, for example because it does not use WhatsApp)",
+    );
+  });
+
+  test("an email address's, in SMTP's codes (#13086)", () => {
+    expect(
+      getOnCallMethodUndeliveredReason({
+        methodType: ReadinessMethodType.Email,
+        maskedIdentifier: "a•••@acme.test",
+        undelivered: { pageCount: 3, codes: ["550 5.1.1"] },
+      }),
+    ).toBe(
+      "The last 3 emails to a•••@acme.test were not delivered (SMTP error 550 5.1.1: The mailbox does not exist)",
+    );
+    expect(
+      getOnCallMethodUndeliveredReason({
+        methodType: ReadinessMethodType.Email,
+        maskedIdentifier: "a•••@acme.test",
+        undelivered: { pageCount: 3, codes: ["550 5.1.1", "552 5.2.2"] },
+      }),
+    ).toBe(
+      "The last 3 emails to a•••@acme.test were not delivered (SMTP errors 550 5.1.1, 552 5.2.2)",
     );
   });
 
