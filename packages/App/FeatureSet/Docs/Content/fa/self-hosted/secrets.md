@@ -28,7 +28,7 @@
 - **رمزگشایی می‌شود**: چیزی برای گفتن نیست.
 - **رمزگشایی نمی‌شود**: OneUptime راه‌اندازی نمی‌شود، پس چیزی با کلید نادرست نوشته نمی‌شود. لاگ آن، در یک خط و در هر `LOG_LEVEL` جز `OFF`، دلیلش را می‌گوید، و `npm run doctor` و `diagnose.sh` هم همین‌طور.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+نصبی که پیش از این بررسی نسخه‌ای را اجرا کرده، هنوز متن شناخته‌شده‌ای ندارد. نخستین راه‌اندازی آن به‌جای آن نمونه‌ای از اعتبارنامه‌هایی را که نگه می‌دارد می‌خواند، و متن شناخته‌شده را فقط وقتی می‌نویسد که همهٔ آن‌ها با `ENCRYPTION_SECRET` رمزگشایی شوند. وقتی رمزگشایی نشوند، صفحهٔ **سلامت OneUptime** در داشبورد مدیریت و لاگ می‌گویند که `ENCRYPTION_SECRET` کلید درست نیست، و OneUptime با این حال راه‌اندازی می‌شود.
 
 `npm run restore` پیش از آنکه چیزی را تغییر دهد، پشتیبان را به همین روش بررسی می‌کند، و بازیابی Enterprise Edition پیش از بازیابی پشتیبانی که با `ENCRYPTION_SECRET` دیگری ساخته شده، از شما می‌خواهد گزینه‌ای را علامت بزنید.
 
