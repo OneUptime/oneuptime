@@ -7,10 +7,19 @@ import SnppSmsProvider from "./Snpp/SnppSmsProvider";
 import AwsEndUserMessagingSmsProvider from "./Aws/AwsEndUserMessagingSmsProvider";
 import AwsEndUserMessagingCallProvider from "./Aws/AwsEndUserMessagingCallProvider";
 import AmazonSnsSmsProvider from "./Aws/AmazonSnsSmsProvider";
+import TelnyxSmsProvider from "./Telnyx/TelnyxSmsProvider";
+import TelnyxOutboundCallProvider from "./Telnyx/TelnyxOutboundCallProvider";
+import TelnyxCallProvider from "./Telnyx/TelnyxCallProvider";
+import CallProviderFactory, {
+  IncomingCallProviderBuilder,
+} from "./CallProviderFactory";
 import SmsProviderRegistry from "./SmsProviderRegistry";
 import OutboundCallProviderRegistry from "./OutboundCallProviderRegistry";
 import { ISmsProvider } from "./ISmsProvider";
 import { IOutboundCallProvider } from "./IOutboundCallProvider";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
+import { ICallProvider } from "Common/Types/Call/CallProvider";
 
 let registered: boolean = false;
 
@@ -23,6 +32,15 @@ function registerSmsIfMissing(provider: ISmsProvider): void {
 function registerCallIfMissing(provider: IOutboundCallProvider): void {
   if (!OutboundCallProviderRegistry.has(provider.providerType)) {
     OutboundCallProviderRegistry.register(provider);
+  }
+}
+
+function registerIncomingIfMissing(
+  providerType: CallAndSmsProviderType,
+  builder: IncomingCallProviderBuilder,
+): void {
+  if (!CallProviderFactory.hasIncomingProvider(providerType)) {
+    CallProviderFactory.registerIncomingProvider(providerType, builder);
   }
 }
 
@@ -39,8 +57,17 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerSmsIfMissing(SnppSmsProvider);
   registerSmsIfMissing(AwsEndUserMessagingSmsProvider);
   registerSmsIfMissing(AmazonSnsSmsProvider);
+  registerSmsIfMissing(TelnyxSmsProvider);
 
   registerCallIfMissing(GatewayOutboundCallProvider);
   registerCallIfMissing(HttpTemplateCallProvider);
   registerCallIfMissing(AwsEndUserMessagingCallProvider);
+  registerCallIfMissing(TelnyxOutboundCallProvider);
+
+  registerIncomingIfMissing(
+    CallAndSmsProviderType.Telnyx,
+    (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
+      return new TelnyxCallProvider(config);
+    },
+  );
 }

@@ -1,4 +1,5 @@
 import CallService from "../Services/CallService";
+import { processTelnyxCallStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -1001,6 +1002,41 @@ router.post(
           ? fromPhoneNumber.toString()
           : null,
       });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/telnyx-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : JSON.stringify(req.body || {});
+      const signatureBase64: string | undefined =
+        typeof req.headers["telnyx-signature-ed25519"] === "string"
+          ? req.headers["telnyx-signature-ed25519"]
+          : undefined;
+      const timestampHeader: string | undefined =
+        typeof req.headers["telnyx-timestamp"] === "string"
+          ? req.headers["telnyx-timestamp"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processTelnyxCallStatusCallback({
+          callLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          signatureBase64,
+          timestampHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
     }
