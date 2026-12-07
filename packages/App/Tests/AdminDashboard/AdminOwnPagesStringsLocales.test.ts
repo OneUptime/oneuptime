@@ -335,6 +335,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Facebook App Secret",
     "App ID",
     "Enterprise",
+    // The capacity plan's fit (#12743): the Hindi Dashboard says "OK" too.
+    "OK",
   ],
   fa: [],
   ar: [],
