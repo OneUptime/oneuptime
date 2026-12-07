@@ -83,7 +83,7 @@ Solange ein Backup nicht wiederhergestellt wurde, wissen Sie nicht, ob es sich w
 
 ### Mit Docker Compose üben
 
-`npm run restore` stellt in eine Datenbank mit anderem Namen wieder her, während OneUptime für sich weiterläuft. Führen Sie es ohne `--with-clickhouse` aus, das die Tabellen von ClickHouse ersetzen würde. Zwischen den Übungen stellt `npm run backup -- --verify`, oder `BACKUP_VERIFY=weekly` in `config.env`, den Dump in ein temporäres PostgreSQL wieder her und sagt, ob er sich wiederherstellen lässt: siehe [Prüfen, ob sich ein Backup wiederherstellen lässt](/docs/installation/docker-compose#check-that-a-backup-restores).
+`npm run restore` stellt in eine Datenbank mit anderem Namen wieder her, während OneUptime für sich weiterläuft. Führen Sie es ohne `--with-clickhouse` aus, das die Tabellen von ClickHouse ersetzen würde. Zwischen den Übungen stellt `npm run backup -- --verify`, oder `BACKUP_VERIFY=weekly` in `config.env`, den Dump in ein temporäres PostgreSQL wieder her und sagt, ob er sich wiederherstellen lässt: siehe [Prüfen, ob sich ein Backup wiederherstellen lässt](/docs/installation/docker-compose#prüfen-ob-sich-ein-backup-wiederherstellen-lässt).
 
 :::steps
 #### Die Wiederherstellung auf eine Übungsdatenbank richten
