@@ -60,6 +60,7 @@ flowchart TB
 | ClickHouse | `clickhouse` | `clickhouse`，或 `clickhouseOperator.altinity` | 記錄、指標、追蹤、例外、效能剖析與監測器記錄。 |
 | Valkey | `valkey` | `valkey` | 快取、工作佇列，以及待處理的推播回執之類的短期狀態。 |
 | ClamAV | `clamav` | `clamav`（預設關閉） | 在儲存之前掃描使用者傳送的檔案是否含有惡意軟體。僅在你開啟時執行：Docker Compose 用 `COMPOSE_PROFILES=clamav`，Helm 用 `clamav.enabled`。 |
+| SIP 語音閘道 | `sip-voice-gateway` | `sipVoiceGateway`（預設關閉） | 透過你自己的 SIP 電話系統撥打 OneUptime 的電話，語音在伺服器上產生，供無法連線電話服務商的安裝使用（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。僅在你開啟時執行：Docker Compose 用 `COMPOSE_PROFILES=sip-voice-gateway`，Helm 用 `sipVoiceGateway.enabled`。 |
 
 應用程式的所有角色都是同一個映像檔：Docker Compose 在一個 `app` 容器中執行它們，而 Helm Chart 可以把 worker 與 telemetry writer 作為各自獨立的部署來執行。如何為每一層決定規模，請參閱[規模估算與容量規劃](/docs/installation/sizing)。
 

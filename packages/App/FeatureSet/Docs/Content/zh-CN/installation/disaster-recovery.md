@@ -25,6 +25,7 @@ Docker Compose 把每个数据存储保存在一个以项目命名的 Docker 卷
 | `oneuptime_clickhouse` | 日志、指标、追踪、异常和监视器日志，以及 ClickHouse Keeper 对这些表的记录，ClickHouse 需要这些记录才能写入表。 | 遥测历史。OneUptime 启动时会创建空表，并从那时起保存新的遥测数据。 | 恢复 ClickHouse 备份（请参阅[在新服务器上恢复 ClickHouse](/docs/installation/move#在新服务器上恢复-clickhouse)），或从空表开始。 | 不会。在 ClickHouse 没有响应期间：**ClickHouse**（`clickhouse`）。磁盘写满时：**ClickHouse 磁盘**（`clickhouse-disk`）。 |
 | `oneuptime_valkey` | 什么也不保存，除非设置了 `VALKEY_APPEND_ONLY=yes`：这时保存等待运行的任务以及它们读取的内容，例如已接受但尚未保存的遥测数据。 | 这些任务和这些遥测数据，就像没有 `VALKEY_APPEND_ONLY=yes` 时 Valkey 的任何一次重启一样。 | 无需恢复。OneUptime 会重新填充它的缓存，它的重复任务也会自行恢复。 | 不会。在 Valkey 没有响应期间：**Valkey**（`valkey`）。无法写入卷时：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的恶意软件特征库（当 `COMPOSE_PROFILES=clamav` 运行它时）。 | 重新下载特征库。在 ClamAV 响应之前，上传会被拒绝。 | 无需恢复：ClamAV 启动时会下载它们。 | 不会。 |
+| `oneuptime_sip-voice-gateway-voices` | 为 SIP 语音网关放入其中的 Piper 语音（当 `COMPOSE_PROFILES=sip-voice-gateway` 运行它时）。 | 这些语音。在重新放入之前，网关会用其镜像自带的 eSpeak-NG 播报通话。 | 重新放入 Piper 的 `.onnx` 文件及对应的 `.onnx.json` 文件（参见 [离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不会。 |
 
 `oneuptime` 文件夹中有两样东西同样重要：
 
