@@ -44,6 +44,11 @@ import ExceptionExplainer, {
 import ExceptionDigester, {
   ExceptionDigestResult,
 } from "../Utils/AI/TelemetryAi/ExceptionDigest";
+import {
+  runTelemetryAiStream,
+  wantsTelemetryAiStream,
+} from "../Utils/AI/TelemetryAi/TelemetryAiStream";
+import { TelemetryAiProgressCallback } from "../../Types/Telemetry/TelemetryAiProgress";
 import ExceptionDuplicateChecker, {
   ExceptionDuplicateCheckResult,
 } from "../Utils/AI/TelemetryAi/ExceptionDuplicateCheck";
@@ -399,6 +404,30 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     const props: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    if (wantsTelemetryAiStream(req)) {
+      await runTelemetryAiStream({
+        req,
+        res,
+        run: async (
+          emitStep: TelemetryAiProgressCallback,
+        ): Promise<JSONObject> => {
+          const result: ExceptionExplanationResult =
+            await ExceptionExplainer.explain({
+              telemetryExceptionId,
+              props,
+              onProgress: emitStep,
+            });
+
+          return {
+            explanation: result.explanation as unknown as JSONObject,
+            generatedAt: result.generatedAt.toISOString(),
+          };
+        },
+      });
+
+      return;
+    }
+
     const result: ExceptionExplanationResult = await ExceptionExplainer.explain(
       { telemetryExceptionId, props },
     );
@@ -744,6 +773,31 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     const props: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    if (wantsTelemetryAiStream(req)) {
+      await runTelemetryAiStream({
+        req,
+        res,
+        run: async (
+          emitStep: TelemetryAiProgressCallback,
+        ): Promise<JSONObject> => {
+          const result: ExceptionDuplicateCheckResult =
+            await ExceptionDuplicateChecker.check({
+              telemetryExceptionId,
+              props,
+              onProgress: emitStep,
+            });
+
+          return {
+            similar: result.similar as unknown as JSONArray,
+            verdicts: result.verdicts as unknown as JSONArray,
+            generatedAt: result.generatedAt.toISOString(),
+          };
+        },
+      });
+
+      return;
+    }
+
     const result: ExceptionDuplicateCheckResult =
       await ExceptionDuplicateChecker.check({ telemetryExceptionId, props });
 
@@ -763,6 +817,33 @@ export default class TelemetryExceptionAPI extends BaseAPI<
 
     if (!props.tenantId) {
       throw new BadDataException("Project ID is required");
+    }
+
+    if (wantsTelemetryAiStream(req)) {
+      const projectId: ObjectID = props.tenantId;
+
+      await runTelemetryAiStream({
+        req,
+        res,
+        run: async (
+          emitStep: TelemetryAiProgressCallback,
+        ): Promise<JSONObject> => {
+          const result: ExceptionDigestResult = await ExceptionDigester.digest({
+            projectId,
+            props,
+            onProgress: emitStep,
+          });
+
+          return {
+            digest: result.digest as unknown as JSONObject,
+            exceptionCount: result.exceptionCount,
+            generatedAt: result.generatedAt.toISOString(),
+            windowHours: result.windowHours,
+          };
+        },
+      });
+
+      return;
     }
 
     const result: ExceptionDigestResult = await ExceptionDigester.digest({

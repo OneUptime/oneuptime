@@ -16,6 +16,11 @@ import {
   ExceptionDigestPriority,
 } from "../../../Types/Telemetry/ExceptionAIDigest";
 import {
+  TELEMETRY_AI_STREAM_CONTENT_TYPE,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../Types/Telemetry/TelemetryAiProgress";
+import {
   afterEach,
   beforeAll,
   beforeEach,
@@ -179,5 +184,60 @@ describe("POST ai-digest", () => {
     expect(error).toBeInstanceOf(BadDataException);
     expect((error as Error).message).toBe("AI is turned off for this project.");
     expect(sent).toHaveLength(0);
+  });
+
+  test("streams NDJSON progress steps and final digest when requested", async () => {
+    const chunks: Array<string> = [];
+    const res: ExpressResponse = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn().mockReturnThis(),
+      flushHeaders: jest.fn(),
+      write: (chunk: string) => {
+        chunks.push(chunk);
+        return true;
+      },
+      end: jest.fn(),
+      writableEnded: false,
+    } as unknown as ExpressResponse;
+
+    jest
+      .spyOn(ExceptionDigester, "digest")
+      .mockImplementation(
+        async (args: Parameters<typeof ExceptionDigester.digest>[0]) => {
+          args.onProgress?.({
+            id: TelemetryAiStepId.ReadRecentExceptions,
+            status: TelemetryAiStepStatus.Done,
+            detail: { count: 1, regressedCount: 0, newCount: 1 },
+          });
+
+          return {
+            digest: {
+              version: 1,
+              headline: "Checkout broke after 2.3.2.",
+              items: [],
+            },
+            exceptionCount: 1,
+            generatedAt: GENERATED_AT,
+            windowHours: 24,
+          };
+        },
+      );
+
+    const req: ExpressRequest = {
+      params: {},
+      headers: { accept: TELEMETRY_AI_STREAM_CONTENT_TYPE },
+      query: {},
+      body: {},
+    } as unknown as ExpressRequest;
+    const next: NextFunction = jest.fn() as unknown as NextFunction;
+
+    await mockRouter.match("POST", ROUTE).handlerFunction(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    const events: Array<Record<string, unknown>> = chunks.map((c: string) => {
+      return JSON.parse(c.trim()) as Record<string, unknown>;
+    });
+    expect(events[0]?.["type"]).toBe("step");
+    expect(events[1]?.["type"]).toBe("result");
   });
 });
