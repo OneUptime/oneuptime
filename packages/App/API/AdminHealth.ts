@@ -324,8 +324,9 @@ import {
 } from "./AdminHealthNetwork";
 import { answerAddressCheck } from "./AdminHealthAddress";
 import CustomDomainCounts from "Common/Server/Utils/CustomDomain/CustomDomainCounts";
-import {
+import NetworkPageUtil, {
   NetworkPageAnswer,
+  NetworkPageCustomDomainCertificates,
   NetworkPageCustomDomainCounts,
   NetworkPageVisitors,
 } from "Common/Types/InstallationHealth/NetworkPage";
@@ -2767,6 +2768,38 @@ async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySu
 }
 
 /*
+ * Every project's custom domains' certificates, counted for Admin > Health
+ * > Network & domains (#12982): read from every certificate OneUptime got,
+ * never from HOST's alone, with the uploaded ones that expire within the
+ * same days. Counts only: each domain is its project's, whose Setup health
+ * says what is wrong with it (#13012). Null when they cannot be read.
+ */
+export async function readCustomDomainCertificateCounts(): Promise<NetworkPageCustomDomainCertificates | null> {
+  const summary: TlsCertificateExpirySummary | null =
+    await readTlsCertificateExpirySummary();
+
+  if (!summary) {
+    return null;
+  }
+
+  const uploadedExpiring: Array<UploadedCertificateOfDomain> =
+    await UploadedCertificateExpiry.findExpiringBy(
+      new Date(
+        summary.checkedAt.getTime() + summary.warningThresholdDays * MS_PER_DAY,
+      ),
+    );
+
+  return NetworkPageUtil.countCustomDomainCertificates({
+    certificates: [
+      ...summary.expired,
+      ...summary.repeatedFailures,
+      ...summary.expiringSoon,
+    ],
+    uploadedExpiring: uploadedExpiring.length,
+  });
+}
+
+/*
  * Only the installation's own primary HOST TLS certificate belongs on the
  * master admin health dashboard (`What needs attention` / `/admin/settings/host`).
  * Customer custom domain certificates (status pages, dashboards, forms) and
@@ -3539,8 +3572,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 /*
  * What Admin > Health > Network & domains reads besides the Network check
  * (#12982): the readers What needs attention reads with, so the page says
- * what it says, and every project's custom domains counted. Each reads what
- * was last found; none runs a check.
+ * what it says (HOST's certificate alone, #13012), and every project's
+ * custom domains counted from all their certificates. Each reads what was
+ * last found; none runs a check.
  */
 export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   addressCheck: (): Promise<AddressCheckResult | null> => {
@@ -3573,13 +3607,13 @@ export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   customDomainCounts: (): Promise<NetworkPageCustomDomainCounts | null> => {
     return CustomDomainCounts.read();
   },
+  customDomainCertificates:
+    (): Promise<NetworkPageCustomDomainCertificates | null> => {
+      return readCustomDomainCertificateCounts();
+    },
   tlsCertificateIssues:
     (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
       return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
-    },
-  uploadedCertificatesExpiring:
-    (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-      return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
     },
 };
 
