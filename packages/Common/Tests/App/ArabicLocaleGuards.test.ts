@@ -284,6 +284,8 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
      */
     "{{label}}:",
     "{{label}}: {{identifier}}",
+    // A bar segment's hover, its label and how many (StackedProgressBar), joined the same way.
+    "{{label}}: {{count}}",
     /*
      * Names every language writes as English (AdminOwnPagesStringsLocales'
      * READ_AS_WRITTEN): an app a OneUptime Health finding is about (#12944),
@@ -307,6 +309,16 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "ingress-nginx",
     // A title and its full stop, as the Server list keeps it: Arabic's full stop is the same.
     "{{title}}.",
+    /*
+     * An HTTP SMS gateway's choices, in Settings > Call and SMS (#13352): the
+     * gateways its presets are named for, by their own names, and the HTTP
+     * methods it is called with, as HTTPS is kept.
+     */
+    "SMSEagle",
+    "Teltonika",
+    "GET",
+    "POST",
+    "PUT",
   ],
 };
 
