@@ -322,10 +322,11 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     ),
   ],
   /*
-   * Since #12977 the ingress takes OTLP over gRPC without TLS on port 4317,
-   * and a proxy or ingress controller of yours can end TLS in front of it,
-   * so gRPC no longer waits on the certificate Let's Encrypt gives
-   * OneUptime's own ingress.
+   * gRPC no longer waits on the certificate Let's Encrypt gives OneUptime's
+   * own ingress. Since #12971 the ingress serves HTTPS, and so gRPC over TLS
+   * on port 443, with your own certificate; a proxy or ingress controller
+   * of yours can end TLS in front of it; and since #12977 the ingress takes
+   * gRPC without TLS on port 4317.
    */
   "observability/change/otlp-grpc": [
     fact(
@@ -339,12 +340,37 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "This requires port 80/443 to be reachable for Let's Encrypt validation",
     ),
     fact(
-      "Send to port 4317 without TLS",
+      "Send over TLS to port 443 with your own certificate",
+      OPENTELEMETRY,
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself",
+    ),
+    fact(
+      "served by your install",
+      COMPOSE,
+      "OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have",
+    ),
+    fact(
+      "served by your install",
+      CHART_CONFIGURATION,
+      "The gateway mounts the Secret and serves `host` with it on `nginx.ports.https`.",
+    ),
+    fact(
+      "your own proxy",
+      COMPOSE,
+      "Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS.",
+    ),
+    fact(
+      "or your ingress controller",
+      CHART_CONFIGURATION,
+      "**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second",
+    ),
+    fact(
+      "Or send to port 4317 without TLS",
       COMPOSE,
       "The ingress takes OTLP over gRPC without TLS on port 4317 of the server, the OpenTelemetry default",
     ),
     fact(
-      "Send to port 4317 without TLS",
+      "Or send to port 4317 without TLS",
       CHART_CONFIGURATION,
       "The gateway takes OTLP over gRPC without TLS on port 4317 of its Service",
     ),
@@ -352,16 +378,6 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "on a network you trust",
       COMPOSE,
       "so use port 4317 on a network you trust",
-    ),
-    fact(
-      "over TLS through your own proxy",
-      COMPOSE,
-      "Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS.",
-    ),
-    fact(
-      "or ingress controller",
-      CHART_CONFIGURATION,
-      "**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second",
     ),
   ],
   "observability/change/build-time": [
@@ -436,7 +452,32 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "observability/faq/1": [
     fact(
-      "without TLS on port 4317, the OpenTelemetry default",
+      "Give your install your own certificate",
+      COMPOSE,
+      "OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have",
+    ),
+    fact(
+      "Give your install your own certificate",
+      CHART_CONFIGURATION,
+      "The gateway mounts the Secret and serves `host` with it on `nginx.ports.https`.",
+    ),
+    fact(
+      "it takes OTLP over gRPC over TLS on port 443",
+      OPENTELEMETRY,
+      "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself",
+    ),
+    fact(
+      "let your own proxy or ingress controller end TLS and pass gRPC on",
+      COMPOSE,
+      "Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS.",
+    ),
+    fact(
+      "let your own proxy or ingress controller end TLS and pass gRPC on",
+      CHART_CONFIGURATION,
+      "**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second",
+    ),
+    fact(
+      "on port 4317, the OpenTelemetry default",
       OPENTELEMETRY,
       "A self-hosted installation takes OTLP/gRPC over TLS on port 443 when it serves HTTPS itself, and without TLS on port 4317, the OpenTelemetry default",
     ),
@@ -444,16 +485,6 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       "keep that path on a network you trust",
       COMPOSE,
       "so use port 4317 on a network you trust",
-    ),
-    fact(
-      "let your own proxy or ingress controller end it and pass gRPC on",
-      COMPOSE,
-      "Your proxy ends TLS and passes gRPC on to port 4317 as HTTP/2 without TLS.",
-    ),
-    fact(
-      "let your own proxy or ingress controller end it and pass gRPC on",
-      CHART_CONFIGURATION,
-      "**Through your ingress controller.** `ingress.otlpGrpc.enabled` adds a second",
     ),
     fact(
       "and over plain HTTP",

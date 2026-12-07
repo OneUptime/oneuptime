@@ -440,7 +440,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           name: "OTLP over gRPC",
           usually: "TLS on port 443, with a certificate from Let's Encrypt",
           inside:
-            "Send to port 4317 without TLS, on a network you trust, or over TLS through your own proxy or ingress controller.",
+            "Send over TLS to port 443 with your own certificate, served by your install, your own proxy or your ingress controller. Or send to port 4317 without TLS, on a network you trust.",
           status: "change-a-setting",
         },
         {
@@ -520,7 +520,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
       {
         question: "Can we send OTLP over gRPC?",
         answer:
-          "Yes. Your install takes OTLP over gRPC without TLS on port 4317, the OpenTelemetry default, so keep that path on a network you trust. For TLS, let your own proxy or ingress controller end it and pass gRPC on. OTLP/HTTP works too, over HTTPS and over plain HTTP.",
+          "Yes. Give your install your own certificate, and it takes OTLP over gRPC over TLS on port 443, or let your own proxy or ingress controller end TLS and pass gRPC on. Without TLS, it takes gRPC on port 4317, the OpenTelemetry default: keep that path on a network you trust. OTLP/HTTP works too, over HTTPS and over plain HTTP.",
       },
       {
         question: "Do we need object storage?",
