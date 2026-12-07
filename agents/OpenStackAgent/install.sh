@@ -714,7 +714,7 @@ fi
 # docker-compose.yml pins, each archive held to a sha256 kept here rather than
 # one fetched from the same release. Tests/Ops/OpenStackAgentWithoutDocker.test.js
 # holds these to docker-compose.yml, so bump them together.
-COLLECTOR_VERSION="0.165.0"
+COLLECTOR_VERSION="0.166.0"
 COLLECTOR_SHA256_AMD64="bd6e73d94bf3359ad6fac25529a8ee308adb9b0b8a0e8af034ed3891fbe5aa33"
 COLLECTOR_SHA256_ARM64="376420729c862230807bc89811d07d10031eaeca3f6481fe371a2bdcefd2c8fa"
 EXPORTER_VERSION="2.0.0-alpha"
