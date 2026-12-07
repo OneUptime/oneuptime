@@ -69186,5 +69186,21 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "ルールがない場合、OneUptime AI は見つけた例外をすべてすぐに調査し、修正がオンのあいだは修正できるものごとにプルリクエストを開きます。対象のサービスや方法を選ぶにはルールを追加してください。",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "ルールがない場合、OneUptime AI はログで見つけた問題をすべてすぐに調査し、修正がオンのあいだは修正できるものごとにプルリクエストを開きます。対象のサービスや方法を選ぶにはルールを追加してください。",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "ルールがない場合、OneUptime AI はメトリクスで見つけた問題をすべてすぐに調査し、修正がオンのあいだは修正できるものごとにプルリクエストを開きます。対象のサービスや方法を選ぶにはルールを追加してください。",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "ルールがない場合、OneUptime AI はトレースで見つけた問題をすべてすぐに調査し、修正がオンのあいだは修正できるものごとにプルリクエストを開きます。対象のサービスや方法を選ぶにはルールを追加してください。"
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "ルールがない場合、OneUptime AI はトレースで見つけた問題をすべてすぐに調査し、修正がオンのあいだは修正できるものごとにプルリクエストを開きます。対象のサービスや方法を選ぶにはルールを追加してください。",
+  "Allow read-only queries against this project's logs, metrics, traces, exceptions, incidents, SLOs, and recent changes.": "このプロジェクトのログ、メトリクス、トレース、例外、インシデント、SLO、最近の変更に対する読み取り専用クエリを許可します。",
+  "Improved in production": "本番環境で改善済み",
+  "Log issues fixed": "修正済みのログ問題",
+  "Maximum Steps": "最大ステップ数",
+  "Maximum model turns when observability tools are enabled, from 1 to 15. Defaults to 5.": "オブザーバビリティツール有効時の最大モデルターン数（1 ～ 15）。デフォルトは 5 です。",
+  "Metric issues fixed": "修正済みのメトリクス問題",
+  "No improvement after the fix": "修正後の改善なし",
+  "Number of model turns executed during this step.": "このステップ中に実行されたモデルターン数です。",
+  "Number of read-only observability tool calls executed during this step.": "このステップ中に実行された読み取り専用オブザーバビリティツール呼び出し回数です。",
+  "Optional JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.": "構造化出力用の任意の JSON Schema です。検証済み JSON が構造化出力に返され、決定的な分岐に利用できます。",
+  "Output JSON Schema": "出力 JSON Schema",
+  "Slow code made faster": "低速なコードを高速化",
+  "Steps Used": "使用ステップ数",
+  "Structured Output": "構造化出力",
+  "Use Observability Tools": "オブザーバビリティツールを使用",
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "出力 JSON Schema に一致する検証済み JSON で、条件分岐やケース分岐ステップでそのまま使用できます。"
 }

@@ -83,6 +83,15 @@ import {
 } from "./RemediationRoundRun";
 import RemediationReadAudience from "./RemediationReadAudience";
 import ReadAudience from "../../../../Types/BaseDatabase/ReadAudience";
+import { JSONObject } from "../../../../Types/JSON";
+import {
+  PolicyActionCategory,
+  PolicyExecutionPlane,
+  PolicyGatewayEvaluationResult,
+  PolicyRiskTier,
+  PolicyTarget,
+} from "../../../../Types/Policy/PolicyGateway";
+import PolicyGatewayService from "../../Policy/PolicyGatewayService";
 
 /*
  * AUTO-REMEDIATION THROUGH THE PROJECT'S EXTERNAL MCP SERVERS.
@@ -196,6 +205,70 @@ function capText(text: string, maxChars: number): string {
   return text.length > maxChars
     ? `${text.slice(0, maxChars)}\n… [truncated]`
     : text;
+}
+
+function readOptionalStringArg(
+  args: JSONObject | undefined,
+  keys: ReadonlyArray<string>,
+): string | undefined {
+  if (!args) {
+    return undefined;
+  }
+
+  for (const key of keys) {
+    const value: unknown = args[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+
+  return undefined;
+}
+
+function buildMcpPolicyTarget(data: {
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  arguments: JSONObject;
+}): PolicyTarget {
+  const namespace: string | undefined = readOptionalStringArg(data.arguments, [
+    "namespace",
+    "k8sNamespace",
+    "kubeNamespace",
+  ]);
+  const environment: string | undefined = readOptionalStringArg(
+    data.arguments,
+    ["environment", "env"],
+  );
+  const repository: string | undefined = readOptionalStringArg(data.arguments, [
+    "repository",
+    "repo",
+  ]);
+  const branchName: string | undefined = readOptionalStringArg(data.arguments, [
+    "branchName",
+    "branch",
+  ]);
+  const resourceType: string | undefined = readOptionalStringArg(
+    data.arguments,
+    ["resourceType", "kind"],
+  );
+  const resourceId: string | undefined = readOptionalStringArg(data.arguments, [
+    "resourceId",
+    "resource",
+    "service",
+  ]);
+
+  return {
+    mcpServerId: data.serverId,
+    mcpServerName: data.serverName,
+    mcpToolName: data.toolName,
+    ...(namespace ? { namespace } : {}),
+    ...(environment ? { environment } : {}),
+    ...(repository ? { repository } : {}),
+    ...(branchName ? { branchName } : {}),
+    ...(resourceType ? { resourceType } : {}),
+    ...(resourceId ? { resourceId } : {}),
+  };
 }
 
 export default class McpRemediationRunner {
@@ -337,6 +410,7 @@ export default class McpRemediationRunner {
             request: McpToolCallRequest,
           ): Promise<McpChangeDecision> => {
             return await this.decideChange({
+              projectId,
               suggestionId,
               plan,
               request,
@@ -558,6 +632,7 @@ export default class McpRemediationRunner {
    * MAX_MCP_TOOL_CALLS_PER_FIX of either.
    */
   public static async decideChange(data: {
+    projectId?: ObjectID | undefined;
     suggestionId: ObjectID;
     plan: ExternalMcpToolCallPlan;
     request: McpToolCallRequest;
@@ -572,6 +647,44 @@ export default class McpRemediationRunner {
       };
     }
 
+    let effectiveMode: McpFixMode = data.mode;
+    let policyDowngradeSummary: string | null = null;
+
+    if (data.projectId) {
+      const policyResult: PolicyGatewayEvaluationResult =
+        await PolicyGatewayService.evaluate({
+          projectId: data.projectId.toString(),
+          plane: PolicyExecutionPlane.ExternalMcp,
+          action: "mcp_tool_call",
+          riskTier: PolicyRiskTier.StandardWrite,
+          category: PolicyActionCategory.ReliabilityFix,
+          isReliabilityFix: true,
+          isAutomated: data.mode === "MakeChanges",
+          target: buildMcpPolicyTarget({
+            serverId: request.serverId,
+            serverName: request.serverName,
+            toolName: request.toolName,
+            arguments: request.arguments,
+          }),
+          correlationId: data.suggestionId.toString(),
+        });
+
+      if (policyResult.decision.denied) {
+        return {
+          run: false,
+          textForLlm: `Not ${data.mode === "MakeChanges" ? "made" : "recorded"}: blocked by policy gateway (${policyResult.decision.summary}) Nothing was sent.`,
+        };
+      }
+
+      if (
+        data.mode === "MakeChanges" &&
+        policyResult.decision.requiresApproval
+      ) {
+        effectiveMode = "Propose";
+        policyDowngradeSummary = policyResult.decision.summary;
+      }
+    }
+
     const call: ExternalMcpToolCall = {
       sequence: plan.calls.length + 1,
       serverId: request.serverId,
@@ -579,18 +692,20 @@ export default class McpRemediationRunner {
       toolName: request.toolName,
       arguments: request.arguments,
       status:
-        data.mode === "MakeChanges"
+        effectiveMode === "MakeChanges"
           ? ExternalMcpToolCallStatus.Running
           : ExternalMcpToolCallStatus.Proposed,
     };
 
-    if (data.mode === "Propose") {
+    if (effectiveMode === "Propose") {
       plan.calls.push(call);
       await this.persistPlan(data.suggestionId, plan);
 
       return {
         run: false,
-        textForLlm: `Recorded for approval as change ${call.sequence}: ${request.toolName} on ${request.serverName} runs only when a person approves this fix with one click. Nothing was sent.`,
+        textForLlm: policyDowngradeSummary
+          ? `Recorded for approval as change ${call.sequence}: policy gateway requires human approval before ${request.toolName} on ${request.serverName} may run (${policyDowngradeSummary}). Nothing was sent.`
+          : `Recorded for approval as change ${call.sequence}: ${request.toolName} on ${request.serverName} runs only when a person approves this fix with one click. Nothing was sent.`,
       };
     }
 
@@ -1030,6 +1145,33 @@ export default class McpRemediationRunner {
           call.status = ExternalMcpToolCallStatus.Failed;
           call.completedAt = call.startedAt;
           call.errorMessage = aiOffReason;
+          stopReason = "Skipped because an earlier change failed.";
+          await this.persistPlan(data.suggestionId, plan);
+          continue;
+        }
+
+        const approvedPolicy: PolicyGatewayEvaluationResult =
+          await PolicyGatewayService.evaluate({
+            projectId: suggestion.projectId!.toString(),
+            plane: PolicyExecutionPlane.ExternalMcp,
+            action: "mcp_tool_call_approved",
+            riskTier: PolicyRiskTier.StandardWrite,
+            category: PolicyActionCategory.ReliabilityFix,
+            isReliabilityFix: true,
+            isAutomated: false,
+            target: buildMcpPolicyTarget({
+              serverId: call.serverId,
+              serverName: call.serverNameSnapshot,
+              toolName: call.toolName,
+              arguments: call.arguments,
+            }),
+            correlationId: data.suggestionId.toString(),
+          });
+
+        if (approvedPolicy.decision.denied) {
+          call.status = ExternalMcpToolCallStatus.Failed;
+          call.completedAt = call.startedAt;
+          call.errorMessage = approvedPolicy.decision.summary;
           stopReason = "Skipped because an earlier change failed.";
           await this.persistPlan(data.suggestionId, plan);
           continue;

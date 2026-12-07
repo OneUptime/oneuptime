@@ -69186,5 +69186,21 @@
   "With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل استثناء يعثر عليه فورًا، ويفتح طلب سحب لكل استثناء يستطيع إصلاحه عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
   "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في سجلاتك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
   "With no rule, OneUptime AI looks into every problem in your metrics right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في مقاييسك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
-  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في تتبعاتك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف."
+  "With no rule, OneUptime AI looks into every problem in your traces right away, and opens a pull request for each one it can fix while fixing is on. Add rules to choose which services it works on and how.": "بدون قاعدة، يبحث OneUptime AI في كل مشكلة في تتبعاتك فورًا، ويفتح طلب سحب لكل مشكلة يستطيع إصلاحها عندما يكون الإصلاح مفعّلًا. أضف قواعد لاختيار الخدمات التي يعمل عليها وكيف.",
+  "Allow read-only queries against this project's logs, metrics, traces, exceptions, incidents, SLOs, and recent changes.": "السماح باستعلامات للقراءة فقط على السجلات والمقاييس والتتبعات والاستثناءات والحوادث وأهداف SLO والتغييرات الأخيرة لهذا المشروع.",
+  "Improved in production": "تحسّن في بيئة الإنتاج",
+  "Log issues fixed": "مشكلات السجلات التي تم إصلاحها",
+  "Maximum Steps": "الحد الأقصى للخطوات",
+  "Maximum model turns when observability tools are enabled, from 1 to 15. Defaults to 5.": "الحد الأقصى لدورات النموذج عند تفعيل أدوات قابلية الملاحظة، من 1 إلى 15. القيمة الافتراضية هي 5.",
+  "Metric issues fixed": "مشكلات المقاييس التي تم إصلاحها",
+  "No improvement after the fix": "لا يوجد تحسّن بعد الإصلاح",
+  "Number of model turns executed during this step.": "عدد دورات النموذج المنفّذة خلال هذه الخطوة.",
+  "Number of read-only observability tool calls executed during this step.": "عدد استدعاءات أدوات قابلية الملاحظة للقراءة فقط المنفّذة خلال هذه الخطوة.",
+  "Optional JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.": "مخطط JSON اختياري للمخرجات المهيكلة. يُعاد JSON المُتحقَّق منه في المخرجات المهيكلة للتفريع الحتمي.",
+  "Output JSON Schema": "مخطط JSON للمخرجات",
+  "Slow code made faster": "تسريع الكود البطيء",
+  "Steps Used": "الخطوات المستخدمة",
+  "Structured Output": "المخرجات المهيكلة",
+  "Use Observability Tools": "استخدام أدوات قابلية الملاحظة",
+  "Validated JSON matching Output JSON Schema, usable directly in If / Else and Switch / Case steps.": "JSON مُتحقَّق منه يطابق مخطط JSON للمخرجات، قابل للاستخدام مباشرةً في خطوات إذا / وإلا واختيار / حالة."
 }
