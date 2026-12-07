@@ -86,7 +86,14 @@ const parseUpgradeFlags = (argv, env) => {
   };
 };
 
-// The new release's migrations, by a one-off container of its app image, beside the containers that run.
+/*
+ * The new release's migrations, by a one-off container of its app image,
+ * beside the containers that run. Their first step (App/Migrate.ts) refuses
+ * a major-version skip, unless ONEUPTIME_ALLOW_MAJOR_SKIP says to let it
+ * through, as it let Update.js through: Compose hands the container only
+ * the names its service lists, so -e hands it this one, from the
+ * environment npm run upgrade runs in (#13238).
+ */
 const MIGRATE_COMMAND = [
   "./Scripts/Install/WithConfig.sh",
   "docker",
@@ -95,6 +102,8 @@ const MIGRATE_COMMAND = [
   "--rm",
   "--no-deps",
   "-T",
+  "-e",
+  "ONEUPTIME_ALLOW_MAJOR_SKIP",
   "app",
   "npm",
   "run",

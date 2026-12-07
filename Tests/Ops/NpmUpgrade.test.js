@@ -8,6 +8,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { spawnSync } = require("child_process");
 const {
   UPGRADE_COMMAND,
   MIGRATE_COMMAND,
@@ -73,6 +74,8 @@ async function upgrade(given) {
   const options = given || {};
   const lines = [];
   const commands = [];
+  // Each command on the terminal, with the environment it ran in.
+  const ran = [];
   const updates = [];
   let doctorRuns = 0;
   const directory = fs.mkdtempSync(
@@ -136,10 +139,11 @@ async function upgrade(given) {
 
         return { status: 0, stdout: "" };
       },
-      runCommand: (command, args) => {
+      runCommand: (command, args, inFolder) => {
         const text = commandOf(command, args);
 
         commands.push(text);
+        ran.push({ text: text, env: (inFolder && inFolder.env) || {} });
 
         return {
           status: fails.some((part) => {
@@ -155,6 +159,7 @@ async function upgrade(given) {
       code: code,
       text: lines.join("\n"),
       commands: commands,
+      ran: ran,
       updates: updates,
     };
   } finally {
@@ -214,6 +219,8 @@ describe("npm run upgrade's script", () => {
       "--rm",
       "--no-deps",
       "-T",
+      "-e",
+      "ONEUPTIME_ALLOW_MAJOR_SKIP",
       "app",
       "npm",
       "run",
@@ -521,6 +528,85 @@ describe("the upgrade, in order", () => {
       "ONEUPTIME_ROLLBACK_TO=18.3.0 npm run rollback",
     );
     expect(indexOfCommand(result.commands, "docker compose up")).toBe(-1);
+  });
+
+  /*
+   * ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade: Update.js let the skip
+   * through, then the migrations' own check (App/Migrate.ts) refused it,
+   * with the Helm chart's advice, in a container Compose had not handed the
+   * variable (#13238).
+   */
+  test("runs the migrations with ONEUPTIME_ALLOW_MAJOR_SKIP, which let Update.js skip a major version (#13238)", async () => {
+    const result = await upgrade({
+      env: { ONEUPTIME_ALLOW_MAJOR_SKIP: "true" },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.updates[0].env.ONEUPTIME_ALLOW_MAJOR_SKIP).toBe("true");
+
+    const migration = result.ran.find((command) => {
+      return command.text.includes("npm run migrate");
+    });
+
+    expect(migration.text).toBe(
+      "sh ./Scripts/Install/WithConfig.sh docker compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app npm run migrate",
+    );
+    expect(migration.env.ONEUPTIME_ALLOW_MAJOR_SKIP).toBe("true");
+  });
+
+  /*
+   * The command itself, through config.env's loader, with a `docker` that
+   * says what it is given: `-e NAME` makes docker compose run hand the
+   * container NAME's value from the environment it runs in, and nothing
+   * when that has none.
+   */
+  test("hands docker compose run ONEUPTIME_ALLOW_MAJOR_SKIP from npm run upgrade's environment, through config.env's loader (#13238)", () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-upgrade-migrate-"),
+    );
+    const bin = path.join(directory, ".bin");
+
+    try {
+      fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
+        recursive: true,
+      });
+      fs.copyFileSync(
+        path.join(REPO_ROOT, "Scripts", "Install", "WithConfig.sh"),
+        path.join(directory, "Scripts", "Install", "WithConfig.sh"),
+      );
+      fs.writeFileSync(path.join(directory, "config.env"), "APP_TAG=18.4.0\n", {
+        mode: 0o600,
+      });
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "docker"),
+        '#!/bin/sh\nprintf "%s\\n" "$*" "${ONEUPTIME_ALLOW_MAJOR_SKIP-unset}"\n',
+        { mode: 0o755 },
+      );
+
+      const migrate = (env) => {
+        return spawnSync("sh", MIGRATE_COMMAND, {
+          cwd: directory,
+          encoding: "utf8",
+          env: Object.assign(
+            { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+            env,
+          ),
+        });
+      };
+
+      const allowed = migrate({ ONEUPTIME_ALLOW_MAJOR_SKIP: "true" });
+
+      expect(allowed.status).toBe(0);
+      expect(allowed.stdout).toBe(
+        "compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app npm run migrate\ntrue\n",
+      );
+      expect(migrate({}).stdout).toBe(
+        "compose run --rm --no-deps -T -e ONEUPTIME_ALLOW_MAJOR_SKIP app npm run migrate\nunset\n",
+      );
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("stops before the migrations when npm start's checks do", async () => {

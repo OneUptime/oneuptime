@@ -28,6 +28,8 @@ import { DataSource, DataSourceOptions } from "typeorm";
  * (migrate.allowMajorSkip) is set. What these pin, with the database stubbed:
  *
  *  - versions are read as npm run update reads them, with its chain of steps;
+ *  - what a refusal says to run: the Helm chart's in a Kubernetes pod, npm
+ *    run upgrade's on Docker Compose, which runs the check too (#13238);
  *  - one major at a time, minor and patch upgrades, going back, a new
  *    installation and a version that names none all go through;
  *  - the record is read on a connection of its own, closed again, and is
@@ -156,6 +158,7 @@ describe("an upgrade from the version the database is migrated to", () => {
       migratedVersion: "16.2.0",
       targetVersion: "18.3.0",
       allowMajorSkip: false,
+      onKubernetes: true,
     });
 
     expect(jump).toEqual({
@@ -172,11 +175,36 @@ describe("an upgrade from the version the database is migrated to", () => {
     expect(jump.message).toContain(`(${compose.steps.join(", ")})`);
   });
 
+  /*
+   * On Docker Compose, npm run upgrade runs the same check in a one-off
+   * app container (#13238): what it says to run is npm run upgrade's, which
+   * takes each major version's newest release by its major, not the Helm
+   * chart's values, which that server has none of.
+   */
+  test("refuses a skip on Docker Compose with npm run upgrade's commands, not the Helm chart's (#13238)", () => {
+    const jump: MajorVersionJump = MigratedVersion.checkMajorVersionJump({
+      migratedVersion: "16.2.0",
+      targetVersion: "18.3.0",
+      allowMajorSkip: false,
+      onKubernetes: false,
+    });
+
+    expect(jump).toEqual({
+      blocked: true,
+      message: `Refusing to skip multiple major versions in one upgrade: this installation's database is migrated to OneUptime 16.2.0, and this is 18.3.0. Upgrade one major version at a time (v16 -> v17 -> v18) so each release's database migrations and setting renames run cleanly: upgrade to the latest release of each major version in order (v17, v18) with ONEUPTIME_UPDATE_TO=17 npm run upgrade, then ONEUPTIME_UPDATE_TO=18 npm run upgrade. Nothing was migrated. See ${UPGRADING_DOCS_URL}. To override this safety check anyway, with a verified database backup, run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.`,
+      warning: null,
+    });
+    expect(jump.message).not.toContain("helm");
+    expect(jump.message).not.toContain("migrate.allowMajorSkip");
+    expect(jump.message).not.toContain("migrate Job");
+  });
+
   test("lets one major at a time through, pointing at its notes", () => {
     const jump: MajorVersionJump = MigratedVersion.checkMajorVersionJump({
       migratedVersion: "17.9.2",
       targetVersion: "enterprise-18.0.0",
       allowMajorSkip: false,
+      onKubernetes: true,
     });
 
     expect(jump).toEqual({
@@ -191,6 +219,7 @@ describe("an upgrade from the version the database is migrated to", () => {
       migratedVersion: "15.0.0",
       targetVersion: "18.3.0",
       allowMajorSkip: true,
+      onKubernetes: true,
     });
 
     expect(jump).toEqual({
@@ -199,18 +228,33 @@ describe("an upgrade from the version the database is migrated to", () => {
       warning:
         "Skipping multiple major versions (15.0.0 -> 18.3.0: v15 -> v16 -> v17 -> v18) because migrate.allowMajorSkip / ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.",
     });
+
+    // On Docker Compose, the variable npm run upgrade was run with (#13238).
+    expect(
+      MigratedVersion.checkMajorVersionJump({
+        migratedVersion: "15.0.0",
+        targetVersion: "18.3.0",
+        allowMajorSkip: true,
+        onKubernetes: false,
+      }).warning,
+    ).toBe(
+      "Skipping multiple major versions (15.0.0 -> 18.3.0: v15 -> v16 -> v17 -> v18) because ONEUPTIME_ALLOW_MAJOR_SKIP=true is set. Ensure you have a verified database backup first.",
+    );
   });
 
   test.each(UNCHECKED)(
     "from %j to %j says nothing",
     (migratedVersion: string | null, targetVersion: string) => {
-      expect(
-        MigratedVersion.checkMajorVersionJump({
-          migratedVersion: migratedVersion,
-          targetVersion: targetVersion,
-          allowMajorSkip: false,
-        }),
-      ).toEqual({ blocked: false, message: null, warning: null });
+      for (const onKubernetes of [true, false]) {
+        expect(
+          MigratedVersion.checkMajorVersionJump({
+            migratedVersion: migratedVersion,
+            targetVersion: targetVersion,
+            allowMajorSkip: false,
+            onKubernetes: onKubernetes,
+          }),
+        ).toEqual({ blocked: false, message: null, warning: null });
+      }
     },
   );
 });
@@ -245,6 +289,51 @@ describe("the migrate Job's check, before it migrates anything", () => {
       "Upgrade one major version at a time (v16 -> v17 -> v18)",
     );
     expect(read).toHaveBeenCalledWith(OPTIONS);
+  });
+
+  /*
+   * Where it runs says what to run (#13238): the Helm chart's values in a
+   * Kubernetes pod, which is handed the API server's address; npm run
+   * upgrade in npm run upgrade's one-off container on Docker Compose.
+   */
+  test("names the Helm chart's values in a Kubernetes pod, and npm run upgrade anywhere else (#13238)", async () => {
+    const given: Record<string, string | undefined> = {
+      KUBERNETES_SERVICE_HOST: process.env["KUBERNETES_SERVICE_HOST"],
+      POD_NAME: process.env["POD_NAME"],
+    };
+    const refusal: () => Promise<void> = (): Promise<void> => {
+      return MigratedVersion.refuseMajorVersionSkip({
+        options: OPTIONS,
+        targetVersion: "18.3.0",
+        allowMajorSkip: false,
+      });
+    };
+
+    readsAs("16.2.0");
+
+    try {
+      delete process.env["KUBERNETES_SERVICE_HOST"];
+      delete process.env["POD_NAME"];
+      await expect(refusal()).rejects.toThrow(
+        "with ONEUPTIME_UPDATE_TO=17 npm run upgrade, then ONEUPTIME_UPDATE_TO=18 npm run upgrade.",
+      );
+      await expect(refusal()).rejects.toThrow(
+        "run ONEUPTIME_ALLOW_MAJOR_SKIP=true npm run upgrade.",
+      );
+
+      process.env["KUBERNETES_SERVICE_HOST"] = "10.96.0.1";
+      await expect(refusal()).rejects.toThrow(
+        "set migrate.allowMajorSkip: true for this one upgrade",
+      );
+    } finally {
+      for (const name of Object.keys(given)) {
+        if (given[name] === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = given[name];
+        }
+      }
+    }
   });
 
   test("lets ONEUPTIME_ALLOW_MAJOR_SKIP through, with a warning", async () => {

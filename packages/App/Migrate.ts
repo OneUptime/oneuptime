@@ -45,7 +45,9 @@ const migrate: PromiseVoidFunction = async (): Promise<void> => {
    * from the version this database is migrated to, before anything is
    * migrated, unless ONEUPTIME_ALLOW_MAJOR_SKIP (migrate.allowMajorSkip) is
    * set. The old pods keep running meanwhile; the new ones wait for the
-   * schema migrations this refuses.
+   * schema migrations this refuses. On Docker Compose, npm run upgrade runs
+   * this in a one-off app container, and hands it ONEUPTIME_ALLOW_MAJOR_SKIP
+   * from its own environment (Scripts/Install/Upgrade.js, #13238).
    */
   await MigratedVersion.refuseMajorVersionSkip({
     options: PostgresAppInstance.getDatasourceOptions(),
