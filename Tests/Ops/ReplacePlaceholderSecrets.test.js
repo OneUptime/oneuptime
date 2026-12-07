@@ -1010,6 +1010,22 @@ describe("a config.env it cannot read or write", () => {
     ]);
   });
 
+  // The placeholder in LETS_ENCRYPT_ACCOUNT_KEY was all it would clear (#13274).
+  test("one whose ACME account key placeholder it cannot clear says that the key is still the placeholder", () => {
+    const contents = `HOST=localhost\nLETS_ENCRYPT_ACCOUNT_KEY=${PLACEHOLDER}\n`;
+    const fileSystem = fileSystemWith(contents, "write");
+    const out = output();
+
+    expect(
+      init({ fileSystem: fileSystem, log: out.log, warn: out.warn }),
+    ).toEqual([]);
+    expect(fileSystem.contents).toBe(contents);
+    expect(out.lines.logged).toEqual([]);
+    expect(out.lines.warned).toEqual([
+      "  ! config.env could not be written (EROFS: read-only file system), so LETS_ENCRYPT_ACCOUNT_KEY still holds the public placeholder from config.example.env, which OneUptime would use as its Let's Encrypt account key. Clear it (LETS_ENCRYPT_ACCOUNT_KEY=): OneUptime then makes its own.",
+    ]);
+  });
+
   test("one it cannot read is not written at all, and the script says so instead of throwing", () => {
     const fileSystem = fileSystemWith("", "read");
     const out = output();
@@ -1185,11 +1201,23 @@ describe("where it runs", () => {
   });
 });
 
-describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () => {
+/*
+ * Where a Docker Compose install keeps its ACME account key (#13274): the
+ * server makes it on first use and keeps it, encrypted with
+ * ENCRYPTION_SECRET, in PostgreSQL, as on Kubernetes. npm start used to write
+ * a new key into an empty LETS_ENCRYPT_ACCOUNT_KEY whenever PROVISION_SSL was
+ * true, and config.env's key wins: it took the place of the one the server
+ * kept, and moved the install to a new ACME account without a word.
+ */
+describe("the Let's Encrypt account key, the server's to make and keep (#13274)", () => {
   const {
     generateLetsEncryptAccountKey,
     isValidLetsEncryptAccountKey,
+    describeClearedAcmeKey,
   } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+  const OWN_KEY = Buffer.from(
+    "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+  ).toString("base64");
 
   test("generateLetsEncryptAccountKey produces a valid base64-encoded RSA PEM key", () => {
     const generated = generateLetsEncryptAccountKey();
@@ -1217,10 +1245,7 @@ describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () 
     ).toBe(false);
   });
 
-  test("generates and persists LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and key is blank", () => {
-    const fakeKey = Buffer.from(
-      "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
-    ).toString("base64");
+  test("leaves an empty LETS_ENCRYPT_ACCOUNT_KEY empty with PROVISION_SSL=true", () => {
     const input = [
       "HOST=oneuptime.mycompany.io",
       "HTTP_PROTOCOL=https",
@@ -1228,48 +1253,87 @@ describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () 
       "LETS_ENCRYPT_ACCOUNT_KEY=",
       "",
     ].join("\n");
+    const result = replacePlaceholderSecrets(input, fakeSecret);
 
-    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
-      return fakeKey;
-    });
-
-    expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
-    expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}`);
-
-    // Idempotent on a second run.
-    const second = replacePlaceholderSecrets(
-      result.contents,
-      fakeSecret,
-      () => {
-        return "SHOULD_NOT_BE_CALLED";
-      },
-    );
-    expect(second.replaced).toEqual([]);
-    expect(second.contents).toBe(result.contents);
+    expect(result.replaced).toEqual([]);
+    expect(result.cleared).toEqual([]);
+    expect(result.contents).toBe(input);
   });
 
-  test("appends LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and the line is missing", () => {
-    const fakeKey = Buffer.from(
-      "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
-    ).toString("base64");
+  test("adds no LETS_ENCRYPT_ACCOUNT_KEY to a config.env without one", () => {
     const input = "HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\n";
-
-    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
-      return fakeKey;
-    });
-
-    expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
-    expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}\n`);
-  });
-
-  test("leaves LETS_ENCRYPT_ACCOUNT_KEY untouched when PROVISION_SSL=false", () => {
-    const input = "PROVISION_SSL=false\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
-    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
-      throw new Error("should not generate key when PROVISION_SSL=false");
-    });
+    const result = replacePlaceholderSecrets(input, fakeSecret);
 
     expect(result.replaced).toEqual([]);
     expect(result.contents).toBe(input);
+  });
+
+  test("keeps a key config.env holds, valid or not", () => {
+    for (const key of [OWN_KEY, "not-a-key-but-the-operators"]) {
+      const input = `PROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=${key}\n`;
+      const result = replacePlaceholderSecrets(input, fakeSecret);
+
+      expect(result.cleared).toEqual([]);
+      expect(result.contents).toBe(input);
+    }
+  });
+
+  test("clears a shipped placeholder, which the server would use as its key, with PROVISION_SSL on or off", () => {
+    for (const line of [
+      "LETS_ENCRYPT_ACCOUNT_KEY=please-change-this-to-random-value",
+      'LETS_ENCRYPT_ACCOUNT_KEY="please-change-this-to-random-value"',
+      "LETS_ENCRYPT_ACCOUNT_KEY=secret",
+    ]) {
+      for (const provisionSsl of ["true", "false"]) {
+        const input = `PROVISION_SSL=${provisionSsl}\r\n${line}\r\nHOST=oneuptime.mycompany.io\r\n`;
+        const result = replacePlaceholderSecrets(input, fakeSecret);
+
+        expect(result.cleared).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+        expect(result.replaced).toEqual([]);
+        expect(result.contents).toBe(
+          `PROVISION_SSL=${provisionSsl}\r\nLETS_ENCRYPT_ACCOUNT_KEY=\r\nHOST=oneuptime.mycompany.io\r\n`,
+        );
+
+        // A second run changes nothing.
+        const second = replacePlaceholderSecrets(result.contents, fakeSecret);
+
+        expect(second.cleared).toEqual([]);
+        expect(second.contents).toBe(result.contents);
+      }
+    }
+  });
+
+  test("npm start with PROVISION_SSL=true leaves an empty key empty, writes nothing and says nothing", () => {
+    const dir = workspace();
+    const contents =
+      "HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
+    const configPath = path.join(dir, "config.env");
+
+    runScript(dir, contents);
+    const modifiedBefore = fs.statSync(configPath).mtimeMs;
+    const run = runScript(dir);
+
+    expect(run.contents).toBe(contents);
+    expect(run.stdout).toBe("");
+    expect(fs.statSync(configPath).mtimeMs).toBe(modifiedBefore);
+  });
+
+  test("npm start clears a placeholder key once, and says the server makes its own", () => {
+    const dir = workspace();
+    const first = runScript(
+      dir,
+      `HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=${PLACEHOLDER}\n`,
+    );
+
+    expect(first.contents).toBe(
+      "HOST=oneuptime.mycompany.io\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=\n",
+    );
+    expect(first.stdout).toContain(describeClearedAcmeKey());
+
+    const second = runScript(dir);
+
+    expect(second.contents).toBe(first.contents);
+    expect(second.stdout).toBe("");
   });
 });
 
@@ -1294,19 +1358,20 @@ describe("a secret OneUptime reads from a file instead (#12881)", () => {
     expect(isConfigValueUnused(settings, "CLICKHOUSE_PASSWORD")).toBe(false);
   });
 
-  test("no ACME account key is made for config.env when OneUptime reads it from a file", () => {
-    const input = [
-      "PROVISION_SSL=true",
-      "LETS_ENCRYPT_ACCOUNT_KEY=",
-      "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
-      "",
-    ].join("\n");
-    const result = replacePlaceholderSecrets(input, fakeSecret, () => {
-      throw new Error("should not generate a key OneUptime reads from a file");
-    });
+  test("config.env's ACME account key is left as it is when OneUptime reads it from a file", () => {
+    for (const value of ["", PLACEHOLDER]) {
+      const input = [
+        "PROVISION_SSL=true",
+        `LETS_ENCRYPT_ACCOUNT_KEY=${value}`,
+        "LETS_ENCRYPT_ACCOUNT_KEY_FILE=/run/secrets/acme_account_key",
+        "",
+      ].join("\n");
+      const result = replacePlaceholderSecrets(input, fakeSecret);
 
-    expect(result.replaced).toEqual([]);
-    expect(result.contents).toBe(input);
+      expect(result.replaced).toEqual([]);
+      expect(result.cleared).toEqual([]);
+      expect(result.contents).toBe(input);
+    }
   });
 
   test("the keys and passwords other containers read from config.env still get values of their own, file or not", () => {

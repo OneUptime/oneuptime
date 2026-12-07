@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` skal være et domænenavn: OneUptime kan ikke få et certifikat til en IP-adresse eller til `localhost`. `npm start` genererer automatisk `LETS_ENCRYPT_ACCOUNT_KEY`, når den efterlades tom, og `LETS_ENCRYPT_NOTIFICATION_EMAIL` modtager fornyelsesbeskeder fra Let's Encrypt.
+`HOST` skal være et domænenavn: OneUptime kan ikke få et certifikat til en IP-adresse eller til `localhost`. Står `LETS_ENCRYPT_ACCOUNT_KEY` tom, laver OneUptime selv nøglen til sin Let's Encrypt-konto og gemmer den i sin database, krypteret med `ENCRYPTION_SECRET`, så en backup af databasen også gemmer den: `npm start` skriver ingen nøgle i `config.env`. `LETS_ENCRYPT_NOTIFICATION_EMAIL` modtager fornyelsesbeskeder fra Let's Encrypt.
 
 #### Genstart med de nye indstillinger
 

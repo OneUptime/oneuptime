@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다. `LETS_ENCRYPT_ACCOUNT_KEY`를 비워 두면 `npm start`가 자동으로 생성하며, `LETS_ENCRYPT_NOTIFICATION_EMAIL`로 Let's Encrypt 갱신 알림이 발송됩니다.
+`HOST`는 도메인 이름이어야 합니다. OneUptime은 IP 주소나 `localhost`에 대한 인증서는 받을 수 없습니다. `LETS_ENCRYPT_ACCOUNT_KEY`를 비워 두면 OneUptime이 Let's Encrypt 계정 키를 직접 만들어 `ENCRYPTION_SECRET`으로 암호화한 뒤 데이터베이스에 보관하므로, 데이터베이스 백업에도 키가 함께 남습니다. `npm start`는 `config.env`에 키를 쓰지 않습니다. `LETS_ENCRYPT_NOTIFICATION_EMAIL`로 Let's Encrypt 갱신 알림이 발송됩니다.
 
 #### 새 설정으로 다시 시작
 

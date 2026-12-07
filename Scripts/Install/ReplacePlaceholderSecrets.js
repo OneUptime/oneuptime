@@ -254,7 +254,6 @@ const datastorePasswordDecisions = (settings) => {
 };
 
 const LETS_ENCRYPT_ACCOUNT_KEY_SETTING = "LETS_ENCRYPT_ACCOUNT_KEY";
-const PROVISION_SSL_SETTING = "PROVISION_SSL";
 
 // 256 bits from the CSPRNG, as 64 lowercase hex characters.
 const generateSecret = () => {
@@ -264,7 +263,8 @@ const generateSecret = () => {
 /*
  * An ACME account key for Let's Encrypt: an RSA-2048 PKCS#8 PEM private key,
  * base64-encoded so it fits on one line in config.env — the exact format
- * GreenlockUtil.orderAndStoreCertificate decodes for acme-client.
+ * GreenlockUtil.orderAndStoreCertificate decodes for acme-client. npm start
+ * writes none into config.env (#13274): the server makes its own.
  */
 const generateLetsEncryptAccountKey = () => {
   const pair = crypto.generateKeyPairSync("rsa", {
@@ -318,34 +318,34 @@ const isValidLetsEncryptAccountKey = (value) => {
  * Pure: config.env's contents in, the contents with every listed secret that
  * still holds a placeholder set to a random value out, plus the names it set
  * and the datastore passwords it left for the operator (a placeholder for a
- * datastore OneUptime does not run). When PROVISION_SSL=true and
- * LETS_ENCRYPT_ACCOUNT_KEY is empty or a placeholder, a valid base64-encoded
- * RSA-2048 PEM ACME account key is also generated and saved. A name assigned
- * more than once gets one value, and so do all the names of one datastore's
- * password, so whichever line the shell reads last, the containers agree.
+ * datastore OneUptime does not run). A name assigned more than once gets one
+ * value, and so do all the names of one datastore's password, so whichever
+ * line the shell reads last, the containers agree.
+ *
+ * LETS_ENCRYPT_ACCOUNT_KEY is the server's to make, as on Kubernetes
+ * (#13274): left empty, OneUptime makes its Let's Encrypt account key on
+ * first use and keeps it in its database, encrypted with ENCRYPTION_SECRET,
+ * so a backup of the database keeps it too
+ * (GreenlockUtil.getOrCreateAcmeAccountKeyInBase64). A key written here
+ * took the place of the one the server kept, and moved the install to a new
+ * ACME account without a word, whose renewals an ACME server that binds one
+ * account, or a CAA record that names the old one, refuses. So none is
+ * written: a shipped placeholder, which the server would use as its key, is
+ * cleared (`cleared`), an empty setting stays empty, and a key config.env
+ * holds stays as it is.
+ *
  * Everything else - comments, other settings, a value an operator chose, a
  * blank value, an ACME account key OneUptime reads from a file
  * (isConfigValueUnused), line endings - is returned exactly as it came, so a
  * second run changes nothing.
  */
-const replacePlaceholderSecrets = (
-  contents,
-  makeSecret = generateSecret,
-  makeLetsEncryptKey = generateLetsEncryptAccountKey,
-) => {
+const replacePlaceholderSecrets = (contents, makeSecret = generateSecret) => {
   const settings = readSettings(contents);
   const decisions = datastorePasswordDecisions(settings);
-  const provisionSsl =
-    String(settings.get(PROVISION_SSL_SETTING) || "")
-      .trim()
-      .toLowerCase() === "true";
-  const currentAcmeKey = String(
-    settings.get(LETS_ENCRYPT_ACCOUNT_KEY_SETTING) || "",
-  ).trim();
-  const needsLetsEncryptKey =
-    provisionSsl &&
-    !isConfigValueUnused(settings, LETS_ENCRYPT_ACCOUNT_KEY_SETTING) &&
-    (!currentAcmeKey || isPlaceholderValue(currentAcmeKey));
+  const acmeKeyInConfig = !isConfigValueUnused(
+    settings,
+    LETS_ENCRYPT_ACCOUNT_KEY_SETTING,
+  );
 
   // Each setting this run may set, with the group whose one value it takes.
   const groupOf = {};
@@ -365,8 +365,7 @@ const replacePlaceholderSecrets = (
   const lines = contents.split("\n");
   const newValues = {};
   const replaced = [];
-  let sawLetsEncryptKeyLine = false;
-  let generatedLetsEncryptKey = null;
+  const cleared = [];
 
   const replacedLines = lines.map((line) => {
     const key = assignedKeyOf(line);
@@ -378,23 +377,16 @@ const replacePlaceholderSecrets = (
     const lineEnding = line.endsWith("\r") ? "\r" : "";
     const body = lineEnding ? line.slice(0, -1) : line;
 
-    if (key === LETS_ENCRYPT_ACCOUNT_KEY_SETTING && needsLetsEncryptKey) {
-      sawLetsEncryptKeyLine = true;
-      const value = unquotedValueOf(body);
-
-      if (!value || isPlaceholderValue(value)) {
-        if (!generatedLetsEncryptKey) {
-          generatedLetsEncryptKey = makeLetsEncryptKey();
-        }
-
-        if (!replaced.includes(LETS_ENCRYPT_ACCOUNT_KEY_SETTING)) {
-          replaced.push(LETS_ENCRYPT_ACCOUNT_KEY_SETTING);
-        }
-
-        return `${body.slice(0, body.indexOf("=") + 1)}${generatedLetsEncryptKey}${lineEnding}`;
+    if (key === LETS_ENCRYPT_ACCOUNT_KEY_SETTING) {
+      if (!acmeKeyInConfig || !isPlaceholderValue(unquotedValueOf(body))) {
+        return line;
       }
 
-      return line;
+      if (!cleared.includes(key)) {
+        cleared.push(key);
+      }
+
+      return `${body.slice(0, body.indexOf("=") + 1)}${lineEnding}`;
     }
 
     if (!groupOf[key]) {
@@ -418,24 +410,6 @@ const replacePlaceholderSecrets = (
     return `${body.slice(0, body.indexOf("=") + 1)}${newValues[group]}${lineEnding}`;
   });
 
-  if (needsLetsEncryptKey && !sawLetsEncryptKeyLine) {
-    generatedLetsEncryptKey = generatedLetsEncryptKey || makeLetsEncryptKey();
-    replaced.push(LETS_ENCRYPT_ACCOUNT_KEY_SETTING);
-    const hasTrailingNewline = contents.endsWith("\n");
-    const eol = contents.includes("\r\n") ? "\r\n" : "\n";
-    const assignment = `${LETS_ENCRYPT_ACCOUNT_KEY_SETTING}=${generatedLetsEncryptKey}`;
-
-    if (hasTrailingNewline) {
-      replacedLines.splice(
-        replacedLines.length - 1,
-        0,
-        eol === "\r\n" ? `${assignment}\r` : assignment,
-      );
-    } else {
-      replacedLines.push(eol === "\r\n" ? `${assignment}\r` : assignment);
-    }
-  }
-
   const leftForOperator = decisions
     .filter(({ decision }) => {
       return decision === "external";
@@ -447,6 +421,7 @@ const replacePlaceholderSecrets = (
   return {
     contents: replacedLines.join("\n"),
     replaced: replaced,
+    cleared: cleared,
     leftForOperator: leftForOperator,
   };
 };
@@ -521,6 +496,31 @@ const describeNoVapidKeys = (error) => {
   );
 };
 
+/*
+ * The line printed when replacePlaceholderSecrets cleared the placeholder in
+ * LETS_ENCRYPT_ACCOUNT_KEY (#13274), which the server would have used as its
+ * Let's Encrypt account key.
+ */
+const describeClearedAcmeKey = () => {
+  return ok(
+    `Cleared ${LETS_ENCRYPT_ACCOUNT_KEY_SETTING} in config.env, which held the public placeholder from config.example.env: ` +
+      "OneUptime makes its own Let's Encrypt account key and keeps it in its database.",
+  );
+};
+
+/*
+ * The line printed when config.env could not be written and the placeholder
+ * in LETS_ENCRYPT_ACCOUNT_KEY was all it would have cleared.
+ */
+const describeUnclearedAcmeKey = (error) => {
+  const reason = error && error.message ? error.message : String(error);
+
+  return warnLine(
+    `config.env could not be written (${reason}), so ${LETS_ENCRYPT_ACCOUNT_KEY_SETTING} still holds the public placeholder from config.example.env, ` +
+      `which OneUptime would use as its Let's Encrypt account key. Clear it (${LETS_ENCRYPT_ACCOUNT_KEY_SETTING}=): OneUptime then makes its own.`,
+  );
+};
+
 // The datastore whose password `name` is, or null for a key.
 const datastoreOf = (name) => {
   const entry = BUNDLED_DATASTORE_PASSWORDS.find((candidate) => {
@@ -588,8 +588,9 @@ const describeUnchangedConfig = (action, error) => {
 };
 
 /*
- * Sets every listed secret in config.env that still holds a placeholder, and
- * gives it a browser push key pair while it has none (addVapidKeys).
+ * Sets every listed secret in config.env that still holds a placeholder,
+ * clears a placeholder in LETS_ENCRYPT_ACCOUNT_KEY, and gives it a browser
+ * push key pair while it has none (addVapidKeys).
  *
  * Never throws. A config.env it cannot read or write is left as it was and
  * reported: OneUptime's own services do not need the new value (they use a
@@ -630,23 +631,33 @@ const init = (options = {}) => {
     vapid = { contents: result.contents, made: false };
   }
 
-  if (result.replaced.length === 0 && !vapid.made) {
+  if (
+    result.replaced.length === 0 &&
+    result.cleared.length === 0 &&
+    !vapid.made
+  ) {
     return [];
   }
 
   try {
     fileSystem.writeFileSync(path, vapid.contents);
   } catch (error) {
-    warn(
-      result.replaced.length > 0
-        ? describeUnchangedConfig("written", error)
-        : describeNoVapidKeys(error),
-    );
+    if (result.replaced.length > 0) {
+      warn(describeUnchangedConfig("written", error));
+    } else if (result.cleared.length > 0) {
+      warn(describeUnclearedAcmeKey(error));
+    } else {
+      warn(describeNoVapidKeys(error));
+    }
     return [];
   }
 
   if (result.replaced.length > 0) {
     log(describeReplacedSecrets(result.replaced));
+  }
+
+  if (result.cleared.length > 0) {
+    log(describeClearedAcmeKey());
   }
 
   if (vapid.made) {
@@ -673,7 +684,6 @@ module.exports = {
   GENERATED_SECRETS,
   BUNDLED_DATASTORE_PASSWORDS,
   LETS_ENCRYPT_ACCOUNT_KEY_SETTING,
-  PROVISION_SSL_SETTING,
   SHIPPED_FALLBACK,
   PLACEHOLDER_MARK,
   isPlaceholderValue,
@@ -686,6 +696,8 @@ module.exports = {
   replacePlaceholderSecrets,
   addVapidKeys,
   describeReplacedSecrets,
+  describeClearedAcmeKey,
+  describeUnclearedAcmeKey,
   describeMadeVapidKeys,
   describeNoVapidKeys,
   describeExternalDatastorePassword,

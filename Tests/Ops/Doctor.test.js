@@ -8113,7 +8113,7 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(killed[0].fix).not.toContain("APP_NODE_MAX_HEAP_MB");
   });
 
-  test("applySafeConfigFixes repairs placeholders, blank ACME key, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET and ONEUPTIME_SECRET untouched", () => {
+  test("applySafeConfigFixes repairs placeholders, CNAME records, and backup passwords while leaving DATABASE_PASSWORD, ENCRYPTION_SECRET, ONEUPTIME_SECRET and an empty ACME key untouched", () => {
     const input = [
       "HOST=oneuptime.mycompany.io",
       "HTTP_PROTOCOL=https",
@@ -8134,14 +8134,11 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
       makeSecret: () => {
         return "9".repeat(64);
       },
-      makeLetsEncryptKey: () => {
-        return VALID_ACME_KEY;
-      },
     });
 
     expect(fixed.fixes.length).toBe(3);
     expect(fixed.fixes[0]).toBe(
-      "Generated values for LETS_ENCRYPT_ACCOUNT_KEY, REGISTER_PROBE_KEY in config.env.",
+      "Generated values for REGISTER_PROBE_KEY in config.env.",
     );
     const updated = readSettings(fixed.contents);
     expect(updated.get("REGISTER_PROBE_KEY")).toBe("9".repeat(64));
@@ -8149,7 +8146,8 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
     expect(updated.get("ONEUPTIME_SECRET")).toBe(
       "please-change-this-to-random-value",
     );
-    expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe(VALID_ACME_KEY);
+    // The server makes its own account key and keeps it (#13274).
+    expect(updated.get("LETS_ENCRYPT_ACCOUNT_KEY")).toBe("");
     expect(updated.get("STATUS_PAGE_CNAME_RECORD")).toBe(
       "oneuptime.mycompany.io",
     );
@@ -8183,13 +8181,80 @@ describe("doctor --fix, new health checks, and low-RAM Compose hardening (#11687
 
     expect(result.code).toBe(0);
     expect(result.output).toContain(
-      "Fixed: Generated values for LETS_ENCRYPT_ACCOUNT_KEY",
-    );
-    expect(result.output).toContain(
       "Fixed: Cleared unexpanded ${DATABASE_PASSWORD}",
     );
     expect(result.output).toContain("Fixed: Updated STATUS_PAGE_CNAME_RECORD");
     expect(result.output).toContain("Everything looks right.");
+  });
+
+  /*
+   * Where a Docker Compose install keeps its ACME account key (#13274): the
+   * server makes it on first use and keeps it, encrypted, in PostgreSQL. A
+   * key --fix wrote into an empty LETS_ENCRYPT_ACCOUNT_KEY took the place of
+   * the one the server kept, and moved the install to a new ACME account
+   * without a word, on every run with PROVISION_SSL=true.
+   */
+  describe("the Let's Encrypt account key, the server's to make and keep (#13274)", () => {
+    const keyAfterFix = async (line) => {
+      const result = await runDoctor({
+        argv: ["--fix"],
+        config: healthyConfig([line]),
+      });
+
+      return {
+        result: result,
+        key: readSettings(result.files["config.env"]).get(
+          "LETS_ENCRYPT_ACCOUNT_KEY",
+        ),
+      };
+    };
+
+    test("--fix with PROVISION_SSL=true leaves an empty LETS_ENCRYPT_ACCOUNT_KEY empty, and says nothing of it", async () => {
+      const fixed = await keyAfterFix("LETS_ENCRYPT_ACCOUNT_KEY=");
+
+      expect(fixed.result.code).toBe(0);
+      expect(fixed.key).toBe("");
+      expect(fixed.result.output).not.toContain("LETS_ENCRYPT_ACCOUNT_KEY");
+      expect(fixed.result.output).toContain("Everything looks right.");
+    });
+
+    test("--fix keeps a key config.env holds", async () => {
+      const fixed = await keyAfterFix(
+        `LETS_ENCRYPT_ACCOUNT_KEY=${VALID_ACME_KEY}`,
+      );
+
+      expect(fixed.key).toBe(VALID_ACME_KEY);
+      expect(fixed.result.output).not.toContain("LETS_ENCRYPT_ACCOUNT_KEY");
+    });
+
+    test("--fix clears a shipped placeholder, which the server would use as its key, and says so", async () => {
+      const fixed = await keyAfterFix(
+        "LETS_ENCRYPT_ACCOUNT_KEY=please-change-this-to-random-value",
+      );
+
+      expect(fixed.result.code).toBe(0);
+      expect(fixed.key).toBe("");
+      expect(fixed.result.output).toContain(
+        "Fixed: Cleared the placeholder in LETS_ENCRYPT_ACCOUNT_KEY in config.env: OneUptime makes its own Let's Encrypt account key and keeps it in its database.",
+      );
+      expect(fixed.result.output).toContain("Everything looks right.");
+    });
+
+    test("a malformed key is the operator's to clear: the doctor says how, and that OneUptime then makes its own", () => {
+      const found = sslConfigFindings(
+        settingsOf(
+          healthyConfig(["LETS_ENCRYPT_ACCOUNT_KEY=bm90LWEta2V5"]).split("\n"),
+        ),
+      );
+
+      expect(
+        found.find((entry) => {
+          return entry.id === "lets-encrypt-account-key-invalid";
+        }).fix,
+      ).toBe(
+        "Clear it (LETS_ENCRYPT_ACCOUNT_KEY=) in config.env and run npm start: OneUptime then makes its own key and keeps it in its database. Or set it to your own, a private key made with openssl, encoded in base64.",
+      );
+    });
   });
 
   test("docker-compose.base.yml sets 50m x 3 log rotation and docker-compose.low-ram.yml is valid Compose YAML", () => {

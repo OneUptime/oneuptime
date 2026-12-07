@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` باید یک نام دامنه باشد: OneUptime نمی‌تواند برای یک نشانی IP یا برای `localhost` گواهی بگیرد. دستور `npm start` هنگام خالی بودن `LETS_ENCRYPT_ACCOUNT_KEY` آن را به‌طور خودکار می‌سازد و `LETS_ENCRYPT_NOTIFICATION_EMAIL` اعلان‌های تمدید Let's Encrypt را دریافت می‌کند.
+`HOST` باید یک نام دامنه باشد: OneUptime نمی‌تواند برای یک نشانی IP یا برای `localhost` گواهی بگیرد. اگر `LETS_ENCRYPT_ACCOUNT_KEY` خالی بماند، OneUptime کلید حساب Let's Encrypt خود را خودش می‌سازد و آن را رمزگذاری‌شده با `ENCRYPTION_SECRET` در پایگاه داده‌اش نگه می‌دارد، پس پشتیبان پایگاه داده هم آن را نگه می‌دارد: دستور `npm start` هیچ کلیدی در `config.env` نمی‌نویسد. `LETS_ENCRYPT_NOTIFICATION_EMAIL` اعلان‌های تمدید Let's Encrypt را دریافت می‌کند.
 
 #### با تنظیمات تازه دوباره اجرا کنید
 

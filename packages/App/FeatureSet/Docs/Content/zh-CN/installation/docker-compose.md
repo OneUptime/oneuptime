@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。 留空时 `npm start` 会自动生成 `LETS_ENCRYPT_ACCOUNT_KEY`，`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用于接收 Let's Encrypt 续期通知。
+`HOST` 必须是域名：OneUptime 无法为 IP 地址或 `localhost` 获取证书。 `LETS_ENCRYPT_ACCOUNT_KEY` 留空时，OneUptime 会自己生成 Let's Encrypt 账户密钥，用 `ENCRYPTION_SECRET` 加密后保存在数据库中，因此数据库备份也会包含它：`npm start` 不会向 `config.env` 写入任何密钥。`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用于接收 Let's Encrypt 续期通知。
 
 #### 使用新设置重新启动
 

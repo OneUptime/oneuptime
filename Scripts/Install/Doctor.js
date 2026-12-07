@@ -561,8 +561,10 @@ const isUnexpandedDatabasePassword = (value) => {
  * Pure: safe, idempotent fixes that `npm run doctor -- --fix` can apply to
  * config.env without risking data loss:
  *   - replaces placeholder GENERATED_SECRETS and bundled datastore passwords,
- *     and auto-generates LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true and
- *     the key is blank or placeholder (via ReplacePlaceholderSecrets);
+ *     and clears a placeholder in LETS_ENCRYPT_ACCOUNT_KEY (via
+ *     ReplacePlaceholderSecrets). It writes no key there: an empty one stays
+ *     empty, as the server makes its own and keeps it, and a key that is set
+ *     stays as it is (#13274);
  *   - clears literal `${DATABASE_PASSWORD}` / `$DATABASE_PASSWORD` in
  *     DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD so backup.sh and
  *     restore.sh inherit DATABASE_PASSWORD cleanly;
@@ -579,11 +581,7 @@ const isUnexpandedDatabasePassword = (value) => {
  */
 const applySafeConfigFixes = (contents, options) => {
   const given = options || {};
-  const secretResult = replacePlaceholderSecrets(
-    contents,
-    given.makeSecret,
-    given.makeLetsEncryptKey,
-  );
+  const secretResult = replacePlaceholderSecrets(contents, given.makeSecret);
   let nextContents = withLinesKept(
     contents,
     secretResult.contents,
@@ -597,6 +595,12 @@ const applySafeConfigFixes = (contents, options) => {
   if (replaced.length > 0) {
     fixes.push(
       `Generated values for ${replaced.join(", ")} in ${CONFIG_FILE}.`,
+    );
+  }
+
+  if (secretResult.cleared.length > 0) {
+    fixes.push(
+      `Cleared the placeholder in ${secretResult.cleared.join(", ")} in ${CONFIG_FILE}: OneUptime makes its own Let's Encrypt account key and keeps it in its database.`,
     );
   }
 
@@ -696,7 +700,8 @@ const configNotWrittenFinding = (error) => {
  * later order reads it back, after a restart and on every replica
  * (GreenlockUtil.getOrCreateAcmeAccountKeyInBase64). Said as a fault, it
  * made npm run doctor exit 1 and stopped npm run upgrade on an install that
- * was fine (#13112).
+ * was fine (#13112). Neither --fix nor npm start writes a key there, which
+ * would take the place of the one the server keeps (#13274).
  */
 const sslConfigFindings = (settings) => {
   if (!provisionsSsl(settings)) {
@@ -722,7 +727,7 @@ const sslConfigFindings = (settings) => {
         "lets-encrypt-account-key-invalid",
         "fix",
         `PROVISION_SSL=true, but LETS_ENCRYPT_ACCOUNT_KEY in ${CONFIG_FILE} is not a valid base64-encoded PEM private key.`,
-        "Clear LETS_ENCRYPT_ACCOUNT_KEY= and run npm run doctor -- --fix (or npm start) to generate a valid key.",
+        `Clear it (LETS_ENCRYPT_ACCOUNT_KEY=) in ${CONFIG_FILE} and run npm start: OneUptime then makes its own key and keeps it in its database. Or set it to your own, a private key made with openssl, encoded in base64.`,
       ),
     );
   }
@@ -2568,7 +2573,6 @@ const run = async (options) => {
   if (shouldFix) {
     const fixed = applySafeConfigFixes(rawConfig, {
       makeSecret: given.makeSecret,
-      makeLetsEncryptKey: given.makeLetsEncryptKey,
     });
     // config.env made its owner's alone, when others can read it.
     const madePrivate = makePrivate(configPath);

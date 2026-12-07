@@ -68,7 +68,7 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `HTTP_PROTOCOL` | How people reach OneUptime: http, or https once it has a certificate. | http or https | `http` | `httpProtocol` | npm start / helm upgrade |
 | `HSTS_MAX_AGE_SECONDS` | How long a browser keeps to HTTPS for HOST once OneUptime has told it to. | text |  | extraEnv | npm start / helm upgrade |
 | `LETS_ENCRYPT_NOTIFICATION_EMAIL` | Where Let's Encrypt writes when a certificate is about to expire. | text | `notifications@example.com` | `letsEncrypt.email` | npm start / helm upgrade |
-| `LETS_ENCRYPT_ACCOUNT_KEY` | The Let's Encrypt account's key: npm start makes one when PROVISION_SSL=true. | a secret |  | `letsEncrypt.accountKey` | npm start / helm upgrade |
+| `LETS_ENCRYPT_ACCOUNT_KEY` | The Let's Encrypt account's key: left empty, OneUptime makes one and keeps it in its database. | a secret |  | `letsEncrypt.accountKey` | npm start / helm upgrade |
 | `LETS_ENCRYPT_ACCOUNT_KEY_FILE` | A file that holds LETS_ENCRYPT_ACCOUNT_KEY, read in its place. | text |  |  | npm start / helm upgrade |
 
 ## Secrets

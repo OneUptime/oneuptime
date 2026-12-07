@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` はドメイン名である必要があります。OneUptime は IP アドレスや `localhost` の証明書は取得できません。 `LETS_ENCRYPT_ACCOUNT_KEY` を空のままにすると `npm start` が自動生成し、`LETS_ENCRYPT_NOTIFICATION_EMAIL` に Let's Encrypt からの更新通知が届きます。
+`HOST` はドメイン名である必要があります。OneUptime は IP アドレスや `localhost` の証明書は取得できません。 `LETS_ENCRYPT_ACCOUNT_KEY` を空のままにすると、OneUptime が Let's Encrypt アカウントのキーを自分で作成し、`ENCRYPTION_SECRET` で暗号化してデータベースに保存するため、データベースのバックアップにもキーが含まれます。`npm start` は `config.env` にキーを書き込みません。`LETS_ENCRYPT_NOTIFICATION_EMAIL` に Let's Encrypt からの更新通知が届きます。
 
 #### 新しい設定で再起動する
 

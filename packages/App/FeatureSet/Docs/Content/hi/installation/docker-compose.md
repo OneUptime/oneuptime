@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` एक डोमेन नाम होना चाहिए: OneUptime किसी IP पते या `localhost` के लिए सर्टिफ़िकेट नहीं ले सकता। ख़ाली छोड़ने पर `npm start` अपने-आप `LETS_ENCRYPT_ACCOUNT_KEY` बना देता है, और `LETS_ENCRYPT_NOTIFICATION_EMAIL` को Let's Encrypt से नवीनीकरण सूचनाएँ मिलती हैं।
+`HOST` एक डोमेन नाम होना चाहिए: OneUptime किसी IP पते या `localhost` के लिए सर्टिफ़िकेट नहीं ले सकता। `LETS_ENCRYPT_ACCOUNT_KEY` ख़ाली छोड़ने पर OneUptime अपने Let's Encrypt खाते की कुंजी ख़ुद बनाता है और उसे `ENCRYPTION_SECRET` से एन्क्रिप्ट करके अपने डेटाबेस में रखता है, इसलिए डेटाबेस के बैकअप में भी वह रहती है: `npm start` `config.env` में कोई कुंजी नहीं लिखता। `LETS_ENCRYPT_NOTIFICATION_EMAIL` को Let's Encrypt से नवीनीकरण सूचनाएँ मिलती हैं।
 
 #### नई सेटिंग्स के साथ फिर से शुरू करें
 

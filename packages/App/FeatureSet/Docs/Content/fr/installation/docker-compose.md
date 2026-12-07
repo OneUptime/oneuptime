@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` doit être un nom de domaine : OneUptime ne peut pas obtenir de certificat pour une adresse IP ni pour `localhost`. `npm start` génère automatiquement `LETS_ENCRYPT_ACCOUNT_KEY` s'il reste vide, et `LETS_ENCRYPT_NOTIFICATION_EMAIL` reçoit les avis de renouvellement de Let's Encrypt.
+`HOST` doit être un nom de domaine : OneUptime ne peut pas obtenir de certificat pour une adresse IP ni pour `localhost`. Si `LETS_ENCRYPT_ACCOUNT_KEY` reste vide, OneUptime crée lui-même la clé de son compte Let's Encrypt et la conserve dans sa base de données, chiffrée avec `ENCRYPTION_SECRET`, si bien qu'une sauvegarde de la base la conserve aussi : `npm start` n'écrit aucune clé dans `config.env`. `LETS_ENCRYPT_NOTIFICATION_EMAIL` reçoit les avis de renouvellement de Let's Encrypt.
 
 #### Redémarrer avec les nouveaux paramètres
 

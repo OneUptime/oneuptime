@@ -302,7 +302,7 @@ HTTP_PROTOCOL=https
 LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
-`HOST` 必須是網域名稱：OneUptime 無法為 IP 位址或 `localhost` 取得憑證。 留空時 `npm start` 會自動產生 `LETS_ENCRYPT_ACCOUNT_KEY`，`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用於接收 Let's Encrypt 續期通知。
+`HOST` 必須是網域名稱：OneUptime 無法為 IP 位址或 `localhost` 取得憑證。 `LETS_ENCRYPT_ACCOUNT_KEY` 留空時，OneUptime 會自行產生 Let's Encrypt 帳戶金鑰，以 `ENCRYPTION_SECRET` 加密後保存在資料庫中，因此資料庫備份也會包含它：`npm start` 不會在 `config.env` 中寫入任何金鑰。`LETS_ENCRYPT_NOTIFICATION_EMAIL` 用於接收 Let's Encrypt 續期通知。
 
 #### 使用新設定重新啟動
 
