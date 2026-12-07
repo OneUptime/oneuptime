@@ -119,7 +119,7 @@ Fliken **Insikter** räknar mätvärdena i ett tidsintervall: **Aktiva mätvärd
 
 ## Förbättra mätvärden och lägg till de som saknas med AI
 
-Varje timme går OneUptime igenom mätvärdena som dina tjänster skickade under den senaste timmen efter sådana som registrerar för många värden, histogram vars buckets inte passar och hårt belastade tjänster som inte skickar några mätvärden för sina förfrågningar. Det den hittar registrerar den som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom mätvärdena som dina tjänster skickade under den senaste timmen efter sådana som registrerar för många värden, histogram vars buckets inte passar och hårt belastade tjänster som inte skickar några mätvärden för sina förfrågningar. Det den hittar registrerar den som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 OneUptime läser noga de 10 mätvärden som dina tjänster skickade flest datapunkter för under timmen, vart och ett med minst 1 000 av dem, och registrerar fyra sorters fynd:
 
@@ -134,13 +134,13 @@ Ett fynd lagrar aldrig ett attributs värden: bara attributets namn, hur många 
 
 ### Slå på det
 
-**Mätvärden → AI → Inställningar** har reglaget **Förbättra mätvärden och lägg till de som saknas**, som är på för nya projekt. När **Aktivera AI** är av hittas problem i dina mätvärden fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
+**Mätvärden → AI → Inställningar** har två reglage: **Hitta mätvärdesproblem och saknade mätvärden**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Förbättra mätvärden och lägg till de som saknas med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas problem i dina mätvärden fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
 OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem den hittar i dina mätvärden och öppnar en pull request för vart och ett den kan åtgärda. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI direkt varje problem i dina mätvärden och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

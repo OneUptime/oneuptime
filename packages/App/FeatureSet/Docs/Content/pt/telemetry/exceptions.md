@@ -169,7 +169,7 @@ Antes, a IA precisa de três coisas: um provedor de LLM, um repositório conecta
 
 ## Encontrar e corrigir exceções novas ou em alta com IA
 
-A cada 15 minutos o OneUptime procura, nas suas exceções, as novas, as que de repente acontecem com muito mais frequência e os serviços cujas exceções não trazem stack trace, e registra o que encontra como insights de IA, com as evidências. Em seguida, o OneUptime AI analisa cada um e abre um pull request para os que puder corrigir. Nada é mesclado: sua equipe revisa cada pull request.
+A cada 15 minutos o OneUptime procura, nas suas exceções, as novas, as que de repente acontecem com muito mais frequência e os serviços cujas exceções não trazem stack trace, e registra o que encontra como insights de IA, com as evidências. Em seguida, o OneUptime AI analisa cada um e abre um pull request para os que puder corrigir quando a correção está ativada. Nada é mesclado: sua equipe revisa cada pull request.
 
 | Constatação | Quando o OneUptime a registra | O pull request |
 | --- | --- | --- |
@@ -183,13 +183,13 @@ O OneUptime AI abre um por conta própria só para uma exceção lançada no seu
 
 ### Ativar
 
-**Exceções → IA → Configurações** contém a chave **Encontrar e corrigir exceções novas ou em alta**, ativada em projetos novos. Enquanto ela estiver desativada, as exceções novas ou em alta ficam com os insights de IA, como antes: veja [AI SRE](/docs/ai/ai-sre#insights-detecção-proativa). Com **Habilitar IA** desativado, elas continuam sendo encontradas, mas o OneUptime AI não faz nada com elas. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
+**Exceções → IA → Configurações** contém duas chaves: **Encontrar exceções novas ou em alta**, ativada por padrão em todos os projetos (somente leitura; não altera nenhum código), e **Corrigir exceções novas ou em alta com pull requests**, desativada até você ativá-la. Enquanto **Encontrar exceções novas ou em alta** estiver desativada, as exceções novas ou em alta ficam com os insights de IA, como antes: veja [AI SRE](/docs/ai/ai-sre#insights-detecção-proativa). Com **Habilitar IA** desativado, elas continuam sendo encontradas, mas o OneUptime AI não faz nada com elas. Para abrir pull requests, o OneUptime AI precisa de um repositório conectado em [Código](/docs/ai/ai-agent): a página diz primeiro o que falta. O código de cada repositório é alterado no Runner que o repositório escolhe em Código.
 
 O OneUptime AI abre por conta própria no máximo 5 pull requests por dia (UTC), um por constatação, e nunca mais do que o limite de pull requests de IA abertos de um repositório.
 
 ### Regras de IA
 
-Sem regras, o OneUptime AI analisa imediatamente cada exceção que encontra e abre um pull request para cada uma que puder corrigir. As **Regras de IA** em **Mais configurações** restringem isso, em três etapas:
+Sem regra, o OneUptime AI analisa imediatamente cada exceção que encontra e abre um pull request para cada uma que puder corrigir enquanto a correção estiver ativada. As **Regras de IA** em **Mais configurações** restringem isso, em três etapas:
 
 | Etapa | O que ela decide |
 | --- | --- |
