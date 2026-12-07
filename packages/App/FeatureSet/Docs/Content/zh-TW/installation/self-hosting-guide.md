@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 已經在用反向代理，例如 Caddy、Nginx 或負載平衡器？維持 `PROVISION_SSL=false`，設定 `HTTP_PROTOCOL=https` 和 `TRUSTED_PROXY_HOPS=2`，並參閱[使用你自己的反向代理](/docs/installation/docker-compose#使用你自己的反向代理)。
 
-Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
+已經有憑證了，例如來自你自己的憑證授權單位、萬用字元憑證或購買的憑證？維持 `PROVISION_SSL=false`，並參閱[使用你自己的憑證](/docs/installation/docker-compose#use-your-own-certificate)。
 @tab Kubernetes
 在 `values.yaml` 中設定這些值，然後套用它們：
 
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 若要改在你自己的 Ingress 控制器終止 TLS，請保持 `ssl.provision` 關閉，設定 `httpProtocol: https`，並設定 `ingress.enabled: true` 以及你的控制器的 `ingress.className`。這時 chart 會把其閘道的 Service 設為僅限內部，並設定 `trustedProxyHops`，讓 OneUptime 看見每位訪客自己的位址。
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+若要改為提供你已有的憑證，請保持 `ssl.provision` 關閉，並在 `ssl.certificate.existingSecret` 中指定保存該憑證的 `kubernetes.io/tls` Secret：請參閱 [使用你自己的憑證](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)。
 :::
 
 **已生效的標誌：** `https://oneuptime.example.com` 開啟時沒有憑證警告。第一張憑證通常幾分鐘內就會到位。在 `localhost` 上試用 OneUptime？跳過這一步：憑證需要網域名稱。從那時起，Admin Dashboard 中的 OneUptime 健康狀態會檢查人們在這個位址取得的憑證（無論由誰提供），並在瀏覽器拒絕它或它即將到期時以電子郵件通知主要管理員。無法開啟自身位址的伺服器（位於 hairpin NAT 或分割 DNS 之後）會顯示它無法檢查：這時可在任何專案中為該位址建立 SSL 憑證監測器，改從外部監看憑證。
@@ -110,7 +110,7 @@ To serve a certificate you already have instead, keep `ssl.provision` off and na
 
 ## 完成伺服器設定
 
-Admin Dashboard 的 **伺服器設定** 頁面位於 `/admin/setup`，依重要程度列出新伺服器需要的東西。電子郵件、HTTPS 和誰可以註冊是必要的。每位主要管理員的雙重驗證、簡訊和電話、一個全域探測器、備份和更新檢查是建議的：每位主要管理員在 Dashboard 中自己的個人資料裡開啟雙重驗證，在此之前，清單和 OneUptime 健康狀態頁面會列出尚未開啟的人。每一項都有一個按鈕，開啟設定它的地方，而 `npm start` 最後會輸出這個頁面的位址。
+Admin Dashboard 的 **伺服器初始設定** 頁面位於 `/admin/setup`，依重要程度列出新伺服器需要的東西。電子郵件、HTTPS 和誰可以註冊是必要的。每位主要管理員的雙重驗證、簡訊和電話、一個全域探測器、備份和更新檢查是建議的：每位主要管理員在 Dashboard 中自己的個人資料裡開啟雙重驗證，在此之前，清單和 OneUptime 健康狀態頁面會列出尚未開啟的人。每一項都有一個按鈕，開啟設定它的地方，而 `npm start` 最後會輸出這個頁面的位址。OneUptime 每天一次，以及在電子郵件、簡訊和電話、WhatsApp 與 Telegram 的設定儲存後五分鐘內，會詢問這些管道的提供者是否仍接受這台伺服器的認證資訊，而不會傳送任何內容。這個頁面以及 WhatsApp 和 Telegram 的設定頁面會顯示上次檢查的時間，而提供者拒絕了認證資訊的管道會顯示為失敗，並附上提供者的說法，就像在 OneUptime 健康狀態中一樣。
 
 :::steps
 ### 設定電子郵件
