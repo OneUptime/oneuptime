@@ -685,6 +685,12 @@ npm run i18n:check
 git add src/Locales && git commit --no-edit
 ```
 
+The merged files hold both branches' keys, their new keys at the end in sorted
+order. A key one branch moved (into its feature's block, say) stays where that
+branch put it, and the keys that branch added after it go with it. When both
+branches moved the same key, the branch being merged into wins. Otherwise the
+files come out the same whichever branch is merged into which.
+
 When both sides changed one value, a translation wins over an English
 placeholder. Otherwise the branch being merged into wins. A conflict in a
 progress file (`i18n/Progress/<code>.json`) only happens if two branches
