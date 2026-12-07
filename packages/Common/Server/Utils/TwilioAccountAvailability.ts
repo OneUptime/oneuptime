@@ -7,9 +7,13 @@ import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import {
   GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+  GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
   GLOBAL_TWILIO_CONFIG_SELECT,
 } from "./TwilioConfigSelect";
 import CallAndSmsProviders from "../../Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderResolver from "../../Types/CallAndSMS/CallAndSmsProviderResolver";
+import { CallAndSmsProviderType } from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import { ResolvedCallAndSmsProviderConfig } from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import { toServerTwilioConfig } from "./ServerTwilioConfig";
 
 /*
@@ -56,8 +60,47 @@ export default class TwilioAccountAvailability {
         select: {
           ...GLOBAL_TWILIO_CONFIG_SELECT,
           ...GLOBAL_CALL_AND_SMS_GATEWAY_SELECT,
+          ...GLOBAL_SMS_AND_CALL_PROVIDER_SELECT,
         },
       });
+
+    /*
+     * Check independent SMS / Call provider configuration first when a
+     * specific channel kind is requested (or either channel when omitted).
+     */
+    if (globalConfig) {
+      const kindsToCheck: Array<TwilioMessageKind> = kind
+        ? [kind]
+        : [TwilioMessageKind.SMS, TwilioMessageKind.Call];
+
+      let allNonTwilio: boolean = true;
+
+      for (const candidateKind of kindsToCheck) {
+        const activeProvider: CallAndSmsProviderType =
+          CallAndSmsProviderResolver.resolveGlobalProvider(
+            globalConfig,
+            candidateKind,
+          );
+
+        if (activeProvider === CallAndSmsProviderType.Twilio) {
+          allNonTwilio = false;
+          continue;
+        }
+
+        if (
+          CallAndSmsProviderResolver.resolveGlobalNonTwilioConfig(
+            globalConfig,
+            candidateKind,
+          )
+        ) {
+          return true;
+        }
+      }
+
+      if (allNonTwilio && kind) {
+        return false;
+      }
+    }
 
     /*
      * A server that sends through its own gateway has somewhere to send
@@ -109,6 +152,27 @@ export default class TwilioAccountAvailability {
 
     if (TwilioPhoneNumbers.canSend(projectDefaultTwilioConfig, data.kind)) {
       return true;
+    }
+
+    if (!data.projectDefaultTwilioConfig && !projectDefaultTwilioConfig) {
+      try {
+        const projectDefaultProvider:
+          | ResolvedCallAndSmsProviderConfig
+          | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultProviderConfig(
+            data.projectId,
+            data.kind,
+          );
+
+        if (
+          projectDefaultProvider &&
+          projectDefaultProvider.providerType !== CallAndSmsProviderType.Twilio
+        ) {
+          return true;
+        }
+      } catch {
+        // Non-Twilio lookup unavailable (e.g., mocked Twilio-only test); fall through to server check.
+      }
     }
 
     return await TwilioAccountAvailability.isServerAccountSetUp(data.kind);

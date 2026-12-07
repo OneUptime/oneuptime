@@ -12,6 +12,14 @@ import {
 } from "../../../../Server/Utils/AI/Toolbox/ToolTypes";
 import CodeRepositoryService from "../../../../Server/Services/CodeRepositoryService";
 import TelemetryExceptionService from "../../../../Server/Services/TelemetryExceptionService";
+import TelemetrySourceMapService from "../../../../Server/Services/TelemetrySourceMapService";
+import ExceptionStackFrameEnricher from "../../../../Server/Utils/Telemetry/ExceptionStackFrameEnricher";
+import {
+  MinifiedStackFrame,
+  ResolveStackTraceResult,
+  ResolvedStackFrame,
+} from "../../../../Types/Telemetry/SourceMap";
+import SourceMapResolver from "../../../../Server/Utils/Telemetry/SourceMapResolver";
 import GitHubUtil from "../../../../Server/Utils/CodeRepository/GitHub/GitHub";
 import CodeRepositoryModel from "../../../../Models/DatabaseModels/CodeRepository";
 import CodeRepositoryConnection from "../../../../Models/DatabaseModels/CodeRepositoryConnection";
@@ -657,6 +665,102 @@ describe("find_code_for_exception", () => {
         ctx,
       ),
     ).rejects.toThrow(/No exception found/);
+  });
+
+  test("resolves minified JS/TS stack frames through source maps so original files open with read_code_file and include snippets", async () => {
+    ExceptionStackFrameEnricher.clearCache();
+    const serviceId: ObjectID = new ObjectID(
+      "33333333-3333-4333-8333-333333333333",
+    );
+    const fixtureMap: string = JSON.stringify({
+      version: 3,
+      file: "main.abc123.js",
+      names: ["greet", "name", "onSelect"],
+      sources: ["webpack://storefront/./src/greet.ts"],
+      sourcesContent: [
+        [
+          "export function greet(user) {",
+          "  const name = user.name;",
+          "  return `Hello, ${name}!`;",
+          "}",
+          "",
+          "export function onSelect(item) {",
+          "  return greet(item.owner);",
+          "}",
+        ].join("\n"),
+      ],
+      mappings: "AAAgBA,oBACRC,yBAIQC,eACPF",
+    });
+
+    const exception: TelemetryException = new TelemetryException();
+    exception._id = ObjectID.generate().toString();
+    exception.message = "Cannot read properties of undefined";
+    exception.exceptionType = "TypeError";
+    exception.occuranceCount = 19;
+    exception.primaryEntityId = serviceId;
+    exception.lastSeenInRelease = "web-4.0.0";
+    exception.stackTrace =
+      "TypeError: Cannot read properties of undefined\n    at e.onSelect (https://shop.example.com/assets/main.abc123.js:1:46)";
+
+    jest
+      .spyOn(TelemetryExceptionService, "findOneById")
+      .mockResolvedValue(exception as never);
+    jest
+      .spyOn(TelemetrySourceMapService, "resolveFramesForService")
+      .mockImplementation(
+        async (data: {
+          projectId: ObjectID;
+          serviceId: ObjectID;
+          serviceVersion: string;
+          frames: Array<MinifiedStackFrame>;
+        }): Promise<ResolveStackTraceResult> => {
+          const resolved: Array<ResolvedStackFrame> =
+            SourceMapResolver.resolveFrames(data.frames, [
+              { bundlePath: "assets/main.abc123.js", content: fixtureMap },
+            ]);
+          return {
+            frames: resolved,
+            resolvedCount: 1,
+            sourceMapCount: 1,
+            sourceMapsSkippedForSize: 0,
+          };
+        },
+      );
+
+    mockRepositories([buildRepository()]);
+    const resolveRepoSpy: jest.SpiedFunction<
+      typeof CodeRepositoryService.resolveRepositoryForException
+    > = jest
+      .spyOn(CodeRepositoryService, "resolveRepositoryForException")
+      .mockResolvedValue({
+        codeRepositoryId: REPO_ID.toString(),
+        organizationName: "acme",
+        repositoryName: "checkout",
+        servicePathInRepository: null,
+        method: "stack-trace",
+        evidence: "Matched src/greet.ts in acme/checkout",
+      });
+    jest
+      .spyOn(GitHubUtil, "getRepositoryTreePaths")
+      .mockResolvedValue(["src/greet.ts", "src/index.ts"]);
+
+    const result: ToolExecutionResult = await FindCodeForExceptionTool.execute(
+      { exceptionId: exception._id },
+      ctx,
+    );
+
+    expect(resolveRepoSpy.mock.calls[0]![0].resolvedFrames).toHaveLength(1);
+    expect(
+      resolveRepoSpy.mock.calls[0]![0].resolvedFrames![0]!.originalFileName,
+    ).toBe("src/greet.ts");
+    expect(result.dataForLlm).toContain("file=src/greet.ts");
+    expect(result.dataForLlm).toContain("line=6");
+    expect(result.dataForLlm).toContain("function=onSelect");
+    expect(result.dataForLlm).toContain("openableWithReadCodeFile=true");
+    expect(result.dataForLlm).toContain("sourceMapResolved=true");
+    expect(result.dataForLlm).toContain("resolved source snippets:");
+    expect(result.dataForLlm).toContain("export function onSelect(item)");
+    ExceptionStackFrameEnricher.clearCache();
   });
 });
 

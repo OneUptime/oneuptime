@@ -356,6 +356,9 @@ import "./Jobs/AutoRemediation/VerifyRemediations";
 // AI Insights — preventive telemetry scan (deterministic, no LLM).
 import "./Jobs/AIInsight/ScanForInsights";
 
+// AI Adaptive Autonomy — eval-to-policy rule demotion, promotion readiness, and detector noise tuning.
+import "./Jobs/AI/EvaluateAdaptiveAutonomy";
+
 // LLM observability — daily cost budget evaluation over LLM spans.
 import "./Jobs/Llm/EvaluateLlmCostBudgets";
 

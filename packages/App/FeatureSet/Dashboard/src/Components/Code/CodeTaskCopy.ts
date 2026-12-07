@@ -130,6 +130,10 @@ export const CODE_TASK_RECIPE_LABELS: Record<string, string> = {
   [CodeFixTaskType.FixSensitiveDataInTelemetry]: translationKey(
     "Fix Sensitive Data in Telemetry",
   ),
+  // FinOps-to-Code right-sizing pull request (#13211).
+  [CodeFixTaskType.FixCostOptimization]: translationKey(
+    "Optimize Infrastructure Cost",
+  ),
 };
 
 export function getRecipeLabel(recipe: string | undefined): string {

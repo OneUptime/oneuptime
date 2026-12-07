@@ -23,6 +23,19 @@ import {
   isDigitCode,
   isWordCode,
 } from "../../../Utils/RegExpCharacterClasses";
+import { ResolvedStackFrame } from "../../../Types/Telemetry/SourceMap";
+import CodeHostText from "./CodeHost/CodeHostText";
+import { CodeHostHttpError } from "./CodeHost/CodeHostHttp";
+
+/*
+ * Validates and normalizes an optional deployed commit SHA (7..64 hex chars).
+ * Returns null for branch names, empty strings, path traversal, or non-hex input.
+ */
+export function normalizeCommitSha(
+  commitSha: string | null | undefined,
+): string | null {
+  return CodeHostText.normalizeCommitSha(commitSha);
+}
 
 const WINDOWS_DRIVE_RE: RegExp = /^[A-Za-z]:\//;
 const FILE_EXTENSION_RE: RegExp = /\.[A-Za-z0-9]+$/;
@@ -48,6 +61,10 @@ export interface RepoResolution {
   servicePathInRepository: string | null;
   method: "stack-trace" | "name-match" | "only-repository";
   evidence: string; // human-readable, e.g. 'Matched src/billing/charge.ts in acme/checkout'
+  // Set when a commitSha-pinned lookup was requested: which ref was actually read.
+  resolvedRef?: string | undefined;
+  // True when the winning repository's tree was read at the requested commitSha.
+  isCommitPinned?: boolean | undefined;
 }
 
 // Stack top is most relevant — anything past this is noise.
@@ -363,16 +380,22 @@ interface RepositoryMatchState {
   basenameCounts: Map<string, number>;
   treePathsByBasename: Map<string, Array<string>>;
   matches: Array<CandidateSuffixMatch>;
+  resolvedRef: string;
+  isCommitPinned: boolean;
 }
 
 type BuildRepositoryMatchStateFunction = (
   repository: ResolvableRepository,
   treePaths: Array<string>,
+  resolvedRef?: string,
+  isCommitPinned?: boolean,
 ) => RepositoryMatchState;
 
 const buildRepositoryMatchState: BuildRepositoryMatchStateFunction = (
   repository: ResolvableRepository,
   treePaths: Array<string>,
+  resolvedRef?: string,
+  isCommitPinned?: boolean,
 ): RepositoryMatchState => {
   const basenameCounts: Map<string, number> = new Map();
   const treePathsByBasename: Map<string, Array<string>> = new Map();
@@ -399,6 +422,8 @@ const buildRepositoryMatchState: BuildRepositoryMatchStateFunction = (
     basenameCounts,
     treePathsByBasename,
     matches: [],
+    resolvedRef: resolvedRef || repository.mainBranchName || "main",
+    isCommitPinned: Boolean(isCommitPinned),
   };
 };
 
@@ -568,11 +593,13 @@ const deepestCommonPrefix: DeepestCommonPrefixFunction = (
 type ResolveViaStackTraceFunction = (
   candidatePaths: Array<string>,
   states: Array<RepositoryMatchState>,
+  includeRefMetadata?: boolean,
 ) => RepoResolution | null;
 
 const resolveViaStackTrace: ResolveViaStackTraceFunction = (
   candidatePaths: Array<string>,
   states: Array<RepositoryMatchState>,
+  includeRefMetadata: boolean = false,
 ): RepoResolution | null => {
   for (const state of states) {
     for (const candidatePath of candidatePaths) {
@@ -673,14 +700,123 @@ const resolveViaStackTrace: ResolveViaStackTraceFunction = (
     evidence: `Matched ${matchedSuffixes.join(", ")} in ${
       winner.repository.organizationName
     }/${winner.repository.repositoryName}`,
+    ...(includeRefMetadata
+      ? {
+          resolvedRef: winner.resolvedRef,
+          isCommitPinned: winner.isCommitPinned,
+        }
+      : {}),
   };
 };
+
+export type StackTraceEnricherFunction = (
+  stackTrace: string,
+) => Promise<Array<ResolvedStackFrame> | string | null>;
+
+const SCHEME_PREFIX_RE: RegExp = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+const LEADING_RELATIVE_SEGMENTS_RE: RegExp = /^(\.\.?\/)+/;
+
+function cleanResolvedFramePath(rawPath: string): string {
+  let cleaned: string = (rawPath || "").trim().replace(/\\/g, "/");
+
+  const schemeMatch: RegExpMatchArray | null = cleaned.match(SCHEME_PREFIX_RE);
+  if (schemeMatch) {
+    const afterScheme: string = cleaned.substring(schemeMatch[0].length);
+    const firstSlash: number = afterScheme.indexOf("/");
+    cleaned = firstSlash >= 0 ? afterScheme.substring(firstSlash + 1) : "";
+  }
+
+  const queryIndex: number = cleaned.indexOf("?");
+  if (queryIndex >= 0) {
+    cleaned = cleaned.substring(0, queryIndex);
+  }
+
+  const hashIndex: number = cleaned.indexOf("#");
+  if (hashIndex >= 0) {
+    cleaned = cleaned.substring(0, hashIndex);
+  }
+
+  return cleaned.replace(LEADING_RELATIVE_SEGMENTS_RE, "");
+}
+
+export type ExtractCandidatePathsFromResolvedFramesFunction = (
+  frames: Array<ResolvedStackFrame>,
+) => Array<string>;
+
+/*
+ * Extracts repository-matchable candidate paths from source-map-resolved stack
+ * frames (top of stack first), preferring originalFileName when resolved and
+ * falling back to the raw fileName for unresolved frames. Dependency paths
+ * (node_modules, vendor, etc.) are filtered out by normalizeCandidatePath.
+ */
+export const extractCandidatePathsFromResolvedFrames: ExtractCandidatePathsFromResolvedFramesFunction =
+  (frames: Array<ResolvedStackFrame>): Array<string> => {
+    const candidates: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const frame of frames) {
+      const rawPath: string =
+        frame.resolved && frame.originalFileName
+          ? frame.originalFileName
+          : frame.fileName;
+
+      if (!rawPath) {
+        continue;
+      }
+
+      const normalized: string | null = normalizeCandidatePath(
+        cleanResolvedFramePath(rawPath),
+      );
+
+      if (!normalized || seen.has(normalized)) {
+        continue;
+      }
+
+      seen.add(normalized);
+      candidates.push(normalized);
+
+      if (candidates.length >= MAX_CANDIDATE_PATHS) {
+        return candidates;
+      }
+    }
+
+    return candidates;
+  };
+
+function mergeCandidatePaths(
+  primary: Array<string>,
+  secondary: Array<string>,
+): Array<string> {
+  const merged: Array<string> = [];
+  const seen: Set<string> = new Set<string>();
+
+  for (const path of [...primary, ...secondary]) {
+    if (!path || seen.has(path)) {
+      continue;
+    }
+
+    seen.add(path);
+    merged.push(path);
+
+    if (merged.length >= MAX_CANDIDATE_PATHS) {
+      break;
+    }
+  }
+
+  return merged;
+}
 
 export type ResolveRepositoryForExceptionFixFunction = (data: {
   stackTrace: string | null;
   serviceName: string | null;
   repositories: Array<ResolvableRepository>;
-  getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+  getTreePaths: (
+    repo: ResolvableRepository,
+    ref?: string,
+  ) => Promise<Array<string>>;
+  resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+  enrichStackTrace?: StackTraceEnricherFunction | undefined;
+  commitSha?: string | null | undefined;
 }) => Promise<RepoResolution | null>;
 
 export const resolveRepositoryForExceptionFix: ResolveRepositoryForExceptionFixFunction =
@@ -688,14 +824,24 @@ export const resolveRepositoryForExceptionFix: ResolveRepositoryForExceptionFixF
     stackTrace: string | null;
     serviceName: string | null;
     repositories: Array<ResolvableRepository>;
-    getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+    getTreePaths: (
+      repo: ResolvableRepository,
+      ref?: string,
+    ) => Promise<Array<string>>;
+    resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+    enrichStackTrace?: StackTraceEnricherFunction | undefined;
+    commitSha?: string | null | undefined;
   }): Promise<RepoResolution | null> => {
     return await createRepositoryResolver({
       repositories: data.repositories,
       getTreePaths: data.getTreePaths,
+      enrichStackTrace: data.enrichStackTrace,
+      ...(data.commitSha !== undefined ? { commitSha: data.commitSha } : {}),
     }).resolve({
       stackTrace: data.stackTrace,
       serviceName: data.serviceName,
+      resolvedFrames: data.resolvedFrames,
+      ...(data.commitSha !== undefined ? { commitSha: data.commitSha } : {}),
     });
   };
 
@@ -710,71 +856,198 @@ export interface RepositoryResolver {
   resolve(data: {
     stackTrace: string | null;
     serviceName: string | null;
+    resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+    enrichStackTrace?: StackTraceEnricherFunction | undefined;
+    commitSha?: string | null | undefined;
   }): Promise<RepoResolution | null>;
 }
 
 export type CreateRepositoryResolverFunction = (data: {
   repositories: Array<ResolvableRepository>;
-  getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+  getTreePaths: (
+    repo: ResolvableRepository,
+    ref?: string,
+  ) => Promise<Array<string>>;
+  enrichStackTrace?: StackTraceEnricherFunction | undefined;
+  commitSha?: string | null | undefined;
 }) => RepositoryResolver;
 
 export const createRepositoryResolver: CreateRepositoryResolverFunction =
   (data: {
     repositories: Array<ResolvableRepository>;
-    getTreePaths: (repo: ResolvableRepository) => Promise<Array<string>>;
+    getTreePaths: (
+      repo: ResolvableRepository,
+      ref?: string,
+    ) => Promise<Array<string>>;
+    enrichStackTrace?: StackTraceEnricherFunction | undefined;
+    commitSha?: string | null | undefined;
   }): RepositoryResolver => {
-    let indexedTrees: Promise<Array<RepositoryMatchState>> | null = null;
+    const indexedTreesByRef: Map<
+      string,
+      Promise<Array<RepositoryMatchState>>
+    > = new Map<string, Promise<Array<RepositoryMatchState>>>();
 
     /*
      * Every repository's tree, indexed - fetched on the first stack trace
-     * that has a candidate path, and kept. A repository whose tree fetch
-     * fails is left out; the others are still tried.
+     * that has a candidate path, and kept per ref. When a validated commitSha
+     * is requested, each repository tries that commit first and automatically
+     * falls back to its mainBranchName if the commit is unavailable/404 or
+     * fails (never masking credential refusals). A repository whose tree fetch
+     * still fails is left out; the others are still tried.
      */
-    const getIndexedTrees: () => Promise<
-      Array<RepositoryMatchState>
-    > = (): Promise<Array<RepositoryMatchState>> => {
-      if (!indexedTrees) {
-        indexedTrees = Promise.all(
-          data.repositories.map(
-            async (
-              repository: ResolvableRepository,
-            ): Promise<RepositoryMatchState | null> => {
-              try {
-                const treePaths: Array<string> =
-                  await data.getTreePaths(repository);
-                return buildRepositoryMatchState(repository, treePaths);
-              } catch {
-                return null;
-              }
-            },
-          ),
-        ).then(
-          (
-            fetched: Array<RepositoryMatchState | null>,
-          ): Array<RepositoryMatchState> => {
-            return fetched.filter(
-              (
-                state: RepositoryMatchState | null,
-              ): state is RepositoryMatchState => {
-                return state !== null;
-              },
-            );
-          },
-        );
+    const getIndexedTrees: (
+      validatedSha: string | null,
+    ) => Promise<Array<RepositoryMatchState>> = (
+      validatedSha: string | null,
+    ): Promise<Array<RepositoryMatchState>> => {
+      const cacheKey: string = validatedSha || "";
+      const existing: Promise<Array<RepositoryMatchState>> | undefined =
+        indexedTreesByRef.get(cacheKey);
+
+      if (existing) {
+        return existing;
       }
 
-      return indexedTrees;
+      const pending: Promise<Array<RepositoryMatchState>> = Promise.all(
+        data.repositories.map(
+          async (
+            repository: ResolvableRepository,
+          ): Promise<RepositoryMatchState | null> => {
+            const fallbackBranch: string = repository.mainBranchName || "main";
+
+            if (validatedSha) {
+              try {
+                const pinnedTreePaths: Array<string> = await data.getTreePaths(
+                  repository,
+                  validatedSha,
+                );
+                return buildRepositoryMatchState(
+                  repository,
+                  pinnedTreePaths,
+                  validatedSha,
+                  true,
+                );
+              } catch (error) {
+                if (
+                  error instanceof CodeHostHttpError &&
+                  error.isCredentialRefusal()
+                ) {
+                  return null;
+                }
+
+                // Fall back to mainBranchName when commitSha is absent/404/shallow.
+                try {
+                  const fallbackTreePaths: Array<string> =
+                    await data.getTreePaths(repository, fallbackBranch);
+                  return buildRepositoryMatchState(
+                    repository,
+                    fallbackTreePaths,
+                    fallbackBranch,
+                    false,
+                  );
+                } catch {
+                  return null;
+                }
+              }
+            }
+
+            try {
+              const treePaths: Array<string> =
+                await data.getTreePaths(repository);
+              return buildRepositoryMatchState(
+                repository,
+                treePaths,
+                fallbackBranch,
+                false,
+              );
+            } catch {
+              return null;
+            }
+          },
+        ),
+      ).then(
+        (
+          fetched: Array<RepositoryMatchState | null>,
+        ): Array<RepositoryMatchState> => {
+          return fetched.filter(
+            (
+              state: RepositoryMatchState | null,
+            ): state is RepositoryMatchState => {
+              return state !== null;
+            },
+          );
+        },
+      );
+
+      indexedTreesByRef.set(cacheKey, pending);
+
+      return pending;
     };
 
     return {
       resolve: async (facts: {
         stackTrace: string | null;
         serviceName: string | null;
+        resolvedFrames?: Array<ResolvedStackFrame> | null | undefined;
+        enrichStackTrace?: StackTraceEnricherFunction | undefined;
+        commitSha?: string | null | undefined;
       }): Promise<RepoResolution | null> => {
+        const requestedCommitSha: string | null | undefined =
+          facts.commitSha !== undefined ? facts.commitSha : data.commitSha;
+        const hasCommitRequest: boolean = requestedCommitSha !== undefined;
+        const validatedSha: string | null =
+          normalizeCommitSha(requestedCommitSha);
+
         // Method 1 — stack trace vs. repository trees.
-        if (facts.stackTrace && data.repositories.length > 0) {
-          const candidatePaths: Array<string> =
-            extractCandidatePathsFromStackTrace(facts.stackTrace);
+        if (
+          data.repositories.length > 0 &&
+          (facts.stackTrace ||
+            (facts.resolvedFrames && facts.resolvedFrames.length > 0))
+        ) {
+          const rawCandidates: Array<string> = facts.stackTrace
+            ? extractCandidatePathsFromStackTrace(facts.stackTrace)
+            : [];
+
+          let candidatePaths: Array<string> = rawCandidates;
+
+          if (facts.resolvedFrames && facts.resolvedFrames.length > 0) {
+            candidatePaths = mergeCandidatePaths(
+              extractCandidatePathsFromResolvedFrames(facts.resolvedFrames),
+              rawCandidates,
+            );
+          } else if (facts.stackTrace) {
+            const enricher: StackTraceEnricherFunction | undefined =
+              facts.enrichStackTrace || data.enrichStackTrace;
+
+            if (enricher) {
+              try {
+                const enriched: Array<ResolvedStackFrame> | string | null =
+                  await enricher(facts.stackTrace);
+
+                if (Array.isArray(enriched) && enriched.length > 0) {
+                  const hasResolved: boolean = enriched.some(
+                    (frame: ResolvedStackFrame): boolean => {
+                      return frame.resolved;
+                    },
+                  );
+
+                  if (hasResolved) {
+                    candidatePaths = mergeCandidatePaths(
+                      extractCandidatePathsFromResolvedFrames(enriched),
+                      rawCandidates,
+                    );
+                  }
+                } else if (typeof enriched === "string" && enriched.trim()) {
+                  candidatePaths = mergeCandidatePaths(
+                    extractCandidatePathsFromStackTrace(enriched),
+                    rawCandidates,
+                  );
+                }
+              } catch {
+                // Fall back gracefully to raw stack-trace paths.
+              }
+            }
+          }
 
           // No candidates → no reason to fetch any tree.
           if (candidatePaths.length > 0) {
@@ -784,7 +1057,7 @@ export const createRepositoryResolver: CreateRepositoryResolverFunction =
              * matches.
              */
             const states: Array<RepositoryMatchState> = (
-              await getIndexedTrees()
+              await getIndexedTrees(validatedSha)
             ).map((state: RepositoryMatchState): RepositoryMatchState => {
               return { ...state, matches: [] };
             });
@@ -792,6 +1065,7 @@ export const createRepositoryResolver: CreateRepositoryResolverFunction =
             const resolution: RepoResolution | null = resolveViaStackTrace(
               candidatePaths,
               states,
+              hasCommitRequest,
             );
 
             if (resolution) {
@@ -803,6 +1077,7 @@ export const createRepositoryResolver: CreateRepositoryResolverFunction =
         return resolveWithoutStackTrace({
           serviceName: facts.serviceName,
           repositories: data.repositories,
+          includeRefMetadata: hasCommitRequest,
         });
       },
     };
@@ -811,12 +1086,14 @@ export const createRepositoryResolver: CreateRepositoryResolverFunction =
 type ResolveWithoutStackTraceFunction = (data: {
   serviceName: string | null;
   repositories: Array<ResolvableRepository>;
+  includeRefMetadata?: boolean | undefined;
 }) => RepoResolution | null;
 
 // Methods 2 and 3, for facts no stack trace resolved.
 const resolveWithoutStackTrace: ResolveWithoutStackTraceFunction = (data: {
   serviceName: string | null;
   repositories: Array<ResolvableRepository>;
+  includeRefMetadata?: boolean | undefined;
 }): RepoResolution | null => {
   // Method 2 — exact service-name match (score 3, unique) via the suggester.
   if (data.serviceName) {
@@ -858,6 +1135,12 @@ const resolveWithoutStackTrace: ResolveWithoutStackTraceFunction = (data: {
           servicePathInRepository: null,
           method: "name-match",
           evidence: exactMatch.reason,
+          ...(data.includeRefMetadata
+            ? {
+                resolvedRef: repository.mainBranchName || "main",
+                isCommitPinned: false,
+              }
+            : {}),
         };
       }
     }
@@ -874,6 +1157,12 @@ const resolveWithoutStackTrace: ResolveWithoutStackTraceFunction = (data: {
       servicePathInRepository: null,
       method: "only-repository",
       evidence: "Only repository connected to this project",
+      ...(data.includeRefMetadata
+        ? {
+            resolvedRef: onlyRepository.mainBranchName || "main",
+            isCommitPinned: false,
+          }
+        : {}),
     };
   }
 

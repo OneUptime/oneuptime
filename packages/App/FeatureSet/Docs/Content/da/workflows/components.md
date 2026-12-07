@@ -94,12 +94,15 @@ Generér ét tekstsvar ud fra en prompt og valgfri JSON-kontekst. Blokken bruger
 | **Kontekst**               | Valgfri JSON, du bevidst sender med. Den tilføjes efter en eksplicit markering for beskedens slutning og behandles som upålidelige data.                          |
 | **Temperatur**           | Under **Flere felter**. Variation fra `0` til `1`; standardværdien er `0.2`, for forudsigelig automatik. Nuværende Claude-modeller, Opus 4.7 og nyere og alle Claude 5-modeller, vælger selv deres sampling: OneUptime udelader **Temperatur** fra deres forespørgsler, så den har ingen virkning på dem. |
 | **Maksimalt antal output-tokens** | Under **Flere felter**. Fra `1` til `4096`; standardværdien er `1024`.                                                                                           |
+| **Brug observabilitetsværktøjer** | Under **Flere felter**. Slået fra som standard. Når det er slået til, kan modellen køre afgrænsede skrivebeskyttede forespørgsler mod dette projekts protokoller, metrikker, spor, undtagelser, hændelser, SLOs og seneste ændringer. |
+| **Maksimalt antal trin** | Under **Flere felter**, når **Brug observabilitetsværktøjer** er slået til. Fra `1` til `15`; standard er `5`. |
+| **Output-JSON-skema** | Under **Flere felter**. Valgfrit JSON-skema. Når det er angivet, parses og valideres svaret mod skemaet og returneres i **Struktureret output**. |
 
 System Instructions, Prompt og den serialiserede Context er tilsammen begrænset til 50.000 tegn. Et billede, der er indlejret i dem som base64, som et skærmbillede fra en syntetisk monitor i en hændelses beskrivelse, erstattes af en kort note som `[image omitted: PNG, 340 KB]`, før de måles, fordi modellen læser tekst, ikke billeder. Kørslens log siger, hvad der blev udeladt. Forespørgslen til udbyderen varer højst 60 sekunder og forsøges én gang. Højst tre AI-forespørgsler fra arbejdsgange kan køre samtidig pr. projekt.
 
-Den returnerer **Svar** (den genererede tekst), **Udbyder** og **Model** (det, der svarede), **Tokens i alt** og **Fuldførelsestokens** (forbruget, som udbyderen rapporterede), **LLM-log-ID** (kaldets post i AI-loggene) og **Fejl**.
+Den returnerer **Svar** (den genererede tekst), **Struktureret output** (valideret JSON når **Output-JSON-skema** er angivet), **Udbyder** og **Model** (det, der svarede), **Tokens i alt** og **Fuldførelsestokens** (forbruget, som udbyderen rapporterede), **Værktøjskald** og **Brugte trin** (skrivebeskyttet værktøjsbrug og modelrunder), **LLM-log-ID** (kaldets post i AI-loggene) og **Fejl**.
 
-Forbind **Succes** til de blokke, der bruger svaret, og **Fejl** til en reserveløsning: fejl i validering, adgang, udbyder, budget, fakturering og timeout tager alle den vej. Blokken sender ingen værktøjer, så modellen kan ikke selv forespørge OneUptime, kalde API'er eller ændre data.
+Forbind **Succes** til de blokke, der bruger svaret, og **Fejl** til en reserveløsning: fejl i validering, adgang, udbyder, budget, fakturering og timeout tager alle den vej. Som standard sender blokken ingen værktøjer; når **Brug observabilitetsværktøjer** er slået til, er kun skrivebeskyttede OneUptime-forespørgsler tilgængelige, så modellen ikke selv kan ændre data eller kalde eksterne API'er.
 
 > [!WARNING]
 > Modellens output er upålidelig tekst. Gennemgå det, før det når kunder, og lad aldrig fri AI-tekst alene afgøre en destruktiv handling. Se [AI-komponenter](/docs/workflows/configuration#ai-komponenter) for, hvad der sendes til udbyderen, hvad der logges, og hvad det koster.

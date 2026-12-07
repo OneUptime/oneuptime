@@ -1,4 +1,6 @@
 import { IncidentAlertAiSubjectKind } from "./IncidentAlertAiLogs";
+import FixProductionStatus from "./FixProductionStatus";
+import { FixReproductionEvidence } from "./FixReproductionStatus";
 
 /*
  * What a merged fix's production check measured before the fix
@@ -312,6 +314,96 @@ export interface MissingStackTraceFixBaseline {
   to: string;
 }
 
+// Which kind of resource a CostOptimization production watch tracks.
+export enum CostOptimizationBaselineKind {
+  KubernetesWorkload = "KubernetesWorkload",
+  CloudResource = "CloudResource",
+}
+
+/*
+ * CostOptimization (#13211): pre-merge cost/allocation and reliability
+ * baseline captured once on the first check after a right-sizing PR merges,
+ * then compared post-deploy against both realized savings and reliability
+ * guardrails (OOMKills, CPU throttling, p99 latency).
+ */
+export interface CostOptimizationFixBaseline {
+  kind: CostOptimizationBaselineKind;
+  // Human-readable target label (workload/container or cloud resource name).
+  targetName: string;
+  // Kubernetes coordinates, when kind is KubernetesWorkload.
+  kubernetesClusterId?: string | undefined;
+  clusterName?: string | undefined;
+  namespace?: string | undefined;
+  controllerKind?: string | undefined;
+  controllerName?: string | undefined;
+  containerName?: string | undefined;
+  // Cloud resource coordinates, when kind is CloudResource.
+  cloudAccountId?: string | undefined;
+  cloudResourceId?: string | undefined;
+  resourceId?: string | undefined;
+  // Telemetry service linked to this workload/resource for p99 latency guardrails.
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  // Expected cost or allocation reduction in percent (0-100).
+  expectedSavingsPercent: number;
+  // Pre-merge cost and request allocation baseline figures over [from, to].
+  baselineCpuRequestCores?: number | undefined;
+  baselineMemoryRequestBytes?: number | undefined;
+  baselineMonthlyCostUsd?: number | undefined;
+  costSampleCount: number;
+  // Pre-merge reliability guardrail baseline figures over [from, to].
+  baselineOomKillCount: number;
+  baselineCpuThrottlingPercent?: number | undefined;
+  baselineCpuThrottlingSamples?: number | undefined;
+  baselineP99LatencyMs?: number | undefined;
+  baselineLatencySpanCount?: number | undefined;
+  // ISO-8601: the window measured before the merge.
+  from: string;
+  to: string;
+}
+
+/*
+ * Production verdict comment posted back on the merged pull request once
+ * FixProductionVerifier settles a terminal Verified or Regressed verdict
+ * (Issue #13180). Persisted inside productionBaseline JSONB so comments are
+ * deduplicated (and edited in place if Verified later becomes Regressed)
+ * without Postgres schema changes.
+ */
+export interface FixProductionVerdictCommentEvidence {
+  status: FixProductionStatus;
+  commentId: number;
+  commentUrl?: string | undefined;
+  posting: "Review" | "Link";
+  postedAt: string;
+}
+
+/*
+ * Git revert pull request opened directly via CodeHostWriter or queued via
+ * CodeTaskRuns for a regressed merged fix (Issue #13180).
+ */
+export interface FixProductionRevertEvidence {
+  mode: "Opened" | "Queued";
+  branchName?: string | undefined;
+  pullRequestUrl?: string | undefined;
+  pullRequestNumber?: number | undefined;
+  commitSha?: string | undefined;
+  aiRunId?: string | undefined;
+  triggeredByUserId?: string | undefined;
+  createdAt: string;
+}
+
+/*
+ * Bounded Round-2 code-fix run queued after a merged fix regressed in
+ * production (Issue #13180). Automatic follow-ups are capped at 1 per
+ * original fix.
+ */
+export interface FixProductionFollowUpEvidence {
+  aiRunId: string;
+  trigger: "automatic" | "manual";
+  triggeredByUserId?: string | undefined;
+  queuedAt: string;
+}
+
 export interface FixProductionBaseline {
   performance?: PerformanceFixBaseline | undefined;
   recurrence?: RecurrenceFixBaseline | undefined;
@@ -323,6 +415,16 @@ export interface FixProductionBaseline {
   metricHealth?: MetricHealthFixBaseline | undefined;
   operationFailure?: OperationFailureFixBaseline | undefined;
   missingStackTrace?: MissingStackTraceFixBaseline | undefined;
+  costOptimization?: CostOptimizationFixBaseline | undefined;
+  verdictComment?: FixProductionVerdictCommentEvidence | undefined;
+  revert?: FixProductionRevertEvidence | undefined;
+  round2FollowUp?: FixProductionFollowUpEvidence | undefined;
+  /*
+   * Pre-PR Red-to-Green reproduction verification evidence recorded when the
+   * pull request opens (issue #13198). Preserved when a post-merge production
+   * baseline is written alongside it.
+   */
+  reproduction?: FixReproductionEvidence | undefined;
 }
 
 export default FixProductionBaseline;

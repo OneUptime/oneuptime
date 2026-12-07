@@ -6,6 +6,9 @@ import { CodeHost, CodeHostCapability } from "../CodeRepository/CodeHost";
 import CodeRepositoryType from "../CodeRepository/CodeRepositoryType";
 import { ProductionReviewCaughtLeak } from "../CodeRepository/ProductionReviewSensitiveData";
 import { CodeTaskBranchName, CodeTaskRequest } from "./CodeTask";
+import FixProductionCheck, {
+  FixProductionCheckHelper,
+} from "./FixProductionCheck";
 import {
   ProductionReviewPosting,
   ProductionReviewTrigger,
@@ -737,6 +740,11 @@ export interface CodeFixTaskContext {
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | undefined;
   /*
+   * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+   * (CodeFixTaskType.FixCostOptimization, #13211).
+   */
+  costOptimizationFix?: CostOptimizationFixTaskContext | undefined;
+  /*
    * GitHubPullRequestProductionReview: what the pull request's review was
    * asked to do, and what it keeps between reviews. `github` names a
    * GitHub pull request, `codeHostPullRequest` one on any other host.
@@ -782,6 +790,19 @@ export interface CodeFixTaskContext {
    * or `codeHostPullRequest` (for GitLab/Forgejo MRs/PRs).
    */
   ciFailureAutoRepair?: CiFailureAutoRepairTaskContext | undefined;
+  /*
+   * Round-2 code-fix run triggered after a merged AI fix PR regressed in
+   * production (Issue #13180). Persisted inside AIRun.taskContext so automatic
+   * follow-ups are strictly capped at 1 per original fix and never chain into
+   * Round-3.
+   */
+  regressionFollowUp?: FixRegressionFollowUpTaskContext | undefined;
+  /*
+   * Deterministic Git revert PR task queued via Runner when direct CodeHost
+   * revert is ineligible (e.g. added/renamed files or subsequent edits on the
+   * target branch) (Issue #13180).
+   */
+  gitRevert?: GitRevertTaskContext | undefined;
 }
 
 export enum CiFailureRepairTriggerSource {
@@ -1192,6 +1213,508 @@ export function getCodeHostCommandConversationNumber(
   command: CodeHostCommandTaskContext,
 ): number {
   return (command.pullRequestNumber ?? command.issueNumber)!;
+}
+
+export enum FixRegressionFollowUpTrigger {
+  Automatic = "automatic",
+  Manual = "manual",
+}
+
+/*
+ * Context for a Round-2 code-fix run queued after a merged OneUptime AI fix
+ * regressed in production (Issue #13180). Stored inside AIRun.taskContext so
+ * prior follow-up attempts per original fix can be counted, deduplicated, and
+ * capped without Postgres schema changes.
+ */
+export interface FixRegressionFollowUpTaskContext {
+  // Original regressed AIAgentTaskPullRequest row id.
+  originalPullRequestId: string;
+  // Originating AIRun id of the regressed pull request, when present.
+  originalAiRunId?: string | undefined;
+  // Pull request number, URL, and merge commit SHA of the failed Round-1 fix.
+  originalPullRequestNumber?: number | undefined;
+  originalPullRequestUrl?: string | undefined;
+  originalMergeCommitSha?: string | undefined;
+  // 2 for the Round-2 follow-up; prevents Round-2 -> Round-3 auto chains.
+  roundNumber: number;
+  trigger: FixRegressionFollowUpTrigger;
+  productionCheck?: FixProductionCheck | undefined;
+  // Bounded, redacted summaries assembled at follow-up queue time.
+  regressionSummary: string;
+  previousDiffSummary?: string | undefined;
+  postDeployTelemetrySummary?: string | undefined;
+  deployedVersion?: string | undefined;
+  deployedCommitSha?: string | undefined;
+}
+
+export interface GitRevertTaskContext {
+  originalPullRequestId: string;
+  originalPullRequestNumber?: number | undefined;
+  originalMergeCommitSha: string;
+  revertBranchName: string;
+  baseBranchName: string;
+}
+
+// Which kind of resource a FixCostOptimization PR right-sizes (#13211).
+export enum CostOptimizationTargetKind {
+  KubernetesWorkload = "KubernetesWorkload",
+  CloudResource = "CloudResource",
+}
+
+// Current vs recommended sizing and safety headroom floors.
+export interface CostOptimizationResourceSizing {
+  // Kubernetes CPU requests (cores, e.g. 2.0 -> 0.5).
+  currentCpuCores?: number | undefined;
+  recommendedCpuCores?: number | undefined;
+  observedCpuP95Cores?: number | undefined;
+  // Non-negotiable minimum safe CPU floor (observed peak/P95 + headroom).
+  safetyFloorCpuCores?: number | undefined;
+  // Kubernetes memory requests (bytes, e.g. 4 GiB -> 1 GiB).
+  currentMemoryBytes?: number | undefined;
+  recommendedMemoryBytes?: number | undefined;
+  observedMemoryPeakBytes?: number | undefined;
+  // Non-negotiable minimum safe memory floor (observed peak + headroom).
+  safetyFloorMemoryBytes?: number | undefined;
+  // Cloud resource sizing (e.g. "m5.2xlarge" -> "m5.large").
+  currentInstanceType?: string | undefined;
+  recommendedInstanceType?: string | undefined;
+  // Safety headroom percentage applied over observed peak/P95 (default 25).
+  headroomPercent?: number | undefined;
+}
+
+/*
+ * FinOps-to-Code right-sizing task context (CodeFixTaskType.FixCostOptimization,
+ * #13211): carries DeclaredCodeOwner IaC/K8s hints, current vs recommended
+ * requests or cloud instance sizing, safety headroom floors, and expected
+ * savings for both the Runner PR handler and CostOptimizationFixWatch.
+ */
+export interface CostOptimizationFixTaskContext {
+  targetKind: CostOptimizationTargetKind;
+  // Pull request title subject, e.g. "Right-size checkout-api CPU and memory requests".
+  title: string;
+  // Structured request text for the coding agent.
+  request: string;
+  // Target workload/container or cloud resource display name.
+  resourceName: string;
+  resourceId?: string | undefined;
+  resourceType?: string | undefined;
+  // Kubernetes workload coordinates.
+  kubernetesClusterId?: string | undefined;
+  clusterName?: string | undefined;
+  namespace?: string | undefined;
+  controllerKind?: string | undefined;
+  controllerName?: string | undefined;
+  containerName?: string | undefined;
+  // Cloud resource coordinates.
+  cloudAccountId?: string | undefined;
+  cloudResourceId?: string | undefined;
+  cloudCostRecommendationId?: string | undefined;
+  provider?: string | undefined;
+  region?: string | undefined;
+  // Linked OneUptime service for p99 latency & side-effect verification.
+  serviceId?: string | undefined;
+  serviceName?: string | undefined;
+  // DeclaredCodeOwner hints (Terraform, Helm, Kustomize, K8s manifests).
+  codeKind?: string | undefined;
+  managedAs?: string | undefined;
+  paths?: Array<string> | undefined;
+  ownerReason?: string | undefined;
+  // Current vs recommended sizing and non-negotiable safety floors.
+  sizing: CostOptimizationResourceSizing;
+  // Cost projections for PR copy and post-deploy verification.
+  baselineMonthlyCostUsd?: number | undefined;
+  estimatedMonthlySavingsUsd?: number | undefined;
+  expectedSavingsPercent?: number | undefined;
+  currency?: string | undefined;
+  // Deep link to the originating recommendation or Kubernetes cost view.
+  recommendationUrl?: string | undefined;
+}
+
+const MAX_COST_OPT_PATHS: number = 10;
+const MAX_COST_OPT_TEXT: number = 20_000;
+const MAX_COST_OPT_NAME: number = 300;
+
+function isCostOptimizationTargetKind(
+  value: unknown,
+): value is CostOptimizationTargetKind {
+  return (
+    value === CostOptimizationTargetKind.KubernetesWorkload ||
+    value === CostOptimizationTargetKind.CloudResource
+  );
+}
+
+function readNonNegativeFinite(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+
+  return value;
+}
+
+function readPositiveFinite(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return undefined;
+  }
+
+  return value;
+}
+
+/*
+ * Defensive reader for AIRun.taskContext.costOptimizationFix: rejects missing,
+ * malformed, or incomplete contexts so claim guards, task details endpoints,
+ * and watches fail closed.
+ */
+export function getCostOptimizationFixTaskContext(
+  value: unknown,
+): CostOptimizationFixTaskContext | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  const raw: Record<string, unknown> = value as Record<string, unknown>;
+  const targetKind: unknown = raw["targetKind"];
+
+  if (!isCostOptimizationTargetKind(targetKind)) {
+    return null;
+  }
+
+  const resourceName: string = readFixText(
+    raw["resourceName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const request: string = readFixText(raw["request"], MAX_COST_OPT_TEXT);
+
+  if (!resourceName || !request.trim()) {
+    return null;
+  }
+
+  const rawSizing: unknown = raw["sizing"];
+
+  if (!rawSizing || typeof rawSizing !== "object" || Array.isArray(rawSizing)) {
+    return null;
+  }
+
+  const s: Record<string, unknown> = rawSizing as Record<string, unknown>;
+  const currentCpuCores: number | undefined = readPositiveFinite(
+    s["currentCpuCores"],
+  );
+  const recommendedCpuCores: number | undefined = readPositiveFinite(
+    s["recommendedCpuCores"],
+  );
+  const observedCpuP95Cores: number | undefined = readNonNegativeFinite(
+    s["observedCpuP95Cores"],
+  );
+  const safetyFloorCpuCores: number | undefined = readPositiveFinite(
+    s["safetyFloorCpuCores"],
+  );
+  const currentMemoryBytes: number | undefined = readPositiveFinite(
+    s["currentMemoryBytes"],
+  );
+  const recommendedMemoryBytes: number | undefined = readPositiveFinite(
+    s["recommendedMemoryBytes"],
+  );
+  const observedMemoryPeakBytes: number | undefined = readNonNegativeFinite(
+    s["observedMemoryPeakBytes"],
+  );
+  const safetyFloorMemoryBytes: number | undefined = readPositiveFinite(
+    s["safetyFloorMemoryBytes"],
+  );
+  const currentInstanceType: string = readFixText(
+    s["currentInstanceType"],
+    120,
+  ).trim();
+  const recommendedInstanceType: string = readFixText(
+    s["recommendedInstanceType"],
+    120,
+  ).trim();
+  const headroomPercent: number | undefined = readNonNegativeFinite(
+    s["headroomPercent"],
+  );
+
+  const hasSizingRecommendation: boolean = Boolean(
+    recommendedCpuCores !== undefined ||
+      recommendedMemoryBytes !== undefined ||
+      recommendedInstanceType,
+  );
+
+  if (!hasSizingRecommendation) {
+    return null;
+  }
+
+  const sizing: CostOptimizationResourceSizing = {
+    ...(currentCpuCores !== undefined ? { currentCpuCores } : {}),
+    ...(recommendedCpuCores !== undefined ? { recommendedCpuCores } : {}),
+    ...(observedCpuP95Cores !== undefined ? { observedCpuP95Cores } : {}),
+    ...(safetyFloorCpuCores !== undefined ? { safetyFloorCpuCores } : {}),
+    ...(currentMemoryBytes !== undefined ? { currentMemoryBytes } : {}),
+    ...(recommendedMemoryBytes !== undefined ? { recommendedMemoryBytes } : {}),
+    ...(observedMemoryPeakBytes !== undefined
+      ? { observedMemoryPeakBytes }
+      : {}),
+    ...(safetyFloorMemoryBytes !== undefined ? { safetyFloorMemoryBytes } : {}),
+    ...(currentInstanceType ? { currentInstanceType } : {}),
+    ...(recommendedInstanceType ? { recommendedInstanceType } : {}),
+    ...(headroomPercent !== undefined
+      ? { headroomPercent: Math.min(200, headroomPercent) }
+      : {}),
+  };
+
+  const paths: Array<string> = (
+    Array.isArray(raw["paths"]) ? (raw["paths"] as Array<unknown>) : []
+  )
+    .map((pathItem: unknown): string => {
+      return readFixText(pathItem, 500).trim();
+    })
+    .filter(Boolean)
+    .slice(0, MAX_COST_OPT_PATHS);
+
+  const resourceId: string = readFixText(raw["resourceId"], 500).trim();
+  const resourceType: string = readFixText(raw["resourceType"], 120).trim();
+  const kubernetesClusterId: string = readFixText(
+    raw["kubernetesClusterId"],
+    100,
+  ).trim();
+  const clusterName: string = readFixText(
+    raw["clusterName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const namespace: string = readFixText(
+    raw["namespace"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const controllerKind: string = readFixText(raw["controllerKind"], 100).trim();
+  const controllerName: string = readFixText(
+    raw["controllerName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const containerName: string = readFixText(
+    raw["containerName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const cloudAccountId: string = readFixText(raw["cloudAccountId"], 100).trim();
+  const cloudResourceId: string = readFixText(
+    raw["cloudResourceId"],
+    100,
+  ).trim();
+  const cloudCostRecommendationId: string = readFixText(
+    raw["cloudCostRecommendationId"],
+    100,
+  ).trim();
+  const provider: string = readFixText(raw["provider"], 60).trim();
+  const region: string = readFixText(raw["region"], 100).trim();
+  const serviceId: string = readFixText(raw["serviceId"], 100).trim();
+  const serviceName: string = readFixText(
+    raw["serviceName"],
+    MAX_COST_OPT_NAME,
+  ).trim();
+  const codeKind: string = readFixText(raw["codeKind"], 100).trim();
+  const managedAs: string = readFixText(raw["managedAs"], 200).trim();
+  const ownerReason: string = readFixText(raw["ownerReason"], 100).trim();
+  const currency: string = readFixText(raw["currency"], 16).trim();
+  const recommendationUrl: string = readFixText(
+    raw["recommendationUrl"],
+    2000,
+  ).trim();
+  const baselineMonthlyCostUsd: number | undefined = readNonNegativeFinite(
+    raw["baselineMonthlyCostUsd"],
+  );
+  const estimatedMonthlySavingsUsd: number | undefined = readNonNegativeFinite(
+    raw["estimatedMonthlySavingsUsd"],
+  );
+  const rawExpectedPct: number | undefined = readNonNegativeFinite(
+    raw["expectedSavingsPercent"],
+  );
+  const expectedSavingsPercent: number | undefined =
+    rawExpectedPct !== undefined ? Math.min(100, rawExpectedPct) : undefined;
+
+  return {
+    targetKind,
+    title:
+      readFixText(raw["title"], MAX_COST_OPT_NAME).trim() ||
+      `Right-size ${resourceName}`,
+    request,
+    resourceName,
+    sizing,
+    ...(resourceId ? { resourceId } : {}),
+    ...(resourceType ? { resourceType } : {}),
+    ...(kubernetesClusterId ? { kubernetesClusterId } : {}),
+    ...(clusterName ? { clusterName } : {}),
+    ...(namespace ? { namespace } : {}),
+    ...(controllerKind ? { controllerKind } : {}),
+    ...(controllerName ? { controllerName } : {}),
+    ...(containerName ? { containerName } : {}),
+    ...(cloudAccountId ? { cloudAccountId } : {}),
+    ...(cloudResourceId ? { cloudResourceId } : {}),
+    ...(cloudCostRecommendationId ? { cloudCostRecommendationId } : {}),
+    ...(provider ? { provider } : {}),
+    ...(region ? { region } : {}),
+    ...(serviceId ? { serviceId } : {}),
+    ...(serviceName ? { serviceName } : {}),
+    ...(codeKind ? { codeKind } : {}),
+    ...(managedAs ? { managedAs } : {}),
+    ...(paths.length > 0 ? { paths } : {}),
+    ...(ownerReason ? { ownerReason } : {}),
+    ...(baselineMonthlyCostUsd !== undefined ? { baselineMonthlyCostUsd } : {}),
+    ...(estimatedMonthlySavingsUsd !== undefined
+      ? { estimatedMonthlySavingsUsd }
+      : {}),
+    ...(expectedSavingsPercent !== undefined ? { expectedSavingsPercent } : {}),
+    ...(currency ? { currency } : {}),
+    ...(recommendationUrl.startsWith("https://") ||
+    recommendationUrl.startsWith("http://")
+      ? { recommendationUrl }
+      : {}),
+  };
+}
+
+// Deepest shared directory of matched IaC/K8s manifest paths, or null for repo root.
+export function getCostOptimizationFixFolder(
+  paths: ReadonlyArray<string> | undefined,
+): string | null {
+  return getInfrastructureFixFolder(paths);
+}
+
+const MAX_REGRESSION_FOLLOWUP_TEXT: number = 12_000;
+
+function isFixRegressionFollowUpTrigger(
+  value: unknown,
+): value is FixRegressionFollowUpTrigger {
+  return (
+    value === FixRegressionFollowUpTrigger.Automatic ||
+    value === FixRegressionFollowUpTrigger.Manual
+  );
+}
+
+export function getFixRegressionFollowUpTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): FixRegressionFollowUpTaskContext | null {
+  const followUp: FixRegressionFollowUpTaskContext | undefined =
+    taskContext?.regressionFollowUp;
+
+  if (!followUp || typeof followUp !== "object" || Array.isArray(followUp)) {
+    return null;
+  }
+
+  const originalPullRequestId: string =
+    typeof followUp.originalPullRequestId === "string"
+      ? followUp.originalPullRequestId.trim()
+      : "";
+
+  if (
+    !originalPullRequestId ||
+    typeof followUp.roundNumber !== "number" ||
+    !Number.isSafeInteger(followUp.roundNumber) ||
+    followUp.roundNumber < 2 ||
+    !isFixRegressionFollowUpTrigger(followUp.trigger)
+  ) {
+    return null;
+  }
+
+  const originalAiRunId: string =
+    typeof followUp.originalAiRunId === "string"
+      ? followUp.originalAiRunId.trim()
+      : "";
+  const originalPullRequestUrl: string =
+    typeof followUp.originalPullRequestUrl === "string"
+      ? followUp.originalPullRequestUrl.trim().slice(0, 2000)
+      : "";
+  const originalMergeCommitSha: string =
+    typeof followUp.originalMergeCommitSha === "string"
+      ? followUp.originalMergeCommitSha.trim().slice(0, 100)
+      : "";
+  const regressionSummary: string =
+    typeof followUp.regressionSummary === "string"
+      ? followUp.regressionSummary.slice(0, MAX_REGRESSION_FOLLOWUP_TEXT)
+      : "";
+  const previousDiffSummary: string =
+    typeof followUp.previousDiffSummary === "string"
+      ? followUp.previousDiffSummary.slice(0, MAX_REGRESSION_FOLLOWUP_TEXT)
+      : "";
+  const postDeployTelemetrySummary: string =
+    typeof followUp.postDeployTelemetrySummary === "string"
+      ? followUp.postDeployTelemetrySummary.slice(
+          0,
+          MAX_REGRESSION_FOLLOWUP_TEXT,
+        )
+      : "";
+  const deployedVersion: string =
+    typeof followUp.deployedVersion === "string"
+      ? followUp.deployedVersion.trim().slice(0, 100)
+      : "";
+  const deployedCommitSha: string =
+    typeof followUp.deployedCommitSha === "string"
+      ? followUp.deployedCommitSha.trim().slice(0, 100)
+      : "";
+  const productionCheck: FixProductionCheck | undefined =
+    FixProductionCheckHelper.fromDatabaseValue(followUp.productionCheck);
+
+  return {
+    originalPullRequestId,
+    ...(originalAiRunId ? { originalAiRunId } : {}),
+    ...(typeof followUp.originalPullRequestNumber === "number" &&
+    Number.isSafeInteger(followUp.originalPullRequestNumber) &&
+    followUp.originalPullRequestNumber > 0
+      ? { originalPullRequestNumber: followUp.originalPullRequestNumber }
+      : {}),
+    ...(originalPullRequestUrl ? { originalPullRequestUrl } : {}),
+    ...(originalMergeCommitSha ? { originalMergeCommitSha } : {}),
+    roundNumber: followUp.roundNumber,
+    trigger: followUp.trigger,
+    ...(productionCheck ? { productionCheck } : {}),
+    regressionSummary,
+    ...(previousDiffSummary ? { previousDiffSummary } : {}),
+    ...(postDeployTelemetrySummary ? { postDeployTelemetrySummary } : {}),
+    ...(deployedVersion ? { deployedVersion } : {}),
+    ...(deployedCommitSha ? { deployedCommitSha } : {}),
+  };
+}
+
+export function getGitRevertTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): GitRevertTaskContext | null {
+  const revert: GitRevertTaskContext | undefined = taskContext?.gitRevert;
+
+  if (!revert || typeof revert !== "object" || Array.isArray(revert)) {
+    return null;
+  }
+
+  const originalPullRequestId: string =
+    typeof revert.originalPullRequestId === "string"
+      ? revert.originalPullRequestId.trim()
+      : "";
+  const originalMergeCommitSha: string =
+    typeof revert.originalMergeCommitSha === "string"
+      ? revert.originalMergeCommitSha.trim()
+      : "";
+  const revertBranchName: string =
+    typeof revert.revertBranchName === "string"
+      ? revert.revertBranchName.trim()
+      : "";
+  const baseBranchName: string =
+    typeof revert.baseBranchName === "string"
+      ? revert.baseBranchName.trim()
+      : "";
+
+  if (
+    !originalPullRequestId ||
+    !originalMergeCommitSha ||
+    !revertBranchName ||
+    !baseBranchName
+  ) {
+    return null;
+  }
+
+  return {
+    originalPullRequestId,
+    ...(typeof revert.originalPullRequestNumber === "number" &&
+    Number.isSafeInteger(revert.originalPullRequestNumber) &&
+    revert.originalPullRequestNumber > 0
+      ? { originalPullRequestNumber: revert.originalPullRequestNumber }
+      : {}),
+    originalMergeCommitSha,
+    revertBranchName,
+    baseBranchName,
+  };
 }
 
 export default CodeFixTaskContext;
