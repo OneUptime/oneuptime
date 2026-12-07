@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Vous avez déjà un reverse proxy, comme Caddy, Nginx ou un répartiteur de charge ? Gardez `PROVISION_SSL=false`, réglez `HTTP_PROTOCOL=https` et `TRUSTED_PROXY_HOPS=2`, et lisez [Utiliser votre propre reverse proxy](/docs/installation/docker-compose#utiliser-votre-propre-reverse-proxy).
 
-Vous avez déjà un certificat, de votre propre autorité de certification, un certificat wildcard ou un certificat acheté ? Gardez `PROVISION_SSL=false`, et lisez [Utiliser votre propre certificat](/docs/installation/docker-compose#use-your-own-certificate).
+Vous avez déjà un certificat, de votre propre autorité de certification, un certificat wildcard ou un certificat acheté ? Gardez `PROVISION_SSL=false`, et lisez [Utiliser votre propre certificat](/docs/installation/docker-compose#utiliser-votre-propre-certificat).
 @tab Kubernetes
 Réglez ces valeurs dans `values.yaml`, puis appliquez-les :
 
