@@ -142,7 +142,7 @@ Varje serverprocess i OneUptime (appen, och worker, ingest och telemetry writer 
 
 En körning som avslutades utan en ren nedstängning blev dödad: oftast för att den fick slut på minne, ibland på grund av en misslyckad hälsokontroll eller en förlorad nod. När den senast använde 90 % eller mer av sitt minne säger OneUptime att minnet troligen tog slut. Så ger du en process mer minne:
 
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Docker Compose:** höj `APP_NODE_MAX_HEAP_MB` i `config.env` (`WORKER_NODE_MAX_HEAP_MB` eller `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` för de containrarna) och kör sedan `npm start`. På en liten server slår du i stället på low-RAM-profilen: ange `ONEUPTIME_COMPOSE_OVERLAY=low-ram` och `SERVER_PRODUCTS=monitoring-and-status-pages` i `config.env` och kör sedan `npm start`. Läs vad en container loggade innan den stoppade med `docker compose logs app`.
 - **Kubernetes:** höj `app.nodeMaxHeapMb` och `app.resources.limits.memory` i dina värden (samma sak under `worker`, `telemetryWriter` eller `ingest` för de poddarna) och kör sedan `helm upgrade`. Läs vad en pod loggade före sin senaste omstart med `kubectl logs --previous <pod>`.
 
 När Valkey ligger nere kan sidan inte lista processerna, och OneUptime-hälsa listar dem bland kontrollerna som inte kunde köras.

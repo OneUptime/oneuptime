@@ -69279,14 +69279,14 @@
   "Message Values": "Значения сообщения",
   "Host Checks": "Проверки хоста",
   "Lost Queues": "Потерянные очереди",
-  "OneUptime Health: {{count}} things need fixing": "OneUptime Health: {{count}} things need fixing",
-  "OneUptime Health: {{count}} things need fixing_one": "OneUptime Health: {{count}} thing needs fixing",
-  "{{title}} and {{count}} others.": "{{title}} and {{count}} others.",
-  "{{title}} and {{count}} others._one": "{{title}} and {{count}} other.",
+  "OneUptime Health: {{count}} things need fixing": "Состояние OneUptime — требуют исправления: {{count}}",
+  "OneUptime Health: {{count}} things need fixing_one": "Состояние OneUptime — требует исправления: {{count}}",
+  "{{title}} and {{count}} others.": "{{title}} и ещё {{count}}.",
+  "{{title}} and {{count}} others._one": "{{title}} и ещё {{count}}.",
   "{{title}}.": "{{title}}.",
-  "OneUptime is behind on sending notifications since {{time}}. Pages and notifications may arrive late. Your server's admin has been told.": "OneUptime is behind on sending notifications since {{time}}. Pages and notifications may arrive late. Your server's admin has been told.",
-  "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
-  "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
-  "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "OneUptime is behind on sending notifications since {{time}}. Pages and notifications may arrive late. Your server's admin has been told.": "С {{time}} OneUptime отстаёт с отправкой уведомлений. Вызовы дежурства и уведомления могут приходить с опозданием. Администратору вашего сервера уже сообщили.",
+  "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "С {{time}} OneUptime отстаёт с сохранением телеметрии. Новые журналы, трассировки и метрики могут появляться с опозданием. Администратору вашего сервера уже сообщили.",
+  "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "С {{time}} OneUptime проверяет мониторы с опозданием. Их статус может меняться позже, чем должен. Администратору вашего сервера уже сообщили.",
+  "Server Alert Destinations": "Места назначения оповещений сервера",
+  "Weekly Health Digest": "Еженедельная сводка состояния"
 }
