@@ -418,7 +418,7 @@ SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 
 O certificado precisa cobrir o `HOST`: o nome dele, ou um curinga como `*.example.com`. Os dois caminhos começam com `./certs/`: o Docker Compose monta essa pasta, somente leitura, no ingress, e nenhuma outra pasta deste servidor. Um `config.env` de antes dessas configurações não tem as linhas: o `npm run update` as adiciona.
 
-#### Reinicie com as novas configurações
+#### Reinicie com as novas configurações do certificado
 
 ```bash
 npm start
@@ -426,7 +426,7 @@ npm start
 
 O `npm start` verifica os arquivos primeiro, como faz o ingress. Ele para quando falta um arquivo, quando a chave não é a do certificado, quando o certificado não cobre o `HOST`, expirou ou vem depois da cadeia dele, e quando `PROVISION_SSL=true` pediria além disso outro certificado para o `HOST`. Ele diz o que mudar, e com qual certificado o `HOST` é servido quando nada está errado. O `npm run doctor` diz o mesmo.
 
-#### Abra sua instância por HTTPS
+#### Abra sua instância e veja o seu certificado
 
 Abra `https://oneuptime.example.com`. O seu navegador mostra o seu certificado.
 :::
