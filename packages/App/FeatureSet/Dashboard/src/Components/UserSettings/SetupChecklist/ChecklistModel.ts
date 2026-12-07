@@ -13,6 +13,14 @@ import {
   getVerifiedMethods,
 } from "../../OnCallPolicy/Readiness/ReadinessTypes";
 import { getChannelWordOfLabel } from "../../NotificationSettings/NotificationChannelWords";
+import {
+  NotificationMethodsTab,
+  getNotificationMethodsTabForChannel,
+  getNotificationMethodsTabQuery,
+} from "../../NotificationMethods/NotificationMethodsTabQuery";
+import NotificationSettingsTab, {
+  getNotificationSettingsTabQuery,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
@@ -666,6 +674,17 @@ const buildReachabilitySteps: BuildStepsFunction = (
    * action, and it makes the list look longer than the work.
    */
   if (readiness.methods.length > 0) {
+    const firstUnverifiedMethod: ReadinessMethodWire | undefined =
+      readiness.methods.find((method: ReadinessMethodWire): boolean => {
+        return !method.isVerified;
+      });
+    const unverifiedTab: NotificationMethodsTab | null = firstUnverifiedMethod
+      ? getNotificationMethodsTabForChannel(firstUnverifiedMethod.methodType)
+      : null;
+    const unverifiedQuery: Dictionary<string> = unverifiedTab
+      ? getNotificationMethodsTabQuery(unverifiedTab)
+      : {};
+
     steps.push({
       key: "verify-methods",
       title: "Verify every method you added",
@@ -687,6 +706,9 @@ const buildReachabilitySteps: BuildStepsFunction = (
       icon: IconProp.CheckCircle,
       iconBackgroundClassName: "bg-emerald-500",
       pageMap: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      ...(Object.keys(unverifiedQuery).length > 0
+        ? { pageQuery: unverifiedQuery }
+        : {}),
       actionTitle: "Verify your methods",
     });
   }
@@ -888,6 +910,9 @@ const buildAwarenessSteps: BuildStepsFunction = (
       icon: IconProp.Clock,
       iconBackgroundClassName: "bg-sky-500",
       pageMap: PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS,
+      pageQuery: getNotificationSettingsTabQuery(
+        NotificationSettingsTab.OnCall,
+      ),
       actionTitle: "Open notification settings",
     });
   }
@@ -895,6 +920,13 @@ const buildAwarenessSteps: BuildStepsFunction = (
   if (input.deliverableSettings.isKnown) {
     const undeliverable: Array<string> =
       input.deliverableSettings.undeliverableChannels;
+    const missingMethodTab: NotificationMethodsTab | null =
+      undeliverable.length > 0
+        ? getNotificationMethodsTabForChannel(undeliverable[0])
+        : null;
+    const missingMethodQuery: Dictionary<string> = missingMethodTab
+      ? getNotificationMethodsTabQuery(missingMethodTab)
+      : {};
 
     steps.push({
       key: "deliverable-settings",
@@ -939,6 +971,9 @@ const buildAwarenessSteps: BuildStepsFunction = (
       icon: IconProp.Info,
       iconBackgroundClassName: "bg-violet-500",
       pageMap: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      ...(Object.keys(missingMethodQuery).length > 0
+        ? { pageQuery: missingMethodQuery }
+        : {}),
       actionTitle: "Add the missing method",
     });
   }

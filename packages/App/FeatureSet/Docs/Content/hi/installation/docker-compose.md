@@ -108,6 +108,55 @@ docker compose -f compose.quickstart.yml up -d
 
 पहली बार शुरू होने पर, `init-secrets` स्थायी Docker वॉल्यूम में रैंडम 256-बिट सीक्रेट बनाता है ताकि रीस्टार्ट उन्हें अपने-आप दोबारा इस्तेमाल करें, और ClickHouse कॉन्फ़िगरेशन सीधे Compose फ़ाइल के भीतर जुड़ा है। कस्टम `HOST`, HTTPS, पोर्ट या अपने सीक्रेट सेट करने के लिए `compose.quickstart.yml` के साथ एक मानक `.env` फ़ाइल रखें और `docker compose -f compose.quickstart.yml up -d` फिर से चलाएँ।
 
+:::details Compose Manager के साथ Unraid पर स्टैंडअलोन त्वरित शुरुआत चलाएँ
+Unraid के Apps टैब से Compose Manager (या Compose Manager Plus) इंस्टॉल करें, फिर SSD या कैश-आधारित `appdata` शेयर पर स्थायी फ़ोल्डर बनाएँ ताकि PostgreSQL, ClickHouse और जनरेट किए गए सीक्रेट `docker.img` के बाहर रहें:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+Unraid में Docker खोलें और Add Stack पर क्लिक करें। Compose टैब में `https://oneuptime.com/compose.quickstart.yml` पेस्ट करें और नीचे दिए गए `volumes:` ब्लॉक को बदलें ताकि हर वॉल्यूम उन फ़ोल्डरों से बाइंड हो:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid का WebGUI पोर्ट 80 और 443 का उपयोग करता है, इसलिए ENV टैब में OneUptime को अन्य पोर्ट पर ले जाएँ और `HOST` को अपने Unraid पते और पोर्ट पर सेट करें (या अपने रिवर्स प्रॉक्सी के पीछे `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` और `TRUSTED_PROXY_HOPS=2` के साथ चलाएँ):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+`compose.quickstart.yml` में `probe-1` आंतरिक `oneuptime` ब्रिज नेटवर्क के ज़रिए `ingress` तक पहुँचता है, इसलिए होस्ट पोर्ट बदलने से साथ आया प्रोब डिस्कनेक्ट नहीं होता। Compose Up पर क्लिक करें और `http://192.168.1.50:8080` खोलें।
+:::
+
 ### पूर्ण रिपॉज़िटरी इंस्टॉल
 
 :::steps
