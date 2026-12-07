@@ -16,6 +16,7 @@ import GitHubUtil, {
 } from "../../CodeRepository/GitHub/GitHub";
 import {
   normalizeCandidatePath,
+  normalizeCommitSha,
   RepoResolution,
 } from "../../CodeRepository/StackTraceRepoResolver";
 import logger from "../../Logger";
@@ -445,13 +446,19 @@ async function keepRepositoriesWithReadableCode(
 }
 
 /*
- * A readable repository's file tree, on its main branch: GitHub's through
- * the installation, any other host's through its reader. Both cached.
+ * A readable repository's file tree, pinned to `commitSha` when provided and
+ * valid (with automatic fallback to its main branch): GitHub's through the
+ * installation, any other host's through its reader. Both cached.
  */
 export async function readRepositoryTreePaths(
   ctx: ToolContext,
   repository: CodeRepository,
+  options?: {
+    commitSha?: string | null | undefined;
+  },
 ): Promise<Array<string>> {
+  const validatedSha: string | null = normalizeCommitSha(options?.commitSha);
+
   if (
     CodeHost.readType(repository.repositoryHostedAt) ===
     CodeRepositoryType.GitHub
@@ -461,12 +468,17 @@ export async function readRepositoryTreePaths(
       organizationName: repository.organizationName!,
       repositoryName: repository.repositoryName!,
       branchName: repository.mainBranchName || "main",
+      ...(validatedSha ? { commitSha: validatedSha } : {}),
     });
   }
 
-  return await (
-    await getRepositoryReader(ctx, repository)
-  ).getTreePaths(repository.mainBranchName || "main");
+  const reader: CodeHostReader = await getRepositoryReader(ctx, repository);
+
+  return validatedSha
+    ? await reader.getTreePaths(repository.mainBranchName || "main", {
+        commitSha: validatedSha,
+      })
+    : await reader.getTreePaths(repository.mainBranchName || "main");
 }
 
 // One file of a readable repository, or null where there is no such file.
@@ -475,7 +487,10 @@ export async function readRepositoryFile(data: {
   repository: CodeRepository;
   branchName: string;
   filePath: string;
+  commitSha?: string | null | undefined;
 }): Promise<CodeHostFileContent | null> {
+  const validatedSha: string | null = normalizeCommitSha(data.commitSha);
+
   if (
     CodeHost.readType(data.repository.repositoryHostedAt) ===
     CodeRepositoryType.GitHub
@@ -486,6 +501,7 @@ export async function readRepositoryFile(data: {
       repositoryName: data.repository.repositoryName!,
       branchName: data.branchName,
       filePath: data.filePath,
+      ...(validatedSha ? { commitSha: validatedSha } : {}),
     });
 
     return file;
@@ -496,6 +512,7 @@ export async function readRepositoryFile(data: {
   ).getFileContent({
     filePath: data.filePath,
     branchName: data.branchName,
+    ...(validatedSha ? { commitSha: validatedSha } : {}),
   });
 }
 
@@ -1194,6 +1211,11 @@ export const ReadCodeFileTool: ObservabilityTool = {
         description:
           "The branch to read the file on. Defaults to the repository's main branch.",
       },
+      commitSha: {
+        type: "string",
+        description:
+          "Optional deployed commit SHA to read the file at (prevents line-number drift after subsequent commits; falls back automatically to branchName if unavailable).",
+      },
     },
     required: ["filePath"],
   },
@@ -1215,12 +1237,16 @@ export const ReadCodeFileTool: ObservabilityTool = {
       normalizeCodeBranchName(ToolArgs.getString(args, "branchName") || "") ||
       repository.mainBranchName ||
       "main";
+    const requestedCommitSha: string | null = normalizeCommitSha(
+      ToolArgs.getString(args, "commitSha"),
+    );
 
     const file: CodeHostFileContent | null = await readRepositoryFile({
       ctx,
       repository,
       branchName,
       filePath,
+      ...(requestedCommitSha ? { commitSha: requestedCommitSha } : {}),
     });
 
     if (!file) {
@@ -1228,6 +1254,8 @@ export const ReadCodeFileTool: ObservabilityTool = {
         `No readable file at "${filePath}" on branch ${branchName} of ${repository.organizationName}/${repository.repositoryName}. It may not exist, or may be a directory or a binary file. Use search_code to find the exact path.`,
       );
     }
+
+    const effectiveRef: string = file.ref || branchName;
 
     /*
      * What this showed the model of the file: its version on the branch
@@ -1261,7 +1289,7 @@ export const ReadCodeFileTool: ObservabilityTool = {
       const recordSeen: AIChatRecordSeen | null = seen();
 
       return {
-        dataForLlm: `file: ${filePath}\nrepository: ${repository.organizationName}/${repository.repositoryName}@${branchName}\n\n(this file is empty — 0 bytes)`,
+        dataForLlm: `file: ${filePath}\nrepository: ${repository.organizationName}/${repository.repositoryName}@${effectiveRef}\n\n(this file is empty — 0 bytes)`,
         rowCount: 0,
         ...citationSentence(AI_TOOL_CITATIONS.codeFileEmpty, {
           file: filePath,
@@ -1388,7 +1416,7 @@ export const ReadCodeFileTool: ObservabilityTool = {
 
     const header: string = [
       `file: ${filePath}`,
-      `repository: ${repository.organizationName}/${repository.repositoryName}@${branchName}`,
+      `repository: ${repository.organizationName}/${repository.repositoryName}@${effectiveRef}`,
       `showing lines ${startLine}-${actualEndLine} of ${file.totalLines}`,
     ].join("\n");
 

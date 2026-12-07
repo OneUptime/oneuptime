@@ -282,4 +282,57 @@ describe("FixProductionCheckPicker.forRun", () => {
       expect.stringContaining("could not read which Data Security issues"),
     );
   });
+
+  test("maps Round-2 CodeRequest run via regressionFollowUp.productionCheck (including reply turns)", async () => {
+    const firstTurnId: ObjectID = ObjectID.generate();
+    const replyRunId: ObjectID = ObjectID.generate();
+    const originalPrId: ObjectID = ObjectID.generate();
+
+    jest.spyOn(AIRunService, "findOneById").mockResolvedValueOnce(
+      Object.assign(new AIRun(), {
+        id: replyRunId,
+        projectId: PROJECT_ID,
+        codeTaskId: firstTurnId,
+      }),
+    );
+    jest.spyOn(AIRunService, "findOneBy").mockResolvedValueOnce(
+      Object.assign(new AIRun(), {
+        id: firstTurnId,
+        projectId: PROJECT_ID,
+        taskContext: {
+          regressionFollowUp: {
+            originalPullRequestId: originalPrId.toString(),
+            roundNumber: 2,
+            trigger: "automatic",
+            productionCheck: FixProductionCheck.Performance,
+            regressionSummary: "Still slow after the fix.",
+          },
+        },
+      }),
+    );
+
+    expect(
+      await FixProductionCheckPicker.forRun({
+        aiRunId: replyRunId,
+        taskType: CodeFixTaskType.CodeRequest,
+      }),
+    ).toBe(FixProductionCheck.Performance);
+  });
+
+  test("maps Round-2 CodeRequest run linked to a telemetry exception to Exception check", async () => {
+    jest.spyOn(AIRunService, "findOneById").mockResolvedValueOnce(
+      Object.assign(new AIRun(), {
+        id: RUN_ID,
+        projectId: PROJECT_ID,
+        triggeredByTelemetryExceptionId: ObjectID.generate(),
+      }),
+    );
+
+    expect(
+      await FixProductionCheckPicker.forRun({
+        aiRunId: RUN_ID,
+        taskType: CodeFixTaskType.CodeRequest,
+      }),
+    ).toBe(FixProductionCheck.Exception);
+  });
 });

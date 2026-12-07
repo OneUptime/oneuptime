@@ -2,6 +2,9 @@ import logger from "../../Logger";
 import CodeHostAccess, {
   CodeHostConnectionApi,
 } from "../CodeHost/CodeHostAccess";
+import CodeHostCommits, {
+  CodeHostCommitReader,
+} from "../CodeHost/CodeHostCommits";
 import {
   CodeHostHttpError,
   CodeHostHttpErrorKind,
@@ -151,6 +154,11 @@ export interface ProductionReviewHost {
    * diff, where the host applies none (Gitea, Forgejo before 18).
    */
   getLineSuggestionFormat?: (() => Promise<LineSuggestionFormat>) | undefined;
+  /*
+   * Optional commit history reader for deterministic suspect-commit
+   * attribution on production exceptions and hot functions.
+   */
+  getCommitReader?: (() => CodeHostCommitReader | null) | undefined;
 }
 
 // One suggested change on its line: the point it is of, and the comment.
@@ -513,6 +521,9 @@ export default class ProductionReviewHosts {
       getLineSuggestionFormat: async (): Promise<LineSuggestionFormat> => {
         return LineSuggestionFormat.Suggestion;
       },
+      getCommitReader: (): CodeHostCommitReader => {
+        return CodeHostCommits.gitHub(repository);
+      },
     };
   }
 
@@ -668,6 +679,9 @@ export default class ProductionReviewHosts {
       },
       getLineSuggestionFormat: async (): Promise<LineSuggestionFormat> => {
         return LineSuggestionFormat.GitLabSuggestion;
+      },
+      getCommitReader: (): CodeHostCommitReader => {
+        return CodeHostCommits.gitLab(api, gitLab);
       },
       listUpdatedPullRequests: async (
         updatedAfter: Date,
@@ -846,6 +860,9 @@ export default class ProductionReviewHosts {
         return ForgejoApi.appliesSuggestions(info)
           ? LineSuggestionFormat.Suggestion
           : LineSuggestionFormat.Diff;
+      },
+      getCommitReader: (): CodeHostCommitReader => {
+        return CodeHostCommits.forgejo(api, forgejo);
       },
       listUpdatedPullRequests: async (
         updatedAfter: Date,
