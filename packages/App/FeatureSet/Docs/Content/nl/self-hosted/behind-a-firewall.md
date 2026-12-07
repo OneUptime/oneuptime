@@ -87,6 +87,7 @@ Knoppen, menu's en opdrachten in hun berichten roepen uw server aan vanaf adress
 
 :::cards
 - [Telegram-integratie](/docs/self-hosted/telegram-integration): Koppel een Telegram-bot met polling zonder configuratie of met een webhook.
+- [WhatsApp-integratie](/docs/self-hosted/whatsapp-integration): Verbind Meta WhatsApp Business met optionele bezorgwebhooks.
 - [Twilio-integratie](/docs/self-hosted/twilio-integration): Sms en oproepen via uw eigen Twilio-account.
 - [Pushmeldingen](/docs/self-hosted/push-notifications): De push-relay, en wat uw server en telefoons bereiken.
 - [Apps – Overzicht](/docs/mobile-desktop-apps/index): Verbind de OneUptime On-Call-app met uw server.
