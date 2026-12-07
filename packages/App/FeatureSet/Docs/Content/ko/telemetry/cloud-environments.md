@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### 텔레메트리에 클라우드 속성 붙이기
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 태스크, 인스턴스, 복제본 안의 두 번째 컨테이너입니다. 애플리케이션은 `localhost:4318`로 내보내고, Collector의 `resourcedetection` 프로세서가 지나가는 모든 데이터에 `cloud.*`를 붙입니다. 토큰은 Collector가 보관하며, ECS에서는 태스크별 CPU와 메모리도 보냅니다:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ processors:
 ### OneUptime으로 OTLP 내보내기
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

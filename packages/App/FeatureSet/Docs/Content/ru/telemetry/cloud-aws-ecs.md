@@ -47,7 +47,7 @@ flowchart TB
 
 ## Выберите, как телеметрия покидает задачу
 
-| | Sidecar collector | SDK direct |
+| | Коллектор-сайдкар | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | Дополнительный контейнер | `otel-collector` в каждой задаче | Нет |
 | CPU и память каждой задачи | Да, из приёмника `awsecscontainermetrics` | Нет |
@@ -65,7 +65,7 @@ flowchart TB
 > Токен — это секрет. Храните его в AWS Secrets Manager и ссылайтесь на него из определения задачи через `secrets` и `valueFrom`. Токен в обычной записи `environment` виден всем, кто может прочитать определение задачи, и появляется в каждом выводе `describe-task-definition` и в каждом diff CloudFormation.
 
 :::tabs
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS помещает значение секрета в переменную к�
 ### Добавьте настройки в определение задачи
 
 :::tabs
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → выберите семейство → **Create new revision**.
 2. В разделе **Container - 1** (ваше приложение) разверните **Environment variables** и добавьте переменные приложения ниже.
 3. **+ Add container**: имя `otel-collector`, образ `otel/opentelemetry-collector-contrib:latest` (закрепите версию, когда всё заработает), **Essential container: No**. В разделе **Docker configuration → Command** укажите `--config=env:OTEL_COLLECTOR_CONFIG`.

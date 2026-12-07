@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### テレメトリにクラウド属性を付ける
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 タスク、インスタンス、レプリカの中に置く二つ目のコンテナです。アプリケーションは `localhost:4318` にエクスポートし、Collector の `resourcedetection` プロセッサーが、通過するすべてのデータに `cloud.*` を付けます。トークンは Collector が持ち、ECS ではタスクごとの CPU とメモリも送ります:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ processors:
 ### OTLP を OneUptime にエクスポートする
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

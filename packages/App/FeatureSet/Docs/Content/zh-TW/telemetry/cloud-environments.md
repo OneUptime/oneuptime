@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### 為遙測資料加上雲端屬性
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar 收集器
 任務、執行個體或複本中的第二個容器。應用程式匯出到 `localhost:4318`，Collector 的 `resourcedetection` 處理器會在經過的所有資料上加上 `cloud.*`。權杖由 Collector 保管，在 ECS 上它還會傳送每個任務的 CPU 與記憶體：
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ processors:
 ### 將 OTLP 匯出到 OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar 收集器
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

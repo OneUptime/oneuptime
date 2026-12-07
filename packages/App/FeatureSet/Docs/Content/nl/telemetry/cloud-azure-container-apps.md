@@ -44,7 +44,7 @@ De omgevingssleutel is `azure_container_apps|<subscription id>|eastus`.
 
 ## Kiezen hoe telemetrie de app verlaat
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar-collector |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | Extra container | Geen | `otel-collector` in de app, die de CPU en het geheugen van de replica deelt |
 | Stelt de attributen in | De SDK en `OTEL_RESOURCE_ATTRIBUTES` op de app | De collector, voor alles wat erdoorheen gaat |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 De `OTEL_EXPORTER_OTLP_HEADERS` van de SDK verwacht de hele header `name=value`, dus het geheim bevat die.
-@tab Sidecar collector
+@tab Sidecar-collector
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ Of in de portal:
 1. Open **Application → Containers → Edit and deploy**, selecteer je container op het tabblad **Container** en klik op **Edit**.
 2. Voeg onder **Environment variables** elke variabele hierboven toe met de bron **Manual entry**, en `OTEL_EXPORTER_OTLP_HEADERS` met de bron **Reference a secret**, die naar `oneuptime-otlp-headers` wijst.
 3. Klik op **Save**.
-@tab Sidecar collector
+@tab Sidecar-collector
 Een sidecar draait in dezelfde replica, dus hij ziet dezelfde `CONTAINER_APP_NAME` en `CONTAINER_APP_REPLICA_NAME`. Zijn detector `azurecontainerapps` maakt daar `cloud.provider`, `cloud.platform`, `service.name` en `azure.container_app.instance.id` van, en zijn detector `env` leest `cloud.region` en `cloud.account.id` uit `OTEL_RESOURCE_ATTRIBUTES` in de eigen omgeving van de collector. De applicatie exporteert alleen naar `http://localhost:4318`.
 
 Exporteer de definitie van de app, voeg de collector toe aan `template.containers`, en pas die toe:

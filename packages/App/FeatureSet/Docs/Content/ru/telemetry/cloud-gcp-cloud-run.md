@@ -45,7 +45,7 @@ flowchart TB
 
 ## Выберите, как телеметрия покидает сервис
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Коллектор-сайдкар |
 | --------------- | ---------------------------------------------------- | ---------------------------------------------------------------------- |
 | Дополнительный контейнер | Нет | `otel-collector` в сервисе |
 | Лучше всего подходит | Для одного сервиса и заданий Cloud Run | Для нескольких сервисов в одном проекте или SDK, который не умеет запускать детектор |
@@ -75,7 +75,7 @@ gcloud secrets add-iam-policy-binding oneuptime-otlp-headers \
 ```
 
 Cloud Run помещает значение секрета в переменную как есть, а `OTEL_EXPORTER_OTLP_HEADERS` нужна вся пара `name=value`, поэтому этот секрет содержит весь заголовок.
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 ```bash
 printf '%s' "YOUR_TELEMETRY_INGESTION_TOKEN" | gcloud secrets create oneuptime-ingestion-token \
   --data-file=- \
@@ -127,7 +127,7 @@ gcloud run services update checkout-api --region us-central1 \
 ```
 
 Префикс `^@^` заставляет `gcloud` делить список этого флага по `@` вместо `,`. Без него `gcloud` делит `OTEL_NODE_RESOURCE_DETECTORS=env,host,os,gcp` на каждой запятой и завершается ошибкой `Bad syntax for dict arg [host]`.
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 1. **Google Cloud console → Cloud Run → click the service → Edit & deploy new revision**.
 2. На вкладке **Containers** откройте свой контейнер и перейдите в **Variables & Secrets**. Добавьте переменные приложения ниже.
 3. Нажмите **+ Add container**. Задайте URL образа контейнера `otel/opentelemetry-collector-contrib:latest` и в разделе **Container command and arguments** добавьте аргумент `--config=env:OTEL_COLLECTOR_CONFIG`.

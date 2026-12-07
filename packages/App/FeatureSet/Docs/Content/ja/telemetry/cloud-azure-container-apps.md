@@ -44,7 +44,7 @@ Container Apps にはリソース検出器があります。Collector の `azure
 
 ## テレメトリがアプリから出ていく方法を選ぶ
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | サイドカーのコレクター |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | 追加のコンテナ | なし | アプリ内の `otel-collector`。レプリカの CPU とメモリを共有します |
 | 属性を設定するもの | SDK と、アプリの `OTEL_RESOURCE_ATTRIBUTES` | Collector (通過するすべてのデータに対して) |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 SDK の `OTEL_EXPORTER_OTLP_HEADERS` には `name=value` のヘッダー全体が必要なので、シークレットにはそれを入れます。
-@tab Sidecar collector
+@tab サイドカーのコレクター
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. **Application → Containers → Edit and deploy** を開き、**Container** タブで自分のコンテナを選んで **Edit** をクリックします。
 2. **Environment variables** で、上記の各変数をソース **Manual entry** で追加し、`OTEL_EXPORTER_OTLP_HEADERS` はソース **Reference a secret** で `oneuptime-otlp-headers` を指定して追加します。
 3. **Save** をクリックします。
-@tab Sidecar collector
+@tab サイドカーのコレクター
 サイドカーは同じレプリカで動くので、同じ `CONTAINER_APP_NAME` と `CONTAINER_APP_REPLICA_NAME` が見えます。その `azurecontainerapps` 検出器がこれらを `cloud.provider`、`cloud.platform`、`service.name`、`azure.container_app.instance.id` に変換し、`env` 検出器が Collector 自身の環境の `OTEL_RESOURCE_ATTRIBUTES` から `cloud.region` と `cloud.account.id` を読み取ります。アプリケーションは `http://localhost:4318` にエクスポートするだけです。
 
 アプリの定義をエクスポートし、`template.containers` に Collector を追加して適用します:

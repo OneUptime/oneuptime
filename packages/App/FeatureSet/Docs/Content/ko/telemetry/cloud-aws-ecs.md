@@ -47,7 +47,7 @@ ECS 감지기는 다음 리소스 속성을 설정합니다:
 
 ## 텔레메트리가 태스크를 떠나는 방식 선택하기
 
-| | Sidecar collector | SDK direct |
+| | 사이드카 컬렉터 | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | 추가 컨테이너 | 모든 태스크의 `otel-collector` | 없음 |
 | 태스크별 CPU와 메모리 | 있음(`awsecscontainermetrics` 수신기에서) | 없음 |
@@ -65,7 +65,7 @@ ECS 감지기는 다음 리소스 속성을 설정합니다:
 > 토큰은 시크릿입니다. AWS Secrets Manager에 보관하고, 태스크 정의에서는 `secrets`와 `valueFrom`으로 참조하세요. 일반 `environment` 항목에 넣은 토큰은 태스크 정의를 읽을 수 있는 누구에게나 보이며, `describe-task-definition` 출력과 CloudFormation diff에도 매번 나타납니다.
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS는 시크릿 값을 그대로 변수에 넣는데, `OTEL_EXPORTER_OTLP_HEADE
 ### 태스크 정의에 설정 추가하기
 
 :::tabs
-@tab Sidecar collector
+@tab 사이드카 컬렉터
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → 패밀리 선택 → **Create new revision**.
 2. **Container - 1**(애플리케이션)에서 **Environment variables**를 펼치고 아래의 애플리케이션 변수를 추가합니다.
 3. **+ Add container**: 이름 `otel-collector`, 이미지 `otel/opentelemetry-collector-contrib:latest`(동작을 확인한 뒤 버전을 고정하세요), **Essential container: No**. **Docker configuration → Command**에 `--config=env:OTEL_COLLECTOR_CONFIG`를 입력합니다.

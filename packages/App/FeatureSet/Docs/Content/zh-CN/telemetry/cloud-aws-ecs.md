@@ -47,7 +47,7 @@ ECS 检测器会设置以下资源属性：
 
 ## 选择遥测数据离开任务的方式
 
-| | Sidecar collector | SDK direct |
+| | 边车收集器 | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | 额外的容器 | 每个任务中的 `otel-collector` | 无 |
 | 每个任务的 CPU 和内存 | 有，来自 `awsecscontainermetrics` 接收器 | 无 |
@@ -65,7 +65,7 @@ ECS 检测器会设置以下资源属性：
 > 令牌属于机密。请把它保存在 AWS Secrets Manager 中，并在任务定义中通过 `secrets` 和 `valueFrom` 引用。写在普通 `environment` 条目里的令牌，任何能读取任务定义的人都能看到，而且会出现在每一次 `describe-task-definition` 输出和 CloudFormation diff 中。
 
 :::tabs
-@tab Sidecar collector
+@tab 边车收集器
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS 会把机密的值原样放入变量，而 `OTEL_EXPORTER_OTLP_HEADERS` 需�
 ### 将设置添加到任务定义
 
 :::tabs
-@tab Sidecar collector
+@tab 边车收集器
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → 选择任务定义系列 → **Create new revision**。
 2. 在 **Container - 1**（你的应用）下展开 **Environment variables**，添加下面的应用变量。
 3. **+ Add container**：名称 `otel-collector`，镜像 `otel/opentelemetry-collector-contrib:latest`（确认可用后固定版本），**Essential container: No**。在 **Docker configuration → Command** 中输入 `--config=env:OTEL_COLLECTOR_CONFIG`。

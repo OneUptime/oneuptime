@@ -44,7 +44,7 @@ flowchart TB
 
 ## Выберите, как телеметрия покидает приложение
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Коллектор-сайдкар |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | Дополнительный контейнер | Нет | `otel-collector` в приложении, который делит CPU и память реплики |
 | Кто задаёт атрибуты | SDK и `OTEL_RESOURCE_ATTRIBUTES` в приложении | Коллектор, для всего, что через него проходит |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 `OTEL_EXPORTER_OTLP_HEADERS` в SDK ожидает весь заголовок `name=value`, поэтому секрет содержит его.
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. Откройте **Application → Containers → Edit and deploy**, выберите свой контейнер на вкладке **Container** и нажмите **Edit**.
 2. В разделе **Environment variables** добавьте каждую переменную выше с источником **Manual entry**, а `OTEL_EXPORTER_OTLP_HEADERS` — с источником **Reference a secret**, указывающим на `oneuptime-otlp-headers`.
 3. Нажмите **Save**.
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 Sidecar работает в той же реплике, поэтому видит те же `CONTAINER_APP_NAME` и `CONTAINER_APP_REPLICA_NAME`. Его детектор `azurecontainerapps` превращает их в `cloud.provider`, `cloud.platform`, `service.name` и `azure.container_app.instance.id`, а его детектор `env` читает `cloud.region` и `cloud.account.id` из `OTEL_RESOURCE_ATTRIBUTES` в собственном окружении коллектора. Приложение экспортирует только в `http://localhost:4318`.
 
 Экспортируйте определение приложения, добавьте коллектор в `template.containers` и примените его:

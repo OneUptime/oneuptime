@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### Добавьте облачные атрибуты в телеметрию
 
 :::tabs
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 Второй контейнер в задаче, экземпляре или реплике. Приложение экспортирует в `localhost:4318`, а процессор `resourcedetection` коллектора проставляет `cloud.*` на всё, что через него проходит. Токен хранится у коллектора, а в ECS он также отправляет CPU и память каждой задачи:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ SDK приложения экспортирует напрямую в OneUptime.
 ### Экспортируйте OTLP в OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab Коллектор-сайдкар
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:

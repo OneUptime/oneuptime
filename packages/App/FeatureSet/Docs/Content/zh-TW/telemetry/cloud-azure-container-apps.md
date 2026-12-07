@@ -44,7 +44,7 @@ Container Apps 有資源偵測器：Collector 的 `azurecontainerapps` 偵測器
 
 ## 選擇遙測資料離開應用程式的方式
 
-| | SDK direct | Sidecar collector |
+| | SDK direct | Sidecar 收集器 |
 | ------------------ | ------------------------------------------- | ------------------------------------------------------------ |
 | 額外的容器 | 無 | 應用程式中的 `otel-collector`，與複本共用 CPU 與記憶體 |
 | 設定屬性的一方 | SDK，以及應用程式上的 `OTEL_RESOURCE_ATTRIBUTES` | Collector，作用於經過它的所有資料 |
@@ -70,7 +70,7 @@ az containerapp secret set \
 ```
 
 SDK 的 `OTEL_EXPORTER_OTLP_HEADERS` 需要完整的 `name=value` 標頭，因此機密存放的就是它。
-@tab Sidecar collector
+@tab Sidecar 收集器
 ```bash
 az containerapp secret set \
   --name checkout-api \
@@ -141,7 +141,7 @@ resource = Resource.create({"service.instance.id": os.environ.get("CONTAINER_APP
 1. 開啟 **Application → Containers → Edit and deploy**，在 **Container** 分頁中選取你的容器，然後按一下 **Edit**。
 2. 在 **Environment variables** 下，以 **Manual entry** 為來源加入上面的每個變數，並以 **Reference a secret** 為來源加入 `OTEL_EXPORTER_OTLP_HEADERS`，指向 `oneuptime-otlp-headers`。
 3. 按一下 **Save**。
-@tab Sidecar collector
+@tab Sidecar 收集器
 sidecar 執行在同一個複本中，因此看得到相同的 `CONTAINER_APP_NAME` 與 `CONTAINER_APP_REPLICA_NAME`。它的 `azurecontainerapps` 偵測器會把它們轉換為 `cloud.provider`、`cloud.platform`、`service.name` 與 `azure.container_app.instance.id`，而它的 `env` 偵測器會從 Collector 自身環境中的 `OTEL_RESOURCE_ATTRIBUTES` 讀取 `cloud.region` 與 `cloud.account.id`。應用程式只需要匯出到 `http://localhost:4318`。
 
 匯出應用程式的定義，把 Collector 加入 `template.containers`，然後套用它：

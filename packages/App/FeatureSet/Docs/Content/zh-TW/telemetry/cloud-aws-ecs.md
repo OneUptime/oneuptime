@@ -47,7 +47,7 @@ ECS 偵測器會設定下列資源屬性：
 
 ## 選擇遙測資料離開任務的方式
 
-| | Sidecar collector | SDK direct |
+| | Sidecar 收集器 | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | 額外的容器 | 每個任務中的 `otel-collector` | 無 |
 | 每個任務的 CPU 與記憶體 | 有，來自 `awsecscontainermetrics` 接收器 | 無 |
@@ -65,7 +65,7 @@ ECS 偵測器會設定下列資源屬性：
 > 權杖屬於機密。請把它保存在 AWS Secrets Manager 中，並在任務定義中透過 `secrets` 與 `valueFrom` 參照。寫在一般 `environment` 項目中的權杖，任何能讀取任務定義的人都看得到，而且會出現在每一次 `describe-task-definition` 輸出與 CloudFormation diff 中。
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar 收集器
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS 會把機密的值原封不動放入變數，而 `OTEL_EXPORTER_OTLP_HEADERS
 ### 將設定加入任務定義
 
 :::tabs
-@tab Sidecar collector
+@tab Sidecar 收集器
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → 選擇任務定義系列 → **Create new revision**。
 2. 在 **Container - 1**（你的應用程式）下展開 **Environment variables**，加入下面的應用程式變數。
 3. **+ Add container**：名稱 `otel-collector`，映像檔 `otel/opentelemetry-collector-contrib:latest`（確認可以運作後再固定版本），**Essential container: No**。在 **Docker configuration → Command** 中輸入 `--config=env:OTEL_COLLECTOR_CONFIG`。

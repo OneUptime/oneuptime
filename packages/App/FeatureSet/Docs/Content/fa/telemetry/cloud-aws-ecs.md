@@ -47,7 +47,7 @@ flowchart TB
 
 ## انتخاب این‌که تله‌متری چگونه از وظیفه خارج شود
 
-| | Sidecar collector | SDK direct |
+| | کالکتور جانبی | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | کانتینر اضافه | `otel-collector` در هر وظیفه | هیچ |
 | CPU و حافظه برای هر وظیفه | بله، از گیرندهٔ `awsecscontainermetrics` | خیر |
@@ -65,7 +65,7 @@ flowchart TB
 > توکن یک راز است. آن را در AWS Secrets Manager نگه دارید و از تعریف وظیفه با `secrets` و `valueFrom` به آن ارجاع دهید. توکنی که در یک مدخل عادی `environment` باشد برای هر کسی که بتواند تعریف وظیفه را بخواند دیده می‌شود، و در هر خروجی `describe-task-definition` و هر diff در CloudFormation ظاهر می‌شود.
 
 :::tabs
-@tab Sidecar collector
+@tab کالکتور جانبی
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ARNای را که فرمان چاپ می‌کند یادداشت کنید. ای�
 ### افزودن تنظیمات به تعریف وظیفه
 
 :::tabs
-@tab Sidecar collector
+@tab کالکتور جانبی
 1. **AWS Console → Amazon Elastic Container Service → Task definitions**؛ خانواده را برگزینید و سپس **Create new revision** را بزنید.
 2. زیر **Container - 1** (برنامهٔ شما)، **Environment variables** را باز کنید و متغیرهای برنامهٔ زیر را اضافه کنید.
 3. **+ Add container**: نام `otel-collector`، ایمیج `otel/opentelemetry-collector-contrib:latest` (وقتی کار کرد یک نسخه را ثابت کنید)، **Essential container: No**. زیر **Docker configuration → Command** مقدار `--config=env:OTEL_COLLECTOR_CONFIG` را وارد کنید.

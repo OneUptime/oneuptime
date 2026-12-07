@@ -47,7 +47,7 @@ ECS 検出器は次のリソース属性を設定します:
 
 ## テレメトリがタスクから出ていく方法を選ぶ
 
-| | Sidecar collector | SDK direct |
+| | サイドカーのコレクター | SDK direct |
 | ----------------------- | ---------------------------------------------- | ----------------------------------------------- |
 | 追加のコンテナ | 各タスクの `otel-collector` | なし |
 | タスクごとの CPU とメモリ | あり (`awsecscontainermetrics` レシーバーから) | なし |
@@ -65,7 +65,7 @@ ECS 検出器は次のリソース属性を設定します:
 > トークンはシークレットです。AWS Secrets Manager に保存し、タスク定義からは `secrets` と `valueFrom` で参照します。通常の `environment` エントリーに書いたトークンは、タスク定義を読めるすべての人に見え、`describe-task-definition` の出力や CloudFormation の差分にも毎回表示されます。
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 ```bash
 aws secretsmanager create-secret \
   --name oneuptime/ingestion-token \
@@ -109,7 +109,7 @@ ECS はシークレットの値をそのまま変数に入れますが、`OTEL_E
 ### タスク定義に設定を追加する
 
 :::tabs
-@tab Sidecar collector
+@tab サイドカーのコレクター
 1. **AWS Console → Amazon Elastic Container Service → Task definitions** → ファミリーを選択 → **Create new revision**。
 2. **Container - 1** (アプリケーション) で **Environment variables** を展開し、下記のアプリケーション変数を追加します。
 3. **+ Add container**: 名前は `otel-collector`、イメージは `otel/opentelemetry-collector-contrib:latest` (動作を確認したらバージョンを固定します)、**Essential container: No**。**Docker configuration → Command** に `--config=env:OTEL_COLLECTOR_CONFIG` を入力します。

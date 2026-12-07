@@ -148,7 +148,7 @@ azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
 ### گذاشتن ویژگی‌های ابری روی تله‌متری
 
 :::tabs
-@tab Sidecar collector
+@tab کالکتور جانبی
 یک کانتینر دوم در وظیفه، نمونه یا رپلیکا. برنامه به `localhost:4318` صادر می‌کند، و پردازشگر `resourcedetection` در Collector روی هرچه از آن می‌گذرد `cloud.*` را مهر می‌زند. توکن نزد Collector است، و روی ECS، CPU و حافظهٔ هر وظیفه را هم می‌فرستد:
 
 ```yaml title="collector.yaml"
@@ -164,7 +164,7 @@ SDK برنامه مستقیم به OneUptime صادر می‌کند. تشخیص�
 ### صادر کردن OTLP به OneUptime
 
 :::tabs
-@tab Sidecar collector
+@tab کالکتور جانبی
 ```yaml title="collector.yaml"
 exporters:
   otlphttp/oneuptime:
