@@ -36,6 +36,7 @@ Pour ceux-là, vous n'avez rien à envoyer. OneUptime les enregistre à partir d
 | Un changement cloud | Le journal d'activité d'un compte cloud connecté enregistre un changement : AWS CloudTrail, le journal d'activité Azure ou le journal d'audit Admin Activity de Google Cloud | `cloud` |
 | Un événement du fournisseur | Le fournisseur cloud publie un événement de santé sur le compte : AWS Health, Azure Service Health ou Resource Health, ou Google Cloud Service Health | `cloud-health` |
 | Un changement OpenStack | Les notifications propres d'un cloud OpenStack indiquent ce qui est arrivé à l'un de ses composants, ou la lecture de Nova par une sonde : voir [Événements de cycle de vie](/docs/telemetry/openstack#événements-de-cycle-de-vie) | `openstack` |
+| Un déploiement ou une release GitHub | Un dépôt connecté par la GitHub App signale qu'un déploiement a réussi, a échoué ou a été désactivé, ou qu'une release a été publiée | `github` |
 
 - **La première version qu'un service signale est sa référence, pas un déploiement.** Un service qui tourne depuis des mois n'est pas déployé au moment où OneUptime commence à recevoir sa télémétrie.
 - **Un retour arrière vers une version vue au cours des 30 derniers jours n'est pas enregistré,** car cette version n'est pas nouvelle. Un retour arrière exécuté par OneUptime AI est enregistré comme un correctif.
