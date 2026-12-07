@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Уже используете обратный прокси, например Caddy, Nginx или балансировщик нагрузки? Оставьте `PROVISION_SSL=false`, задайте `HTTP_PROTOCOL=https` и `TRUSTED_PROXY_HOPS=2` и прочитайте [Ваш собственный обратный прокси](/docs/installation/docker-compose#ваш-собственный-обратный-прокси).
 
-Сертификат у вас уже есть — от собственного центра сертификации, wildcard-сертификат или купленный? Оставьте `PROVISION_SSL=false` и прочитайте [Ваш собственный сертификат](/docs/installation/docker-compose#use-your-own-certificate).
+Сертификат у вас уже есть — от собственного центра сертификации, wildcard-сертификат или купленный? Оставьте `PROVISION_SSL=false` и прочитайте [Ваш собственный сертификат](/docs/installation/docker-compose#ваш-собственный-сертификат).
 @tab Kubernetes
 Задайте эти значения в `values.yaml`, затем примените их:
 
