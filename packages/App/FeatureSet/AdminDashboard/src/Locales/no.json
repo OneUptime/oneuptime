@@ -7019,7 +7019,7 @@
   "OneUptime verifies your bot, detects its username, and turns on polling automatically.": "OneUptime bekrefter boten din, oppdager brukernavnet og slår på henting automatisk.",
   "Paste the token from @BotFather. OneUptime detects your bot's username automatically.": "Lim inn tokenet fra @BotFather. OneUptime oppdager botens brukernavn automatisk.",
   "Connect Bot": "Koble til bot",
-  "Offline server or custom setup? {{action}}": "Frakoblet server eller egendefinert oppsett? {{action}}",
+  "Offline server or custom setup? {{action}}": "Offline-server eller egendefinert oppsett? {{action}}",
   "Enter bot username manually": "Skriv inn bot-brukernavn manuelt",
   "Confirm your bot can deliver alerts to a Telegram chat.": "Bekreft at boten din kan levere varsler til en Telegram-chat.",
   "Connect a Telegram bot above before sending a test message.": "Koble til en Telegram-bot ovenfor før du sender en testmelding.",
