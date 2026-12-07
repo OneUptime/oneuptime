@@ -69150,5 +69150,9 @@
   "Turn all on": "تشغيل الكل",
   "No cloud account": "لا يوجد حساب سحابي",
   "Filter by category": "تصفية حسب الفئة",
-  "Sends alerts": "يرسل تنبيهات"
+  "Sends alerts": "يرسل تنبيهات",
+  "Copy file location": "نسخ موقع الملف",
+  "Frame {{number}}": "الإطار {{number}}",
+  "Innermost frame": "الإطار الأعمق",
+  "{{file}} in {{function}}": "{{file}} في {{function}}"
 }

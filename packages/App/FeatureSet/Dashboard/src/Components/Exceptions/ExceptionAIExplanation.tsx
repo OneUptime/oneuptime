@@ -31,6 +31,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import LazyMarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -50,6 +51,7 @@ import React, {
 } from "react";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { splitFilePath } from "../../Utils/StackTracePresentation";
 import {
   isTelemetryAiAbortError,
   postTelemetryAiStream,
@@ -566,6 +568,30 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
                         frame: ExceptionExplanationFrame,
                         index: number,
                       ): ReactElement => {
+                        const { directory, fileName } = splitFilePath(
+                          frame.file,
+                        );
+
+                        const fileSlot: ReactElement = (
+                          <bdi dir="ltr" className="font-mono">
+                            {directory ? (
+                              <span className="text-gray-500">{directory}</span>
+                            ) : (
+                              <></>
+                            )}
+                            <span className="font-semibold text-gray-900">
+                              {fileName}
+                            </span>
+                            {frame.line ? (
+                              <span className="font-semibold text-indigo-700">
+                                :{frame.line}
+                              </span>
+                            ) : (
+                              <></>
+                            )}
+                          </bdi>
+                        );
+
                         return (
                           <li
                             key={`${frame.file}-${index}`}
@@ -575,8 +601,35 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
                               icon={IconProp.Code}
                               className="h-3.5 w-3.5 flex-shrink-0 text-gray-500"
                             />
-                            <span className="min-w-0 [overflow-wrap:anywhere]">
-                              {formatSuspectFrame(frame)}
+                            <span
+                              className="min-w-0 flex-1 [overflow-wrap:anywhere]"
+                              title={formatSuspectFrame(frame)}
+                            >
+                              {frame.function ? (
+                                <TranslatedSentence
+                                  template="{{file}} in {{function}}"
+                                  slots={{
+                                    file: fileSlot,
+                                    function: (
+                                      <bdi
+                                        dir="ltr"
+                                        className="font-mono font-medium text-gray-800"
+                                      >
+                                        {frame.function}
+                                      </bdi>
+                                    ),
+                                  }}
+                                  renderText={(text: string): ReactElement => {
+                                    return (
+                                      <span className="text-gray-500">
+                                        {text}
+                                      </span>
+                                    );
+                                  }}
+                                />
+                              ) : (
+                                fileSlot
+                              )}
                             </span>
                           </li>
                         );

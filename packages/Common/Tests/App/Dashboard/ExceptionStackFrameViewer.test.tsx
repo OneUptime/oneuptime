@@ -562,4 +562,43 @@ describe("StackFrameViewer", () => {
       "Error: boom\n    at InventoryService.reserveInventory (src/services/inventory.ts:187:13)",
     );
   });
+
+  test("isolates frame functions and split locations in <bdi dir='ltr'> and offers Copy file location on the crash banner", () => {
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    try {
+      renderViewer();
+
+      const firstRow: HTMLElement = frameRows()[0]!;
+      const fnEl: HTMLElement = within(firstRow).getByTestId(
+        "stack-frame-function",
+      );
+      const locEl: HTMLElement = within(firstRow).getByTestId(
+        "stack-frame-location",
+      );
+      expect(fnEl.tagName.toLowerCase()).toBe("bdi");
+      expect(fnEl).toHaveAttribute("dir", "ltr");
+      expect(locEl.tagName.toLowerCase()).toBe("bdi");
+      expect(locEl).toHaveAttribute("dir", "ltr");
+      expect(locEl).toHaveTextContent(".../dist/services/inventory.js:212:17");
+      expect(locEl).toHaveAttribute(
+        "title",
+        "/app/dist/services/inventory.js:212:17",
+      );
+
+      const crashBanner: HTMLElement = screen.getByTestId(
+        "stack-trace-crash-point",
+      );
+      fireEvent.click(
+        within(crashBanner).getByRole("button", { name: "Copy file location" }),
+      );
+      expect(copySpy).toHaveBeenCalledWith(
+        "/app/dist/services/inventory.js:212:17",
+      );
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
 });

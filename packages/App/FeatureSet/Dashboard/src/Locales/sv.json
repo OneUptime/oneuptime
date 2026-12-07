@@ -69150,5 +69150,9 @@
   "Turn all on": "Slå på alla",
   "No cloud account": "Inget molnkonto",
   "Filter by category": "Filtrera efter kategori",
-  "Sends alerts": "Skickar larm"
+  "Sends alerts": "Skickar larm",
+  "Copy file location": "Kopiera filplats",
+  "Frame {{number}}": "Frame {{number}}",
+  "Innermost frame": "Innersta framen",
+  "{{file}} in {{function}}": "{{file}} i {{function}}"
 }

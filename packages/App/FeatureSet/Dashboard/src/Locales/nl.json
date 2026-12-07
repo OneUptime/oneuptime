@@ -69150,5 +69150,9 @@
   "Turn all on": "Alles inschakelen",
   "No cloud account": "Geen cloudaccount",
   "Filter by category": "Filteren op categorie",
-  "Sends alerts": "Stuurt waarschuwingen"
+  "Sends alerts": "Stuurt waarschuwingen",
+  "Copy file location": "Bestandslocatie kopiëren",
+  "Frame {{number}}": "Frame {{number}}",
+  "Innermost frame": "Binnenste frame",
+  "{{file}} in {{function}}": "{{file}} in {{function}}"
 }

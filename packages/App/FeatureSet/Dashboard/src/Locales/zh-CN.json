@@ -69150,5 +69150,9 @@
   "Turn all on": "全部开启",
   "No cloud account": "无云账户",
   "Filter by category": "按类别筛选",
-  "Sends alerts": "发送警报"
+  "Sends alerts": "发送警报",
+  "Copy file location": "复制文件位置",
+  "Frame {{number}}": "帧 {{number}}",
+  "Innermost frame": "最内层帧",
+  "{{file}} in {{function}}": "{{function}} 中的 {{file}}"
 }

@@ -69150,5 +69150,9 @@
   "Turn all on": "सभी चालू करें",
   "No cloud account": "कोई क्लाउड खाता नहीं",
   "Filter by category": "श्रेणी के अनुसार फ़िल्टर करें",
-  "Sends alerts": "अलर्ट भेजता है"
+  "Sends alerts": "अलर्ट भेजता है",
+  "Copy file location": "फ़ाइल स्थान कॉपी करें",
+  "Frame {{number}}": "फ़्रेम {{number}}",
+  "Innermost frame": "सबसे भीतरी फ़्रेम",
+  "{{file}} in {{function}}": "{{function}} में {{file}}"
 }

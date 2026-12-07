@@ -69150,5 +69150,9 @@
   "Turn all on": "Attiva tutto",
   "No cloud account": "Nessun account cloud",
   "Filter by category": "Filtra per categoria",
-  "Sends alerts": "Invia avvisi"
+  "Sends alerts": "Invia avvisi",
+  "Copy file location": "Copia posizione del file",
+  "Frame {{number}}": "Frame {{number}}",
+  "Innermost frame": "Frame più interno",
+  "{{file}} in {{function}}": "{{file}} in {{function}}"
 }

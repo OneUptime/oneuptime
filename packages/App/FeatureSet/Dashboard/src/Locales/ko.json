@@ -69150,5 +69150,9 @@
   "Turn all on": "모두 켜기",
   "No cloud account": "클라우드 계정 없음",
   "Filter by category": "카테고리별 필터",
-  "Sends alerts": "경고 전송"
+  "Sends alerts": "경고 전송",
+  "Copy file location": "파일 위치 복사",
+  "Frame {{number}}": "프레임 {{number}}",
+  "Innermost frame": "가장 안쪽 프레임",
+  "{{file}} in {{function}}": "{{function}}의 {{file}}"
 }

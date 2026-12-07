@@ -69150,5 +69150,9 @@
   "Turn all on": "全部開啟",
   "No cloud account": "無雲端帳戶",
   "Filter by category": "依類別篩選",
-  "Sends alerts": "傳送警示"
+  "Sends alerts": "傳送警示",
+  "Copy file location": "複製檔案位置",
+  "Frame {{number}}": "框架 {{number}}",
+  "Innermost frame": "最內層框架",
+  "{{file}} in {{function}}": "{{function}} 中的 {{file}}"
 }

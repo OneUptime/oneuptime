@@ -69150,5 +69150,9 @@
   "Turn all on": "Slå alle til",
   "No cloud account": "Ingen cloudkonto",
   "Filter by category": "Filtrer efter kategori",
-  "Sends alerts": "Sender advarsler"
+  "Sends alerts": "Sender advarsler",
+  "Copy file location": "Kopiér filplacering",
+  "Frame {{number}}": "Frame {{number}}",
+  "Innermost frame": "Inderste frame",
+  "{{file}} in {{function}}": "{{file}} i {{function}}"
 }

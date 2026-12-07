@@ -69150,5 +69150,9 @@
   "Turn all on": "روشن کردن همه",
   "No cloud account": "بدون حساب ابری",
   "Filter by category": "فیلتر بر اساس دسته‌بندی",
-  "Sends alerts": "هشدار ارسال می‌کند"
+  "Sends alerts": "هشدار ارسال می‌کند",
+  "Copy file location": "کپی موقعیت فایل",
+  "Frame {{number}}": "فریم {{number}}",
+  "Innermost frame": "درونی‌ترین فریم",
+  "{{file}} in {{function}}": "{{file}} در {{function}}"
 }
