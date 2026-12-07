@@ -1,4 +1,8 @@
 {
+  "Issuing SSL certificate": "Udsteder SSL-certifikat",
+  "SSL certificate expired": "SSL-certifikat udløbet",
+  "SSL certificate failed": "SSL-certifikat mislykkedes",
+  "SSL renewal failing": "SSL-fornyelse mislykkes",
   "\nMemcached has no users: the receiver runs `stats` over the text protocol, so leave `DATABASE_USERNAME` and `DATABASE_PASSWORD` empty. A server started with SASL authentication (`-S`) cannot be monitored this way.\n": "\nMemcached has no users: the receiver runs `stats` over the text protocol, so leave `DATABASE_USERNAME` and `DATABASE_PASSWORD` empty. A server started with SASL authentication (`-S`) cannot be monitored this way.\n",
   " Explain plans on top queries additionally need `{ role: \"read\", db: \"<database>\" }` for each monitored database.": " Explain plans on top queries additionally need `{ role: \"read\", db: \"<database>\" }` for each monitored database.",
   " Manage private users on your status page": " Manage private users on your status page",

@@ -1,4 +1,8 @@
 {
+  "Issuing SSL certificate": "SSL 証明書を発行中",
+  "SSL certificate expired": "SSL 証明書の期限切れ",
+  "SSL certificate failed": "SSL 証明書の発行に失敗",
+  "SSL renewal failing": "SSL 更新に失敗中",
   "\nMemcached has no users: the receiver runs `stats` over the text protocol, so leave `DATABASE_USERNAME` and `DATABASE_PASSWORD` empty. A server started with SASL authentication (`-S`) cannot be monitored this way.\n": "\nMemcached にはユーザーがありません。レシーバーはテキストプロトコルで `stats` を実行するため、`DATABASE_USERNAME` と `DATABASE_PASSWORD` は空のままにしてください。SASL 認証（`-S`）で起動したサーバーは、この方法では監視できません。\n",
   " Explain plans on top queries additionally need `{ role: \"read\", db: \"<database>\" }` for each monitored database.": " 上位クエリの実行計画を取得するには、監視対象の各データベースに対して `{ role: \"read\", db: \"<database>\" }` も必要です。",
   " Manage private users on your status page": " ステータスページのプライベートユーザーを管理",
