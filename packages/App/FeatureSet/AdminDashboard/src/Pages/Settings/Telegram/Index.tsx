@@ -1353,11 +1353,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
 
       {renderPageContent()}
 
-      {/* Edit Bot Modal (manual token + username entry or updating an existing bot) */}
+      {/* Edit Bot Modal (manual token + username entry or updating an existing bot), titled like its button */}
       {showEditBotModal ? (
         <Modal
-          title={t("pages.settings.telegram.configEditButton")}
-          isTitleTranslated={true}
+          title="Edit Bot"
           description="Enter the bot token and username from @BotFather."
           onClose={() => {
             setShowEditBotModal(false);
@@ -1455,10 +1454,10 @@ const SettingsTelegram: FunctionComponent = (): ReactElement => {
         <></>
       )}
 
-      {/* Edit Webhook Secret Modal (inside More settings) */}
+      {/* Edit Webhook Secret Modal (inside More settings), titled like its Edit Secret button */}
       {showWebhookSecretModal ? (
         <Modal
-          title="Webhook Secret Token"
+          title="Edit Secret"
           description="Set a custom 32-100 character secret token if you register the Telegram webhook manually."
           onClose={() => {
             setShowWebhookSecretModal(false);
