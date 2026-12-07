@@ -87,6 +87,28 @@ export const FIX_PRODUCTION_CHECK_LABELS: Record<
       "Not verified as applied",
     ),
   },
+  // Slow code found in a service's profiles (#13177).
+  [FixProductionCheck.Profile]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Faster in production"),
+    [FixProductionStatus.Regressed]: translationKey("Still slow after the fix"),
+  },
+  // Log issues: error log patterns, noisy logs, missing logging (#13177).
+  [FixProductionCheck.LogPattern]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Fixed in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "Still happening after the fix",
+    ),
+  },
+  // Metric health: cardinality, histogram buckets, missing metrics, drift (#13177).
+  [FixProductionCheck.MetricHealth]: {
+    ...WAITING,
+    [FixProductionStatus.Verified]: translationKey("Improved in production"),
+    [FixProductionStatus.Regressed]: translationKey(
+      "No improvement after the fix",
+    ),
+  },
 };
 
 // The fields of a verdict its words are chosen by.

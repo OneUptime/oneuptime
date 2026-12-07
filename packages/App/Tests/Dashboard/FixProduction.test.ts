@@ -114,6 +114,22 @@ describe("FIX_PRODUCTION_CHECK_LABELS", () => {
         "Applied: the check passes",
         "The check failed again after the fix",
       ],
+      // Telemetry AI lanes (#13177).
+      [
+        FixProductionCheck.Profile,
+        "Faster in production",
+        "Still slow after the fix",
+      ],
+      [
+        FixProductionCheck.LogPattern,
+        "Fixed in production",
+        "Still happening after the fix",
+      ],
+      [
+        FixProductionCheck.MetricHealth,
+        "Improved in production",
+        "No improvement after the fix",
+      ],
     ]);
   });
 });

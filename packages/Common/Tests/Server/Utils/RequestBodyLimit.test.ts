@@ -115,6 +115,21 @@ describe("the large routes", () => {
     ["/api/identity/scim/v2/id/Groups/group", LARGE_REQUEST_BODY_LIMIT],
     ["/scim/v2/id/Bulk", LARGE_REQUEST_BODY_LIMIT],
     ["/api/github/webhook", LARGE_REQUEST_BODY_LIMIT],
+    ["/api/gitlab/webhook", LARGE_REQUEST_BODY_LIMIT],
+    [
+      "/api/gitlab/webhook/0b5b3b9e-1e8f-4c3a-9a9e-0b5b3b9e1e8f",
+      LARGE_REQUEST_BODY_LIMIT,
+    ],
+    ["/api/forgejo/webhook", LARGE_REQUEST_BODY_LIMIT],
+    [
+      "/api/forgejo/webhook/0b5b3b9e-1e8f-4c3a-9a9e-0b5b3b9e1e8f",
+      LARGE_REQUEST_BODY_LIMIT,
+    ],
+    ["/api/gitea/webhook", LARGE_REQUEST_BODY_LIMIT],
+    [
+      "/api/gitea/webhook/0b5b3b9e-1e8f-4c3a-9a9e-0b5b3b9e1e8f",
+      LARGE_REQUEST_BODY_LIMIT,
+    ],
     ["/api/billing/webhook", LARGE_REQUEST_BODY_LIMIT],
   ])("%s", (path: string, limit: RequestBodyLimit) => {
     expect(getRequestBodyLimit(path)).toBe(limit);

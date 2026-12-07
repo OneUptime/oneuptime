@@ -526,7 +526,7 @@ as they were before #11228 and shows the words they disagreed on.
 ### `validate-collector-configs.sh`
 
 Not part of `npm test`, because it needs docker and helm. It runs
-`otelcol validate` from the pinned `otel/opentelemetry-collector-contrib:0.165.0`
+`otelcol validate` from the pinned `otel/opentelemetry-collector-contrib:0.166.0`
 image over the Docker, Podman, Docker Swarm and VMware agent configs, over the
 Storage Array Agent's three configs (as shipped, and again with their
 commented-out syslog receivers and `logs` pipeline uncommented — and it checks

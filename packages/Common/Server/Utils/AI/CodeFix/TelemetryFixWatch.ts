@@ -1,5 +1,8 @@
 import AIAgentTaskPullRequest from "../../../../Models/DatabaseModels/AIAgentTaskPullRequest";
+import AIInsight from "../../../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../../../Models/DatabaseModels/AIRun";
+import { TraceInsightEvidence } from "../../../../Types/AI/AIInsightEvidence";
+import AIInsightType from "../../../../Types/AI/AIInsightType";
 import CodeFixTaskType, {
   CodeFixTaskTypeHelper,
 } from "../../../../Types/AI/CodeFixTaskType";
@@ -13,6 +16,7 @@ import { Green500, Red500 } from "../../../../Types/BrandColors";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
 import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
+import AIInsightService from "../../../Services/AIInsightService";
 import GitHubCommits, {
   GitHubPullRequestFilePatch,
   GitHubRepositoryName,
@@ -68,6 +72,7 @@ import {
 interface TelemetryTarget {
   serviceId?: ObjectID | undefined;
   signals: Array<TelemetryFixSignal>;
+  insightId?: ObjectID | undefined;
 }
 
 export default class TelemetryFixWatch {
@@ -107,7 +112,10 @@ export default class TelemetryFixWatch {
         return;
       }
 
-      const target: TelemetryTarget = TelemetryFixWatch.targetOf(aiRun);
+      const target: TelemetryTarget = await TelemetryFixWatch.resolveTarget(
+        fix,
+        aiRun,
+      );
       const read: TelemetryFixBaseline | null =
         await FixProductionVerifier.readOrSettle({
           fix,
@@ -240,7 +248,68 @@ export default class TelemetryFixWatch {
       verdict.status === FixProductionStatus.Regressed
     ) {
       await TelemetryFixWatch.postVerdict({ fix, verdict });
+
+      if (baseline.insightId) {
+        await FixProductionVerifier.markInsight({
+          fix,
+          insightId: new ObjectID(baseline.insightId),
+          status: verdict.status,
+        });
+      }
     }
+  }
+
+  /*
+   * Resolves the telemetry target, consulting the originating AIInsight when
+   * the task is a CodeRequest opened for a TraceMissingTracing insight.
+   */
+  public static async resolveTarget(
+    fix: AIAgentTaskPullRequest,
+    aiRun: AIRun,
+  ): Promise<TelemetryTarget> {
+    const taskType: CodeFixTaskType = CodeFixTaskTypeHelper.fromDatabaseValue(
+      aiRun.codeFixTaskType,
+    );
+
+    if (
+      taskType === CodeFixTaskType.CodeRequest &&
+      aiRun.triggeredByAiInsightId &&
+      fix.projectId
+    ) {
+      const insight: AIInsight | null = await AIInsightService.findOneBy({
+        query: {
+          _id: aiRun.triggeredByAiInsightId.toString(),
+          projectId: fix.projectId,
+        },
+        select: {
+          _id: true,
+          insightType: true,
+          telemetryServiceId: true,
+          evidence: true,
+        },
+        props: { isRoot: true },
+      });
+
+      if (
+        insight?.id &&
+        insight.insightType === AIInsightType.TraceMissingTracing
+      ) {
+        const trace: TraceInsightEvidence | undefined = insight.evidence?.trace;
+        const serviceId: ObjectID | undefined =
+          insight.telemetryServiceId ||
+          (trace?.serviceId && ObjectID.isValidUUID(trace.serviceId)
+            ? new ObjectID(trace.serviceId)
+            : undefined);
+
+        return {
+          serviceId,
+          signals: [TelemetryFixSignal.Spans],
+          insightId: insight.id,
+        };
+      }
+    }
+
+    return TelemetryFixWatch.targetOf(aiRun);
   }
 
   /*
@@ -423,6 +492,9 @@ export default class TelemetryFixWatch {
       }),
       spanCount: counts.spans,
       logCount: counts.logs,
+      ...(data.target.insightId
+        ? { insightId: data.target.insightId.toString() }
+        : {}),
       from: from.toISOString(),
       to: data.mergedAt.toISOString(),
     };

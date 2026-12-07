@@ -217,7 +217,7 @@ Restart-Service oneuptime-collector
 | `--key KEY` | `-Key KEY` | 你專案的遙測擷取金鑰。 |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | 為主機加上標籤。多個標籤請重複此選項；在 Windows 上以逗號列出。 |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | 為讀取 `${env:NAME}` 的設定提供收集器一個環境變數。 |
-| `--version VERSION` | `-Version VERSION` | 要安裝的收集器發行版本，預設為 0.165.0。 |
+| `--version VERSION` | `-Version VERSION` | 要安裝的收集器發行版本，預設為 0.166.0。 |
 | `--download-url URL` | `-DownloadUrl URL` | 從與 GitHub 資料夾結構相同的鏡像下載發行版本。 |
 | `--proxy URL` | `-Proxy URL` | 讓下載與收集器的所有流量都透過 HTTP 代理伺服器。 |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | 收集器最多可使用的記憶體，單位為 MiB：預設 1024，至少 512，設為 0 則不限制。在 Linux 上，收集器超出它時會被重新啟動。 |
