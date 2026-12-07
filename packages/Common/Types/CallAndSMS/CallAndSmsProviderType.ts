@@ -239,7 +239,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     supportsCall: true,
     supportsInteractiveDtmf: true,
     supportsAnsweringMachineDetection: false,
-    supportsIncomingCall: false,
+    supportsIncomingCall: true,
     supportsDeliveryCallbacks: true,
     isAirGapped: true,
     allowedUses: CALLS_ONLY_USES,

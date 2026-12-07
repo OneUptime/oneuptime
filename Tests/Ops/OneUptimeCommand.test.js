@@ -21,6 +21,11 @@ const {
 } = require("../../Scripts/Install/OneUptimeCommand");
 const Configure = require("../../Scripts/Install/Configure");
 const Config = require("../../Scripts/Install/Config");
+const {
+  USERS,
+  othersConfig,
+  onFullDisk,
+} = require("./Utils/ConfigFileSystems");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const COMMAND = path.join(REPO_ROOT, "oneuptime");
@@ -376,6 +381,9 @@ describe("./oneuptime configure", () => {
         started.push(cwd);
         return given.startCode || 0;
       },
+      // config.env as another user sees it (ConfigFileSystems.js).
+      fileSystem: given.fileSystem,
+      uid: given.uid,
     });
 
     return {
@@ -523,6 +531,90 @@ describe("./oneuptime configure", () => {
 
     expect(result.code).toBe(1);
   });
+
+  test("on a full disk, config.env is as it was, OneUptime is not restarted, and it says why and what to run (#13029)", async () => {
+    // Room for the test's own config.env, and none for the change.
+    const result = await onFullDisk(
+      () => {
+        return configure({ argv: ["--host", "oneuptime.example.com"] });
+      },
+      { room: 1 },
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.config).toBe(CONFIG);
+    expect(result.started).toEqual([]);
+    expect(result.said.split("\n").slice(-1)).toEqual([
+      "config.env could not be changed, so it is as it was: the disk it is on is full (ENOSPC). Free up space on that disk, then run ./oneuptime configure again.",
+    ]);
+    expect(
+      fs.readdirSync(work).filter((name) => {
+        return name.startsWith("config.env.");
+      }),
+    ).toEqual([]);
+  });
+
+  /*
+   * A config.env that is there is never called missing (#13237): one this
+   * user may not read is said to be whose, with what to run, as npm start
+   * and npm run doctor say it; any other error is named.
+   */
+  test("another user's config.env, private to them: says whose it is and to run ./oneuptime configure as them, and changes nothing", async () => {
+    const result = await configure({
+      argv: ["--host", "oneuptime.example.com"],
+      fileSystem: othersConfig(work),
+      uid: USERS.bob,
+    });
+
+    expect(result.code).toBe(2);
+    expect(result.said).toBe(
+      [
+        "config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it.",
+        "    Run ./oneuptime configure as alice, or make config.env yours: sudo chown bob config.env",
+      ].join("\n"),
+    );
+    expect(result.config).toBe(CONFIG);
+    expect(result.started).toEqual([]);
+  });
+
+  test.each([
+    [
+      "no config.env: says so, where it looked, and how a new installation gets one",
+      () => {},
+      (folder) => {
+        return `There is no config.env in ${folder}: run this in the folder OneUptime is installed in. A new installation gets its config.env from the installer, or from config.example.env.`;
+      },
+    ],
+    [
+      "a folder by config.env's name: names the error",
+      (folder) => {
+        fs.mkdirSync(path.join(folder, "config.env"));
+      },
+      () => {
+        return "config.env could not be read (EISDIR).";
+      },
+    ],
+  ])("%s, and exit 2", async (_how, prepare, expected) => {
+    const said = [];
+
+    prepare(work);
+
+    const code = await Configure.run({
+      cwd: work,
+      env: { [COMMAND_ENV]: "./oneuptime" },
+      argv: ["--host", "oneuptime.example.com"],
+      log: (line) => {
+        said.push(line);
+      },
+      interactive: false,
+      start: () => {
+        throw new Error("nothing starts");
+      },
+    });
+
+    expect(code).toBe(2);
+    expect(said).toEqual([expected(work)]);
+  });
 });
 
 describe("./oneuptime config get and set", () => {
@@ -536,7 +628,8 @@ describe("./oneuptime config get and set", () => {
   };
 
   // rendered: what Docker Compose renders, or null when it cannot (no Docker).
-  const config = (argv, rendered) => {
+  // access: config.env as another user sees it (ConfigFileSystems.js).
+  const config = (argv, rendered, access) => {
     const said = [];
     const ran = [];
 
@@ -553,24 +646,79 @@ describe("./oneuptime config get and set", () => {
       fs.writeFileSync(path.join(work, "config.env"), CONFIG);
     }
 
-    const code = Config.run(argv, {
-      cwd: work,
-      env: { [COMMAND_ENV]: "./oneuptime" },
-      log: (line) => {
-        said.push(line);
-      },
-      runCommand: (command, args, options) => {
-        ran.push([command].concat(args).join(" "));
-        expect(options.cwd).toBe(work);
+    const code = Config.run(
+      argv,
+      Object.assign(
+        {
+          cwd: work,
+          env: { [COMMAND_ENV]: "./oneuptime" },
+          log: (line) => {
+            said.push(line);
+          },
+          runCommand: (command, args, options) => {
+            ran.push([command].concat(args).join(" "));
+            expect(options.cwd).toBe(work);
 
-        return rendered
-          ? { status: 0, stdout: JSON.stringify(rendered), stderr: "" }
-          : { status: 127, stdout: "", stderr: "docker: not found" };
-      },
-    });
+            return rendered
+              ? { status: 0, stdout: JSON.stringify(rendered), stderr: "" }
+              : { status: 127, stdout: "", stderr: "docker: not found" };
+          },
+        },
+        access || {},
+      ),
+    );
 
     return { code: code, said: said.join("\n"), ran: ran };
   };
+
+  test("get and set of another user's config.env, private to them: say whose it is and what to run, not that there is none, and change nothing (#13237)", () => {
+    fs.writeFileSync(path.join(work, "config.env"), CONFIG);
+
+    const access = { fileSystem: othersConfig(work), uid: USERS.bob };
+    const whose =
+      "config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it.";
+    const get = config(["get", "HOST"], RENDERED, access);
+    const set = config(
+      ["set", "HOST", "oneuptime.example.com"],
+      RENDERED,
+      access,
+    );
+
+    expect(get).toEqual({
+      code: 2,
+      said: [
+        whose,
+        "    Run ./oneuptime config get as alice, or make config.env yours: sudo chown bob config.env",
+      ].join("\n"),
+      ran: [],
+    });
+    expect(set).toEqual({
+      code: 2,
+      said: [
+        whose,
+        "    Run ./oneuptime config set as alice, or make config.env yours: sudo chown bob config.env",
+      ].join("\n"),
+      ran: [],
+    });
+    expect(fs.readFileSync(path.join(work, "config.env"), "utf8")).toBe(CONFIG);
+  });
+
+  test("get with no config.env says there is none, and where it looked", () => {
+    const said = [];
+
+    expect(
+      Config.run(["get", "HOST"], {
+        cwd: work,
+        env: { [COMMAND_ENV]: "./oneuptime" },
+        log: (line) => {
+          said.push(line);
+        },
+      }),
+    ).toBe(2);
+    expect(said).toEqual([
+      `There is no config.env in ${work}. Run this in the folder OneUptime is installed in.`,
+    ]);
+  });
 
   test("set changes one setting as by hand, says which services start with it, and get reads it", () => {
     const set = config(["set", "HOST", "oneuptime.example.com"], RENDERED);
@@ -590,6 +738,26 @@ describe("./oneuptime config get and set", () => {
     const get = config(["get", "HOST"], RENDERED);
 
     expect(get).toEqual({ code: 0, said: "oneuptime.example.com", ran: [] });
+  });
+
+  test("set on a full disk: config.env is as it was, and it says why and what to run (#13029)", () => {
+    fs.writeFileSync(path.join(work, "config.env"), CONFIG);
+
+    const set = onFullDisk(() => {
+      return config(["set", "HOST", "oneuptime.example.com"], RENDERED);
+    });
+
+    expect(set.code).toBe(1);
+    expect(set.said).toBe(
+      "config.env could not be changed, so HOST is as it was: the disk it is on is full (ENOSPC). Free up space on that disk, then run ./oneuptime config set again.",
+    );
+    expect(set.ran).toEqual([]);
+    expect(fs.readFileSync(path.join(work, "config.env"), "utf8")).toBe(CONFIG);
+    expect(
+      fs.readdirSync(work).filter((name) => {
+        return name.startsWith("config.env.");
+      }),
+    ).toEqual([]);
   });
 
   test("set without Docker Compose to ask still says how the change applies", () => {

@@ -490,9 +490,7 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
     const chartInstall: string = repoFile(
       "HelmChart/Public/oneuptime/docs/installation.md",
     );
-    const chartTroubleshooting: string = repoFile(
-      "HelmChart/Public/oneuptime/docs/troubleshooting.md",
-    );
+    const kubernetes: string = readPage("en", "installation/kubernetes");
     const installer: string =
       "curl -fsSL https://oneuptime.com/install.sh | bash";
 
@@ -518,22 +516,33 @@ describe("what the Self-Hosting Guide names is what OneUptime has", () => {
     );
     /*
      * The Kubernetes check is the chart's diagnostics script, which looks
-     * into a OneUptime that may be slow or down: the chart's troubleshooting
-     * guide says where to get it (each OneUptime's /install/diagnose, or
-     * OneUptime Cloud's while that one does not answer, #12817), and the
-     * guide links to its "Run it" section instead of writing the download
-     * again.
+     * into a OneUptime that may be slow or down. The Kubernetes page's
+     * "Check your installation" says where to get it: each OneUptime's
+     * /install/diagnose, the script of the release it runs, or OneUptime
+     * Cloud's while that one does not answer (#12817). The guide links there
+     * instead of writing the download again, and no longer to the chart's
+     * troubleshooting guide on GitHub's main branch, which describes main's
+     * script whatever release the cluster runs (as helm test did, #13103).
      */
+    const kubernetesCheck: string = (
+      kubernetes.split("\n### Check your installation\n")[1] || ""
+    ).split("\n### ")[0] as string;
+
     expect(
       bash.filter((code: string): boolean => {
         return code.includes("diagnose.sh");
       }),
     ).toEqual([]);
     expect(ENGLISH).toContain(
-      "[chart's troubleshooting guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)",
+      "[Check your installation](/docs/installation/kubernetes#check-your-installation)",
     );
-    expect(chartTroubleshooting).toContain("\n## Run it\n");
-    expect(chartTroubleshooting).toContain("\n./diagnose.sh\n");
+    expect(ENGLISH).not.toContain(
+      "blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md",
+    );
+    expect(kubernetesCheck).toContain(
+      "curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh",
+    );
+    expect(kubernetesCheck).toContain("https://oneuptime.com/install/diagnose");
     expect(
       fs.existsSync(path.join(REPO_ROOT, "HelmChart/Public/diagnose.sh")),
     ).toBe(true);

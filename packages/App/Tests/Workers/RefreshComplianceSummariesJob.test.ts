@@ -139,4 +139,28 @@ describe("Kubernetes:RefreshComplianceSummaries", () => {
       "RefreshComplianceSummaries cron failed: database is down",
     );
   });
+
+  /*
+   * It goes on past a cluster it could not score, and used to end the run
+   * as one that went fine, with the failure only in the log (#13052).
+   */
+  test("a cluster that could not be scored fails the run, once the others were; one left for the next run does not", async () => {
+    mockRefreshDue.mockResolvedValue({
+      refreshed: 2,
+      failed: 1,
+      left: 5,
+    } as never);
+
+    await expect(JobDictionary.getJobFunction(JOB)()).rejects.toThrow(
+      "1 of 3 Kubernetes clusters failed",
+    );
+
+    mockRefreshDue.mockResolvedValue({
+      refreshed: 2,
+      failed: 0,
+      left: 5,
+    } as never);
+
+    await expect(JobDictionary.getJobFunction(JOB)()).resolves.toBeUndefined();
+  });
 });

@@ -309,6 +309,8 @@ export interface StoredLogTableResult {
 }
 
 export interface StoredLogScreenshotsSummary {
+  // Tables whose walk the run worked on, the failed ones among them.
+  tables: number;
   rowsRead: number;
   rowsTooBigToRead: number;
   rowsCleared: number;
@@ -816,6 +818,7 @@ export default class StoredLogScreenshots {
     };
 
     const summary: StoredLogScreenshotsSummary = {
+      tables: 0,
       rowsRead: 0,
       rowsTooBigToRead: 0,
       rowsCleared: 0,
@@ -845,6 +848,8 @@ export default class StoredLogScreenshots {
         summary.isCutShort = true;
         return summary;
       }
+
+      summary.tables += 1;
 
       try {
         const result: StoredLogTableResult = await this.clearTable({

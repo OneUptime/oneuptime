@@ -39,7 +39,7 @@ What decides it, all three at once:
 
 - the bundled operator is part of this release (`keda.install` unset or `true`, with `keda.enabled: true`);
 - the API server does not serve `keda.sh/v1alpha1` yet;
-- Helm renders against the cluster (it can read `kube-system`). Under `helm template` — Argo CD, Flux's templating, a pipe into kubectl — nothing changes: the `ScaledObject`s stay in the manifest, and those tools apply the CRDs first themselves.
+- Helm renders against the cluster (it can read `kube-system`), as it does for Flux, which installs through Helm. Under `helm template` — Argo CD, a pipe into kubectl — nothing changes: the `ScaledObject`s stay in the manifest, and those tools apply the CRDs first themselves.
 
 The Job needs only KEDA's CRDs, which are served seconds after the install creates them; KEDA's own pods need not be up, because its admission webhook is `failurePolicy: Ignore`. What can take a while is the Job's image (the release's Runner image, which carries a pinned kubectl; `image.overrides.kubectl` replaces it): on a new node kubelet pulls it after every other image of the install. Helm waits for the Job for as long as `--timeout` allows, five minutes by default. On a slow network give the first install more time, for example `--timeout 15m`, especially with `--atomic`, which uninstalls everything on a timeout. Without `--atomic`, a first install that times out is fixed by running the same `helm upgrade --install` again: the CRDs are in place by then, so the `ScaledObject`s go straight into the release, with no hook.
 

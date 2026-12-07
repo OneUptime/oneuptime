@@ -203,10 +203,12 @@ A restore runs step by step, and the page shows each one:
 | **Restore PostgreSQL** | The backup is restored into a new database beside the live one, and checked. |
 | **Restore ClickHouse** | The live telemetry is set aside, and the backup's is restored in its place. |
 | **Switch to the restored data** | The restored database takes the live one's name, in a moment. |
-| **Bring the restored data up to date** | The database migrations of this version run on the restored data. |
+| **Bring the restored data up to date** | The database migrations of this version run on the restored data, and the step says whose backup settings were kept. |
 | **Clean up** | What was set aside is removed. |
 
 OneUptime keeps running on the current data until the switch, and nothing it uses changes before then. A restore that fails or is cancelled before the switch leaves everything as it was, and one that fails during the switch puts back what it set aside. Telemetry that arrives while ClickHouse is restored is not stored. After PostgreSQL is restored you may be signed out: sign in with an account that is in the backup.
+
+The backup settings are in PostgreSQL too. When the backup was made at another destination, such as production's backup restored on a staging install, the restore keeps this installation's own backup settings: its destination, credentials, schedule and retention. A restore that cannot keep them turns scheduled backups off, and says so. A backup made at this installation's destination, as on a move to a new server, brings back the backup settings it was made with. The credentials are the exception: the restore keeps this installation's, the ones that just read the backup, so a key rotated since the backup was made stays rotated.
 
 :::details The restore says the backup was made with another ENCRYPTION_SECRET
 The credentials OneUptime stores, such as a destination's key, are encrypted with `ENCRYPTION_SECRET`. Set the `ENCRYPTION_SECRET` the backup was made with before you restore, or those credentials cannot be read afterwards, password sign-ins fail, and OneUptime may not start again until you do. To restore it anyway, tick the box that says so in the restore dialog.

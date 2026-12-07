@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**已生效的标志：** `kubectl get pods` 显示每个 Pod 都是 `Running`，并且 `helm install` 输出的地址能打开 OneUptime。[chart 的安装指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md)中有全部细节。
+**已生效的标志：** `kubectl get pods` 显示每个 Pod 都是 `Running`，并且 `helm install` 输出的地址能打开 OneUptime。[chart 的安装指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md)中有全部细节。
 :::
 
 ## 开启 HTTPS
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 如果要改为在你自己的 ingress 控制器上终止 TLS，请保持 `ssl.provision` 关闭，设置 `httpProtocol: https`，并设置 `ingress.enabled: true` 以及你的控制器的 `ingress.className`。chart 随后会把其网关的 Service 设为内部服务，并设置 `trustedProxyHops`，这样 OneUptime 就能看到每个访问者自己的地址。
 
-如果要改为提供你已有的证书，请保持 `ssl.provision` 关闭，并在 `ssl.certificate.existingSecret` 中指定一个保存该证书的 `kubernetes.io/tls` Secret：参见[使用你自己的证书](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)。
+如果要改为提供你已有的证书，请保持 `ssl.provision` 关闭，并在 `ssl.certificate.existingSecret` 中指定一个保存该证书的 `kubernetes.io/tls` Secret：参见[使用你自己的证书](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)。
 :::
 
 **已生效的标志：** `https://oneuptime.example.com` 打开时没有证书警告。第一张证书通常几分钟内就会到位。在 `localhost` 上试用 OneUptime？跳过这一步：证书需要域名。从那以后，Admin Dashboard 中的 OneUptime 健康状况会检查人们在此地址获得的证书（无论由谁提供），并在浏览器拒绝它或它即将过期时给主管理员发送电子邮件。无法打开自己地址的服务器（位于 hairpin NAT 或 split DNS 之后）会说明它无法检查：这时可在任意项目中为该地址添加一个 SSL 证书监视器，从外部监视证书。
@@ -146,7 +146,7 @@ npm run doctor
 
 它会检查每个容器、`config.env`、`HOST` 能否到达这台服务器、证书和剩余磁盘，并询问 OneUptime 它看到的自身状态，例如邮件和探测器。每个问题都附带修复方法：参见[检查你的安装](/docs/installation/docker-compose#检查你的安装)。
 @tab Kubernetes
-按 [chart 的故障排除指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it)中的步骤，针对你的集群运行 chart 的诊断脚本。它只读取，最后按严重程度给出它发现的问题摘要。
+按 [检查你的安装](/docs/installation/kubernetes#检查你的安装)中的步骤，从你的 OneUptime 下载 chart 的诊断脚本，并针对你的集群运行它。它只读取，最后按严重程度给出它发现的问题摘要。
 :::
 
 **已生效的标志：** doctor 以 **Everything looks right.** 结束，并以 `0` 退出。有需要修复的问题时以 `1` 退出，无法运行检查时以 `2` 退出。在 Kubernetes 上，诊断脚本以同样的方式退出：摘要中没有 `CRITICAL` 发现且每项检查都已运行时以 `0` 退出，有需要修复的问题时以 `1` 退出，无法运行某项检查时以 `2` 退出，摘要会把这类检查列在 `COULD NOT CHECK` 下。

@@ -1,0 +1,82 @@
+# ENVIRONMENT, beside NODE_ENV, from nodeEnvironment (#13036).
+#
+# The server runs as development or test from ENVIRONMENT, not NODE_ENV
+# (IsDevelopment and IsTest, Common/Server/EnvironmentConfig.ts), and the
+# ingress's certificate checks read it too. The chart set NODE_ENV alone, so
+# nodeEnvironment: development left every pod on its production schedules.
+# Docker Compose sets both from config.env's ENVIRONMENT.
+suite: ENVIRONMENT of OneUptime's pods
+release:
+  name: ou
+  namespace: oneuptime
+templates:
+  - templates/app.yaml
+  - templates/worker.yaml
+  - templates/nginx.yaml
+set:
+  worker:
+    enabled: true
+tests:
+  - it: is production in the app, as NODE_ENV is, by default
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENVIRONMENT
+            value: production
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_ENV
+            value: production
+
+  - it: follows nodeEnvironment in the app, as NODE_ENV does
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nodeEnvironment: development
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENVIRONMENT
+            value: development
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_ENV
+            value: development
+
+  - it: follows nodeEnvironment in the worker
+    template: templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nodeEnvironment: development
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENVIRONMENT
+            value: development
+
+  - it: follows nodeEnvironment in the ingress, whose certificate checks read it
+    template: templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nodeEnvironment: development
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENVIRONMENT
+            value: development

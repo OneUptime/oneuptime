@@ -188,6 +188,35 @@ describe("buildProductAnalyticsErasureFilters", () => {
     expect(params(events)).toContain(projectId.toString());
   });
 
+  /*
+   * After an ENCRYPTION_SECRET rotation, the user's rows from before it
+   * carry the key the previous secret made (#13027): the job finds it, and
+   * their monthly rows and events go under both keys.
+   */
+  test("a user's rows under each of their keys go: the request's own and the one from before a rotation", () => {
+    const keyBefore: string = "b".repeat(64);
+    const filters: Array<ProductAnalyticsErasureFilter> =
+      buildProductAnalyticsErasureFilters({
+        projectId: projectId,
+        requestType: RumSessionErasureRequestType.ByIdentifiedUserKey,
+        targetValue: userKey,
+        otherUserKeys: [keyBefore, userKey, " "],
+        sessionIds: ["s1"],
+      });
+
+    const months: Statement = filters[2]!.where;
+
+    expect(months.query).toMatch(/personKey IN \(\{p\d+:Array\(String\)\}\)/);
+    expect(boundArrays(months)).toEqual([[`u:${userKey}`, `u:${keyBefore}`]]);
+
+    const events: Statement = filters[3]!.where;
+
+    expect(events.query).toMatch(
+      /identifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
+    );
+    expect(boundArrays(events)).toEqual([[userKey, keyBefore]]);
+  });
+
   test("a user with no sessions left still loses their monthly rows and their events", () => {
     const filters: Array<ProductAnalyticsErasureFilter> =
       buildProductAnalyticsErasureFilters({
@@ -401,10 +430,28 @@ describe("buildProductAnalyticsUserSessionLookup", () => {
           databaseName: databaseName,
           projectId: projectId,
           identifiedUserKey: identifiedUserKey,
+          // Other keys do not stand in for the request's own.
+          otherUserKeys: ["b".repeat(64)],
           limit: 10,
         });
       }).toThrow("no user key");
     }
+  });
+
+  test("with the user's other keys, the sessions that named them under any of them (#13027)", () => {
+    const keyBefore: string = "b".repeat(64);
+    const statement: Statement = buildProductAnalyticsUserSessionLookup({
+      databaseName: databaseName,
+      projectId: projectId,
+      identifiedUserKey: userKey,
+      otherUserKeys: [keyBefore],
+      limit: 10000,
+    });
+
+    expect(statement.query).toMatch(
+      /AND identifiedUserKey IN \(\{p\d+:Array\(String\)\}\) LIMIT \{p\d+:Int32\}/,
+    );
+    expect(boundArrays(statement)).toEqual([[userKey, keyBefore]]);
   });
 });
 

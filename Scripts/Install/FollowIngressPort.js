@@ -4,6 +4,7 @@
 const fs = require("fs");
 const { assignedKeyOf, readSettings } = require("./ReplacePlaceholderSecrets");
 const { ok, listed } = require("./StartOutput");
+const { writeFileAtomically } = require("./WriteConfig");
 
 /*
  * WHY
@@ -348,7 +349,7 @@ const init = (options) => {
       return [];
     }
 
-    fileSystem.writeFileSync(path, result.contents);
+    writeFileAtomically(path, result.contents, { fileSystem: fileSystem });
     log(describeMoved(result.moved, result.url));
 
     return result.moved;

@@ -37,11 +37,11 @@ De chart bewaart elke datastore op een PersistentVolumeClaim, waarbij `<release>
 
 | Volume | Wat het bevat | Wat het verliezen ervan kost | Hoe u herstelt | Laat OneUptime het u weten? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | De ingebouwde PostgreSQL: alles wat u hebt ingesteld, zoals bij Docker Compose. | Alles. OneUptime begint opnieuw als een nieuwe server, zonder accounts. | Zet de laatste back-up terug: de snapshot van het volume die uw cloud maakte, een dump (zie [De ingebouwde PostgreSQL terugzetten vanuit een dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), of de back-up van de Enterprise Edition (zie [Een back-up terugzetten](/docs/installation/backups#een-back-up-terugzetten)). | Nee, zoals bij Docker Compose. Zolang PostgreSQL niet antwoordt: **PostgreSQL** (`postgres`). |
+| `data-<release>-postgresql-0` | De ingebouwde PostgreSQL: alles wat u hebt ingesteld, zoals bij Docker Compose. | Alles. OneUptime begint opnieuw als een nieuwe server, zonder accounts. | Zet de laatste back-up terug: de snapshot van het volume die uw cloud maakte, een dump (zie [De ingebouwde PostgreSQL terugzetten vanuit een dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)), of de back-up van de Enterprise Edition (zie [Een back-up terugzetten](/docs/installation/backups#een-back-up-terugzetten)). | Nee, zoals bij Docker Compose. Zolang PostgreSQL niet antwoordt: **PostgreSQL** (`postgres`). |
 | `data-<release>-clickhouse-shard0-0` | De ingebouwde ClickHouse: de telemetrie, en wat zijn Keeper over de tabellen bijhoudt. | De telemetriegeschiedenis. | Zet een ClickHouse-back-up terug: die van de Enterprise Edition, of die van ClickHouse zelf (zie [ClickHouse op Kubernetes terugzetten](/docs/installation/move#clickhouse-op-kubernetes-terugzetten)). Of begin met lege tabellen, die de migratie-Job bij de volgende `helm upgrade` aanmaakt. | Nee. Zolang ClickHouse niet antwoordt: **ClickHouse** (`clickhouse`). Wanneer de schijf ervan volloopt: **ClickHouse-schijf** (`clickhouse-disk`). |
 | `data-<release>-valkey-queue-0` | Met `valkey.queue.enabled`: de wachtrijen, in een append-only-bestand. | De taken die wachten om te draaien, en de telemetrie die is aangenomen maar nog niet opgeslagen. | Niets om terug te zetten. | Nee. Zolang het niet antwoordt: **Wachtrij-Valkey** (`queue-valkey`). Wanneer het zijn bestand niet kan schrijven: **Valkey-persistentie** (`valkey-persistence-failed`). |
 | `data-<release>-valkey-0` | Alleen met `valkey.master.persistence.enabled`: de cache, en de wachtrijen tenzij de wachtrij-Valkey draait. | Het werk in de wachtrij dat het bevat, zoals hierboven. | Niets om terug te zetten. | Nee. Zolang het niet antwoordt: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Met CloudNativePG: één kopie van PostgreSQL per instantie. | Eén: niets, want de andere bevatten dezelfde gegevens. Het volume van de primary verliezen kan de laatste schrijfacties kosten die de standby's nog niet hadden ontvangen. Allemaal: alles. | Eén: CloudNativePG bouwt de instantie opnieuw op uit de andere. Allemaal: zet een volumesnapshot terug (zie [Het CloudNativePG-cluster terugzetten vanuit een volumesnapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nee. Zolang PostgreSQL niet antwoordt: **PostgreSQL** (`postgres`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Met CloudNativePG: één kopie van PostgreSQL per instantie. | Eén: niets, want de andere bevatten dezelfde gegevens. Het volume van de primary verliezen kan de laatste schrijfacties kosten die de standby's nog niet hadden ontvangen. Allemaal: alles. | Eén: CloudNativePG bouwt de instantie opnieuw op uit de andere. Allemaal: zet een volumesnapshot terug (zie [Het CloudNativePG-cluster terugzetten vanuit een volumesnapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nee. Zolang PostgreSQL niet antwoordt: **PostgreSQL** (`postgres`). |
 | `data-volume-template-chi-…`, één per ClickHouse-replica | Met de Altinity-operator: één kopie van de telemetrie per replica. | Eén: niets, zolang de andere replica dezelfde gegevens bevat. Allemaal: de telemetriegeschiedenis. | Eén: controleer, zodra de replica op een nieuw volume draait, op **OneUptime-gezondheid > ClickHouse** of hij is bijgewerkt. Allemaal: zoals bij de ingebouwde ClickHouse. | **OneUptime-gezondheid > ClickHouse** noemt een replica die achterloopt of ontbreekt (Enterprise Edition). |
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Met de Altinity-operator: ClickHouse Keeper, dat bijhoudt wat de gerepliceerde tabellen bevatten. | Eén: niets, want de andere twee zijn het nog met elkaar eens. Meer dan één: de tabellen van ClickHouse kunnen alleen-lezen worden, en nieuwe telemetrie wordt niet opgeslagen. | Eén: de nieuwe haalt de andere twee in. Meer dan één: voer, zodra Keeper draait, [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) uit op elke tabel die alleen-lezen is. | **OneUptime-gezondheid > ClickHouse** toont de replica's die alleen-lezen zijn en de verbinding met Keeper (Enterprise Edition). |
 
@@ -123,16 +123,12 @@ Oefen één keer per jaar het verlies van de hele server: volg op een andere ser
 
 ### Terugzetten oefenen met de back-ups van de Enterprise Edition
 
-Oefen op een staging-installatie, nooit op productie: terugzetten vervangt de gegevens van de installatie waarop het draait. Een teruggezette database brengt ook de back-upinstellingen mee van de installatie die hem maakte, dus de stappen hieronder houden de staging-installatie weg van uw productieback-ups. Tussen oefeningen door zet de wekelijkse [hersteloefening](/docs/installation/backups#hersteloefeningen) de nieuwste back-up terug in tijdelijke databases naast de live databases, en Serverinstelling toont wanneer er voor het laatst een slaagde.
+Oefen op een staging-installatie, nooit op productie: terugzetten vervangt de gegevens van de installatie waarop het draait. Staging zet de back-up terug vanuit eigen opslag, dus houdt het zijn eigen back-upinstellingen en maakt het nooit back-ups in uw productieopslag. Tussen oefeningen door zet de wekelijkse [hersteloefening](/docs/installation/backups#hersteloefeningen) de nieuwste back-up terug in tijdelijke databases naast de live databases, en Serverinstelling toont wanneer er voor het laatst een slaagde.
 
 :::steps
-#### Een back-up maken met het schema uit
+#### Een back-up naar eigen opslag kopiëren
 
-Klik op productie in **Instellingen → Back-ups** op **Geplande back-ups uitschakelen** in het menu van de statuskaart, en daarna op **Nu back-up maken**. Klik op **Inschakelen** zodra die klaar is. Een staging-installatie die deze back-up terugzet, maakt zelf geen back-ups.
-
-#### Hem naar eigen opslag kopiëren
-
-Kopieer de map van de back-up, `oneuptime/backups/<backup>/` met alles erin, van uw bestemming naar een bucket of container die voor niets anders wordt gebruikt, op hetzelfde pad. De staging-installatie leest en schrijft dan daar, nooit in uw productieback-ups.
+Kies op productie een back-up, zoals de nieuwste in **Instellingen → Back-ups**, en kopieer de map ervan, `oneuptime/backups/<backup>/` met alles erin, van uw bestemming naar een bucket of container die voor niets anders wordt gebruikt, op hetzelfde pad. De staging-installatie leest en schrijft dan daar, nooit in uw productieback-ups.
 
 #### Een staging-OneUptime installeren
 
@@ -144,13 +140,13 @@ Stel op staging in **Instellingen → Back-ups** de eigen bucket in als bestemmi
 
 #### Staging controleren en daarna verwijderen
 
-Meld u aan met een account van productie, zoek uw monitors en open **OneUptime-gezondheid**: het noemt geen bevinding **Versleutelingsgeheim**. Maak op staging geen back-ups meer, zet er niets meer terug en verwijder er geen back-ups meer: de back-upinstellingen ervan zijn nu die van productie. Deïnstalleer staging en verwijder de bucket ervan.
+Meld u aan met een account van productie, zoek uw monitors en open **OneUptime-gezondheid**: het noemt geen bevinding **Versleutelingsgeheim**. Het terugzetten hield de eigen back-upinstellingen van staging, dus staging maakte nooit back-ups in uw productieopslag. Deïnstalleer staging en verwijder de bucket ervan.
 :::
 
 ### Oefenen bij Kubernetes
 
-- **De ingebouwde PostgreSQL:** zet een dump terug in een nieuwe database naast die van OneUptime, dat blijft draaien: voer stap 2 en 3 uit van [De ingebouwde PostgreSQL terugzetten vanuit een dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), controleer de rijen en verwijder daarna de nieuwe database.
-- **CloudNativePG:** zet een volumesnapshot terug in een eigen cluster, naast dat van OneUptime: voer stap 1 en 2 uit van [Het CloudNativePG-cluster terugzetten vanuit een volumesnapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), vergelijk de gegevens ervan met die van OneUptime en verwijder daarna dat cluster: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **De ingebouwde PostgreSQL:** zet een dump terug in een nieuwe database naast die van OneUptime, dat blijft draaien: voer stap 2 en 3 uit van [De ingebouwde PostgreSQL terugzetten vanuit een dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), controleer de rijen en verwijder daarna de nieuwe database.
+- **CloudNativePG:** zet een volumesnapshot terug in een eigen cluster, naast dat van OneUptime: voer stap 1 en 2 uit van [Het CloudNativePG-cluster terugzetten vanuit een volumesnapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), vergelijk de gegevens ervan met die van OneUptime en verwijder daarna dat cluster: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
 ## Bewaar dit buiten de server
 
@@ -173,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 Valkey schrijft dan een append-only-bestand naar zijn volume, hoogstens een seconde achter, dat schijfruimte inneemt tot ongeveer `VALKEY_MAX_MEMORY`, en geheugen voor de kopie die het maakt wanneer het het bestand herschrijft. Zet het volume op een SSD: elke batch in de wachtrij wordt ernaar geschreven zodra telemetrie binnenkomt. Het aanzetten start Valkey één keer opnieuw, waarbij verloren gaat wat het op dat moment bevat, dus doe het terwijl **OneUptime-gezondheid > Achtergrondwachtrijen** korte wachtrijen toont.
 
-Geef bij Kubernetes de wachtrijen een eigen Valkey, die een append-only-bestand op een volume bewaart: `valkey.queue.enabled: true`. Het staat standaard aan voor een nieuwe installatie met `scale` op `medium`, `large` of `petabyte`, of met `highAvailability`. Zie [Een aparte wachtrij-Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
+Geef bij Kubernetes de wachtrijen een eigen Valkey, die een append-only-bestand op een volume bewaart: `valkey.queue.enabled: true`. Het staat standaard aan voor een nieuwe installatie met `scale` op `medium`, `large` of `petabyte`, of met `highAvailability`. Zie [Een aparte wachtrij-Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
 
 Wanneer Valkey zijn bestand niet kan schrijven, noemt **OneUptime-gezondheid** **Valkey-persistentie** (`valkey-persistence-failed`).
 

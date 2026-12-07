@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
 import JobDictionary, {
   WorkerJobFunction,
 } from "App/FeatureSet/Workers/Utils/JobDictionary";
-import SeatReconciliation from "../../../../Server/Billing/SeatReconciliation";
+import SeatReconciliation, {
+  SeatReconciliationResult,
+} from "../../../../Server/Billing/SeatReconciliation";
 import "../../../../Server/Billing/Jobs/UpdateTeamMembersIfNull";
 
 /*
@@ -129,10 +131,20 @@ describe("subscription seat reconciliation sweep", () => {
     const seen: Array<boolean> = [];
 
     reconcile.mockImplementationOnce(
-      async (data: { deadline: JobDeadline }): Promise<void> => {
+      async (data: {
+        deadline: JobDeadline;
+      }): Promise<SeatReconciliationResult> => {
         seen.push(data.deadline.hasPassed());
         queueDeadline.end();
         seen.push(data.deadline.hasPassed());
+
+        return {
+          pagesRead: 1,
+          drifted: 0,
+          synced: 0,
+          failed: 0,
+          stoppedAtDeadline: true,
+        };
       },
     );
 
@@ -149,17 +161,23 @@ describe("subscription seat reconciliation sweep", () => {
     expect(reconcile).not.toHaveBeenCalled();
   });
 
-  test("a subsequent sweep reconciles again: a project whose sync failed is found again", async () => {
+  /*
+   * It goes on past a project it could not sync, and used to end the run as
+   * one that went fine, with the failure only in the log (#13052).
+   */
+  test("a project whose seats could not be synced fails the run, once the others were; the next sweep finds it again", async () => {
     reconcile.mockResolvedValueOnce({
       pagesRead: 1,
-      drifted: 1,
-      synced: 0,
+      drifted: 3,
+      synced: 2,
       failed: 1,
       stoppedAtDeadline: false,
     });
 
+    await expect(runJob()).rejects.toThrow(
+      "1 of 3 projects whose seats had drifted failed",
+    );
     await expect(runJob()).resolves.toBeUndefined();
-    await runJob();
 
     expect(reconcile).toHaveBeenCalledTimes(2);
   });

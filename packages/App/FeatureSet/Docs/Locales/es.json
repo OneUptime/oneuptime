@@ -425,6 +425,8 @@
     "Subscribers & Announcements": "Suscriptores y anuncios",
     "One Status Page per Audience": "Una página de estado por audiencia",
     "Twilio Integration": "Integración de Twilio",
+    "SMS and Call Providers": "Proveedores de SMS y llamadas",
+    "Air-Gapped SMS and Calls": "SMS y llamadas en entornos aislados",
     "Monitor Templates": "Plantillas de monitor",
     "Criteria & Statuses": "Criterios y estados",
     "Monitor Groups": "Grupos de monitores",

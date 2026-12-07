@@ -20,6 +20,8 @@ import AzureAcsSmsProvider from "./AzureAcs/AzureAcsSmsProvider";
 import AzureAcsCallProvider from "./AzureAcs/AzureAcsCallProvider";
 import SinchSmsProvider from "./Sinch/SinchSmsProvider";
 import SinchCallProvider from "./Sinch/SinchCallProvider";
+import SipVoiceGatewayCallProvider from "./SipVoiceGateway/SipVoiceGatewayCallProvider";
+import SipVoiceGatewayIncomingCallProvider from "./SipVoiceGateway/SipVoiceGatewayIncomingCallProvider";
 import CallProviderFactory, {
   IncomingCallProviderBuilder,
 } from "./CallProviderFactory";
@@ -81,6 +83,7 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerCallIfMissing(PlivoOutboundCallProvider);
   registerCallIfMissing(AzureAcsCallProvider);
   registerCallIfMissing(SinchCallProvider);
+  registerCallIfMissing(SipVoiceGatewayCallProvider);
 
   registerIncomingIfMissing(
     CallAndSmsProviderType.Telnyx,
@@ -98,6 +101,12 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
     CallAndSmsProviderType.Plivo,
     (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
       return new PlivoCallProvider(config);
+    },
+  );
+  registerIncomingIfMissing(
+    CallAndSmsProviderType.SipVoiceGateway,
+    (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
+      return new SipVoiceGatewayIncomingCallProvider(config);
     },
   );
 }

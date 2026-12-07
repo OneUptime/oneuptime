@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**Es hat funktioniert, wenn** `kubectl get pods` jeden Pod als `Running` zeigt und die Adresse, die `helm install` ausgegeben hat, OneUptime öffnet. Die [Installationsanleitung des Charts](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) hat alle Details.
+**Es hat funktioniert, wenn** `kubectl get pods` jeden Pod als `Running` zeigt und die Adresse, die `helm install` ausgegeben hat, OneUptime öffnet. Die [Installationsanleitung des Charts](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) hat alle Details.
 :::
 
 ## HTTPS einschalten
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Um TLS stattdessen an einem eigenen Ingress-Controller zu terminieren, lassen Sie `ssl.provision` aus, setzen `httpProtocol: https` und setzen `ingress.enabled: true` mit der `ingress.className` Ihres Controllers. Das Chart macht den Service seines Gateways dann intern und setzt `trustedProxyHops`, sodass OneUptime die eigene Adresse jedes Besuchers sieht.
 
-Um stattdessen ein Zertifikat bereitzustellen, das Sie schon haben, lassen Sie `ssl.provision` aus und nennen in `ssl.certificate.existingSecret` ein Secret vom Typ `kubernetes.io/tls`, das es enthält: siehe [Ein eigenes Zertifikat verwenden](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+Um stattdessen ein Zertifikat bereitzustellen, das Sie schon haben, lassen Sie `ssl.provision` aus und nennen in `ssl.certificate.existingSecret` ein Secret vom Typ `kubernetes.io/tls`, das es enthält: siehe [Ein eigenes Zertifikat verwenden](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
 **Es hat funktioniert, wenn** `https://oneuptime.example.com` ohne Zertifikatswarnung öffnet. Das erste Zertifikat kommt meist innerhalb weniger Minuten. Probieren Sie OneUptime auf `localhost` aus? Überspringen Sie diesen Schritt: Ein Zertifikat braucht einen Domainnamen. Von da an prüft OneUptime-Zustand im Admin Dashboard das Zertifikat, das Besucher unter dieser Adresse erhalten, gleich wer es ausliefert, und sendet den Master-Admins eine E-Mail, wenn Browser es ablehnen oder es bald abläuft. Ein Server, der seine eigene Adresse nicht öffnen kann, etwa hinter Hairpin-NAT oder Split-DNS, meldet, dass er nicht prüfen konnte: Ein SSL-Zertifikat-Monitor für die Adresse, in einem beliebigen Projekt, überwacht das Zertifikat stattdessen von außen.
@@ -146,7 +146,7 @@ npm run doctor
 
 Er prüft jeden Container, `config.env`, ob `HOST` diesen Server erreicht, das Zertifikat und den freien Speicherplatz, und fragt OneUptime, was es von sich selbst sieht, etwa E-Mail und Sonden. Zu jedem Problem nennt er die Lösung: siehe [Ihre Installation prüfen](/docs/installation/docker-compose#ihre-installation-prüfen).
 @tab Kubernetes
-Führen Sie das Diagnoseskript des Charts gegen Ihren Cluster aus, wie die [Fehlerbehebungsanleitung des Charts](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) zeigt. Es liest nur und endet mit einer Zusammenfassung dessen, was es gefunden hat, das Schlimmste zuerst.
+Laden Sie das Diagnoseskript des Charts von Ihrem OneUptime herunter und führen Sie es gegen Ihren Cluster aus, wie [Ihre Installation prüfen](/docs/installation/kubernetes#ihre-installation-prüfen) zeigt. Es liest nur und endet mit einer Zusammenfassung dessen, was es gefunden hat, das Schlimmste zuerst.
 :::
 
 **Es hat funktioniert, wenn** der Doctor mit **Everything looks right.** endet und mit `0` beendet. Er beendet sich mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn er seine Prüfungen nicht ausführen konnte. Unter Kubernetes beendet sich das Diagnoseskript genauso: mit `0`, wenn seine Zusammenfassung keinen Befund `CRITICAL` hat und jede Prüfung lief, mit `1`, wenn etwas zu beheben ist, und mit `2`, wenn es eine Prüfung nicht ausführen konnte, die seine Zusammenfassung dann unter `COULD NOT CHECK` auflistet.

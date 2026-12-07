@@ -597,7 +597,7 @@ ID는 어떤 프로브의 것인데 키가 그 프로브의 키가 아니면, �
 - 프로브에 이전 키를 돌려주세요. 이전 행에서 **ID 및 키 표시**를 고르고, 그 키를 프로브의 `PROBE_KEY`(Helm 차트 값에서는 프로브의 `key`, `config.env`에서는 `GLOBAL_PROBE_1_KEY`)로 설정한 뒤 프로브를 다시 시작하고, 새 행을 삭제하세요.
 - 또는 이전 행에서 **모니터 이동**을 고르고 새 프로브를 선택하세요. 모든 프로젝트에 있는 이전 프로브의 모든 모니터가 한 번에 새 프로브로 옮겨집니다. 이미 두 프로브 모두에서 실행되는 모니터는 둘 다 유지합니다. 그런 다음 이전 행을 삭제하세요.
 
-키가 다시 바뀌지 않도록 고정하세요. Helm 차트에서는 프로브의 `key`나 `existingSecret`, 또는 `gitops: argocd`를 설정합니다(차트의 [Argo CD와 `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) 참고).
+키가 다시 바뀌지 않도록 고정하세요. Helm 차트에서는 프로브의 `key`나 `existingSecret`, 또는 `gitops: argocd`를 설정합니다(차트의 [Argo CD와 `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) 참고).
 :::
 
 :::details 모니터가 사설 주소에 닿을 수 없다고 합니다

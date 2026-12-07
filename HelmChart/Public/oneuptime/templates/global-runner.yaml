@@ -113,9 +113,11 @@ spec:
           {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.globalRunner.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            # Its own, or the chart-wide one (#12835).
+            {{- /* Its own, or the chart-wide one (#12835); none where its extraEnv sets one, which wins (#13019). */}}
+            {{- if not (has "LOG_LEVEL" (include "oneuptime.extraEnvNames" (dict "ExtraEnv" $.Values.globalRunner.extraEnv) | fromJson).names) }}
             - name: LOG_LEVEL
               value: {{ include "oneuptime.envValue" ($.Values.globalRunner.logLevel | default $.Values.logLevel) }}
+            {{- end }}
             - name: LOG_FORMAT
               value: {{ include "oneuptime.envValue" $.Values.logFormat }}
             - name: PORT

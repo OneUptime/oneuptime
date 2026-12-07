@@ -25,6 +25,8 @@ export interface SipVoiceGatewayServerConfig {
   defaultSip?: SipEndpointConfig | undefined;
   ttsEngine?: "auto" | TtsBackendKind | undefined;
   piperVoicesDir?: string | undefined;
+  inboundSipEnabled?: boolean | undefined;
+  inboundSipListenPort?: number | undefined;
 }
 
 export interface CallDispatchBody {
@@ -213,6 +215,10 @@ export default class SipVoiceGatewayServer {
         ok: true,
         service: "oneuptime-sip-voice-gateway",
         ttsEngine: info.activeEngine,
+        inboundSipEnabled: Boolean(this.config.inboundSipEnabled),
+        ...(this.config.inboundSipEnabled && this.config.inboundSipListenPort
+          ? { inboundSipPort: this.config.inboundSipListenPort }
+          : {}),
       });
       return;
     }

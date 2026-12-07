@@ -44,6 +44,7 @@ const OWN_NO_PROXY = [
   "valkey",
   "redis",
   "clamav",
+  "sip-voice-gateway",
 ];
 
 // Services nothing of OneUptime's server sends a request to.

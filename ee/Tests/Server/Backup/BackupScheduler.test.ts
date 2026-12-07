@@ -24,8 +24,12 @@ import BackupScheduler, {
 } from "../../../Server/Backup/BackupScheduler";
 import RestoreDrill from "../../../Server/Backup/RestoreDrill";
 import RestoreRunner from "../../../Server/Backup/RestoreRunner";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import BackupRun from "Common/Models/DatabaseModels/BackupRun";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
+import Semaphore, {
+  SemaphoreLockTimeoutError,
+} from "Common/Server/Infrastructure/Semaphore";
 import GracefulShutdown from "Common/Server/Utils/GracefulShutdown";
 import {
   BackupRunKind,
@@ -769,6 +773,74 @@ describe("BackupScheduler", () => {
       expect(signal?.aborted).toBe(true);
       await scheduler.waitForCurrentRun();
       expect(lockReleased).toBe(1);
+    });
+  });
+
+  /*
+   * A tick that could not do its work fails its run (#13242). It used to end
+   * as a run that went fine, with no stale run failed, no scheduled backup
+   * queued and no queued run started - and, for a lock Valkey could not be
+   * asked for, without a line in the log. A lock another worker holds is
+   * still left to it: that worker runs the tick.
+   */
+  describe("a tick that could not do its work", () => {
+    test("gives the lock back, then fails its run", async () => {
+      jest
+        .spyOn(scheduler, "recoverStaleRuns")
+        .mockRejectedValue(new Error("the database is down"));
+      tables.runs.rows.push(runRow());
+
+      await expect(scheduler.tick()).rejects.toThrow("the database is down");
+
+      expect(lockReleased).toBe(1);
+      expect(runs()[0]!["status"]).toBe(BackupRunStatus.Queued);
+    });
+
+    // The scheduler as the job builds it: its lock taken from Valkey.
+    const withValkeyLock: () => BackupScheduler = (): BackupScheduler => {
+      return new BackupScheduler({
+        backupRunner,
+        restoreRunner: restoreRunner as unknown as RestoreRunner,
+        now: (): Date => {
+          return clock;
+        },
+        isBackupsActive: (): boolean => {
+          return isActive;
+        },
+        notifyFailure: async () => {
+          return null;
+        },
+      });
+    };
+
+    test("held by another worker: the tick does nothing, and its run does not fail", async () => {
+      jest
+        .spyOn(Semaphore, "lock")
+        .mockRejectedValue(new SemaphoreLockTimeoutError("held"));
+      tables.runs.rows.push(runRow());
+
+      await expect(withValkeyLock().tick()).resolves.toBeUndefined();
+
+      expect(runs()[0]!["status"]).toBe(BackupRunStatus.Queued);
+    });
+
+    test("Valkey not reached: the run fails, saying why, and nothing is started", async () => {
+      jest
+        .spyOn(Semaphore, "lock")
+        .mockRejectedValue(new Error("Redis client is not connected"));
+      tables.runs.rows.push(runRow());
+
+      const failure: unknown = await withValkeyLock()
+        .tick()
+        .catch((error: unknown) => {
+          return error;
+        });
+
+      expect(failure).toBeInstanceOf(RunLockUnavailableError);
+      expect((failure as Error).message).toBe(
+        "Backup:RunBackups: could not take the backup lock in Valkey, so this run did none of its work: Redis client is not connected",
+      );
+      expect(runs()[0]!["status"]).toBe(BackupRunStatus.Queued);
     });
   });
 

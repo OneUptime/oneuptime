@@ -1080,10 +1080,21 @@ describe("SessionReplayReadService statements", () => {
         having: /AND aggVisitorId = \{p\d+:String\}/,
       },
       {
-        name: "identifiedUserKey",
-        filters: { identifiedUserKey: "k".repeat(64) },
+        name: "identifiedUserKeys",
+        filters: { identifiedUserKeys: ["k".repeat(64)] },
         raw: /AND identifiedUserKey = \{p\d+:String\}/,
         having: /AND aggIdentifiedUserKey = \{p\d+:String\}/,
+      },
+      /*
+       * During an ENCRYPTION_SECRET rotation, a person's key under either
+       * secret: their sessions from before it carry the previous one
+       * (#13027).
+       */
+      {
+        name: "identifiedUserKeys, during a rotation",
+        filters: { identifiedUserKeys: ["a".repeat(64), "b".repeat(64)] },
+        raw: /AND identifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
+        having: /AND aggIdentifiedUserKey IN \(\{p\d+:Array\(String\)\}\)/,
       },
       {
         name: "route",
@@ -1302,14 +1313,14 @@ describe("SessionReplayReadService statements", () => {
           hasError: true,
           customSignalName: "Payment failed",
           route: "/checkout",
-          identifiedUserKey: "k",
+          identifiedUserKeys: ["k"],
           visitorId: "v",
           hasFrustration: true,
           tags: { a: "b" },
         }),
       ).toEqual([
         { kind: "equals", column: "visitorId", value: "v" },
-        { kind: "equals", column: "identifiedUserKey", value: "k" },
+        { kind: "userKeys", identifiedUserKeys: ["k"] },
         { kind: "has", column: "routes", value: "/checkout" },
         { kind: "has", column: "customSignalNames", value: "Payment failed" },
         { kind: "hasError" },

@@ -1,0 +1,135 @@
+# Air-Gapped SMS and Calls
+
+Run on-call SMS, pager, and interactive voice call alerting inside air-gapped, classified, or restricted private networks with zero outbound internet connectivity. OneUptime includes native protocols for on-premises cellular modems, telecom SMSCs, hospital pagers, and local SIP PBXs.
+
+:::cards
+- [Architecture](#architecture): How offline SMS and voice reach on-call responders without cloud APIs.
+- [Hardware SMS gateways](#hardware-sms-gateways): Send SMS and calls via SMSEagle or Teltonika RUTOS cellular routers.
+- [Native SMPP v3.4](#native-smpp-v34): Connect directly to an internal or carrier SMSC over TCP or TLS.
+- [Native SNPP pagers](#native-snpp-pagers): Page responders over RFC 1861 on-premises paging terminals.
+- [Offline SIP Voice Gateway](#offline-sip-voice-gateway): Place interactive DTMF calls over Wazo Platform, Asterisk, FreePBX, Cisco CUCM or Avaya.
+:::
+
+## Architecture
+
+In an air-gapped network, OneUptime pairs an offline SMS or pager transport with the standalone **SIP Voice Gateway** container (`oneuptime/sip-voice-gateway`). Every network hop stays inside your private LAN or VPC, and all speech synthesis runs locally with Piper ONNX or eSpeak-NG.
+
+```mermaid title="Air-gapped SMS and voice alerting"
+flowchart TB
+    App["OneUptime App"]
+    Smpp["SMPP SMSC or<br/>SMSEagle Modem"]
+    SipGw["SIP Voice Gateway<br/>Offline Piper TTS"]
+    Pbx["On-Prem SIP PBX<br/>Asterisk or CUCM"]
+    Phone["On-Call Phone<br/>SMS and Voice"]
+    App -->|"SMPP or HTTP"| Smpp
+    App -->|"Signed HTTP"| SipGw
+    SipGw -->|"SIP and G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## Hardware SMS Gateways
+
+Use the **HTTP Template** provider to talk directly to on-premises cellular hardware gateways over HTTP or private-CA HTTPS:
+
+- **SMSEagle** (NXS, MHD, and LXS appliances): Select the `SMSEagle` preset, enter the appliance URL (such as `https://10.0.0.25`), and enter your API access token. Supports both SMS (`api/v2/messages/sms`) and TTS/ring voice calls (`api/v2/calls/tts`).
+- **Teltonika RUTOS** (RUT241, RUT956, RUTX11 cellular routers): Select the `Teltonika` preset, enter the router address, and provide router credentials.
+- **Custom HTTP / REST appliances**: Define your own URL, headers, method, and JSON or form body templates with variables `{{to}}`, `{{message}}`, `{{from}}`, `{{acknowledgeUrl}}`, `{{escalateUrl}}`, and `{{resolveUrl}}`.
+
+For internal self-signed certificates, paste your internal CA certificate into **Custom CA Certificate** (`customCaPem`). All requests stay on your private network via OneUptime's DNS-pinned private HTTP client.
+
+## Native SMPP v3.4
+
+Connect directly to an internal enterprise SMSC, private LTE/5G core, or carrier MPLS bind using OneUptime's pure-Node SMPP v3.4 transceiver client:
+
+- Supports TCP (default port `2775`) and TLS (default port `2776`) with custom internal CA PEM verification.
+- Automatically negotiates GSM-7 and UCS-2 Unicode encoding and splits long alerts into multi-part UDH concatenated segments.
+- Maintains persistent pooled binds with `enquire_link` keep-alives and parses real-time `deliver_sm` delivery receipts (DLRs) to update `SmsLog` and on-call timelines.
+
+Configure in **Admin Dashboard > Settings > Call and SMS** by selecting **SMPP** and providing `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber`, and optional `customCaPem`.
+
+## Native SNPP Pagers
+
+For hospitals, manufacturing floors, and utility plants operating on-premises paging terminals (Spok, Amcom, PageGate), select **SNPP (Pager)** under the **SMS Provider** card:
+
+- Implements RFC 1861 Level 1/2 (`PAGE`, `MESS`, `SEND`, `QUIT`, plus optional `LOGI` authentication and `LEVE` priority) over TCP (port `444`) or TLS.
+- Routes to numeric or alphanumeric pager IDs configured on each responder's notification phone number.
+
+## Offline SIP Voice Gateway
+
+The standalone **SIP Voice Gateway** (`packages/SipVoiceGateway`) turns any on-premises SIP PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) into a fully interactive OneUptime voice provider with zero cloud TTS or CPaaS calls:
+
+- **Signaling:** RFC 3261 SIP over UDP, TCP, or TLS with RFC 2617 MD5 and RFC 7616 SHA-256 Digest authentication.
+- **Media:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) and PCMA (`PT 8`) RTP streaming.
+- **Interactive DTMF:** Captures both RFC 4733 `telephone-event` packets and in-band Goertzel audio tones with immediate playback barge-in (`1` Acknowledge, `2` Escalate, `3` Resolve).
+- **Offline Speech Synthesis:** Uses local Piper ONNX neural voice models mounted at `/voices` when present, automatically falling back to built-in eSpeak-NG multilingual synthesis.
+- **Authentication:** All `/call`, `/test`, action link, and call-status webhook requests are signed with HMAC-SHA256 (`X-OneUptime-Signature`).
+
+### Deploy the SIP Voice Gateway
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> If your SIP PBX runs outside the Kubernetes cluster and requires direct bidirectional UDP RTP media without NAT, set `sipVoiceGateway.rtp.hostNetwork: true` and set `sipVoiceGateway.sip.localIp` to the node IP reachable by the PBX.
+
+### Install Offline Piper Neural Voices
+
+The container image ships with **eSpeak-NG** preinstalled so voice calls work out of the box with zero extra files. For natural neural speech offline, place any Piper `.onnx` model file and its matching `.onnx.json` metadata file into the `/voices` volume (for example `en_US-lessac-medium.onnx`). Verify discovered models by requesting `GET /voices` on the gateway container.
+
+## Next steps
+
+:::cards
+- [SMS and Call Providers](/docs/self-hosted/sms-and-call-providers): Compare all 13 cloud and self-hosted providers and mix-and-match routing.
+- [Air-Gapped Installation](/docs/installation/air-gapped): Bundle and mirror OneUptime container images into an offline environment.
+- [Private Network Access](/docs/self-hosted/private-network-access): Configure allowlists and custom CAs for internal endpoints.
+- [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway): Build a custom JSON webhook adapter when needed.
+:::

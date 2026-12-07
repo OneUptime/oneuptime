@@ -597,7 +597,7 @@ Para que os monitores voltem a ser verificados, faça uma destas coisas no Admin
 - Devolva à sonda a chave antiga. Escolha **Mostrar ID e chave** na linha antiga, defina essa chave como a `PROBE_KEY` da sonda (a `key` da sonda nos valores do chart do Helm, ou `GLOBAL_PROBE_1_KEY` no `config.env`), reinicie a sonda e depois exclua a linha nova.
 - Ou escolha **Mover monitores** na linha antiga e escolha a nova sonda. Todo monitor da sonda antiga, em todos os projetos, passa para ela de uma vez. Um monitor que já roda nas duas mantém as duas. Depois, exclua a linha antiga.
 
-Fixe a chave para que ela não mude de novo: com o chart do Helm, defina a `key` ou o `existingSecret` da sonda, ou `gitops: argocd` (veja [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) do chart).
+Fixe a chave para que ela não mude de novo: com o chart do Helm, defina a `key` ou o `existingSecret` da sonda, ou `gitops: argocd` (veja [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) do chart).
 :::
 
 :::details Um monitor diz que não consegue alcançar um endereço privado

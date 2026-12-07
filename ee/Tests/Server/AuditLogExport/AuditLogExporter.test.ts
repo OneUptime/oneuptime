@@ -31,6 +31,7 @@ import AuditLogExporter, {
   AuditLogExportRunResult,
   AuditLogExporterSummary,
   getAuditLogExportBackoffInMinutes,
+  valkeyAuditLogExportLock,
 } from "../../../Server/AuditLogExport/AuditLogExporter";
 import {
   AuditLogExportFailureNotice,
@@ -39,8 +40,12 @@ import {
 } from "../../../Server/AuditLogExport/AuditLogExportNotifications";
 import AuditLogExportDestinationRegistry from "../../../Server/AuditLogExport/Destinations/DestinationRegistry";
 import { AuditLogExportDeliveryError } from "../../../Server/AuditLogExport/Destinations/Types";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
-import { SemaphoreMutex } from "Common/Server/Infrastructure/Semaphore";
+import Semaphore, {
+  SemaphoreLockTimeoutError,
+  SemaphoreMutex,
+} from "Common/Server/Infrastructure/Semaphore";
 import AuditLogExportService from "Common/Server/Services/AuditLogExportService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
@@ -1003,6 +1008,8 @@ describe("the audit log exporter", () => {
 
       expect(summary.exports[0]!.skipped).toBe("locked");
       expect(webhook.attempts).toBe(0);
+      // That worker sends it: nothing failed (#13242).
+      expect(summary.failed).toBe(0);
     });
 
     test("a lock that ran out stops the run after the batch it is on", async () => {
@@ -1033,6 +1040,63 @@ describe("the audit log exporter", () => {
       await exporter(lock).exportAll();
 
       expect(lock.released).toBe(1);
+    });
+  });
+
+  /*
+   * An export whose lock Valkey could not be asked for was taken for one
+   * another worker is sending ("locked"): nothing was sent, nothing logged,
+   * and the run ended as one that went fine, run after run (#13242). It is
+   * not sent now either, but the others are, and the run is told it failed.
+   */
+  describe("a lock Valkey could not be asked for", () => {
+    test("the export is not sent, the others are, and the run is told one failed, and why", async () => {
+      const unreachable: StoredExport = webhookExport();
+      const exports: InMemoryExports = useInMemoryExports([
+        unreachable,
+        s3Export(),
+      ]);
+      auditLog.add({ createdAt: secondsBefore(900) });
+
+      const lock: ReturnType<typeof freeLock> = freeLock();
+      const acquire: AuditLogExportLock["acquire"] = lock.acquire;
+
+      lock.acquire = async (
+        exportId: string,
+      ): Promise<SemaphoreMutex | null> => {
+        if (exportId === unreachable._id) {
+          throw new Error("Redis client is not connected");
+        }
+
+        return await acquire(exportId);
+      };
+
+      const summary: AuditLogExporterSummary = await exporter(lock).exportAll();
+
+      expect(summary.failed).toBe(1);
+      expect(summary.firstError).toBeInstanceOf(RunLockUnavailableError);
+      expect((summary.firstError as Error).message).toBe(
+        `could not take the lock of audit log export ${unreachable._id} in Valkey, so it was not sent this run: Redis client is not connected`,
+      );
+      expect(webhook.attempts).toBe(0);
+      expect(s3.batches).toHaveLength(1);
+      expect(summary.exports).toHaveLength(1);
+      // Not its destination's failure: its project is not told of it.
+      expect(exports.get(unreachable._id).lastError).toBeNull();
+    });
+
+    test("the Valkey lock answers null for one another worker holds, and throws when Valkey could not be asked", async () => {
+      jest
+        .spyOn(Semaphore, "lock")
+        .mockRejectedValueOnce(new SemaphoreLockTimeoutError("held"))
+        .mockRejectedValueOnce(new Error("Redis client is not connected"));
+
+      await expect(
+        valkeyAuditLogExportLock.acquire("export-1"),
+      ).resolves.toBeNull();
+      await expect(
+        valkeyAuditLogExportLock.acquire("export-1"),
+      ).rejects.toThrow("Redis client is not connected");
     });
   });
 

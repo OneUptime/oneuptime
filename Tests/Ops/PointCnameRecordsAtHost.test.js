@@ -18,6 +18,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const { spawnSync } = require("child_process");
 const {
   SHIPPED_CNAME_PLACEHOLDER,
@@ -209,27 +210,30 @@ describe("init", () => {
   function fileSystemWith(contents, fails) {
     const state = { contents: contents, writes: 0 };
 
-    return Object.assign(state, {
-      existsSync: () => {
-        return contents !== null;
-      },
-      readFileSync: () => {
-        if (fails === "read") {
-          throw new Error("EACCES: permission denied");
-        }
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(
+      Object.assign(state, {
+        existsSync: () => {
+          return contents !== null;
+        },
+        readFileSync: () => {
+          if (fails === "read") {
+            throw new Error("EACCES: permission denied");
+          }
 
-        return state.contents;
-      },
-      writeFileSync: (_path, next) => {
-        state.writes += 1;
+          return state.contents;
+        },
+        writeFileSync: (_path, next) => {
+          state.writes += 1;
 
-        if (fails === "write") {
-          throw new Error("EROFS: read-only file system");
-        }
+          if (fails === "write") {
+            throw new Error("EROFS: read-only file system");
+          }
 
-        state.contents = next;
-      },
-    });
+          state.contents = next;
+        },
+      }),
+    );
   }
 
   test("writes and says what it set", () => {

@@ -8,7 +8,6 @@ import AiResourceType, {
 } from "Common/Types/ResourceAiAgent/AiResourceType";
 import {
   RESOURCE_AI_AGENT_DEFAULT_HEALTH_PORT,
-  RESOURCE_AI_AGENT_IMAGE_REPOSITORY,
   RESOURCE_AI_AGENT_RESOURCE_NAME_ENV,
   RESOURCE_AI_AGENT_RESOURCE_TYPE_ENV,
   RESOURCE_AI_ALLOW_WRITES_ENV,
@@ -18,6 +17,11 @@ import {
   RESOURCE_AI_XO_READ_TOKEN_ENV,
   RESOURCE_AI_XO_WRITE_TOKEN_ENV,
 } from "Common/Types/ResourceAiAgent/ResourceAiAccess";
+import {
+  getResourceAiAgentImageMoveCommand,
+  getResourceAiAgentImage,
+  joinCommandLines,
+} from "Common/Types/AI/ResourceAiAgentImage";
 import {
   AGENT_AI_FIXES_SETTING_VALUES,
   AI_FIXES_ENV,
@@ -64,8 +68,12 @@ import {
  * without a browser.
  */
 
-// Released images are tagged like every other OneUptime agent's.
-export const RESOURCE_AI_AGENT_IMAGE: string = `${RESOURCE_AI_AGENT_IMAGE_REPOSITORY}:release`;
+/*
+ * The image every command here starts is the release this OneUptime runs
+ * (Common/Types/AI/ResourceAiAgentImage, #13276): each
+ * function takes the server's version (APP_VERSION), and names the newest
+ * release only without one, as a development build does.
+ */
 
 /*
  * The targets OneUptime AI must never change, on top of the agent's own
@@ -1015,6 +1023,8 @@ export function getResourceAiAgentComposeSnippet(data: {
   resourceType: AiResourceType;
   resourceId: string;
   identity?: string | null | undefined;
+  // The release this OneUptime runs (APP_VERSION): the image the agent runs.
+  serverVersion?: unknown;
 }): string {
   const info: AiResourceTypeInfo = AI_RESOURCE_TYPE_INFO[data.resourceType];
   const spec: InstallSpec = getInstallSpec(data.resourceType);
@@ -1028,7 +1038,10 @@ export function getResourceAiAgentComposeSnippet(data: {
     );
   }
 
-  lines.push(`  ${service}:`, `    image: ${RESOURCE_AI_AGENT_IMAGE}`);
+  lines.push(
+    `  ${service}:`,
+    `    image: ${getResourceAiAgentImage(data.serverVersion)}`,
+  );
 
   if (spec.hasContainerName) {
     lines.push(`    container_name: ${service}`);
@@ -1082,13 +1095,17 @@ export function getResourceAiAgentComposeSnippet(data: {
 export const COMPOSE_DIRECTORY_COMMENT: string =
   "# In the directory of your docker-compose.yml:";
 
+// Where a resource's compose commands run: its install directory, or the reader's.
+function composeLocation(resourceType: AiResourceType): string {
+  const spec: InstallSpec = getInstallSpec(resourceType);
+
+  return spec.directory ? `cd ${spec.directory}` : COMPOSE_DIRECTORY_COMMENT;
+}
+
 function composeCommand(resourceType: AiResourceType, command: string): string {
   const spec: InstallSpec = getInstallSpec(resourceType);
-  const location: string = spec.directory
-    ? `cd ${spec.directory}`
-    : COMPOSE_DIRECTORY_COMMENT;
 
-  return `${location}
+  return `${composeLocation(resourceType)}
 ${spec.runtime} compose ${command}`;
 }
 
@@ -1195,6 +1212,8 @@ export function getResourceAiAgentInstall(data: {
   identity?: string | null | undefined;
   // The OneUptime the reader uses, which the agent's installer comes from.
   oneuptimeUrl?: string | undefined;
+  // The release this OneUptime runs (APP_VERSION): the image the agent runs.
+  serverVersion?: unknown;
 }): ResourceAiAgentInstall {
   const info: AiResourceTypeInfo = AI_RESOURCE_TYPE_INFO[data.resourceType];
   const spec: InstallSpec = getInstallSpec(data.resourceType);
@@ -1297,10 +1316,19 @@ export function getResourceAiAgentInstall(data: {
       { collectorName: collectorName, directory: spec.directory || "" },
     );
   } else if (!spec.directory) {
-    // Usually installed with install.sh (plain containers): that comes first.
+    /*
+     * Usually installed with install.sh (plain containers): that comes
+     * first, told the image of the release this OneUptime runs (#13276).
+     */
     whereText = translateTemplate(
-      "Installed the {{collectorName}} with install.sh? Run it again: it now starts this agent too, as the container {{service}}. With Compose, the {{collectorName}}'s docker-compose.yml ships this service; for an older Compose install, add it to your docker-compose.yml — it takes every variable below from the same .env.",
-      { collectorName: collectorName, service: service },
+      "Installed the {{collectorName}} with install.sh? Run it again with {{imageSetting}} set in its environment: it now starts this agent too, on the release this OneUptime runs, as the container {{service}}. With Compose, the {{collectorName}}'s docker-compose.yml ships this service; for an older Compose install, add it to your docker-compose.yml — it takes every variable below from the same .env.",
+      {
+        collectorName: collectorName,
+        service: service,
+        imageSetting: getResourceAiAgentInstallScriptImageSetting(
+          data.serverVersion,
+        ),
+      },
     );
   } else {
     whereText = translateTemplate(
@@ -1434,6 +1462,8 @@ export interface ResourceAiAgentWriteAccessCommands {
 
 export function getResourceAiAgentWriteAccessCommands(
   resourceType: AiResourceType,
+  // The release this OneUptime runs (APP_VERSION): the image install.sh starts again.
+  serverVersion?: unknown,
 ): ResourceAiAgentWriteAccessCommands {
   const spec: InstallSpec = getInstallSpec(resourceType);
   const service: string = getResourceAiAgentServiceName(resourceType);
@@ -1472,11 +1502,13 @@ ${RESOURCE_AI_XO_WRITE_TOKEN_ENV}=<a token of the user whose role allows the fix
     installerNote: spec.directory
       ? null
       : translateTemplate(
-          "Installed the {{collectorName}} with install.sh? Run it again with {{allowWrites}}=true (and {{writeTargets}}) set in its environment: it starts the agent again with them. Started the agent with {{runtime}} run? Remove it ({{runtime}} stop {{service}} && {{runtime}} rm {{service}}) and start it again with -e {{allowWrites}}=true.",
+          "Installed the {{collectorName}} with install.sh? Run it again with {{allowWrites}}=true (and {{writeTargets}}) and {{imageSetting}} set in its environment: it starts the agent again with them, on the release this OneUptime runs. Started the agent with {{runtime}} run? Remove it ({{runtime}} stop {{service}} && {{runtime}} rm {{service}}) and start it again with -e {{allowWrites}}=true.",
           {
             collectorName: translatableTerm(spec.collectorName),
             allowWrites: RESOURCE_AI_ALLOW_WRITES_ENV,
             writeTargets: RESOURCE_AI_WRITE_TARGETS_ENV,
+            imageSetting:
+              getResourceAiAgentInstallScriptImageSetting(serverVersion),
             runtime: spec.runtime,
             service: service,
           },
@@ -1533,18 +1565,25 @@ export const RESOURCE_AI_SETTINGS_UPGRADE_STEP_TITLE: string = translationKey(
  * told first how to do it there.
  *
  * An agent that does not report these settings is older than them and
- * would ignore the lines: its restart pulls the newer image first (the AI
- * agent version's own upgrade command), and install.sh pulls it anyway.
+ * would ignore the lines: its restart pulls the image of the release this
+ * OneUptime runs first (the AI agent version's own upgrade command), and
+ * install.sh pulls the one it is told (#13276).
  */
 export function getResourceAiAgentSettingsInstructions(data: {
   resourceType: AiResourceType;
   choice: AgentAiSettingsChoice;
   // False for an agent older than these settings (it reports none).
   doesAgentReportSettings: boolean;
+  // The release this OneUptime runs (APP_VERSION): the image an older agent moves to.
+  serverVersion?: unknown;
 }): AgentAiSettingsInstructions {
   const spec: InstallSpec = getInstallSpec(data.resourceType);
   const service: string = getResourceAiAgentServiceName(data.resourceType);
   const isAgentOlder: boolean = !data.doesAgentReportSettings;
+  // install.sh run again starts the image it is told: this OneUptime's release (#13276).
+  const imageSetting: string = getResourceAiAgentInstallScriptImageSetting(
+    data.serverVersion,
+  );
 
   const intro: Array<{ text: string; dataTestId: string }> = spec.directory
     ? []
@@ -1552,18 +1591,20 @@ export function getResourceAiAgentSettingsInstructions(data: {
         {
           text: isAgentOlder
             ? translateTemplate(
-                "Installed the {{collectorName}} with install.sh? Run it again with these set in its environment: it pulls the newer agent and starts it with them. Started the agent with {{runtime}} run? Pull {{image}}, remove the agent ({{runtime}} stop {{service}} && {{runtime}} rm {{service}}) and start it again with them as -e flags.",
+                "Installed the {{collectorName}} with install.sh? Run it again with these and {{imageSetting}} set in its environment: it pulls the agent of the release this OneUptime runs and starts it with them. Started the agent with {{runtime}} run? Pull {{image}}, remove the agent ({{runtime}} stop {{service}} && {{runtime}} rm {{service}}) and start it again on that image with them as -e flags.",
                 {
                   collectorName: translatableTerm(spec.collectorName),
+                  imageSetting: imageSetting,
                   runtime: spec.runtime,
                   service: service,
-                  image: RESOURCE_AI_AGENT_IMAGE,
+                  image: getResourceAiAgentImage(data.serverVersion),
                 },
               )
             : translateTemplate(
-                "Installed the {{collectorName}} with install.sh? Run it again with these set in its environment: it starts the agent again with them. Started the agent with {{runtime}} run? Remove it ({{runtime}} stop {{service}} && {{runtime}} rm {{service}}) and start it again with them as -e flags.",
+                "Installed the {{collectorName}} with install.sh? Run it again with these and {{imageSetting}} set in its environment: it starts the agent again with them, on the release this OneUptime runs. Started the agent with {{runtime}} run? Remove it ({{runtime}} stop {{service}} && {{runtime}} rm {{service}}) and start it again with them as -e flags.",
                 {
                   collectorName: translatableTerm(spec.collectorName),
+                  imageSetting: imageSetting,
                   runtime: spec.runtime,
                   service: service,
                 },
@@ -1629,7 +1670,10 @@ export function getResourceAiAgentSettingsInstructions(data: {
             ways: [
               {
                 label: RESOURCE_AI_SETTINGS_UPGRADE_STEP_TITLE,
-                code: getResourceAiAgentUpgradeCommand(data.resourceType),
+                code: getResourceAiAgentUpgradeCommand(
+                  data.resourceType,
+                  data.serverVersion,
+                ),
                 dataTestId: "agent-ai-settings-restart",
               },
             ],
@@ -1651,36 +1695,66 @@ export function getResourceAiAgentSettingsInstructions(data: {
 }
 
 /*
- * How to upgrade a resource's AI agent: pull its image and recreate its
- * service, from the directory of its docker-compose.yml — what the AI agent
- * page's install instructions started. Without a resource type, the same
- * for every service of that docker-compose.yml.
+ * How to upgrade a resource's AI agent to the release this OneUptime runs
+ * (#13276), from the directory of its docker-compose.yml — what the AI
+ * agent page's install instructions started: move the image the file names
+ * to that release (Compose pulls the tag the file names), pull it and
+ * recreate the service. A build that runs no release moves nothing. Without
+ * a resource type, the same for every service of that docker-compose.yml.
  */
 export function getResourceAiAgentUpgradeCommand(
   resourceType?: AiResourceType | null | undefined,
+  // The release this OneUptime runs (APP_VERSION).
+  serverVersion?: unknown,
 ): string {
+  const moveImage: string | null =
+    getResourceAiAgentImageMoveCommand(serverVersion);
+
   if (!resourceType) {
-    return `${COMPOSE_DIRECTORY_COMMENT}
-docker compose pull
-docker compose up -d`;
+    return joinCommandLines([
+      COMPOSE_DIRECTORY_COMMENT,
+      moveImage,
+      "docker compose pull",
+      "docker compose up -d",
+    ]);
   }
 
   const spec: InstallSpec = getInstallSpec(resourceType);
   const service: string = getResourceAiAgentServiceName(resourceType);
 
-  return `${composeCommand(resourceType, `pull ${service}`)}
-${spec.runtime} compose up -d ${service}`;
+  return joinCommandLines([
+    composeLocation(resourceType),
+    moveImage,
+    `${spec.runtime} compose pull ${service}`,
+    `${spec.runtime} compose up -d ${service}`,
+  ]);
 }
 
 /*
- * The collector's own install script, run again, starts its AI agent on the
- * newest image too: for a collector usually installed that way (Docker and
- * Podman hosts start plain containers with it).
+ * The collector's own install script, run again, starts its AI agent too:
+ * for a collector usually installed that way (Docker and Podman hosts start
+ * plain containers with it). It starts the image ONEUPTIME_AI_AGENT_IMAGE
+ * names (getResourceAiAgentInstallScriptImageSetting).
  */
 export function doesInstallScriptStartResourceAiAgent(
   resourceType: AiResourceType,
 ): boolean {
   return getInstallSpec(resourceType).directory === null;
+}
+
+// The setting a collector's install.sh reads the agent's image from (agents/DockerAgent, agents/PodmanAgent).
+export const RESOURCE_AI_AGENT_INSTALL_SCRIPT_IMAGE_ENV: string =
+  "ONEUPTIME_AI_AGENT_IMAGE";
+
+/*
+ * The setting that has a collector's install.sh start the agent of the
+ * release this OneUptime runs (#13276). Without it the script starts the
+ * newest release: it is the same script for every OneUptime.
+ */
+export function getResourceAiAgentInstallScriptImageSetting(
+  serverVersion?: unknown,
+): string {
+  return `${RESOURCE_AI_AGENT_INSTALL_SCRIPT_IMAGE_ENV}=${getResourceAiAgentImage(serverVersion)}`;
 }
 
 /*

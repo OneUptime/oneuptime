@@ -142,15 +142,15 @@ import { RUNNER_CODE_FIXES_OFF_SETTING_TEST_ID } from "../../../UI/Components/Ru
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import { ADMIN_GLOBAL_RUNNERS_ROUTE } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/GlobalRunnersCopy";
-import { RUNNER_IMAGE } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
+import { getRunnerUpgradeCommand } from "../../../../App/FeatureSet/Dashboard/src/Components/Runner/RunnerImage";
 import Runner from "../../../Models/DatabaseModels/Runner";
 import { JSONObject } from "../../../Types/JSON";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import {
   GLOBAL_RUNNER_CONTAINER_NAME,
-  RUNNER_IMAGE_NAME,
   getGlobalRunnerDockerCommand,
+  getRunnerImage,
 } from "../../../Types/Runner/RunnerContainer";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Version from "../../../Types/Version";
@@ -841,7 +841,10 @@ describe("Admin Dashboard -> Settings -> Global Runners", () => {
     expect(description.textContent || "").toContain(
       `-e ONEUPTIME_RUNNER_KEY=${RUNNER_KEY}`,
     );
-    expect(description.textContent || "").toContain(RUNNER_IMAGE_NAME);
+    // The image of the release this OneUptime runs, not the newest (#13062).
+    expect(description.textContent || "").toContain(
+      "-d oneuptime/runner:14.0.108",
+    );
   });
 
   test("Create makes a global Runner, from a name and a description", async () => {
@@ -976,8 +979,27 @@ describe("Admin Dashboard -> Settings -> Global Runners", () => {
 
 describe("the command that starts a global Runner", () => {
   test("runs the same image as a project's Runner, under a name of its own", () => {
-    expect(RUNNER_IMAGE_NAME).toBe(RUNNER_IMAGE);
+    expect(getRunnerUpgradeCommand("18.3.0").split("\n")[0]).toBe(
+      `docker pull ${getRunnerImage("18.3.0")}`,
+    );
     expect(GLOBAL_RUNNER_CONTAINER_NAME).toBe("oneuptime-global-runner");
+  });
+
+  /*
+   * The newest release can be newer than a self-hosted OneUptime that has
+   * not upgraded yet, and nothing marks a Runner ahead of its server
+   * (#13062): the command starts the release the server runs.
+   */
+  test("runs the release the server runs, and the newest only when it runs none", () => {
+    expect(getRunnerImage("18.3.0")).toBe("oneuptime/runner:18.3.0");
+    expect(getRunnerImage("v18.3.0")).toBe("oneuptime/runner:18.3.0");
+
+    for (const version of ["", "1.0.0", "18.4.0-rc.1"]) {
+      expect({ version, image: getRunnerImage(version) }).toEqual({
+        version,
+        image: "oneuptime/runner:release",
+      });
+    }
   });
 
   test("passes the id, the key and the address, and restarts with the host", () => {
@@ -985,6 +1007,7 @@ describe("the command that starts a global Runner", () => {
       runnerId: RUNNER_ID,
       runnerKey: RUNNER_KEY,
       oneuptimeUrl: "https://oneuptime.example.com",
+      serverVersion: "18.3.0",
     });
 
     expect(command).toBe(
@@ -993,7 +1016,7 @@ describe("the command that starts a global Runner", () => {
         `  -e ONEUPTIME_RUNNER_ID=${RUNNER_ID} \\`,
         `  -e ONEUPTIME_RUNNER_KEY=${RUNNER_KEY} \\`,
         "  -e ONEUPTIME_URL=https://oneuptime.example.com \\",
-        "  -d oneuptime/runner:release",
+        "  -d oneuptime/runner:18.3.0",
       ].join("\n"),
     );
   });

@@ -1,7 +1,12 @@
 import { PostgresMigrationWaitTimeoutMs } from "../../EnvironmentConfig";
+import {
+  getLockConnectionOptions,
+  PostgresAdvisoryLockPolicy,
+  PostgresAdvisoryLockWords,
+  whilePostgresAdvisoryLockHeld,
+} from "../../Utils/Database/PostgresAdvisoryLock";
 import logger from "../../Utils/Logger";
-import Sleep from "../../../Types/Sleep";
-import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
+import { DataSourceOptions } from "typeorm";
 
 /*
  * Processes that apply the schema migrations take turns at them (#12890).
@@ -43,10 +48,12 @@ import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
  * Postgres ends its session and releases the lock with it.
  *
  * It is tried (pg_try_advisory_lock) once a second rather than waited for in
- * pg_advisory_lock as withPostgresAdvisoryLock does: such a wait runs into
- * lock_timeout every few seconds (the migration connection's 2 s, the
- * bundled Postgres's 3 s) and into the statement timeouts, and each time logs
- * an error in Postgres's log. A try never waits, so no timeout applies.
+ * pg_advisory_lock: such a wait runs into lock_timeout every few seconds
+ * (the migration connection's 2 s, the bundled Postgres's 3 s) and into the
+ * statement timeouts, and each time logs an error in Postgres's log. A try
+ * never waits, so no timeout applies. The data and startup migrations take
+ * their turns the same way, through the same code
+ * (whilePostgresAdvisoryLockHeld, #13032).
  *
  * BOUNDED
  *
@@ -82,24 +89,10 @@ export const SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID: number = 2493087747;
 const DEFAULT_WAIT_TIMEOUT_IN_MS: number = 15 * 60 * 1000;
 
 /*
- * Set on the lock's session: it never ends for being idle (where Postgres
- * has idle_session_timeout, 14 and later), and Postgres probes its client
- * after 30 s of silence, every 10 s, three times.
+ * How long a process waits for its turn before it gives up, how often it
+ * tries the lock while it waits, and how often it says that it still waits.
  */
-const PREPARE_LOCK_SESSION_SQL: string = `SELECT set_config('tcp_keepalives_idle', '30', false),
-  set_config('tcp_keepalives_interval', '10', false),
-  set_config('tcp_keepalives_count', '3', false),
-  CASE WHEN current_setting('idle_session_timeout', true) IS NULL THEN NULL
-    ELSE set_config('idle_session_timeout', '0', false) END`;
-
-export interface SchemaMigrationRunnerLockPolicy {
-  // How long a process waits for its turn before it gives up.
-  waitTimeoutInMs: number;
-  // How often it tries the lock while it waits.
-  pollIntervalInMs: number;
-  // How often it says that it still waits.
-  logIntervalInMs: number;
-}
+export type SchemaMigrationRunnerLockPolicy = PostgresAdvisoryLockPolicy;
 
 export const SCHEMA_MIGRATION_RUNNER_LOCK_POLICY: SchemaMigrationRunnerLockPolicy =
   {
@@ -128,6 +121,33 @@ export class SchemaMigrationRunnerLockTimeoutError extends Error {
     this.holder = data.holder;
   }
 }
+
+// What the schema migration lock says while a process waits for it, and after.
+const SCHEMA_MIGRATION_LOCK_WORDS: PostgresAdvisoryLockWords = {
+  lock: "the schema migration lock",
+  waiting: (data: {
+    holder: string | null;
+    waitTimeoutInMs: number;
+  }): string => {
+    return `Waiting for another OneUptime process to finish the schema migrations: it holds the schema migration lock${
+      data.holder ? ` (${data.holder})` : ""
+    }. This process applies them once that one is done, if any is still pending, and waits at most ${Math.round(
+      data.waitTimeoutInMs / 1000,
+    )} s.`;
+  },
+  stillWaiting: (data: {
+    waitedInMs: number;
+    waitTimeoutInMs: number;
+  }): string => {
+    return `Waiting for another OneUptime process to finish the schema migrations: ${Math.round(
+      data.waitedInMs / 1000,
+    )} s so far, at most ${Math.round(data.waitTimeoutInMs / 1000)} s.`;
+  },
+  timedOut: (data: { waitedInMs: number; holder: string | null }): Error => {
+    return new SchemaMigrationRunnerLockTimeoutError(data);
+  },
+  lost: "The schema migration lock was no longer held by this process's session when it gave it up: another process may have applied schema migrations at the same time. Through PgBouncer in transaction mode a session-level lock does not hold: apply the migrations on a direct or session-pooled connection.",
+};
 
 export interface SchemaMigrationTurn {
   // The options of the migration connection.
@@ -185,48 +205,15 @@ export default class SchemaMigrationRunnerLock {
     run: (waitedInMs: number) => Promise<T>,
     policy: SchemaMigrationRunnerLockPolicy = SCHEMA_MIGRATION_RUNNER_LOCK_POLICY,
   ): Promise<T> {
-    const lockSource: DataSource = new DataSource(
-      this.getDataSourceOptions(options),
+    return await whilePostgresAdvisoryLockHeld(
+      {
+        options: this.getDataSourceOptions(options),
+        lockId: SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+        policy: policy,
+        words: SCHEMA_MIGRATION_LOCK_WORDS,
+      },
+      run,
     );
-
-    await lockSource.initialize();
-
-    let queryRunner: QueryRunner | null = null;
-    let held: boolean = false;
-
-    try {
-      queryRunner = lockSource.createQueryRunner();
-      await queryRunner.connect();
-      await this.prepareSession(queryRunner);
-
-      const waitedInMs: number = await this.acquire(queryRunner, policy);
-      held = true;
-
-      return await run(waitedInMs);
-    } finally {
-      if (held && queryRunner) {
-        await this.unlock(queryRunner);
-      }
-
-      // A failure to close must not replace the run's own outcome.
-      if (queryRunner) {
-        await queryRunner.release().catch((error: unknown) => {
-          logger.warn(
-            `Could not release the schema migration lock's connection: ${this.getErrorMessage(
-              error,
-            )}`,
-          );
-        });
-      }
-
-      await lockSource.destroy().catch((error: unknown) => {
-        logger.warn(
-          `Could not close the schema migration lock's connection: ${this.getErrorMessage(
-            error,
-          )}`,
-        );
-      });
-    }
   }
 
   /*
@@ -236,169 +223,6 @@ export default class SchemaMigrationRunnerLock {
   public static getDataSourceOptions(
     options: DataSourceOptions,
   ): DataSourceOptions {
-    return {
-      ...options,
-      entities: [],
-      migrations: [],
-      subscribers: [],
-      migrationsRun: false,
-      synchronize: false,
-    } as DataSourceOptions;
-  }
-
-  /*
-   * Takes the lock, trying it every pollIntervalInMs until it is free or
-   * waitTimeoutInMs has passed. Returns how long that took: 0 when it was free.
-   */
-  private static async acquire(
-    queryRunner: QueryRunner,
-    policy: SchemaMigrationRunnerLockPolicy,
-  ): Promise<number> {
-    const startedAt: number = Date.now();
-    let saidAt: number | null = null;
-
-    for (;;) {
-      if (await this.tryLock(queryRunner)) {
-        return saidAt === null ? 0 : Math.max(1, Date.now() - startedAt);
-      }
-
-      const waitedInMs: number = Date.now() - startedAt;
-
-      if (waitedInMs >= policy.waitTimeoutInMs) {
-        throw new SchemaMigrationRunnerLockTimeoutError({
-          waitedInMs: waitedInMs,
-          holder: await this.describeHolder(queryRunner),
-        });
-      }
-
-      if (saidAt === null) {
-        const holder: string | null = await this.describeHolder(queryRunner);
-
-        logger.info(
-          `Waiting for another OneUptime process to finish the schema migrations: it holds the schema migration lock${
-            holder ? ` (${holder})` : ""
-          }. This process applies them once that one is done, if any is still pending, and waits at most ${Math.round(
-            policy.waitTimeoutInMs / 1000,
-          )} s.`,
-        );
-        saidAt = Date.now();
-      } else if (Date.now() - saidAt >= policy.logIntervalInMs) {
-        logger.info(
-          `Waiting for another OneUptime process to finish the schema migrations: ${Math.round(
-            waitedInMs / 1000,
-          )} s so far, at most ${Math.round(policy.waitTimeoutInMs / 1000)} s.`,
-        );
-        saidAt = Date.now();
-      }
-
-      await Sleep.sleep(
-        Math.max(
-          0,
-          Math.min(
-            policy.pollIntervalInMs,
-            policy.waitTimeoutInMs - waitedInMs,
-          ),
-        ),
-      );
-    }
-  }
-
-  private static async tryLock(queryRunner: QueryRunner): Promise<boolean> {
-    const rows: unknown = await queryRunner.query(
-      `SELECT pg_try_advisory_lock($1::bigint) AS "locked"`,
-      [SCHEMA_MIGRATION_ADVISORY_LOCK_ID],
-    );
-
-    return (
-      Array.isArray(rows) &&
-      (rows[0] as { locked?: unknown } | undefined)?.locked === true
-    );
-  }
-
-  /*
-   * Best-effort: a failure costs the session's settings, never the
-   * migrations. The lock still works for runs shorter than the idle timeout.
-   */
-  private static async prepareSession(queryRunner: QueryRunner): Promise<void> {
-    try {
-      await queryRunner.query(PREPARE_LOCK_SESSION_SQL);
-    } catch (error) {
-      logger.warn(
-        `Could not set the schema migration lock's session to stay open while it is idle: ${this.getErrorMessage(
-          error,
-        )}`,
-      );
-    }
-  }
-
-  private static async unlock(queryRunner: QueryRunner): Promise<void> {
-    try {
-      const rows: unknown = await queryRunner.query(
-        `SELECT pg_advisory_unlock($1::bigint) AS "unlocked"`,
-        [SCHEMA_MIGRATION_ADVISORY_LOCK_ID],
-      );
-
-      if (
-        Array.isArray(rows) &&
-        (rows[0] as { unlocked?: unknown } | undefined)?.unlocked === false
-      ) {
-        logger.warn(
-          "The schema migration lock was no longer held by this process's session when it gave it up: another process may have applied schema migrations at the same time. Through PgBouncer in transaction mode a session-level lock does not hold: apply the migrations on a direct or session-pooled connection.",
-        );
-      }
-    } catch (error) {
-      // Closing the connection, next, releases it all the same.
-      logger.warn(
-        `Could not give up the schema migration lock (closing its connection releases it): ${this.getErrorMessage(
-          error,
-        )}`,
-      );
-    }
-  }
-
-  /*
-   * Which session holds the lock, as far as this one can see:
-   * "Postgres session 4711 from 10.0.3.7". Best-effort: null when it cannot
-   * tell.
-   */
-  private static async describeHolder(
-    queryRunner: QueryRunner,
-  ): Promise<string | null> {
-    try {
-      const rows: unknown = await queryRunner.query(
-        `SELECT l.pid AS "pid", host(a.client_addr) AS "client"
-           FROM pg_locks l
-           LEFT JOIN pg_stat_activity a ON a.pid = l.pid
-          WHERE l.locktype = 'advisory' AND l.granted
-            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND l.classid = $1 AND l.objid = $2 AND l.objsubid = 1
-          LIMIT 1`,
-        [
-          SCHEMA_MIGRATION_ADVISORY_LOCK_CLASS_ID,
-          SCHEMA_MIGRATION_ADVISORY_LOCK_OBJ_ID,
-        ],
-      );
-
-      const row: { pid?: unknown; client?: unknown } | undefined =
-        Array.isArray(rows)
-          ? (rows[0] as { pid?: unknown; client?: unknown } | undefined)
-          : undefined;
-
-      if (!row || row.pid === null || row.pid === undefined) {
-        return null;
-      }
-
-      return `Postgres session ${String(row.pid)}${
-        typeof row.client === "string" && row.client
-          ? ` from ${row.client}`
-          : ""
-      }`;
-    } catch {
-      return null;
-    }
-  }
-
-  private static getErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
+    return getLockConnectionOptions(options);
   }
 }
