@@ -86,6 +86,7 @@
 ## گام‌های بعدی
 
 :::cards
+- [یکپارچه‌سازی Telegram](/docs/self-hosted/telegram-integration): اتصال ربات Telegram با نظرسنجی بدون پیکربندی یا با وب‌هوک.
 - [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration): پیامک و تماس از راه حساب Twilio خودتان.
 - [اعلان‌های پوش](/docs/self-hosted/push-notifications): رلهٔ پوش، و اینکه سرور و گوشی‌های شما به چه چیزهایی می‌رسند.
 - [نمای کلی اپلیکیشن‌ها](/docs/mobile-desktop-apps/index): اپلیکیشن OneUptime On-Call را به سرور خود وصل کنید.

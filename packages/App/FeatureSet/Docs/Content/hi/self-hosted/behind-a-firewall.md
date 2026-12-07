@@ -86,6 +86,7 @@
 ## अगले कदम
 
 :::cards
+- [Telegram एकीकरण](/docs/self-hosted/telegram-integration): बिना किसी कॉन्फ़िगरेशन के पोलिंग या वेबहुक के साथ Telegram बॉट कनेक्ट करें।
 - [Twilio इंटीग्रेशन](/docs/self-hosted/twilio-integration): आपके अपने Twilio खाते से SMS और कॉल।
 - [पुश सूचनाएँ](/docs/self-hosted/push-notifications): पुश रिले, और आपका सर्वर और फ़ोन किन पतों तक पहुँचते हैं।
 - [ऐप्स का अवलोकन](/docs/mobile-desktop-apps/index): OneUptime On-Call ऐप को अपने सर्वर से जोड़ें।
