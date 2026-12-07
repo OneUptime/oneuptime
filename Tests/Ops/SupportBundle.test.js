@@ -42,6 +42,11 @@ const {
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const {
+  LOCAL_INGRESS_PORT,
+  PROXY_PROTOCOL_SETTING,
+  readsProxyProtocol,
+} = require("../../Scripts/Install/FollowIngressPort");
 const { entriesOfTarGz } = require("./Utils/TarArchive");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
@@ -262,9 +267,14 @@ const fakeDocker = (appStopped) => {
 /*
  * A fake network: the ingress on this server answers its ready check, the
  * doctor's POST and the support bundle's as the app does when `appAnswers`,
- * and 502 when not; every request is recorded.
+ * and 502 when not; every request is recorded. With `proxyProtocol`
+ * (INGRESS_PROXY_PROTOCOL=true, #12980), the port ONEUPTIME_HTTP_PORT
+ * publishes takes only connections that open with the PROXY protocol, which
+ * nothing on this server sends: nginx closes each request made there, as it
+ * does on a broken PROXY header, and answers this server's own at
+ * 127.0.0.1:7848.
  */
-const fakeNetwork = (appAnswers, bundle) => {
+const fakeNetwork = (appAnswers, bundle, proxyProtocol) => {
   const requests = [];
 
   const request = (url, options) => {
@@ -279,6 +289,10 @@ const fakeNetwork = (appAnswers, bundle) => {
         json: answer,
       });
     };
+
+    if (proxyProtocol && url.startsWith("http://localhost")) {
+      return Promise.resolve({ error: "socket hang up" });
+    }
 
     if (!appAnswers) {
       return Promise.resolve({ status: 502, body: "Bad Gateway" });
@@ -330,19 +344,24 @@ const BUNDLE = {
 };
 
 /*
- * Runs `npm run doctor` with these arguments where config.env is, beside the
- * file SMTP_PASSWORD_FILE names: { code, output, archives (each { file,
- * name, mode, entries }), requests, calls }.
+ * Runs `npm run doctor` with these arguments where config.env (CONFIG, or
+ * `config`) is, beside the file SMTP_PASSWORD_FILE names: { code, output,
+ * archives (each { file, name, mode, entries }), requests, calls }.
  */
 const runDoctor = async (options) => {
   const given = options || {};
+  const config = given.config || CONFIG;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "support-bundle-"));
   const docker = fakeDocker(given.appStopped);
-  const network = fakeNetwork(!given.appStopped, BUNDLE);
+  const network = fakeNetwork(
+    !given.appStopped,
+    BUNDLE,
+    readsProxyProtocol(readSettings(config).get(PROXY_PROTOCOL_SETTING)),
+  );
   const lines = [];
 
   try {
-    fs.writeFileSync(path.join(directory, "config.env"), CONFIG);
+    fs.writeFileSync(path.join(directory, "config.env"), config);
     fs.mkdirSync(path.join(directory, "secrets"));
     fs.writeFileSync(
       path.join(directory, "secrets", "smtp-password"),
@@ -673,6 +692,40 @@ describe("npm run doctor -- --bundle", () => {
     expect(added).toEqual([
       { url: `http://localhost${SUPPORT_BUNDLE_PATH}`, method: "POST" },
     ]);
+  });
+
+  /*
+   * Behind a load balancer that sends the PROXY protocol
+   * (INGRESS_PROXY_PROTOCOL=true, #12980), the port ONEUPTIME_HTTP_PORT
+   * publishes closes every connection that does not open with it. The
+   * bundle is asked where the doctor asks its checks, at 127.0.0.1:7848,
+   * the ingress's port for this server's own requests (#13115), never at
+   * the published port: from there the archive got the app's bundle only
+   * when its container ran and its answer fit the 24 MB read inside it.
+   */
+  test("with INGRESS_PROXY_PROTOCOL=true, the bundle is asked at 127.0.0.1:7848, as the doctor's checks are, and is in the archive", async () => {
+    const result = await runDoctor({
+      argv: ["--bundle"],
+      appStopped: false,
+      config: `${CONFIG}INGRESS_PROXY_PROTOCOL=true\n`,
+    });
+
+    expect(result.archives.length).toBe(1);
+    expect(pathsOf(result.archives[0]).slice(0, 3)).toEqual([
+      "report.txt",
+      "doctor.json",
+      "bundle.json",
+    ]);
+    expect(result.requests).toContainEqual({
+      url: `http://127.0.0.1:${LOCAL_INGRESS_PORT}${SUPPORT_BUNDLE_PATH}`,
+      method: "POST",
+    });
+    expect(
+      result.requests.filter((request) => {
+        return request.url.startsWith("http://localhost");
+      }),
+    ).toEqual([]);
+    expect(leaksOf(result.archives[0])).toEqual([]);
   });
 
   /*

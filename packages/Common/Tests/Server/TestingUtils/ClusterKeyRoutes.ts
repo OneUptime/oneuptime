@@ -453,7 +453,11 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
         ],
       },
     },
-    // `npm run doctor -- --bundle`: the same ingress, for the bundle it puts in its archive (#12797).
+    /*
+     * `npm run doctor -- --bundle`: the same ingress, for the bundle it puts
+     * in its archive (#12797), at 127.0.0.1:7848 too while the ingress takes
+     * the PROXY protocol (#13115).
+     */
     {
       route: SUPPORT_BUNDLE_ROUTE,
       tool: "Scripts/Install/SupportBundle.js",
@@ -461,8 +465,9 @@ export const CLUSTER_KEY_ROUTE_TOOL_CALLERS: Array<ClusterKeyRouteToolCaller> =
       calls: "`${ingressUrl}${SUPPORT_BUNDLE_PATH}`",
       address: [
         'const SUPPORT_BUNDLE_PATH = "/api/admin/health/support-bundle";',
-        'const { ingressRequestOf } = require("./FollowIngressPort");',
-        'const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));',
+        'const { PROXY_PROTOCOL_SETTING, ingressRequestOf, readsProxyProtocol, } = require("./FollowIngressPort");',
+        "const proxyProtocol = readsProxyProtocol( settings.get(PROXY_PROTOCOL_SETTING), );",
+        'const ingress = ingressRequestOf( settings.get("ONEUPTIME_HTTP_PORT"), proxyProtocol, );',
         'const ingressUrl = ingress ? ingress.url : "http://localhost";',
       ],
       path: "/api/admin/health/support-bundle",

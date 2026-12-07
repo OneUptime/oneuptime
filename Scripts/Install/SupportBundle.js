@@ -6,7 +6,11 @@ const https = require("https");
 const os = require("os");
 const path = require("path");
 const zlib = require("zlib");
-const { ingressRequestOf } = require("./FollowIngressPort");
+const {
+  PROXY_PROTOCOL_SETTING,
+  ingressRequestOf,
+  readsProxyProtocol,
+} = require("./FollowIngressPort");
 const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
 const { APP_SERVICE, appAnswerOf } = require("./DoctorInContainers");
 
@@ -40,7 +44,11 @@ const { APP_SERVICE, appAnswerOf } = require("./DoctorInContainers");
  * under the name localhost on the port ONEUPTIME_HTTP_PORT publishes, with
  * the cluster key from config.env (ONEUPTIME_SECRET) in the clusterkey
  * header, URI-encoded, through Node's http, which never follows a redirect.
- * When the ingress does not answer, it is asked inside the app's container
+ * While the ingress takes the PROXY protocol (INGRESS_PROXY_PROTOCOL=true,
+ * #12980), the published port closes every connection that does not open
+ * with it, so the bundle is asked where the doctor asks its checks then: at
+ * 127.0.0.1:7848, the ingress's port for this server's own requests
+ * (#13115). When the ingress does not answer, it is asked inside the app's container
  * (SupportBundleInAppContainer.js, as DoctorInContainers.js asks the
  * doctor's checks there), with the key the container runs with.
  *
@@ -760,13 +768,20 @@ const whyNoBundleOf = (answer, where) => {
 
 /*
  * The app's support bundle: { bundle } or { why } it has none. Asked at
- * the ingress on this server, then, when that gave none and the app's
- * container runs, inside it.
+ * the ingress on this server (at 127.0.0.1:7848 while it takes the PROXY
+ * protocol, as the doctor's askTheServer asks), then, when that gave none
+ * and the app's container runs, inside it.
  */
 const askForTheBundle = async (given) => {
   const request = given.request || defaultRequest;
   const settings = given.settings;
-  const ingress = ingressRequestOf(settings.get("ONEUPTIME_HTTP_PORT"));
+  const proxyProtocol = readsProxyProtocol(
+    settings.get(PROXY_PROTOCOL_SETTING),
+  );
+  const ingress = ingressRequestOf(
+    settings.get("ONEUPTIME_HTTP_PORT"),
+    proxyProtocol,
+  );
   const ingressUrl = ingress ? ingress.url : "http://localhost";
   const ingressHost = ingress ? ingress.host : "localhost";
   const secret = String(settings.get("ONEUPTIME_SECRET") || "").trim();

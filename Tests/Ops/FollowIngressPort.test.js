@@ -19,6 +19,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const ts = require("typescript");
 const {
   BUNDLED_URL_SETTINGS,
   publishedIngressOf,
@@ -520,6 +521,81 @@ describe("with INGRESS_PROXY_PROTOCOL=true", () => {
       });
     },
   );
+
+  /*
+   * Left out, the flag reads as off, and the request goes to the published
+   * port, which closes it: `npm run doctor -- --bundle` asked for the app's
+   * bundle there and got it only from inside the app's container (#13115).
+   * So every script that asks the ingress passes the flag.
+   */
+  test("every install script that asks the ingress passes whether it takes the PROXY protocol", () => {
+    const scriptsFolder = path.join(REPO_ROOT, "Scripts");
+    const asked = [];
+    const withoutTheFlag = [];
+
+    const scriptsIn = (folder) => {
+      return fs
+        .readdirSync(folder, { withFileTypes: true })
+        .flatMap((entry) => {
+          const file = path.join(folder, entry.name);
+
+          if (entry.isDirectory()) {
+            return entry.name === "node_modules" ? [] : scriptsIn(file);
+          }
+
+          return entry.name.endsWith(".js") ? [file] : [];
+        });
+    };
+
+    for (const file of scriptsIn(scriptsFolder)) {
+      const text = fs.readFileSync(file, "utf8");
+
+      if (!/\bingress(Request|Url)Of\(/.test(text)) {
+        continue;
+      }
+
+      const source = ts.createSourceFile(
+        file,
+        text,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.JS,
+      );
+      const visit = (node) => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          ["ingressRequestOf", "ingressUrlOf"].includes(node.expression.text)
+        ) {
+          const where = `${path.relative(REPO_ROOT, file)}:${
+            source.getLineAndCharacterOfPosition(node.getStart()).line + 1
+          } ${node.expression.text}`;
+
+          asked.push(where);
+
+          if (node.arguments.length < 2) {
+            withoutTheFlag.push(where);
+          }
+        }
+
+        ts.forEachChild(node, visit);
+      };
+
+      visit(source);
+    }
+
+    expect(asked).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^Scripts\/Install\/Doctor\.js:\d+ ingressRequestOf$/,
+        ),
+        expect.stringMatching(
+          /^Scripts\/Install\/SupportBundle\.js:\d+ ingressRequestOf$/,
+        ),
+      ]),
+    );
+    expect(withoutTheFlag).toEqual([]);
+  });
 
   test("only true turns it on, as the ingress reads it", () => {
     expect(readsProxyProtocol("true")).toBe(true);
