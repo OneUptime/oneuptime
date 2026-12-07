@@ -20,7 +20,11 @@ import {
   CodeHostFileExpected,
   CodeHostFileWrite,
   CodeHostOpenedPullRequest,
+  CodeHostReviewerRequestResult,
 } from "../../CodeRepository/CodeHost/CodeHostTypes";
+import CodeOwnersResolver, {
+  ResolvedCodeOwners,
+} from "../../CodeRepository/CodeOwnersResolver";
 import CodeHostFilesMovedError from "../../CodeRepository/CodeHost/CodeHostFilesMovedError";
 import {
   truncateLongText,
@@ -1258,6 +1262,64 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
       props: { isRoot: true },
     });
 
+    /*
+     * Best-effort CODEOWNERS reviewer request after the PR is opened and
+     * recorded. Never throws so the PR URL and record are never lost.
+     */
+    const requestedReviewersDisplay: Array<string> = [];
+
+    if (writer.requestPullRequestReviewers && files.length > 0) {
+      try {
+        const resolvedOwners: ResolvedCodeOwners =
+          await CodeOwnersResolver.resolveForPaths({
+            projectId: ctx.projectId,
+            repository,
+            branchName: baseBranchName,
+            filePaths: files.map((file: CodeHostFileWrite): string => {
+              return file.filePath;
+            }),
+            excludeHandles: writer.accountLogin ? [writer.accountLogin] : [],
+            readFile: async (filePath: string): Promise<string | null> => {
+              const content: CodeHostFileContent | null =
+                await readRepositoryFile({
+                  ctx,
+                  repository,
+                  branchName: baseBranchName,
+                  filePath,
+                });
+
+              return content ? content.content : null;
+            },
+          });
+
+        if (
+          resolvedOwners.reviewers.length > 0 ||
+          resolvedOwners.teamReviewers.length > 0
+        ) {
+          const reviewerResult: CodeHostReviewerRequestResult =
+            await writer.requestPullRequestReviewers({
+              pullRequestNumber: pullRequest.number,
+              reviewers: resolvedOwners.reviewers,
+              teamReviewers: resolvedOwners.teamReviewers,
+            });
+
+          for (const reviewer of reviewerResult.requestedReviewers) {
+            requestedReviewersDisplay.push(`@${reviewer}`);
+          }
+
+          for (const team of reviewerResult.requestedTeamReviewers) {
+            requestedReviewersDisplay.push(`@${organizationName}/${team}`);
+          }
+        }
+      } catch (error) {
+        logger.debug(
+          `CodeWriteTools: best-effort CODEOWNERS reviewer request failed for ${label}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+
     const pullRequestUrl: string = record.pullRequestUrl.toString();
 
     return {
@@ -1266,6 +1328,9 @@ export const OpenCodePullRequestTool: ObservabilityTool = {
         `url: ${pullRequestUrl}`,
         `branch: ${headBranchName} → ${baseBranchName}`,
         `files:\n${describeChanges(changes)}`,
+        ...(requestedReviewersDisplay.length > 0
+          ? [`requestedReviewers: ${requestedReviewersDisplay.join(", ")}`]
+          : []),
         `It is NOT merged. Give the user the link and say it needs their review.`,
       ].join("\n"),
       rowCount: changes.length,
