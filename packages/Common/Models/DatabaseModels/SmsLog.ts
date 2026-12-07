@@ -30,6 +30,10 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import SmsStatus from "../../Types/SmsStatus";
+import {
+  CALL_AND_SMS_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+} from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
@@ -120,6 +124,9 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @Index(["userOnCallLogTimelineId"], {
   where: '"userOnCallLogTimelineId" IS NOT NULL',
+})
+@Index(["providerMessageId"], {
+  where: '"providerMessageId" IS NOT NULL',
 })
 export default class SmsLog extends BaseModel {
   @ColumnAccessControl({
@@ -341,6 +348,60 @@ export default class SmsLog extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public errorCode?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadSmsLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    title: "Provider Type",
+    description: "SMS provider that sent this message",
+    canReadOnRelationQuery: false,
+    example: CallAndSmsProviderType.Twilio,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public providerType?: CallAndSmsProviderType = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadSmsLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Provider Message ID",
+    description:
+      "Unique message identifier returned by the SMS provider for delivery tracking",
+    canReadOnRelationQuery: false,
+    example: "SM1234567890abcdef",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public providerMessageId?: string = undefined;
 
   @ColumnAccessControl({
     create: [],

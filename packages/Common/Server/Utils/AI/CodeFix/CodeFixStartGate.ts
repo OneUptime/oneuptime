@@ -5,10 +5,23 @@ import CodeFixRunRepository from "./CodeFixRunRepository";
 import CodeRepository from "../../../../Models/DatabaseModels/CodeRepository";
 import CodeFixTaskContext from "../../../../Types/AI/CodeFixTaskContext";
 import CodeFixTaskType from "../../../../Types/AI/CodeFixTaskType";
-import { CodeTaskBlocker } from "../../../../Types/AI/CodeTask";
+import {
+  CodeTaskBlocker,
+  CodeTaskBlockerType,
+  CodeTaskContextItem,
+  CodeTaskContextType,
+} from "../../../../Types/AI/CodeTask";
 import { CodeRepositoryAllowance } from "../../../../Types/CodeRepository/CodeRepositoryAllowance";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../../Types/ObjectID";
+import {
+  PolicyActionCategory,
+  PolicyExecutionPlane,
+  PolicyGatewayEvaluationResult,
+  PolicyRiskTier,
+  PolicyTarget,
+} from "../../../../Types/Policy/PolicyGateway";
+import PolicyGatewayService from "../../Policy/PolicyGatewayService";
 
 /*
  * WHETHER A CODE-FIX RUN A PERSON ASKS FOR OUTSIDE CODE COULD DO ITS WORK
@@ -44,6 +57,99 @@ export interface CodeFixStart {
   codeRepositoryId: ObjectID | null;
   // What stops the run doing its work now, in Code's words, or null.
   blocker: CodeTaskBlocker | null;
+}
+
+const RELIABILITY_FIX_TASK_TYPES: ReadonlySet<CodeFixTaskType> =
+  new Set<CodeFixTaskType>([
+    CodeFixTaskType.FixFromIncident,
+    CodeFixTaskType.FixException,
+    CodeFixTaskType.WriteRegressionTest,
+    CodeFixTaskType.ImproveExceptionHandling,
+    CodeFixTaskType.ImproveInstrumentation,
+  ]);
+
+const SECURITY_FIX_TASK_TYPES: ReadonlySet<CodeFixTaskType> =
+  new Set<CodeFixTaskType>([
+    CodeFixTaskType.FixInfrastructureCode,
+    CodeFixTaskType.FixSensitiveDataInTelemetry,
+  ]);
+
+const READ_ONLY_TASK_TYPES: ReadonlySet<CodeFixTaskType> =
+  new Set<CodeFixTaskType>([
+    CodeFixTaskType.GitHubPullRequestReview,
+    CodeFixTaskType.GitHubPullRequestProductionReview,
+  ]);
+
+function extractTargetFilePaths(
+  taskContext: CodeFixTaskContext,
+): Array<string> {
+  const paths: Array<string> = [];
+  const seen: Set<string> = new Set<string>();
+
+  const pushPath: (candidate: string | undefined) => void = (
+    candidate: string | undefined,
+  ): void => {
+    if (typeof candidate !== "string") {
+      return;
+    }
+    const trimmed: string = candidate.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      return;
+    }
+    seen.add(trimmed);
+    paths.push(trimmed);
+  };
+
+  for (const location of taskContext.codeLocations || []) {
+    pushPath(location.filePath);
+  }
+
+  for (const path of taskContext.infrastructureFix?.paths || []) {
+    pushPath(path);
+  }
+
+  for (const path of taskContext.telemetryLeakFix?.startFiles || []) {
+    pushPath(path);
+  }
+
+  for (const item of taskContext.request?.context || []) {
+    const contextItem: CodeTaskContextItem = item;
+    if (contextItem.type === CodeTaskContextType.File) {
+      pushPath(contextItem.path);
+    }
+  }
+
+  return paths;
+}
+
+function buildCodeFixPolicyTarget(data: {
+  codeRepositoryId: ObjectID | null;
+  taskContext: CodeFixTaskContext;
+}): PolicyTarget {
+  const filePaths: Array<string> = extractTargetFilePaths(data.taskContext);
+  const repository: string | undefined =
+    data.taskContext.github?.organizationName &&
+    data.taskContext.github?.repositoryName
+      ? `${data.taskContext.github.organizationName}/${data.taskContext.github.repositoryName}`
+      : data.taskContext.codeHostCommand?.organizationName &&
+          data.taskContext.codeHostCommand?.repositoryName
+        ? `${data.taskContext.codeHostCommand.organizationName}/${data.taskContext.codeHostCommand.repositoryName}`
+        : undefined;
+  const branchName: string | undefined =
+    data.taskContext.github?.pullRequestHeadRefName ||
+    data.taskContext.codeHostCommand?.pullRequestHeadRefName;
+
+  return {
+    ...(repository ? { repository } : {}),
+    ...(data.codeRepositoryId
+      ? { repositoryId: data.codeRepositoryId.toString() }
+      : {}),
+    ...(branchName ? { branchName } : {}),
+    ...(filePaths.length > 0 ? { filePaths } : {}),
+    ...(data.taskContext.telemetryServiceId
+      ? { serviceId: data.taskContext.telemetryServiceId }
+      : {}),
+  };
 }
 
 export default class CodeFixStartGate {
@@ -112,6 +218,54 @@ export default class CodeFixStartGate {
       billingEnabled: data.billingEnabled,
     });
 
-    return { codeRepositoryId, blocker };
+    if (blocker) {
+      return { codeRepositoryId, blocker };
+    }
+
+    const isReadOnly: boolean = READ_ONLY_TASK_TYPES.has(data.taskType);
+    const isReliabilityFix: boolean = RELIABILITY_FIX_TASK_TYPES.has(
+      data.taskType,
+    );
+    const category: PolicyActionCategory = isReadOnly
+      ? PolicyActionCategory.DiagnosticRead
+      : isReliabilityFix
+        ? PolicyActionCategory.ReliabilityFix
+        : SECURITY_FIX_TASK_TYPES.has(data.taskType)
+          ? PolicyActionCategory.SecurityFix
+          : PolicyActionCategory.FeatureChange;
+
+    const policyResult: PolicyGatewayEvaluationResult =
+      await PolicyGatewayService.evaluate({
+        projectId: data.projectId.toString(),
+        plane: PolicyExecutionPlane.CodeWrite,
+        action: "code_fix_start",
+        riskTier: isReadOnly
+          ? PolicyRiskTier.Read
+          : PolicyRiskTier.StandardWrite,
+        category,
+        isReliabilityFix,
+        isAutomated: false,
+        target: buildCodeFixPolicyTarget({
+          codeRepositoryId,
+          taskContext: data.taskContext,
+        }),
+        ...(data.incidentId
+          ? { correlationId: data.incidentId.toString() }
+          : data.alertId
+            ? { correlationId: data.alertId.toString() }
+            : {}),
+      });
+
+    if (!policyResult.decision.allowed) {
+      return {
+        codeRepositoryId,
+        blocker: {
+          type: CodeTaskBlockerType.NoPermission,
+          message: policyResult.decision.summary,
+        },
+      };
+    }
+
+    return { codeRepositoryId, blocker: null };
   }
 }

@@ -71,6 +71,8 @@ const SAVE_TIME_CHECKS: Record<string, string> = {
     "a custom channel, created or changed",
   "packages/Common/Server/Services/GlobalConfigService.ts":
     "the SMS and call gateway's URL, saved",
+  "packages/Common/Server/Services/ProjectCallSMSConfigService.ts":
+    "a project Call and SMS provider's outbound URL, saved",
   "packages/Common/Server/Services/OpenStackProjectNoticeService.ts":
     "an OpenStack project notice, created or changed",
   "packages/Common/Server/API/OpenStackProjectNoticeAPI.ts":

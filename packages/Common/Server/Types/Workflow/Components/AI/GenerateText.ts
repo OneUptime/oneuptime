@@ -1,10 +1,13 @@
-import AIService, {
-  AILogResponse,
-  WORKFLOW_AI_FEATURE,
-} from "../../../../Services/AIService";
+import AIService, { WORKFLOW_AI_FEATURE } from "../../../../Services/AIService";
 import Semaphore, {
   SemaphorePermit,
 } from "../../../../Infrastructure/Semaphore";
+import AgenticStepRunner, {
+  AgenticStepRunResult,
+  parseOutputJsonSchema,
+  ParseOutputSchemaResult,
+} from "../../../../Utils/AI/AgenticStepRunner";
+import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../../Types/JSON";
 import ComponentMetadata, {
@@ -25,6 +28,11 @@ export const MAX_WORKFLOW_AI_TEMPERATURE: number = 1;
 export const DEFAULT_WORKFLOW_AI_MAX_OUTPUT_TOKENS: number = 1024;
 export const MIN_WORKFLOW_AI_MAX_OUTPUT_TOKENS: number = 1;
 export const MAX_WORKFLOW_AI_MAX_OUTPUT_TOKENS: number = 4096;
+export const DEFAULT_WORKFLOW_AI_MAX_STEPS: number = 5;
+export const MIN_WORKFLOW_AI_MAX_STEPS: number = 1;
+export const MAX_WORKFLOW_AI_MAX_STEPS: number = 15;
+export const MAX_WORKFLOW_AI_TOOL_CALLS: number = 25;
+export const MAX_WORKFLOW_AI_TOTAL_TOKENS: number = 100_000;
 export const MAX_WORKFLOW_AI_INPUT_CHARACTERS: number = 50_000;
 export const MAX_WORKFLOW_AI_REQUEST_TIMEOUT_IN_MS: number = 60_000;
 export const MIN_WORKFLOW_AI_REQUEST_TIMEOUT_IN_MS: number = 1_000;
@@ -155,6 +163,45 @@ export default class GenerateText extends ComponentCode {
     return parsedValue as JSONObject;
   }
 
+  private getOptionalBoolean(
+    args: JSONObject,
+    id: string,
+    label: string,
+  ): boolean {
+    const value: unknown = args[id];
+
+    if (
+      value === undefined ||
+      value === null ||
+      value === "" ||
+      value === false
+    ) {
+      return false;
+    }
+
+    if (value === true) {
+      return true;
+    }
+
+    throw new BadDataException(`${label} must be true or false.`);
+  }
+
+  private getOutputSchema(args: JSONObject): JSONObject | undefined {
+    const value: unknown = args["output-schema"];
+
+    if (value === undefined || value === null || value === "") {
+      return undefined;
+    }
+
+    const parsed: ParseOutputSchemaResult = parseOutputJsonSchema(value);
+
+    if (!parsed.valid) {
+      throw new BadDataException(parsed.error);
+    }
+
+    return parsed.schema;
+  }
+
   private getRequestTimeoutInMs(options: RunOptions): number {
     const remainingTimeInMs: number =
       options.getRemainingExecutionTimeInMs?.() ??
@@ -246,6 +293,23 @@ export default class GenerateText extends ComponentCode {
         integer: true,
       });
 
+      const enableObservabilityToolbox: boolean = this.getOptionalBoolean(
+        args,
+        "enable-observability-toolbox",
+        "Use Observability Tools",
+      );
+
+      const maxSteps: number = this.getBoundedNumber({
+        value: args["max-steps"],
+        name: "Maximum steps",
+        defaultValue: DEFAULT_WORKFLOW_AI_MAX_STEPS,
+        minimum: MIN_WORKFLOW_AI_MAX_STEPS,
+        maximum: MAX_WORKFLOW_AI_MAX_STEPS,
+        integer: true,
+      });
+
+      const outputSchema: JSONObject | undefined = this.getOutputSchema(args);
+
       await AIService.assertProjectCanUseAI(options.projectId);
 
       const requestTimeoutInMs: number = this.getRequestTimeoutInMs(options);
@@ -282,10 +346,22 @@ export default class GenerateText extends ComponentCode {
       }
 
       options.log(
-        `Starting AI generation (${inputCharacterCount} input characters, up to ${maxOutputTokens} output tokens).`,
+        `Starting AI generation (${inputCharacterCount} input characters, up to ${maxOutputTokens} output tokens${
+          enableObservabilityToolbox
+            ? `, observability tools enabled, up to ${maxSteps} steps`
+            : ""
+        }${outputSchema ? ", structured JSON output" : ""}).`,
       );
 
-      const response: AILogResponse = await AIService.executeWithLogging({
+      const toolProps: DatabaseCommonInteractionProps | undefined =
+        enableObservabilityToolbox
+          ? await this.getStepProps(options)
+          : undefined;
+
+      const isMultiTurnOrStructured: boolean =
+        enableObservabilityToolbox || Boolean(outputSchema);
+
+      const runResult: AgenticStepRunResult = await AgenticStepRunner.run({
         projectId: options.projectId,
         feature: WORKFLOW_AI_FEATURE,
         messages: [
@@ -308,27 +384,57 @@ export default class GenerateText extends ComponentCode {
          * workflow and LLM logs as well.
          */
         storeErrorDetails: false,
+        enableObservabilityToolbox,
+        ...(toolProps ? { toolProps } : {}),
+        ...(enableObservabilityToolbox
+          ? {
+              maxSteps,
+              maxToolCalls: MAX_WORKFLOW_AI_TOOL_CALLS,
+              maxTotalTokens: MAX_WORKFLOW_AI_TOTAL_TOKENS,
+            }
+          : {}),
+        ...(outputSchema ? { outputSchema } : {}),
+        ...(isMultiTurnOrStructured
+          ? { maxWallClockMs: requestTimeoutInMs }
+          : {}),
+        onLog: (line: string): void => {
+          options.log(line);
+        },
       });
 
-      const totalTokens: number = response.llmLog.totalTokens || 0;
-      const completionTokens: number = response.llmLog.completionTokens || 0;
-      const llmLogId: string = response.llmLog.id?.toString() || "";
+      if (!runResult.success) {
+        throw new BadDataException(
+          runResult.errorMessage || "AI generation failed.",
+        );
+      }
+
+      const totalTokens: number = runResult.totalTokens;
+      const completionTokens: number = runResult.completionTokens;
+      const llmLogId: string = runResult.llmLogId;
 
       options.log(
         `AI generation completed (provider: ${
-          response.llmLog.llmProviderName || "unknown"
-        }, model: ${response.llmLog.modelName || "unknown"}, tokens: ${totalTokens}, LLM log: ${llmLogId || "unknown"}).`,
+          runResult.providerName || "unknown"
+        }, model: ${runResult.modelName || "unknown"}, steps: ${runResult.llmCallCount}, tool calls: ${runResult.toolCallCount}, tokens: ${totalTokens}, LLM log: ${llmLogId || "unknown"}).`,
       );
 
+      const returnValues: JSONObject = {
+        response: runResult.content,
+        provider: runResult.providerName,
+        model: runResult.modelName,
+        "total-tokens": totalTokens,
+        "completion-tokens": completionTokens,
+        "tool-calls": runResult.toolCallCount,
+        "steps-used": runResult.llmCallCount,
+        "llm-log-id": llmLogId,
+      };
+
+      if (outputSchema && runResult.structuredOutput !== undefined) {
+        returnValues["structured-output"] = runResult.structuredOutput;
+      }
+
       return {
-        returnValues: {
-          response: response.content,
-          provider: response.llmLog.llmProviderName || "",
-          model: response.llmLog.modelName || "",
-          "total-tokens": totalTokens,
-          "completion-tokens": completionTokens,
-          "llm-log-id": llmLogId,
-        },
+        returnValues,
         executePort: successPort,
       };
     } catch (error) {

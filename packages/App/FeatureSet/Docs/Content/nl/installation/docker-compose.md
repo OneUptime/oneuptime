@@ -217,7 +217,7 @@ ONEUPTIME_HTTP_PORT=8080
 STATUS_PAGE_HTTPS_PORT=8443
 ```
 
-In `compose.quickstart.yml` bereikt `probe-1` de service `ingress` via het interne bridge-netwerk `oneuptime`, waardoor het verplaatsen van de hostpoorten de meegeleverde probe niet verbreekt. Klik op Compose Up en open `http://192.168.1.50:8080`.
+In `compose.quickstart.yml` bereikt `probe-1` de service `ingress` via het interne bridge-netwerk `oneuptime`, waardoor het verplaatsen van de hostpoorten de meegeleverde sonde niet verbreekt. Klik op Compose Up en open `http://192.168.1.50:8080`.
 :::
 
 ### Volledige installatie vanuit de repository

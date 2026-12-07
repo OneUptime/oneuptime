@@ -279,6 +279,8 @@ export function isPreventiveInsightAboutScope(data: {
       return fingerprint.startsWith(`latency:${scopeId}:`);
     case AIInsightType.DeployRegression:
       return fingerprint.startsWith(`deploy-regression:${scopeId}:`);
+    case AIInsightType.FeatureFlagRegression:
+      return fingerprint.startsWith(`feature-flag-regression:${scopeId}:`);
     // Slow code in a service: Utils/Profiles/ProfileInsight's fingerprint.
     case AIInsightType.ProfileHotspot:
       return fingerprint.startsWith(
@@ -303,6 +305,13 @@ export function isPreventiveInsightAboutScope(data: {
     case AIInsightType.MetricMissingMetrics:
     case AIInsightType.MetricMissingRequestMetrics:
       return isMetricInsightFingerprintOfService(fingerprint, scopeId);
+    // RUM UX regressions embed the RUM application id in their fingerprint.
+    case AIInsightType.RumFrustrationSpike:
+      return fingerprint.startsWith(`rum-frustration:${scopeId}:`);
+    case AIInsightType.RumWebVitalsRegression:
+      return fingerprint.startsWith(`rum-web-vitals:${scopeId}:`);
+    case AIInsightType.ProductFunnelDrop:
+      return fingerprint.startsWith(`product-funnel:${scopeId}:`);
     case AIInsightType.NewException:
     case AIInsightType.ExceptionSpike: {
       const exceptionId: string | undefined =

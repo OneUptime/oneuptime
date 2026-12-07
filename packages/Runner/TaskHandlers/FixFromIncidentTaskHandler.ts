@@ -1,6 +1,7 @@
 import SubjectPullRequestTaskHandler from "./SubjectPullRequestTaskHandler";
 import { SubjectTaskDetails } from "../Utils/BackendAPI";
 import ProductionTelemetryPrompt from "../Utils/ProductionTelemetryPrompt";
+import { ReproductionSubject } from "../Utils/ReproductionVerification";
 import CodeFixTaskType from "Common/Types/AI/CodeFixTaskType";
 
 /*
@@ -29,6 +30,9 @@ export default class FixFromIncidentTaskHandler extends SubjectPullRequestTaskHa
     "Could not resolve a repository for this fix task. Connect the right repository in Code.";
 
   protected override readonly usesProductionTelemetry: boolean = true;
+  protected override readonly usesReproductionVerification: boolean = true;
+  protected override readonly reproductionSubject: ReproductionSubject =
+    "incident";
 
   // Build the prompt for the code agent
   protected buildPrompt(

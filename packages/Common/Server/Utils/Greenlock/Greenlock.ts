@@ -1884,16 +1884,74 @@ export default class GreenlockUtil {
    * order's own challenge, or Let's Encrypt out of reach
    * (CertificateOrderError, #12969). OneUptime's own Exceptions say what
    * they say.
+   *
+   * An order that ran out of time (runWithOrderTimeout, #13247) while its
+   * requests met no answer, or Let's Encrypt's problem, gets the cause and
+   * the words its trace gives, after the time limit's own sentence - how
+   * long it ran, and what to check - so OneUptime Health and the owners'
+   * emails can say whose move it is. With nothing in its trace, the time
+   * limit's sentence is all there is, and the cause is Other.
    */
   private static toOrderFailure(
     e: unknown,
     domain: string,
     trace: CertificateOrderTraceData,
   ): { error: Exception; cause: CertificateOrderFailureCause } {
+    if (e instanceof TimeoutException) {
+      const traced: Error | null = GreenlockUtil.errorOfTrace(trace);
+
+      if (traced) {
+        const answer: CertificateOrderErrorAnswer =
+          GreenlockUtil.describeOrderError(traced, domain, trace);
+        // Two messages of whole sentences: the time limit's, then the trace's.
+        const message: string = `${e.message} ${answer.message}`;
+
+        return {
+          error: new TimeoutException(message),
+          cause: answer.cause,
+        };
+      }
+    }
+
     if (e instanceof Exception) {
       return { error: e, cause: CertificateOrderFailureCause.Other };
     }
 
+    const answer: CertificateOrderErrorAnswer =
+      GreenlockUtil.describeOrderError(e, domain, trace);
+
+    return {
+      error: new ServerException(answer.message),
+      cause: answer.cause,
+    };
+  }
+
+  /*
+   * What acme-client throws when an order ends on what its trace holds: for
+   * a request that got no answer, the TypeError acme-client 5.4 hides it
+   * behind; for Let's Encrypt's problem, its detail. Null when the trace
+   * holds neither.
+   */
+  private static errorOfTrace(trace: CertificateOrderTraceData): Error | null {
+    if (trace.networkFailure) {
+      return new TypeError(
+        "Cannot read properties of undefined (reading 'config')",
+      );
+    }
+
+    if (trace.problem) {
+      return new Error(trace.problem.detail);
+    }
+
+    return null;
+  }
+
+  // CertificateOrderError's cause and words for an order's error and trace.
+  private static describeOrderError(
+    e: unknown,
+    domain: string,
+    trace: CertificateOrderTraceData,
+  ): CertificateOrderErrorAnswer {
     const isPrimaryHost: boolean = GreenlockUtil.isPrimaryHost(domain);
     // Another ACME server than Let's Encrypt, which the words then name (#12984).
     let acmeServer: AcmeServerSettings | null = null;
@@ -1904,7 +1962,7 @@ export default class GreenlockUtil {
       acmeServer = null;
     }
 
-    const answer: CertificateOrderErrorAnswer = CertificateOrderError.describe({
+    return CertificateOrderError.describe({
       domain: domain,
       error: e,
       isPrimaryHost: isPrimaryHost,
@@ -1923,11 +1981,6 @@ export default class GreenlockUtil {
         ? AcmeDnsChallenge.providerTitle()
         : undefined,
     });
-
-    return {
-      error: new ServerException(answer.message),
-      cause: answer.cause,
-    };
   }
 
   // HOST without its port, as CertificateOwners names the primary host.
