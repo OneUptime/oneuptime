@@ -739,6 +739,146 @@ export interface CodeFixTaskContext {
    * repository is resolved from the run's facts, as for every other run.
    */
   pickedCodeRepositoryId?: string | undefined;
+  /*
+   * System-authored CI failure auto-repair revision on an open OneUptime AI
+   * pull request (Issue #13179). Carried alongside `github` (for GitHub PRs)
+   * or `codeHostPullRequest` (for GitLab/Forgejo MRs/PRs).
+   */
+  ciFailureAutoRepair?: CiFailureAutoRepairTaskContext | undefined;
+}
+
+export enum CiFailureRepairTriggerSource {
+  GitHubCheckRun = "github_check_run",
+  GitHubWorkflowRun = "github_workflow_run",
+  Polling = "polling",
+}
+
+/*
+ * Context for a system-authored CI failure auto-repair revision on an open
+ * OneUptime-authored pull request (Issue #13179). Stored inside
+ * AIRun.taskContext so prior repair attempts per PR can be counted and active
+ * repair runs deduped without schema changes.
+ */
+export interface CiFailureAutoRepairTaskContext {
+  // The AIAgentTaskPullRequest row id this repair targets.
+  pullRequestRecordId: string;
+  // The originating AIRun that opened the pull request, when present.
+  originatingAiRunId?: string | undefined;
+  // The OneUptime CodeRepository row id.
+  codeRepositoryId: string;
+  // Pull request number (GitHub/Forgejo) or merge request iid (GitLab).
+  pullRequestNumber: number;
+  // Pinned branch to check out and push to (never force-pushed).
+  headRefName: string;
+  // Head commit SHA observed when CI failed, when known.
+  headSha?: string | undefined;
+  // 1-indexed repair attempt number (capped at MAX_CI_REPAIR_ATTEMPTS = 2).
+  attemptNumber: number;
+  // Maximum CI repair attempts allowed for this pull request.
+  maxAttempts: number;
+  // How the failing CI check was detected.
+  triggerSource: CiFailureRepairTriggerSource;
+  // Names of the failing checks, jobs, or pipeline stages.
+  failingCheckNames: Array<string>;
+  // Bounded, redacted failing check annotations and/or job log tail.
+  failureSummary: string;
+}
+
+const MAX_CI_REPAIR_CHECK_NAMES: number = 20;
+const MAX_CI_REPAIR_CHECK_NAME_LENGTH: number = 200;
+const MAX_CI_REPAIR_SUMMARY_LENGTH: number = 16_000;
+
+function isCiFailureRepairTriggerSource(
+  value: unknown,
+): value is CiFailureRepairTriggerSource {
+  return (
+    value === CiFailureRepairTriggerSource.GitHubCheckRun ||
+    value === CiFailureRepairTriggerSource.GitHubWorkflowRun ||
+    value === CiFailureRepairTriggerSource.Polling
+  );
+}
+
+/*
+ * Treat partial, empty and malformed JSON as no CI repair context so claim
+ * guards, task details endpoints and attempt counters never act on half-built
+ * records.
+ */
+export function getCiFailureAutoRepairTaskContext(
+  taskContext: CodeFixTaskContext | null | undefined,
+): CiFailureAutoRepairTaskContext | null {
+  const repair: CiFailureAutoRepairTaskContext | undefined =
+    taskContext?.ciFailureAutoRepair;
+
+  if (!repair || typeof repair !== "object" || Array.isArray(repair)) {
+    return null;
+  }
+
+  const pullRequestRecordId: string =
+    typeof repair.pullRequestRecordId === "string"
+      ? repair.pullRequestRecordId.trim()
+      : "";
+  const codeRepositoryId: string =
+    typeof repair.codeRepositoryId === "string"
+      ? repair.codeRepositoryId.trim()
+      : "";
+  const headRefName: string =
+    typeof repair.headRefName === "string" ? repair.headRefName.trim() : "";
+
+  if (
+    !pullRequestRecordId ||
+    !codeRepositoryId ||
+    !headRefName ||
+    typeof repair.pullRequestNumber !== "number" ||
+    !Number.isSafeInteger(repair.pullRequestNumber) ||
+    repair.pullRequestNumber < 1 ||
+    typeof repair.attemptNumber !== "number" ||
+    !Number.isSafeInteger(repair.attemptNumber) ||
+    repair.attemptNumber < 1 ||
+    typeof repair.maxAttempts !== "number" ||
+    !Number.isSafeInteger(repair.maxAttempts) ||
+    repair.maxAttempts < 1 ||
+    !isCiFailureRepairTriggerSource(repair.triggerSource)
+  ) {
+    return null;
+  }
+
+  const failingCheckNames: Array<string> = (
+    Array.isArray(repair.failingCheckNames) ? repair.failingCheckNames : []
+  )
+    .filter((entry: unknown): entry is string => {
+      return typeof entry === "string" && entry.trim().length > 0;
+    })
+    .slice(0, MAX_CI_REPAIR_CHECK_NAMES)
+    .map((entry: string): string => {
+      return entry.trim().slice(0, MAX_CI_REPAIR_CHECK_NAME_LENGTH);
+    });
+
+  const failureSummary: string =
+    typeof repair.failureSummary === "string"
+      ? repair.failureSummary.slice(0, MAX_CI_REPAIR_SUMMARY_LENGTH)
+      : "";
+
+  const originatingAiRunId: string =
+    typeof repair.originatingAiRunId === "string"
+      ? repair.originatingAiRunId.trim()
+      : "";
+
+  const headSha: string =
+    typeof repair.headSha === "string" ? repair.headSha.trim() : "";
+
+  return {
+    pullRequestRecordId,
+    ...(originatingAiRunId ? { originatingAiRunId } : {}),
+    codeRepositoryId,
+    pullRequestNumber: repair.pullRequestNumber,
+    headRefName,
+    ...(headSha ? { headSha } : {}),
+    attemptNumber: repair.attemptNumber,
+    maxAttempts: repair.maxAttempts,
+    triggerSource: repair.triggerSource,
+    failingCheckNames,
+    failureSummary,
+  };
 }
 
 /*
