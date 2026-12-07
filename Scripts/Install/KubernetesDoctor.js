@@ -101,6 +101,15 @@ const ERROR_WORDS =
   /(^|[^A-Za-z0-9_])(error|fatal|exception|panic|failed|unhandled)([^A-Za-z0-9_]|$)/i;
 const STACK_FRAME = /^\s+at /;
 
+/*
+ * How the migrate Job's refusal of an upgrade that skips a major version
+ * starts (#12864, packages/Common/Server/Utils/Database/MigratedVersion.ts),
+ * and the major versions it says to take in turn ("v16 -> v17 -> v18"), as
+ * diagnose.sh reads them.
+ */
+const MAJOR_SKIP_REFUSAL_WORDS = "Refusing to skip multiple major versions";
+const MAJOR_SKIP_STEPS = /one major version at a time \((v\d+(?: -> v\d+)+)\)/;
+
 const CRASHING_REASONS = [
   "CrashLoopBackOff",
   "RunContainerError",
@@ -1038,6 +1047,17 @@ const chartVersionOf = (image) => {
 };
 
 /*
+ * What to do about an upgrade the migrate Job refused as it skips a major
+ * version (#12864), as OneUptime Health says it (#13116) and diagnose.sh's
+ * major_steps_words: the same upgrade is refused again, so the major
+ * versions are taken in turn, each with the latest chart of its own. steps:
+ * the major versions the Job's log names, or "".
+ */
+const majorStepsWords = (given, steps) => {
+  return `Upgrade one major version at a time${steps ? ` (${steps})` : ""}, with the latest chart of each in turn: helm upgrade ${given.release} oneuptime/oneuptime -n ${given.namespace} --version <chart version> --reset-then-reuse-values${given.context ? ` --kube-context ${given.context}` : ""}, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade.`;
+};
+
+/*
  * Pure but for readLog: the newest migrate Job of the release, as
  * diagnose.sh's check_migrate_job reads it. given: { jobs (kubectl's JSON),
  * now, namespace, release, kubectl, context, readLog(job) (the last lines
@@ -1100,6 +1120,15 @@ const migrateJobFindings = (given) => {
     errors.length > 0 ? oneLine(errors[errors.length - 1], 300) : "";
   const lastLine =
     lines.length > 0 ? oneLine(lines[lines.length - 1], 300) : "";
+  // Refused as it skips a major version (#12864): run again, it is refused again.
+  const refusal = lines
+    .filter((line) => {
+      return String(line).indexOf(MAJOR_SKIP_REFUSAL_WORDS) !== -1;
+    })
+    .pop();
+  const majorSteps = refusal
+    ? (MAJOR_SKIP_STEPS.exec(String(refusal)) || [])[1] || ""
+    : "";
 
   if (failure) {
     const reason = failure.reason || "";
@@ -1122,7 +1151,9 @@ const migrateJobFindings = (given) => {
         { id: "migrate-job-failed", component: `job/${name}` },
         "fix",
         `The migrate Job ${name} failed${reason ? ` (${reason})` : ""}, ${stopped}${logLine ? `. Its log says: ${logLine}` : ""}`,
-        `${fix} Then run the migrate Job again (restarting pods does not): ${rerun}`,
+        refusal
+          ? `It refused the upgrade before it migrated anything, as it skips a major version, and refuses it again each time it runs. ${majorStepsWords(given, majorSteps)}`
+          : `${fix} Then run the migrate Job again (restarting pods does not): ${rerun}`,
       ),
     ];
   }
@@ -1156,7 +1187,9 @@ const migrateJobFindings = (given) => {
         { id: "migrate-job-retrying", component: `job/${name}` },
         "warn",
         `The migrate Job ${name} is trying its migrations again: its pods failed ${tries}${logLine ? `. Its log says: ${logLine}` : ""}`,
-        `Each try runs the migrations that are left, up to migrate.backoffLimit tries. An error that comes back the same way each time will not go away by itself: fix what it names, then run the migrate Job again: ${rerun}`,
+        refusal
+          ? `It refuses the upgrade before it migrates anything, as it skips a major version, and each of its tries, up to migrate.backoffLimit, refuses it again. ${majorStepsWords(given, majorSteps)}`
+          : `Each try runs the migrations that are left, up to migrate.backoffLimit tries. An error that comes back the same way each time will not go away by itself: fix what it names, then run the migrate Job again: ${rerun}`,
       ),
     ];
   }
