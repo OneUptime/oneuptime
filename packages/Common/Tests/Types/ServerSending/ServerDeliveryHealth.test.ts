@@ -378,3 +378,170 @@ describe("where the channel stands, as a master admin reads it", () => {
     expect(parsed[1]!.isUndelivered).toBeUndefined();
   });
 });
+
+describe("refused by the carriers where the SMS was going (#13031)", () => {
+  const US: string = "+1";
+  const UK: string = "+44";
+  const QUEUE_OVERFLOW: string =
+    "Twilio error 30001: The SMS queue overflowed.";
+
+  // Five refused by US carriers for A2P 10DLC, from one number, a minute apart.
+  function fiveRefusedInTheUs(): ServerSendingHealthEntry {
+    let entry: ServerSendingHealthEntry = working();
+
+    for (let i: number = 0; i < 5; i++) {
+      entry = notDelivered(
+        entry,
+        { recipientKey: `key-${i}`, destination: US },
+        1 + i,
+      );
+    }
+
+    return entry;
+  }
+
+  test("five 30034 to US phones, then an SMS delivered from the same number to a UK phone: SMS still fails", () => {
+    const failing: ServerSendingHealthEntry = fiveRefusedInTheUs();
+
+    expect(state(failing)).toBe(ServerSendingState.Failing);
+    expect(
+      ServerDeliveryHealth.shouldWriteDelivered(failing, {
+        path: US_NUMBER,
+        destination: UK,
+      }),
+    ).toBe(false);
+
+    const delivered: ServerSendingHealthEntry =
+      ServerDeliveryHealth.withDelivered(failing, {
+        path: US_NUMBER,
+        destination: UK,
+      });
+
+    expect(state(delivered)).toBe(ServerSendingState.Failing);
+    expect(status(delivered)).toMatchObject({
+      failingSince: at(1).toISOString(),
+      lastFailure: A2P,
+    });
+    expect(delivered.deliveryFailures).toEqual(failing.deliveryFailures);
+  });
+
+  test("an SMS delivered from that number to a US phone: SMS works again", () => {
+    const failing: ServerSendingHealthEntry = fiveRefusedInTheUs();
+
+    expect(
+      ServerDeliveryHealth.shouldWriteDelivered(failing, {
+        path: US_NUMBER,
+        destination: US,
+      }),
+    ).toBe(true);
+
+    const delivered: ServerSendingHealthEntry =
+      ServerDeliveryHealth.withDelivered(failing, {
+        path: US_NUMBER,
+        destination: US,
+      });
+
+    expect(state(delivered)).toBe(ServerSendingState.Working);
+    expect(delivered.deliveryFailures).toBeUndefined();
+  });
+
+  test("before a pattern, SMS delivered abroad between them end none of them: the fifth makes one", () => {
+    let entry: ServerSendingHealthEntry = working();
+
+    for (let i: number = 0; i < 5; i++) {
+      entry = notDelivered(
+        entry,
+        { recipientKey: `key-${i}`, destination: US },
+        1 + 2 * i,
+      );
+      entry = ServerDeliveryHealth.withDelivered(entry, {
+        path: US_NUMBER,
+        destination: UK,
+      });
+    }
+
+    expect(state(entry)).toBe(ServerSendingState.Failing);
+    expect(entry.deliveryFailingSince).toBe(at(1).toISOString());
+  });
+
+  test("a failure of the number as a whole - a queue that overflowed - ends with an SMS delivered from it to anywhere", () => {
+    let entry: ServerSendingHealthEntry = working();
+
+    for (let i: number = 0; i < 5; i++) {
+      entry = notDelivered(
+        entry,
+        { recipientKey: `key-${i}`, reason: QUEUE_OVERFLOW },
+        1 + i,
+      );
+    }
+
+    expect(state(entry)).toBe(ServerSendingState.Failing);
+    expect(
+      state(
+        ServerDeliveryHealth.withDelivered(entry, {
+          path: US_NUMBER,
+          destination: UK,
+        }),
+      ),
+    ).toBe(ServerSendingState.Working);
+  });
+
+  test("failures kept before they had a calling code end as they did: with an SMS delivered from their number", () => {
+    expect(
+      state(
+        ServerDeliveryHealth.withDelivered(fiveRefused(working(), 1), {
+          path: US_NUMBER,
+          destination: UK,
+        }),
+      ),
+    ).toBe(ServerSendingState.Working);
+  });
+
+  test("while SMS fails, the first refusal to a calling code the streak does not have is written", () => {
+    const failing: ServerSendingHealthEntry = fiveRefusedInTheUs();
+    const report: ServerNotDeliveredReport = {
+      kind: ServerDeliveryFailureKind.Sender,
+      reason: A2P,
+      path: US_NUMBER,
+      destination: US,
+    };
+
+    expect(
+      ServerDeliveryHealth.shouldWriteNotDelivered(failing, report, at(10)),
+    ).toBe(false);
+    expect(
+      ServerDeliveryHealth.shouldWriteNotDelivered(
+        failing,
+        { ...report, destination: UK },
+        at(10),
+      ),
+    ).toBe(true);
+  });
+
+  test("read back with where it was going, and never anything but a calling code", () => {
+    const failing: ServerSendingHealthEntry = fiveRefusedInTheUs();
+    const stored: Record<string, unknown> = JSON.parse(
+      JSON.stringify({
+        ...failing,
+        deliveryFailures: [
+          {
+            at: at(6).toISOString(),
+            kind: "sender",
+            destination: "+14155550123",
+          },
+          ...failing.deliveryFailures!,
+        ],
+      }),
+    ) as Record<string, unknown>;
+
+    const read: ServerSendingHealthEntry =
+      ServerSendingStatusUtil.readEntry(stored);
+
+    expect(read.deliveryFailures![0]).toEqual({
+      at: at(6).toISOString(),
+      kind: ServerDeliveryFailureKind.Sender,
+    });
+    expect(read.deliveryFailures!.slice(1)).toEqual(failing.deliveryFailures);
+    expect(read.deliveryFailures![1]!.destination).toBe(US);
+  });
+});
