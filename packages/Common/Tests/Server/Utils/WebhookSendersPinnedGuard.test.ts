@@ -103,6 +103,8 @@ const SENDERS: Record<string, string> = {
     "an OpenStack project notice's webhook",
   "packages/Common/Server/Utils/Workspace/Mattermost/Mattermost.ts":
     "every call to a Mattermost server, and its incoming webhooks",
+  "packages/Common/Server/Utils/Mcp/McpEventBroadcaster.ts":
+    "outbound MCP closed-loop agent event webhooks",
 };
 
 // The Enterprise Edition's, held where ee/ is checked out (EE_PRESENT).
