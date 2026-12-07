@@ -597,7 +597,7 @@ Damit die Monitore wieder geprüft werden, tun Sie im Admin-Dashboard unter **Ei
 - Geben Sie der Sonde ihren alten Schlüssel zurück. Wählen Sie **ID und Schlüssel anzeigen** in der alten Zeile, setzen Sie diesen Schlüssel als `PROBE_KEY` der Sonde (den `key` der Sonde in den Werten des Helm-Charts oder `GLOBAL_PROBE_1_KEY` in `config.env`), starten Sie die Sonde neu und löschen Sie dann die neue Zeile.
 - Oder wählen Sie **Monitore verschieben** in der alten Zeile und wählen Sie die neue Sonde. Jeder Monitor der alten Sonde, in jedem Projekt, wechselt in einem Schritt zu ihr. Ein Monitor, der schon auf beiden läuft, behält beide. Löschen Sie dann die alte Zeile.
 
-Legen Sie den Schlüssel fest, damit er sich nicht wieder ändert: Setzen Sie beim Helm-Chart den `key` oder `existingSecret` der Sonde oder `gitops: argocd` (siehe die Einstellungen [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) des Charts).
+Legen Sie den Schlüssel fest, damit er sich nicht wieder ändert: Setzen Sie beim Helm-Chart den `key` oder `existingSecret` der Sonde oder `gitops: argocd` (siehe die Einstellungen [Argo CD and `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) des Charts).
 :::
 
 :::details Ein Monitor meldet, dass er eine private Adresse nicht erreichen kann

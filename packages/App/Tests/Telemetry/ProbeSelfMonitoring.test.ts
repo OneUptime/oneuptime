@@ -6,11 +6,11 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
 import ProbeSelfMonitoring from "../../FeatureSet/Telemetry/Utils/ProbeSelfMonitoring";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import ProbeService from "Common/Server/Services/ProbeService";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import SelfMonitoringWatcher from "Common/Server/Utils/SelfMonitoring/SelfMonitoringWatcher";
 import ObjectID from "Common/Types/ObjectID";
 import { toSelfMonitoringProbeAnswer } from "Common/Types/SelfMonitoring/SelfMonitoring";
@@ -29,7 +29,7 @@ let isGlobalProbe: boolean;
 let findOneById: SpyInstance<typeof ProbeService.findOneById>;
 
 beforeEach(() => {
-  ProbeRaisedLogLevel.forget();
+  GlobalProbeReader.forget();
   ingestionKey = "the-key";
   isGlobalProbe = true;
 
@@ -80,12 +80,12 @@ describe("ProbeSelfMonitoring.answerFor", () => {
     expect(findOneById).not.toHaveBeenCalled();
   });
 
-  test("reads whether a probe is global once, with the raised log level's read", async () => {
+  test("reads whether a probe is global once, with every other feature's read", async () => {
     const probeId: ObjectID = ObjectID.generate();
 
     await ProbeSelfMonitoring.answerFor(probeId);
     await ProbeSelfMonitoring.answerFor(probeId);
-    await ProbeRaisedLogLevel.isGlobalProbe(probeId);
+    await GlobalProbeReader.isGlobalProbe(probeId);
 
     expect(findOneById).toHaveBeenCalledTimes(1);
   });

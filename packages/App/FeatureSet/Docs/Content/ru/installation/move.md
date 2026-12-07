@@ -155,6 +155,8 @@ npm run export-helm-values
 
 Он записывает `oneuptime-values.yaml`: значения чарта для каждой настройки, которую `config.env` изменил относительно `config.example.env`, и всегда — для адреса, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, ключей зонда и Runner-а и паролей баз данных. Настройка, которую читает OneUptime, но для которой у чарта нет собственного значения, попадает в `extraEnv`. Он выводит, каким значением стала каждая настройка, и называет каждую настройку, которую не перенёс, с причиной: прочитайте этот список. Файл содержит ваши ключи, поэтому храните его так же надёжно, как `config.env`. Скопируйте его на компьютер, где вы запускаете `helm`.
 
+Настройка, которая всё ещё стоит на значении по умолчанию из более старого `config.example.env`, например `VAPID_SUBJECT=mailto:support@oneuptime.com`, выбрана не вами. Если `npm run update` сам меняет это значение по умолчанию, экспорт оставляет настройку значению по умолчанию чарта. Если `npm run update` оставляет решение вам, экспорт её переносит. В обоих случаях экспорт называет настройку и объясняет почему. Настройка, которую называет `ONEUPTIME_KEEP_OLD_DEFAULTS`, переносится как ваша.
+
 Собственный PostgreSQL, ClickHouse или Valkey, указанный в `DATABASE_HOST`, `CLICKHOUSE_HOST` или `VALKEY_HOST`, попадает в `externalPostgres`, `externalClickhouse` или `externalValkey`, а встроенный в чарт выключается. Ваши данные уже там: пропустите его резервное копирование и восстановление ниже.
 
 ### Установите чарт той же версии
@@ -207,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` — это база данных чарта, `postgresql.auth.database`, в которую экспортирован ваш собственный `DATABASE_NAME`, если вы его задали. Эти шаги — для встроенного PostgreSQL чарта. Для CloudNativePG сначала перенесите данные на встроенный PostgreSQL, затем выполните шаги из [Переход на CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb` — это база данных чарта, `postgresql.auth.database`, в которую экспортирован ваш собственный `DATABASE_NAME`, если вы его задали. Эти шаги — для встроенного PostgreSQL чарта. Для CloudNativePG сначала перенесите данные на встроенный PostgreSQL, затем выполните шаги из [Переход на CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
 
 ### Восстановите ClickHouse в Kubernetes
 

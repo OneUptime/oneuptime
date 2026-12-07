@@ -1,0 +1,226 @@
+{{- /*
+Standalone offline SIP Voice Gateway (packages/SipVoiceGateway) for air-gapped
+on-call phone alerts over a local SIP PBX (UDP/TCP/TLS) with offline Piper ONNX
+or eSpeak-NG TTS. Off by default (sipVoiceGateway.enabled: false).
+*/}}
+{{- if (.Values.sipVoiceGateway | default dict).enabled }}
+{{- $gw := .Values.sipVoiceGateway -}}
+{{- $sip := $gw.sip | default dict -}}
+{{- $tts := $gw.tts | default dict -}}
+{{- $rtp := $gw.rtp | default dict -}}
+{{- $inbound := $gw.inbound | default dict -}}
+{{- $inboundPort := int (default 5060 $inbound.listenPort) -}}
+{{- $inboundTransport := default "both" $inbound.transport -}}
+{{- $existing := $gw.existingSecret | default dict -}}
+{{- $secretName := trim (toString (default "" $existing.name)) -}}
+{{- $gwSecretKey := trim (toString (default "" $existing.gatewaySecretKey)) | default "gatewaySecret" -}}
+{{- $sipPassKey := trim (toString (default "" $existing.sipPasswordKey)) | default "sipPassword" -}}
+{{- $port := int (default 3500 $gw.port) -}}
+{{- $tag := default .Chart.AppVersion $gw.image.tag -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-sip-voice-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ .Release.Name }}-sip-voice-gateway
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: sip-voice-gateway
+    appname: oneuptime
+spec:
+  replicas: {{ default 1 $gw.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-sip-voice-gateway
+      app.kubernetes.io/component: sip-voice-gateway
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-sip-voice-gateway
+        app.kubernetes.io/part-of: oneuptime
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/component: sip-voice-gateway
+        appname: oneuptime
+    spec:
+      {{- if $rtp.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      {{- if $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      {{- with $gw.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $gw.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $gw.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" $gw.podSecurityContext "Inherit" false "User" "node" "Indent" 6) }}
+      containers:
+      - name: sip-voice-gateway
+        image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "sipVoiceGateway" "Default" (printf "%s:%s" $gw.image.repository (toString $tag))) | quote }}
+        imagePullPolicy: {{ $gw.image.pullPolicy | default "IfNotPresent" }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $gw.containerSecurityContext "Inherit" false "Indent" 8) }}
+        ports:
+        - name: http
+          containerPort: {{ $port }}
+          protocol: TCP
+        {{- if $inbound.enabled }}
+        {{- if or (eq $inboundTransport "udp") (eq $inboundTransport "both") }}
+        - name: sip-udp
+          containerPort: {{ $inboundPort }}
+          protocol: UDP
+        {{- end }}
+        {{- if or (eq $inboundTransport "tcp") (eq $inboundTransport "both") }}
+        - name: sip-tcp
+          containerPort: {{ $inboundPort }}
+          protocol: TCP
+        {{- end }}
+        {{- end }}
+        env:
+        - name: PORT
+          value: {{ $port | toString | quote }}
+        - name: TTS_ENGINE
+          value: {{ default "auto" $tts.engine | quote }}
+        - name: PIPER_VOICES_DIR
+          value: "/voices"
+        - name: RTP_PORT_MIN
+          value: {{ default 10000 $rtp.portMin | toString | quote }}
+        - name: RTP_PORT_MAX
+          value: {{ default 10200 $rtp.portMax | toString | quote }}
+        {{- if $inbound.enabled }}
+        - name: INCOMING_CALL_WEBHOOK_URL
+          value: {{ default (printf "http://%s-app:3002/notification/incoming-call/voice" .Release.Name) $inbound.webhookUrl | quote }}
+        - name: SIP_LISTEN_PORT
+          value: {{ $inboundPort | toString | quote }}
+        - name: SIP_LISTEN_TRANSPORT
+          value: {{ $inboundTransport | quote }}
+        {{- if trim (toString (default "" $inbound.allowedIps)) }}
+        - name: SIP_INBOUND_ALLOWED_IPS
+          value: {{ include "oneuptime.envValue" $inbound.allowedIps }}
+        {{- end }}
+        {{- end }}
+        {{- if trim (toString (default "" $sip.pbxHost)) }}
+        - name: SIP_PBX_HOST
+          value: {{ include "oneuptime.envValue" $sip.pbxHost }}
+        {{- end }}
+        - name: SIP_PBX_PORT
+          value: {{ default 5060 $sip.pbxPort | toString | quote }}
+        - name: SIP_TRANSPORT
+          value: {{ default "udp" $sip.transport | quote }}
+        {{- if trim (toString (default "" $sip.domain)) }}
+        - name: SIP_DOMAIN
+          value: {{ include "oneuptime.envValue" $sip.domain }}
+        {{- end }}
+        {{- if trim (toString (default "" $sip.username)) }}
+        - name: SIP_USERNAME
+          value: {{ include "oneuptime.envValue" $sip.username }}
+        {{- end }}
+        {{- if trim (toString (default "" $sip.fromNumber)) }}
+        - name: SIP_FROM_NUMBER
+          value: {{ include "oneuptime.envValue" $sip.fromNumber }}
+        {{- end }}
+        {{- if trim (toString (default "" $sip.localIp)) }}
+        - name: SIP_LOCAL_IP
+          value: {{ include "oneuptime.envValue" $sip.localIp }}
+        {{- end }}
+        {{- if or $secretName (trim (toString (default "" $gw.gatewaySecret))) }}
+        - name: GATEWAY_SECRET
+          {{- if $secretName }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ $secretName | quote }}
+              key: {{ $gwSecretKey | quote }}
+          {{- else }}
+          {{- with include "oneuptime.integrations.valueFrom" (dict "Values" .Values "Release" .Release "Name" "SIP_VOICE_GATEWAY_SECRET") }}
+          {{- . | nindent 10 }}
+          {{- end }}
+          {{- end }}
+        {{- end }}
+        {{- if or $secretName (toString (default "" $sip.password)) }}
+        - name: SIP_PASSWORD
+          {{- if $secretName }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ $secretName | quote }}
+              key: {{ $sipPassKey | quote }}
+              optional: true
+          {{- else }}
+          {{- with include "oneuptime.integrations.valueFrom" (dict "Values" .Values "Release" .Release "Name" "SIP_VOICE_GATEWAY_SIP_PASSWORD") }}
+          {{- . | nindent 10 }}
+          {{- end }}
+          {{- end }}
+        {{- end }}
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          failureThreshold: 6
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 15
+          periodSeconds: 30
+          failureThreshold: 3
+        {{- with (include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "sipVoiceGateway" "Configured" $gw.resources) | fromYaml) }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        volumeMounts:
+        - name: voices
+          mountPath: /voices
+      volumes:
+      - name: voices
+        {{- if trim (toString (default "" $tts.voicesPvcName)) }}
+        persistentVolumeClaim:
+          claimName: {{ $tts.voicesPvcName | quote }}
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-sip-voice-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ .Release.Name }}-sip-voice-gateway
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: sip-voice-gateway
+    appname: oneuptime
+spec:
+  selector:
+    app: {{ .Release.Name }}-sip-voice-gateway
+    app.kubernetes.io/component: sip-voice-gateway
+  ports:
+  - name: http
+    port: {{ $port }}
+    targetPort: http
+    protocol: TCP
+  {{- if $inbound.enabled }}
+  {{- if or (eq $inboundTransport "udp") (eq $inboundTransport "both") }}
+  - name: sip-udp
+    port: {{ $inboundPort }}
+    targetPort: sip-udp
+    protocol: UDP
+  {{- end }}
+  {{- if or (eq $inboundTransport "tcp") (eq $inboundTransport "both") }}
+  - name: sip-tcp
+    port: {{ $inboundPort }}
+    targetPort: sip-tcp
+    protocol: TCP
+  {{- end }}
+  {{- end }}
+{{- end }}

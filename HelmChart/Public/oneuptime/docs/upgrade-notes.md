@@ -112,6 +112,15 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   PostgreSQL now presents them to a server that asks for one, where such a
   server turned it away and only the migrate Job connected. See
   [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
+- **Unreleased (after 18.3.0)** — On an install that runs ClickHouse Keeper
+  (with `clickhouseOperator.altinity`) or vLLM, changing `global.storageClass`,
+  or Keeper's or vLLM's volume size, no longer fails `helm upgrade` or an Argo
+  CD sync with "updates to statefulset spec ... are forbidden". Their
+  StatefulSets keep the storage class and size their volumes were created
+  with, as the databases' do: a bigger size grows each replica's claim in
+  place, and with `gitops: argocd` the `<release>-storage-sync` hook covers
+  them too. See [Growing a data volume](databases.md#growing-a-data-volume).
+
 - **Unreleased (after 18.3.0)** — **The bundled ClickHouse restarts once on
   this upgrade**, and with `clickhouseOperator.altinity` its pods and
   ClickHouse Keeper's do. Their pods now carry `appname: oneuptime`, as

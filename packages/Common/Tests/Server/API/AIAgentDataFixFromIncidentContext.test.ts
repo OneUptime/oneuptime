@@ -587,6 +587,23 @@ describe("FixFromIncident task-details investigation snapshot", () => {
       },
     );
 
+    // The release the server runs, never "the latest version" (#13275).
+    test("says to update the Runner to the release OneUptime runs, and to the latest release only on a build that runs none", () => {
+      expect(
+        getPrivateSubjectNeedsNewerRunnerMessage("incident", "18.3.0"),
+      ).toBe(
+        "This incident is private, and this Runner would write its title and the investigation's analysis into the pull request, which everyone with access to the repository can read. Update the Runner to OneUptime 18.3.0, the release this OneUptime runs, then ask for the fix again.",
+      );
+
+      for (const serverVersion of ["1.0.0", "18.4.0-rc.1", "unknown"]) {
+        expect(
+          getPrivateSubjectNeedsNewerRunnerMessage("alert", serverVersion),
+        ).toContain(
+          "Update the Runner to the latest release, then ask for the fix again.",
+        );
+      }
+    });
+
     test("a public record's fix is handed to any Runner, said not to be private", async () => {
       privateSubject("incident", false);
 

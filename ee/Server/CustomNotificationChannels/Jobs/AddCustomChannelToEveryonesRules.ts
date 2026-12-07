@@ -1,6 +1,8 @@
 import AddCustomChannelToEveryonesRules from "../AddCustomChannelToEveryonesRules";
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import { ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME } from "Common/Server/Services/CustomNotificationChannelService";
@@ -39,10 +41,19 @@ RunCron(
         acquireAttemptsLimit: 1,
       });
     } catch (err) {
-      logger.debug(
-        `${JOB_NAME}: could not acquire the lock; a run is already in flight (or Redis is unavailable). Skipping this run: ${err}`,
-      );
-      return;
+      if (err instanceof SemaphoreLockTimeoutError) {
+        logger.debug(
+          `${JOB_NAME}: a run is already in flight. Skipping this run.`,
+        );
+        return;
+      }
+
+      // Valkey could not be asked: the run fails, and says why (#13050).
+      throw new RunLockUnavailableError({
+        jobName: JOB_NAME,
+        lock: "the run's lock",
+        error: err,
+      });
     }
 
     try {

@@ -155,6 +155,8 @@ npm run export-helm-values
 
 فایل `oneuptime-values.yaml` را می‌نویسد: مقادیر چارت برای هر تنظیمی که `config.env` نسبت به `config.example.env` تغییر داده، و همیشه برای نشانی، `ENCRYPTION_SECRET`، `ONEUPTIME_SECRET`، کلیدهای پراب و Runner و رمزهای عبور پایگاه داده. تنظیمی که OneUptime می‌خواند و چارت مقدار مخصوص خودش را برای آن ندارد به `extraEnv` می‌رود. مقداری را که هر تنظیم به آن تبدیل شد چاپ می‌کند، و هر تنظیمی را که منتقل نکرد، با دلیلش، نام می‌برد: آن فهرست را بخوانید. این فایل کلیدهای شما را دارد، پس آن را به اندازهٔ `config.env` امن نگه دارید. آن را به رایانه‌ای که `helm` را روی آن اجرا می‌کنید کپی کنید.
 
+تنظیمی که هنوز روی مقدار پیش‌فرضی است که یک `config.example.env` قدیمی‌تر عرضه کرده بود، مانند `VAPID_SUBJECT=mailto:support@oneuptime.com`، انتخاب شما نبوده است. اگر `npm run update` آن مقدار پیش‌فرض را خودش تغییر می‌دهد، خروجی آن تنظیم را به مقدار پیش‌فرض چارت می‌سپارد. اگر `npm run update` تصمیم را به شما واگذار می‌کند، خروجی آن را منتقل می‌کند. در هر دو حالت، خروجی نام تنظیم را می‌برد و دلیلش را می‌گوید. تنظیمی که `ONEUPTIME_KEEP_OLD_DEFAULTS` نامش را می‌برد، به‌عنوان تنظیم شما منتقل می‌شود.
+
 PostgreSQL، ClickHouse یا Valkey خودتان، که `DATABASE_HOST`، `CLICKHOUSE_HOST` یا `VALKEY_HOST` آن را نام می‌برد، به `externalPostgres`، `externalClickhouse` یا `externalValkey` می‌رود، و نمونهٔ خود چارت خاموش می‌شود. داده‌های شما از قبل آنجاست: پشتیبان‌گیری و بازیابی آن را در گام‌های زیر کنار بگذارید.
 
 ### چارت را با همان نسخه نصب کنید
@@ -207,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` پایگاه دادهٔ چارت است، یعنی `postgresql.auth.database`، که اگر `DATABASE_NAME` خودتان را داشتید، در همین مقدار نوشته شده است. این گام‌ها برای PostgreSQL خود چارت هستند. برای CloudNativePG، اول به همین PostgreSQL خود چارت منتقل شوید، سپس [مهاجرت به CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) را دنبال کنید.
+`oneuptimedb` پایگاه دادهٔ چارت است، یعنی `postgresql.auth.database`، که اگر `DATABASE_NAME` خودتان را داشتید، در همین مقدار نوشته شده است. این گام‌ها برای PostgreSQL خود چارت هستند. برای CloudNativePG، اول به همین PostgreSQL خود چارت منتقل شوید، سپس [مهاجرت به CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) را دنبال کنید.
 
 ### ClickHouse را روی Kubernetes بازیابی کنید
 

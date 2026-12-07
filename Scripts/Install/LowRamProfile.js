@@ -7,6 +7,7 @@ const readline = require("readline");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { setSetting } = require("./EditConfig");
 const { listed } = require("./StartOutput");
+const { writeFileAtomically } = require("./WriteConfig");
 const { NO_OVERLAY, OVERLAY_SETTING } = require("./ComposeFiles");
 const { LOW_RAM_OVERRIDE, usesLowRamOverride } = require("./MemoryBudget");
 
@@ -201,7 +202,9 @@ const offerLowRamProfile = async (options) => {
       fileSystem.readFileSync(options.path, "utf8"),
       answer,
     );
-    fileSystem.writeFileSync(options.path, result.contents);
+    writeFileAtomically(options.path, result.contents, {
+      fileSystem: fileSystem,
+    });
   } catch (error) {
     return {
       answer: answer,

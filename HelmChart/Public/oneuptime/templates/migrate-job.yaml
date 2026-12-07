@@ -262,7 +262,7 @@ spec:
           command: ["npm", "run", "migrate"]
           {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $migrateSecurityContext "Indent" 10) }}
           env:
-            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret) | nindent 12 }}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "ExtraEnv" $migrateExtraEnv) | nindent 12 }}
             {{- /* DirectPostgres bypasses pgbouncer so migrations talk straight to the backend. RUN_DATABASE_MIGRATIONS_ON_BOOT is intentionally NOT set here, so it defaults true and this Job runs migrations. */ -}}
             {{- /* IntegrationsOptional: a pre-upgrade hook runs before Helm applies <release>-integrations (templates/_integrations.tpl, #12865). ReleaseKeysSecret: it reads the keys set in the values from the hook Secret above, for the same reason. */ -}}
             {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DirectPostgres" true "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values))) | nindent 12 }}

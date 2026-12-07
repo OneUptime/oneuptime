@@ -155,6 +155,8 @@ npm run export-helm-values
 
 यह `oneuptime-values.yaml` लिखता है: हर उस सेटिंग के लिए चार्ट की वैल्यू जिसे `config.env` ने `config.example.env` से बदला है, और पते, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, प्रोब और Runner की कुंजियों और डेटाबेस पासवर्ड के लिए हमेशा। OneUptime जो सेटिंग पढ़ता है पर जिसके लिए चार्ट की अपनी कोई वैल्यू नहीं है, वह `extraEnv` में जाती है। यह हर सेटिंग की बनी वैल्यू प्रिंट करता है, और हर उस सेटिंग का नाम बताता है जिसे वह नहीं ले गया, कारण के साथ: वह सूची पढ़ें। फ़ाइल में आपकी कुंजियाँ हैं, इसलिए इसे `config.env` जितना ही सुरक्षित रखें। इसे उस कंप्यूटर पर कॉपी करें जिस पर आप `helm` चलाते हैं।
 
+जो सेटिंग अब भी उस डिफ़ॉल्ट पर है जिसे किसी पुराने `config.example.env` ने दिया था, जैसे `VAPID_SUBJECT=mailto:support@oneuptime.com`, उसे आपने नहीं चुना था। अगर `npm run update` उस डिफ़ॉल्ट को अपने आप बदलता है, तो एक्सपोर्ट उस सेटिंग को चार्ट के डिफ़ॉल्ट पर छोड़ देता है। अगर `npm run update` फ़ैसला आप पर छोड़ता है, तो एक्सपोर्ट उसे ले जाता है। दोनों ही स्थितियों में एक्सपोर्ट सेटिंग का नाम और कारण बताता है। जिस सेटिंग का नाम `ONEUPTIME_KEEP_OLD_DEFAULTS` में है, वह आपकी सेटिंग की तरह ले जाई जाती है।
+
 आपका अपना PostgreSQL, ClickHouse या Valkey, जिसका नाम `DATABASE_HOST`, `CLICKHOUSE_HOST` या `VALKEY_HOST` देता है, `externalPostgres`, `externalClickhouse` या `externalValkey` में जाता है, और चार्ट का अपना बंद कर दिया जाता है। आपका डेटा पहले से वहाँ है: नीचे उसका बैकअप और रीस्टोर छोड़ दें।
 
 ### उसी संस्करण का चार्ट इंस्टॉल करें
@@ -207,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` चार्ट का डेटाबेस है, `postgresql.auth.database`, जिसमें आपका अपना `DATABASE_NAME` एक्सपोर्ट किया गया था। ये चरण चार्ट के अपने PostgreSQL के लिए हैं। CloudNativePG के लिए, पहले चार्ट के अपने PostgreSQL पर स्थानांतरित करें, फिर [CloudNativePG पर माइग्रेट करना](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) का पालन करें।
+`oneuptimedb` चार्ट का डेटाबेस है, `postgresql.auth.database`, जिसमें आपका अपना `DATABASE_NAME` एक्सपोर्ट किया गया था। ये चरण चार्ट के अपने PostgreSQL के लिए हैं। CloudNativePG के लिए, पहले चार्ट के अपने PostgreSQL पर स्थानांतरित करें, फिर [CloudNativePG पर माइग्रेट करना](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) का पालन करें।
 
 ### Kubernetes पर ClickHouse रीस्टोर करें
 

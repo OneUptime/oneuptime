@@ -139,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 Каждый OneUptime раздаёт скрипт установки своего релиза: команда ниже скачивает его с `https://oneuptime.com`, поэтому на самостоятельно размещённом OneUptime замените этот адрес на свой URL. Скрипт установки сначала сохраняется в файл `install.sh`, чтобы вы могли прочитать его перед запуском.
@@ -161,7 +161,7 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 Когда агент работает на более старой версии, чем ваш OneUptime, рядом с его **Версия Runner-а** на его странице появляется предупреждающий значок. Выберите его, чтобы узнать, как обновиться: скачайте новый образ, удалите контейнер и снова выполните команду установки из шага 2. Агент, установленный чартом агента Kubernetes, вместо этого обновляется вместе с чартом.
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 

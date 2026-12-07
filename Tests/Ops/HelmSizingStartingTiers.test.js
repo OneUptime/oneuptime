@@ -65,10 +65,10 @@ const PRODUCT_PAGE = path.join(
   "sizing.md",
 );
 const CHART_PAGE_URL =
-  "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md";
+  "https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/sizing.md";
 const PRODUCT_PAGE_URL = "https://oneuptime.com/docs/installation/sizing";
 const COLD_TIERING_URL =
-  "https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering";
+  "https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering";
 
 const COLUMNS = [
   "Telemetry a day, before compression",

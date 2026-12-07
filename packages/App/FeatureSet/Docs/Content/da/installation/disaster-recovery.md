@@ -37,11 +37,11 @@ Chartet gemmer hvert datalager på en PersistentVolumeClaim, hvor `<release>` er
 
 | Volume | Hvad det indeholder | Hvad det koster at miste det | Sådan gendanner du | Fortæller OneUptime dig det? |
 | --- | --- | --- | --- | --- |
-| `data-<release>-postgresql-0` | Den indbyggede PostgreSQL: alt, hvad du har sat op, som på Docker Compose. | Alt. OneUptime starter forfra som en ny server uden konti. | Gendan den seneste backup: din clouds snapshot af volumet, et dump (se [Gendan den indbyggede PostgreSQL fra et dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)) eller Enterprise Editions backup (se [Gendan en sikkerhedskopi](/docs/installation/backups#gendan-en-sikkerhedskopi)). | Nej, som på Docker Compose. Så længe PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
+| `data-<release>-postgresql-0` | Den indbyggede PostgreSQL: alt, hvad du har sat op, som på Docker Compose. | Alt. OneUptime starter forfra som en ny server uden konti. | Gendan den seneste backup: din clouds snapshot af volumet, et dump (se [Gendan den indbyggede PostgreSQL fra et dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump)) eller Enterprise Editions backup (se [Gendan en sikkerhedskopi](/docs/installation/backups#gendan-en-sikkerhedskopi)). | Nej, som på Docker Compose. Så længe PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
 | `data-<release>-clickhouse-shard0-0` | Den indbyggede ClickHouse: telemetrien og dens Keepers registreringer af tabellerne. | Telemetrihistorikken. | Gendan en ClickHouse-backup: Enterprise Editions eller ClickHouses egen (se [Gendan ClickHouse på Kubernetes](/docs/installation/move#gendan-clickhouse-på-kubernetes)). Eller start med tomme tabeller, som migrerings-Jobbet opretter ved næste `helm upgrade`. | Nej. Så længe ClickHouse ikke svarer: **ClickHouse** (`clickhouse`). Når dens disk bliver fyldt: **ClickHouse-disk** (`clickhouse-disk`). |
 | `data-<release>-valkey-queue-0` | Med `valkey.queue.enabled`: køerne, i en append-only-fil. | De job, der venter på at køre, og den telemetri, der er modtaget, men endnu ikke gemt. | Intet at gendanne. | Nej. Så længe den ikke svarer: **Kø-Valkey** (`queue-valkey`). Når den ikke kan skrive sin fil: **Valkey-persistens** (`valkey-persistence-failed`). |
 | `data-<release>-valkey-0` | Kun med `valkey.master.persistence.enabled`: cachen og køerne, medmindre kø-Valkey kører. | Det arbejde i kø, det indeholder, som ovenfor. | Intet at gendanne. | Nej. Så længe den ikke svarer: **Valkey** (`valkey`). |
-| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Med CloudNativePG: én kopi af PostgreSQL for hver instans. | Ét: intet, da de andre indeholder de samme data. At miste den primæres kan miste de seneste skrivninger, som standby-instanserne endnu ikke havde modtaget. Dem alle: alt. | Ét: CloudNativePG bygger instansen igen ud fra de andre. Dem alle: gendan et volume-snapshot (se [Gendan CloudNativePG-klyngen fra et volume-snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nej. Så længe PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
+| `<release>-postgresql-cnpg-1`, `-2`, `-3` | Med CloudNativePG: én kopi af PostgreSQL for hver instans. | Ét: intet, da de andre indeholder de samme data. At miste den primæres kan miste de seneste skrivninger, som standby-instanserne endnu ikke havde modtaget. Dem alle: alt. | Ét: CloudNativePG bygger instansen igen ud fra de andre. Dem alle: gendan et volume-snapshot (se [Gendan CloudNativePG-klyngen fra et volume-snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot)). | Nej. Så længe PostgreSQL ikke svarer: **PostgreSQL** (`postgres`). |
 | `data-volume-template-chi-…`, ét for hver ClickHouse-replika | Med Altinity-operatoren: én kopi af telemetrien for hver replika. | Ét: intet, så længe den anden replika indeholder de samme data. Dem alle: telemetrihistorikken. | Ét: når replikaen kører på et nyt volume, så tjek på **OneUptime-tilstand > ClickHouse**, at den har indhentet de andre. Dem alle: som for den indbyggede ClickHouse. | **OneUptime-tilstand > ClickHouse** viser en replika, der er bagud eller mangler (Enterprise Edition). |
 | `data-<release>-clickhouse-keeper-0`, `-1`, `-2` | Med Altinity-operatoren: ClickHouse Keeper, som holder registreringerne af de replikerede tabeller. | Ét: intet, da de to andre stadig er enige. Mere end ét: ClickHouses tabeller kan blive skrivebeskyttede, og ny telemetri gemmes ikke. | Ét: det nye indhenter de to andre. Mere end ét: når Keeper kører, så kør [`SYSTEM RESTORE REPLICA`](https://clickhouse.com/docs/sql-reference/statements/system#restore-replica) på hver tabel, der er skrivebeskyttet. | **OneUptime-tilstand > ClickHouse** viser de skrivebeskyttede replikaer og forbindelsen til Keeper (Enterprise Edition). |
 
@@ -123,16 +123,12 @@ Sæt derefter `DATABASE_RESTORE_NAME` i `config.env` tilbage til `oneuptimedb`, 
 
 ### Øv Enterprise Editions backups
 
-Øv på en staging-installation, aldrig på produktion: en gendannelse erstatter dataene i den installation, den kører på. En gendannet database tager også backupindstillingerne fra den installation, der lavede den, med sig, så trinene nedenfor holder staging-installationen væk fra dine produktionsbackups. Mellem øvelserne gendanner den ugentlige [gendannelsesøvelse](/docs/installation/backups#gendannelsesøvelser) den nyeste backup i midlertidige databaser ved siden af de rigtige, og Serveropsætning viser, hvornår en sidst bestod.
+Øv på en staging-installation, aldrig på produktion: en gendannelse erstatter dataene i den installation, den kører på. Staging gendanner backuppen fra sit eget lager, så den beholder sine egne backupindstillinger og tager aldrig backup til dit produktionslager. Mellem øvelserne gendanner den ugentlige [gendannelsesøvelse](/docs/installation/backups#gendannelsesøvelser) den nyeste backup i midlertidige databaser ved siden af de rigtige, og Serveropsætning viser, hvornår en sidst bestod.
 
 :::steps
-#### Tag en backup med tidsplanen slået fra
+#### Kopiér en backup til sit eget lager
 
-På produktion skal du i **Indstillinger → Sikkerhedskopier** klikke på **Slå planlagte sikkerhedskopier fra** i statuskortets menu og derefter på **Sikkerhedskopiér nu**. Når den er færdig, så klik på **Slå til**. En staging-installation, der gendanner denne backup, tager ingen backups selv.
-
-#### Kopiér den til sit eget lager
-
-Kopiér backuppens mappe, `oneuptime/backups/<backup>/` med alt indhold, fra din destination til en bucket eller container, der ikke bruges til andet, under den samme sti. Staging-installationen læser og skriver så dér, aldrig i dine produktionsbackups.
+Vælg en backup på produktion, for eksempel den nyeste i **Indstillinger → Sikkerhedskopier**, og kopiér dens mappe, `oneuptime/backups/<backup>/` med alt indhold, fra din destination til en bucket eller container, der ikke bruges til andet, under den samme sti. Staging-installationen læser og skriver så dér, aldrig i dine produktionsbackups.
 
 #### Installér en staging-installation af OneUptime
 
@@ -144,13 +140,13 @@ Opsæt på staging-installationen i **Indstillinger → Sikkerhedskopier** dens 
 
 #### Tjek staging-installationen, og fjern den derefter
 
-Log ind med en konto fra produktion, find dine monitorer, og åbn **OneUptime-tilstand**: den viser intet fund **Krypteringshemmelighed**. Tag ikke længere backup, gendan ikke og slet ikke backups på staging-installationen: dens backupindstillinger er nu produktionens. Afinstallér den, og slet dens bucket.
+Log ind med en konto fra produktion, find dine monitorer, og åbn **OneUptime-tilstand**: den viser intet fund **Krypteringshemmelighed**. Gendannelsen beholdt staging-installationens egne backupindstillinger, så den tog aldrig backup til dit produktionslager. Afinstallér den, og slet dens bucket.
 :::
 
 ### Øv på Kubernetes
 
-- **Den indbyggede PostgreSQL:** gendan et dump i en ny database ved siden af OneUptimes, som bliver ved med at køre: kør trin 2 og 3 i [Gendan den indbyggede PostgreSQL fra et dump](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), tjek rækkerne, og slet derefter den nye database.
-- **CloudNativePG:** gendan et volume-snapshot i en klynge for sig ved siden af OneUptimes: kør trin 1 og 2 i [Gendan CloudNativePG-klyngen fra et volume-snapshot](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), sammenlign dens data med OneUptimes, og slet derefter den klynge: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
+- **Den indbyggede PostgreSQL:** gendan et dump i en ny database ved siden af OneUptimes, som bliver ved med at køre: kør trin 2 og 3 i [Gendan den indbyggede PostgreSQL fra et dump](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-built-in-postgresql-from-a-dump), tjek rækkerne, og slet derefter den nye database.
+- **CloudNativePG:** gendan et volume-snapshot i en klynge for sig ved siden af OneUptimes: kør trin 1 og 2 i [Gendan CloudNativePG-klyngen fra et volume-snapshot](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#restore-the-cloudnativepg-cluster-from-a-volume-snapshot), sammenlign dens data med OneUptimes, og slet derefter den klynge: `kubectl delete cluster <release>-postgresql-check -n <namespace>`.
 
 ## Opbevar disse uden for serveren
 
@@ -173,7 +169,7 @@ VALKEY_APPEND_ONLY=yes
 
 Valkey skriver så en append-only-fil til sit volume, højst et sekund bagud, som fylder op til omkring `VALKEY_MAX_MEMORY` på disken og bruger hukommelse til den kopi, den laver, når den omskriver filen. Læg volumet på en SSD: hver portion i kø skrives til det, efterhånden som telemetrien kommer. At slå den til genstarter Valkey én gang, hvilket mister det, den indeholder i det øjeblik, så gør det, mens **OneUptime-tilstand > Baggrundskøer** viser korte køer.
 
-På Kubernetes giver du køerne deres egen Valkey, som har en append-only-fil på et volume: `valkey.queue.enabled: true`. Den er slået til som standard for en ny installation med `scale` sat til `medium`, `large` eller `petabyte` eller med `highAvailability`. Se [En separat kø-Valkey](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
+På Kubernetes giver du køerne deres egen Valkey, som har en append-only-fil på et volume: `valkey.queue.enabled: true`. Den er slået til som standard for en ny installation med `scale` sat til `medium`, `large` eller `petabyte` eller med `highAvailability`. Se [En separat kø-Valkey](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#a-separate-queue-valkey).
 
 Når Valkey ikke kan skrive sin fil, viser **OneUptime-tilstand** fundet **Valkey-persistens** (`valkey-persistence-failed`).
 

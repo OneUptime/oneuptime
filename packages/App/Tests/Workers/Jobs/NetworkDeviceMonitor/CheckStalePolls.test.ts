@@ -30,7 +30,10 @@ import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
  * stamps live in a Map here.
  */
 
-type CronHandler = (deadline?: JobDeadline) => Promise<void>;
+type CronHandler = (
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+) => Promise<void>;
 
 const mockCapturedJobs: Record<string, CronHandler> = {};
 const mockCronOptions: Record<string, unknown> = {};
@@ -195,6 +198,7 @@ import {
   STALE_POLL_REPORT_FLUSH_BATCH_SIZE,
   StalePollSweepResult,
 } from "../../../../FeatureSet/Workers/Jobs/NetworkDeviceMonitor/CheckStalePolls";
+import CronRunReport from "../../../../FeatureSet/Workers/Utils/CronRunReport";
 
 const deviceFindBy: jest.Mock =
   NetworkDeviceService.findBy as unknown as jest.Mock;
@@ -654,6 +658,51 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
 
     expect(monitorResource).toHaveBeenCalledTimes(2);
     expect(markReported.mock.calls[0]![0]).toHaveLength(1);
+  });
+
+  /*
+   * The run goes on past it, and used to end as one that went fine, with
+   * the failure only in the log, run after run (#13052).
+   */
+  test("an evaluation that fails fails the run, once the others were evaluated; a refused one does not", async () => {
+    const stale: Array<NetworkDevice> = [0, 1, 2].map(() => {
+      return device({ lastPolledAt: minutesAgo(30) });
+    });
+    devices = stale;
+    monitors = stale.map((each: NetworkDevice): Monitor => {
+      return monitorWith(deviceStep({ deviceId: each.id!.toString() }));
+    });
+    const failing: string = monitors[0]!.id!.toString();
+    const refused: string = monitors[1]!.id!.toString();
+
+    monitorResource.mockImplementation(
+      async (response: ProbeMonitorResponse) => {
+        if (response.monitorId.toString() === failing) {
+          throw new Error("database is down");
+        }
+
+        if (response.monitorId.toString() === refused) {
+          throw new BadDataException(ExceptionMessages.MonitorDisabled);
+        }
+
+        return {};
+      },
+    );
+
+    const report: CronRunReport = new CronRunReport();
+    await mockCapturedJobs[JOB_NAME]!(JobDeadline.none(), report);
+
+    expect(monitorResource).toHaveBeenCalledTimes(3);
+    expect(report.getFailure()?.message).toBe(
+      "1 of 3 monitors of devices whose polls stopped failed",
+    );
+
+    // The next run evaluates it again, and goes fine.
+    monitorResource.mockReset().mockResolvedValue({});
+    const nextReport: CronRunReport = new CronRunReport();
+    await mockCapturedJobs[JOB_NAME]!(JobDeadline.none(), nextReport);
+
+    expect(nextReport.hasFailed()).toBe(false);
   });
 
   test("each step on the stale device is evaluated, and the monitor is recorded once", async () => {

@@ -1,6 +1,8 @@
 // This script merges config.env.tpl to config.env
 
 const fs = require("fs");
+const path = require("path");
+const { writeFileAtomically } = require("./WriteConfig");
 
 /*
  * Settings that have been RENAMED, as newName -> the name they used to have.
@@ -379,39 +381,53 @@ const describeNoLongerRead = (removed) => {
   return `${removed.name} in config.env does nothing any more: ${removed.why} ${removed.lastShippedIn} was the last release with it. You can delete its line.`;
 };
 
-const init = () => {
-  const tempate = fs.readFileSync("./config.example.env", "utf8");
-  const env = fs.readFileSync("./config.env", "utf8");
+/*
+ * Merges config.example.env into config.env, in `options.cwd` (the folder
+ * it runs in), and says what it added. config.env is written only when the
+ * merge changed it, and whole or not at all (WriteConfig.js, #13029): a
+ * full disk throws, and leaves it as it was.
+ */
+const init = (options) => {
+  const given = options || {};
+  const cwd = given.cwd || ".";
+  const log = given.log || console.log;
+  const configPath = path.join(cwd, "config.env");
+  const template = fs.readFileSync(
+    path.join(cwd, "config.example.env"),
+    "utf8",
+  );
+  const env = fs.readFileSync(configPath, "utf8");
 
-  const merged = mergeEnvTemplate(tempate, env);
+  const merged = mergeEnvTemplate(template, env);
 
   if (merged.carriedOver.length > 0) {
-    console.log(
+    log(
       `Kept ${merged.carriedOver.length} renamed setting(s) at their existing values: ${merged.carriedOver.join(", ")}.`,
     );
   }
 
   if (merged.imageTagChanges.length > 0) {
-    console.log(describeEnterpriseImageTagChanges(merged.imageTagChanges));
+    log(describeEnterpriseImageTagChanges(merged.imageTagChanges));
   }
 
   if (merged.added.length > 0) {
-    console.log(describeAddedSettings(merged.added));
+    log(describeAddedSettings(merged.added));
   }
 
   for (const removed of merged.noLongerRead) {
-    console.log(describeNoLongerRead(removed));
+    log(describeNoLongerRead(removed));
   }
 
-  // write the file back to disk and exit.
-  fs.writeFileSync("./config.env", merged.contents);
+  if (merged.contents !== env) {
+    writeFileAtomically(configPath, merged.contents);
+  }
 };
 
 /*
  * Run as a script (`node ./Scripts/Install/MergeEnvTemplate.js` from the
  * repository root, by Scripts/Install/configure.sh and
  * packages/Home/Scripts/Install.sh). Requiring it, as the tests do, only
- * exports the pure functions.
+ * exports the functions.
  */
 if (require.main === module) {
   init();
@@ -427,4 +443,5 @@ module.exports = {
   describeAddedSettings,
   describeNoLongerRead,
   mergeEnvTemplate,
+  init,
 };

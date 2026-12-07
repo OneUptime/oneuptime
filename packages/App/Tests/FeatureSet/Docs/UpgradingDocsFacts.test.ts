@@ -1348,7 +1348,7 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
     expect(runbook).toContain("### Backups (CloudNativePG volume snapshots)");
     expect(runbook).toContain("`bootstrap.recovery`");
     expect(page).toContain(
-      "(https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)",
+      "(https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots)",
     );
   });
 

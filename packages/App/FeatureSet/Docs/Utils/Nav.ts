@@ -1897,6 +1897,14 @@ const DocsNav: NavGroup[] = [
         url: "/docs/self-hosted/twilio-integration",
       },
       {
+        title: "SMS and Call Providers",
+        url: "/docs/self-hosted/sms-and-call-providers",
+      },
+      {
+        title: "Air-Gapped SMS and Calls",
+        url: "/docs/self-hosted/air-gapped-sms-and-calls",
+      },
+      {
         title: "SMS and Call Gateway",
         url: "/docs/self-hosted/sms-and-call-gateway",
       },

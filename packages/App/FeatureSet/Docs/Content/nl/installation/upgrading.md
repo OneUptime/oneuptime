@@ -246,7 +246,7 @@ Een Redis of een beheerde cache in plaats van Valkey meldt geen Valkey-versie, e
 Om PostgreSQL naar een nieuwere hoofdversie te verplaatsen, wat een dump en een terugzetting vraagt:
 
 - Bij Docker Compose verplaatst `npm run upgrade-postgres` de eigen PostgreSQL van OneUptime van 15 naar 17 en bewaart het de oude gegevens, zoals [PostgreSQL naar een nieuwere hoofdversie verplaatsen](/docs/installation/docker-compose#postgresql-naar-een-nieuwere-hoofdversie-verplaatsen) beschrijft. Een nieuwe installatie draait meteen 17: `npm start` zet `POSTGRES_VERSION=17` in `config.env` voordat PostgreSQL voor het eerst start.
-- Bij Kubernetes blijft de eigen PostgreSQL van de chart op 15 voor een installatie met gegevens, omdat PostgreSQL 17 daarop niet start. Hem verplaatsen naar CloudNativePG, dat 17 draait, met `postgresOperator.cnpg.migrateFrom: standalone` kopieert hem met een dump en een terugzetting, dus ook over hoofdversies heen, zoals [de handleiding van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) beschrijft. Een nieuwe installatie kan `postgresql.image.tag: "17"` instellen vóór haar eerste start.
+- Bij Kubernetes blijft de eigen PostgreSQL van de chart op 15 voor een installatie met gegevens, omdat PostgreSQL 17 daarop niet start. Hem verplaatsen naar CloudNativePG, dat 17 draait, met `postgresOperator.cnpg.migrateFrom: standalone` kopieert hem met een dump en een terugzetting, dus ook over hoofdversies heen, zoals [de handleiding van de chart](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) beschrijft. Een nieuwe installatie kan `postgresql.image.tag: "17"` instellen vóór haar eerste start.
 - Een eigen PostgreSQL verplaatst u zoals de leverancier ervan beschrijft. Maak eerst een back-up.
 
 ### Releasekanalen
@@ -309,7 +309,7 @@ helm rollback my-oneuptime
 
 `helm rollback` zet de chart, uw waarden en de images terug naar de vorige revisie. `helm history my-oneuptime` somt de revisies op, en `helm rollback my-oneuptime <revision>` gaat terug naar een ervan. De images gaan mee terug zolang `image.tag` een versie noemt, zoals de gepubliceerde chart het instelt: `release` volgt elke release, dus de pods zouden de nieuwste opnieuw ophalen. De database blijft zoals de migratie-Job van de nieuwere release die achterliet, en de pods van de oudere release draaien erop.
 
-Met CloudNativePG laat `helm.sh/resource-policy: keep` het `Cluster` van de chart, met de volumes ervan, staan bij `helm rollback` en `helm uninstall`. CloudNativePG zet een volumesnapshot terug als een nieuw cluster dat ervan start (`bootstrap.recovery`), zoals de [PostgreSQL-notities](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) van de chart beschrijven.
+Met CloudNativePG laat `helm.sh/resource-policy: keep` het `Cluster` van de chart, met de volumes ervan, staan bij `helm rollback` en `helm uninstall`. CloudNativePG zet een volumesnapshot terug als een nieuw cluster dat ervan start (`bootstrap.recovery`), zoals de [PostgreSQL-notities](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) van de chart beschrijven.
 
 #### De back-up vóór een upgrade
 
@@ -1001,7 +1001,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 (Of open de Runner in **Runbooks → Runbook-agenten** en gebruik **Installatie-instructies weergeven** voor een vooraf ingevulde opdracht.)

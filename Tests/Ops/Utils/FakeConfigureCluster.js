@@ -123,15 +123,20 @@ const KIB_PER_GIB = 1024 * 1024;
  * A node: `cpu` and `memory` allocatable (a CPU quantity, and KiB or a
  * quantity), `provider` its providerID's scheme ("gce" for gce://...),
  * `taints` their effects, `unschedulable` cordoned, `ready` false for
- * NotReady.
+ * NotReady, `os` the kubernetes.io/os label the kubelet gives every node
+ * (linux unless given; null for none).
  */
 const node = (name, options) => {
   const settings = options || {};
   const memory =
     settings.memory === undefined ? 16 * KIB_PER_GIB : settings.memory;
+  const os = settings.os === undefined ? "linux" : settings.os;
 
   return {
-    metadata: { name: name },
+    metadata: {
+      name: name,
+      ...(os === null ? {} : { labels: { "kubernetes.io/os": os } }),
+    },
     spec: {
       ...(settings.provider
         ? { providerID: `${settings.provider}://project/zone/${name}` }

@@ -11,6 +11,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const {
   QUESTION,
   answerOf,
@@ -70,7 +71,7 @@ describe("what is written to config.env", () => {
     const result = answeredContents(contents, "yes");
 
     expect(result.contents).toBe(
-      '# mine\r\nHOST=oneuptime.example.com\r\nSERVER_PRODUCTS="monitoring-and-status-pages"\r\nONEUPTIME_COMPOSE_OVERLAY=low-ram\n',
+      '# mine\r\nHOST=oneuptime.example.com\r\nSERVER_PRODUCTS="monitoring-and-status-pages"\r\nONEUPTIME_COMPOSE_OVERLAY=low-ram\r\n',
     );
   });
 
@@ -153,7 +154,8 @@ describe("the offer", () => {
 
     return {
       files: files,
-      fileSystem: {
+      // Written as WriteConfig.js writes config.env (#13029).
+      fileSystem: writtenWhole({
         readFileSync: (file) => {
           return files[file];
         },
@@ -163,7 +165,7 @@ describe("the offer", () => {
           }
           files[file] = text;
         },
-      },
+      }),
     };
   }
 

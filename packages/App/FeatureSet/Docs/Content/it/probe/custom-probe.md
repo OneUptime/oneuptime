@@ -597,7 +597,7 @@ Per far controllare di nuovo i monitor, fai una di queste cose nell'Admin Dashbo
 - Restituisci alla sonda la sua vecchia chiave. Scegli **Mostra ID e chiave** sulla riga vecchia, imposta quella chiave come `PROBE_KEY` della sonda (la `key` della sonda nei valori del chart Helm, o `GLOBAL_PROBE_1_KEY` in `config.env`), riavvia la sonda, poi elimina la riga nuova.
 - Oppure scegli **Sposta i monitor** sulla riga vecchia e scegli la nuova sonda. Ogni monitor della vecchia sonda, in ogni progetto, passa a quella nuova in un solo passaggio. Un monitor che viene già eseguito su entrambe le mantiene entrambe. Poi elimina la riga vecchia.
 
-Fissa la chiave perché non cambi di nuovo: con il chart Helm, imposta la `key` o l'`existingSecret` della sonda, oppure `gitops: argocd` (vedi [Argo CD e `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) nella documentazione del chart).
+Fissa la chiave perché non cambi di nuovo: con il chart Helm, imposta la `key` o l'`existingSecret` della sonda, oppure `gitops: argocd` (vedi [Argo CD e `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) nella documentazione del chart).
 :::
 
 :::details Un monitor dice di non poter raggiungere un indirizzo privato

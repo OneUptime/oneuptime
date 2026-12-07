@@ -155,6 +155,8 @@ npm run export-helm-values
 
 Det skriver `oneuptime-values.yaml`: diagrammets värden för varje inställning som `config.env` ändrade från `config.example.env`, och alltid för adressen, `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET`, sondens och Runnerns nycklar och databasernas lösenord. En inställning som OneUptime läser och som diagrammet inte har något eget värde för hamnar i `extraEnv`. Det skriver ut värdet som varje inställning blev, och nämner varje inställning som det inte förde över, med skälet: läs den listan. Filen innehåller dina nycklar, så förvara den lika säkert som `config.env`. Kopiera den till datorn där du kör `helm`.
 
+En inställning som fortfarande har ett standardvärde som en äldre `config.example.env` levererade, till exempel `VAPID_SUBJECT=mailto:support@oneuptime.com`, har du inte valt själv. Om `npm run update` ändrar det standardvärdet på egen hand, lämnar exporten inställningen åt diagrammets standardvärde. Om `npm run update` låter dig bestämma, för exporten över den. I båda fallen nämner exporten inställningen och säger varför. En inställning som `ONEUPTIME_KEEP_OLD_DEFAULTS` nämner förs över som din.
+
 En egen PostgreSQL, ClickHouse eller Valkey, som `DATABASE_HOST`, `CLICKHOUSE_HOST` eller `VALKEY_HOST` pekar ut, hamnar i `externalPostgres`, `externalClickhouse` eller `externalValkey`, och diagrammets egen stängs av. Dina data finns redan där: hoppa över dess säkerhetskopiering och dess återställning nedan.
 
 ### Installera diagrammet i samma version
@@ -207,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` är diagrammets databas, `postgresql.auth.database`, som ett eget `DATABASE_NAME` exporterades till. De här stegen gäller diagrammets egen PostgreSQL. För CloudNativePG flyttar du först till den, och följer sedan [Migrera till CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
+`oneuptimedb` är diagrammets databas, `postgresql.auth.database`, som ett eget `DATABASE_NAME` exporterades till. De här stegen gäller diagrammets egen PostgreSQL. För CloudNativePG flyttar du först till den, och följer sedan [Migrera till CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md).
 
 ### Återställ ClickHouse på Kubernetes
 

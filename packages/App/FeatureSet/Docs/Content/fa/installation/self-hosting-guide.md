@@ -60,7 +60,7 @@ helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-**درست کار کرده وقتی** `kubectl get pods` هر پاد را `Running` نشان دهد و نشانی‌ای که `helm install` چاپ کرد OneUptime را باز کند. [راهنمای نصب چارت](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/installation.md) همهٔ جزئیات را دارد.
+**درست کار کرده وقتی** `kubectl get pods` هر پاد را `Running` نشان دهد و نشانی‌ای که `helm install` چاپ کرد OneUptime را باز کند. [راهنمای نصب چارت](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/installation.md) همهٔ جزئیات را دارد.
 :::
 
 ## HTTPS را روشن کنید
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 برای اینکه به‌جای آن TLS را در ingress controller خودتان خاتمه دهید، `ssl.provision` را خاموش نگه دارید، `httpProtocol: https` را تنظیم کنید، و `ingress.enabled: true` را با `ingress.className` کنترلر خود تنظیم کنید. آنگاه چارت Service دروازهٔ خود را داخلی می‌کند و `trustedProxyHops` را تنظیم می‌کند، تا OneUptime نشانی خود هر بازدیدکننده را ببیند.
 
-برای اینکه به‌جای آن گواهی‌ای را که از پیش دارید ارائه دهید، `ssl.provision` را خاموش نگه دارید و در `ssl.certificate.existingSecret` نام یک Secret از نوع `kubernetes.io/tls` را بگذارید که گواهی را در خود دارد: [استفاده از گواهی خودتان](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) را ببینید.
+برای اینکه به‌جای آن گواهی‌ای را که از پیش دارید ارائه دهید، `ssl.provision` را خاموش نگه دارید و در `ssl.certificate.existingSecret` نام یک Secret از نوع `kubernetes.io/tls` را بگذارید که گواهی را در خود دارد: [استفاده از گواهی خودتان](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) را ببینید.
 :::
 
 **درست کار کرده وقتی** `https://oneuptime.example.com` بدون هشدار گواهی باز شود. نخستین گواهی معمولاً در چند دقیقه می‌رسد. OneUptime را روی `localhost` امتحان می‌کنید؟ از این گام بگذرید: گواهی به نام دامنه نیاز دارد. از آن پس، سلامت OneUptime در داشبورد مدیریت گواهی‌ای را که مردم در این نشانی دریافت می‌کنند، هر که آن را ارائه کند، بررسی می‌کند و وقتی مرورگرها آن را رد کنند یا نزدیک به انقضا باشد، به مدیران ارشد ایمیل می‌زند. سروری که نمی‌تواند نشانی خودش را باز کند، پشت hairpin NAT یا split DNS، می‌گوید که نتوانست بررسی کند: یک مانیتور گواهی SSL روی این نشانی، در هر پروژه‌ای، به‌جای آن گواهی را از بیرون می‌پاید.
@@ -146,7 +146,7 @@ npm run doctor
 
 هر کانتینر، `config.env`، رسیدن `HOST` به این سرور، گواهی و فضای خالی دیسک را بررسی می‌کند، و از OneUptime می‌پرسد از خودش چه می‌بیند، مانند ایمیل و پراب‌ها. هر مشکل با راه‌حلش می‌آید: [نصب خود را بررسی کنید](/docs/installation/docker-compose#نصب-خود-را-بررسی-کنید) را ببینید.
 @tab Kubernetes
-اسکریپت عیب‌یابی چارت را، همان‌طور که [راهنمای عیب‌یابی چارت](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) نشان می‌دهد، روی خوشهٔ خود اجرا کنید. فقط می‌خواند، و با خلاصه‌ای از آنچه پیدا کرد تمام می‌شود، بدترین اول.
+اسکریپت عیب‌یابی چارت را، همان‌طور که [نصب خود را بررسی کنید](/docs/installation/kubernetes#نصب-خود-را-بررسی-کنید) نشان می‌دهد، از OneUptime خودتان دانلود کنید و روی خوشهٔ خود اجرا کنید. فقط می‌خواند، و با خلاصه‌ای از آنچه پیدا کرد تمام می‌شود، بدترین اول.
 :::
 
 **درست کار کرده وقتی** doctor با **Everything looks right.** تمام شود و با `0` خارج شود. وقتی چیزی باید درست شود با `1`، و وقتی نتواند بررسی‌هایش را اجرا کند با `2` خارج می‌شود. در Kubernetes، اسکریپت عیب‌یابی هم به همین شکل خارج می‌شود: با `0` وقتی خلاصه‌اش هیچ یافتهٔ `CRITICAL` ندارد و همهٔ بررسی‌ها اجرا شدند، با `1` وقتی چیزی باید درست شود، و با `2` وقتی نتوانست بررسی‌ای را اجرا کند، که خلاصه‌اش آن را زیر `COULD NOT CHECK` فهرست می‌کند.

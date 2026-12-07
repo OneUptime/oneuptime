@@ -597,7 +597,7 @@ Pour que les moniteurs soient de nouveau vérifiés, faites l'une de ces actions
 - Rendez à la sonde son ancienne clé. Choisissez **Afficher l'ID et la clé** sur l'ancienne ligne, définissez cette clé comme `PROBE_KEY` de la sonde (la `key` de la sonde dans les valeurs du chart Helm, ou `GLOBAL_PROBE_1_KEY` dans `config.env`), redémarrez la sonde, puis supprimez la nouvelle ligne.
 - Ou choisissez **Déplacer les moniteurs** sur l'ancienne ligne et sélectionnez la nouvelle sonde. Chaque moniteur de l'ancienne sonde, dans chaque projet, passe sur elle en une seule fois. Un moniteur qui tourne déjà sur les deux garde les deux. Supprimez ensuite l'ancienne ligne.
 
-Fixez la clé pour qu'elle ne change plus : avec le chart Helm, définissez la `key` ou l'`existingSecret` de la sonde, ou `gitops: argocd` (voir [Argo CD et `helm template`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) dans la documentation du chart).
+Fixez la clé pour qu'elle ne change plus : avec le chart Helm, définissez la `key` ou l'`existingSecret` de la sonde, ou `gitops: argocd` (voir [Argo CD et `helm template`](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#argo-cd-and-helm-template) dans la documentation du chart).
 :::
 
 :::details Un moniteur dit qu'il ne peut pas joindre une adresse privée

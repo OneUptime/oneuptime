@@ -428,7 +428,7 @@ Not skipped by allowDatabaseLayoutChange: none of these is a layout change.
 {{- $pgUndecided := and $unsetCnpg (not .Values.postgresOperator.cnpg.migrateFrom) -}}
 {{- $chUndecided := and $unsetAltinity (not .Values.clickhouseOperator.altinity.migrateFrom) -}}
 {{- if and (or $pgUndecided $chUndecided) (not (include "oneuptime.highAvailability.auto" . | fromYaml).live) -}}
-{{- fail "highAvailability is true, but the chart is rendered without a cluster to look at (helm template, as Argo CD and Flux render it, or a dry run on the client), so it cannot tell a new install, whose databases it runs on the operators, from one whose data is in the built-in PostgreSQL and ClickHouse, which must stay there. Set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled yourself: true for a new install, false for an install with data in the built-in databases, whose install notes then say how to move it." -}}
+{{- fail "highAvailability is true, but the chart is rendered without a cluster to look at (helm template, as Argo CD renders it, or a dry run on the client), so it cannot tell a new install, whose databases it runs on the operators, from one whose data is in the built-in PostgreSQL and ClickHouse, which must stay there. Set postgresOperator.cnpg.enabled and clickhouseOperator.altinity.enabled yourself: true for a new install, false for an install with data in the built-in databases, whose install notes then say how to move it." -}}
 {{- end -}}
 {{- end -}}
 {{- $cnpg := .Values.postgresOperator.cnpg -}}

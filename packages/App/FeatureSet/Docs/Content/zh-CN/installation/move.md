@@ -155,6 +155,8 @@ npm run export-helm-values
 
 它会写入 `oneuptime-values.yaml`：其中包含 `config.env` 相对于 `config.example.env` 更改过的每项设置对应的 chart 值，并且始终包含地址、`ENCRYPTION_SECRET`、`ONEUPTIME_SECRET`、探测器和 Runner 的密钥以及数据库密码。OneUptime 读取、但 chart 没有对应值的设置会放入 `extraEnv`。它会输出每项设置变成了哪个值，并指出它没有带过去的每项设置及原因：请阅读这份清单。该文件包含你的密钥，因此请像保护 `config.env` 一样保护它。把它复制到运行 `helm` 的计算机上。
 
+仍停留在旧版 `config.example.env` 所带默认值上的设置（例如 `VAPID_SUBJECT=mailto:support@oneuptime.com`）并不是你选的。如果 `npm run update` 会自行更改这个默认值，导出会把该设置留给 chart 的默认值。如果 `npm run update` 把决定留给你，导出会把它带过去。无论哪种情况，导出都会指出该设置并说明原因。`ONEUPTIME_KEEP_OLD_DEFAULTS` 中列出的设置会作为你的设置带过去。
+
 由 `DATABASE_HOST`、`CLICKHOUSE_HOST` 或 `VALKEY_HOST` 指定的你自己的 PostgreSQL、ClickHouse 或 Valkey 会放入 `externalPostgres`、`externalClickhouse` 或 `externalValkey`，并关闭 chart 自带的那个。你的数据已经在那里：请跳过下文中它的备份和恢复。
 
 ### 安装同一版本的 chart
@@ -207,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` 是 chart 的数据库 `postgresql.auth.database`，你自己的 `DATABASE_NAME` 会导出到这里。这些步骤适用于 chart 自带的 PostgreSQL。对于 CloudNativePG，请先迁移到 chart 自带的 PostgreSQL 上，然后按照 [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 操作。
+`oneuptimedb` 是 chart 的数据库 `postgresql.auth.database`，你自己的 `DATABASE_NAME` 会导出到这里。这些步骤适用于 chart 自带的 PostgreSQL。对于 CloudNativePG，请先迁移到 chart 自带的 PostgreSQL 上，然后按照 [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 操作。
 
 ### 在 Kubernetes 上恢复 ClickHouse
 

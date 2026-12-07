@@ -246,7 +246,7 @@ Un Redis ou un cache managé à la place de Valkey n'indique aucune version de V
 Pour faire passer PostgreSQL à une version majeure plus récente, ce qui demande un dump et une restauration :
 
 - Sur Docker Compose, `npm run upgrade-postgres` fait passer le PostgreSQL de OneUptime de la 15 à la 17 et garde les anciennes données, comme le décrit [Passer PostgreSQL à une version majeure plus récente](/docs/installation/docker-compose#passer-postgresql-à-une-version-majeure-plus-récente). Une nouvelle installation exécute la 17 dès le départ : `npm start` définit `POSTGRES_VERSION=17` dans `config.env` avant le premier démarrage de PostgreSQL.
-- Sur Kubernetes, le PostgreSQL propre au chart reste en 15 pour une installation qui a des données, car PostgreSQL 17 ne démarre pas dessus. Le faire passer à CloudNativePG, qui exécute la 17, avec `postgresOperator.cnpg.migrateFrom: standalone` le copie par un dump et une restauration, donc aussi d'une version majeure à une autre, comme le décrit [le guide du chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md). Une nouvelle installation peut définir `postgresql.image.tag: "17"` avant son premier démarrage.
+- Sur Kubernetes, le PostgreSQL propre au chart reste en 15 pour une installation qui a des données, car PostgreSQL 17 ne démarre pas dessus. Le faire passer à CloudNativePG, qui exécute la 17, avec `postgresOperator.cnpg.migrateFrom: standalone` le copie par un dump et une restauration, donc aussi d'une version majeure à une autre, comme le décrit [le guide du chart](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md). Une nouvelle installation peut définir `postgresql.image.tag: "17"` avant son premier démarrage.
 - Un PostgreSQL à vous change de version comme le décrit son fournisseur. Sauvegardez d'abord.
 
 ### Canaux de version
@@ -309,7 +309,7 @@ helm rollback my-oneuptime
 
 `helm rollback` ramène le chart, vos valeurs et les images à la révision précédente. `helm history my-oneuptime` liste les révisions, et `helm rollback my-oneuptime <revision>` revient à l'une d'elles. Les images reviennent en arrière tant que `image.tag` nomme une version, comme le définit le chart publié : `release` suit chaque version, et les pods tireraient donc de nouveau la plus récente. La base de données reste telle que l'a laissée le Job de migration de la version plus récente, et les pods de la version plus ancienne tournent dessus.
 
-Avec CloudNativePG, `helm.sh/resource-policy: keep` laisse en place le `Cluster` du chart, avec ses volumes, lors de `helm rollback` et de `helm uninstall`. CloudNativePG restaure un instantané de volume sous la forme d'un nouveau cluster qui démarre à partir de celui-ci (`bootstrap.recovery`), comme le décrivent les [notes PostgreSQL](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) du chart.
+Avec CloudNativePG, `helm.sh/resource-policy: keep` laisse en place le `Cluster` du chart, avec ses volumes, lors de `helm rollback` et de `helm uninstall`. CloudNativePG restaure un instantané de volume sous la forme d'un nouveau cluster qui démarre à partir de celui-ci (`bootstrap.recovery`), comme le décrivent les [notes PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) du chart.
 
 #### La sauvegarde faite avant une mise à niveau
 
@@ -1001,7 +1001,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<agent-id> \
   -e ONEUPTIME_RUNNER_KEY=<agent-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 (Ou ouvrez le Runner dans **Runbooks → Agents de runbook** et utilisez **Afficher les instructions de configuration** pour une commande préremplie.)

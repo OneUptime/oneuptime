@@ -182,10 +182,12 @@ const SECOND_TASK_ID: string = "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b";
 const PAGE_PROPS: {
   pageRoute: Route;
   currentProject: null;
+  hasPaymentMethod: boolean;
   hasAttemptedProjectFetch: boolean;
 } = {
   pageRoute: new Route(`/dashboard/${PROJECT_ID}/code`),
   currentProject: null,
+  hasPaymentMethod: true,
   hasAttemptedProjectFetch: true,
 };
 
@@ -302,7 +304,7 @@ function makeTurn(overrides: Partial<CodeTaskTurnJSON> = {}): CodeTaskTurnJSON {
   return {
     runId: "11111111-1111-4111-8111-111111111111",
     recipe: CodeFixTaskType.FixException,
-    status: AIRunStatus.Failed,
+    status: AIRunStatus.Error,
     state: CodeTaskState.Failed,
     createdAt: "2026-10-19T10:00:00.000Z",
     startedAt: "2026-10-19T10:00:00.000Z",
@@ -311,6 +313,7 @@ function makeTurn(overrides: Partial<CodeTaskTurnJSON> = {}): CodeTaskTurnJSON {
     pullRequests: [],
     errorMessage:
       "No fixes could be applied to any repository. Git did not finish in time.",
+    needsInput: false,
     ...overrides,
   };
 }
@@ -648,7 +651,10 @@ describe("Code Task Detail page layout and card framing", () => {
             message: "Upgrade express to version 5 and fix route types.",
             context: [],
           },
-          outcome: { summary: "Updated Express and fixed route types." },
+          outcome: {
+            summary: "Updated Express and fixed route types.",
+            filesChanged: [],
+          },
           errorMessage: undefined,
         }),
       ],

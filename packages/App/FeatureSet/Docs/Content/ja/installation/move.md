@@ -155,6 +155,8 @@ npm run export-helm-values
 
 これは `oneuptime-values.yaml` を書き出します。`config.env` が `config.example.env` から変更したすべての設定と、アドレス、`ENCRYPTION_SECRET`、`ONEUPTIME_SECRET`、プローブと Runner のキー、データベースのパスワードについては常に、チャートの値を書き込みます。OneUptime が読み取る設定のうち、チャートに専用の値がないものは `extraEnv` に入ります。各設定がどの値になったかを表示し、引き継がなかった設定はその理由とともに名前を挙げます。その一覧を読んでください。このファイルにはキーが含まれるため、`config.env` と同じくらい安全に保管してください。`helm` を実行するコンピューターにコピーします。
 
+古い `config.example.env` が出荷していた既定値のままの設定（`VAPID_SUBJECT=mailto:support@oneuptime.com` など）は、あなたが選んだ値ではありません。`npm run update` がその既定値を自動で変更する場合、エクスポートはその設定をチャートの既定値に任せます。`npm run update` が判断をあなたに任せる場合、エクスポートはその設定を引き継ぎます。どちらの場合も、エクスポートはその設定の名前を理由とともに挙げます。`ONEUPTIME_KEEP_OLD_DEFAULTS` が名前を挙げている設定は、あなたの値として引き継がれます。
+
 `DATABASE_HOST`、`CLICKHOUSE_HOST`、`VALKEY_HOST` で指定した自前の PostgreSQL、ClickHouse、Valkey は、`externalPostgres`、`externalClickhouse`、`externalValkey` になり、チャート自身のものはオフになります。データはすでにそこにあるため、以下のそのバックアップと復元は省きます。
 
 ### 同じバージョンのチャートをインストールする
@@ -207,7 +209,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- \
 kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DUMP
 ```
 
-`oneuptimedb` はチャートのデータベース `postgresql.auth.database` で、自分で設定した `DATABASE_NAME` はここにエクスポートされています。これらの手順は、チャート自身の PostgreSQL のためのものです。CloudNativePG の場合は、まずチャート自身の PostgreSQL に移行してから、 [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) に従います。
+`oneuptimedb` はチャートのデータベース `postgresql.auth.database` で、自分で設定した `DATABASE_NAME` はここにエクスポートされています。これらの手順は、チャート自身の PostgreSQL のためのものです。CloudNativePG の場合は、まずチャート自身の PostgreSQL に移行してから、 [Migrating to CloudNativePG](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) に従います。
 
 ### Kubernetes で ClickHouse を復元する
 
