@@ -26,6 +26,7 @@ const {
 const { readSettings } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 const { readSettingRegistry } = require("../../Scripts/Install/SettingValues");
 const { knownSettingNames } = require("../../Scripts/Install/ConfigSettings");
+const { USERS, othersConfig } = require("./Utils/ConfigFileSystems");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CONFIG_SCRIPT = path.join(REPO_ROOT, "Scripts", "Install", "Config.js");
@@ -302,6 +303,62 @@ describe("npm run config -- check on Docker Compose", () => {
       }),
     ).toBe(2);
     expect(said.join("\n")).toContain(`There is no config.env in ${folder}`);
+  });
+
+  /*
+   * A config.env that is there is never called missing (#13237): one this
+   * user may not read is said to be whose, with what to run, as npm start
+   * and npm run doctor say it; any other error is named.
+   */
+  describe("a config.env that is there but cannot be read (#13237)", () => {
+    let own;
+
+    beforeEach(() => {
+      own = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-config-check-"));
+    });
+
+    afterEach(() => {
+      fs.rmSync(own, { recursive: true, force: true });
+    });
+
+    const check = (options) => {
+      const said = [];
+      const code = run(
+        ["check"],
+        Object.assign(
+          {
+            cwd: own,
+            log: (text) => {
+              said.push(text);
+            },
+          },
+          options,
+        ),
+      );
+
+      return { code: code, said: said };
+    };
+
+    test("another user's, private to them: says whose it is and what to run, not that there is none, and exit 2", () => {
+      fs.writeFileSync(path.join(own, "config.env"), startedConfig({}));
+
+      expect(check({ fileSystem: othersConfig(own), uid: USERS.bob })).toEqual({
+        code: 2,
+        said: [
+          "config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it.",
+          "    Run npm run config -- check as alice, or make config.env yours: sudo chown bob config.env",
+        ],
+      });
+    });
+
+    test("a folder by its name: names the error, and exit 2", () => {
+      fs.mkdirSync(path.join(own, "config.env"));
+
+      expect(check({})).toEqual({
+        code: 2,
+        said: ["config.env could not be read (EISDIR)."],
+      });
+    });
   });
 
   test("anything but check shows how to run it", () => {
