@@ -558,9 +558,10 @@ describe("a backup made during a rotation of ENCRYPTION_SECRET (#13025)", () => 
       exitCode: EXIT_MATCHES,
       line: `ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.\n${listed} keep ENCRYPTION_SECRET_PREVIOUS set to that key after the restore, until npm run rotate-encryption-secret lists nothing left to hash again (or you have reissued what it lists).`,
     });
+    // restore.sh starts OneUptime on it, which, without the key, ends the rotation (#13025).
     expect(judge(backup(NEW, NEW, 3), NEW)).toEqual({
       exitCode: EXIT_MATCHES,
-      line: `ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.\n${listed} each is refused, and a user signs in only after resetting their password, unless ENCRYPTION_SECRET_PREVIOUS in config.env is set to that key until npm run rotate-encryption-secret lists nothing left to hash again.`,
+      line: `ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.\n${listed} each is refused, and a user signs in only after resetting their password, unless ENCRYPTION_SECRET_PREVIOUS in config.env is set to that key before the restore, and kept until npm run rotate-encryption-secret lists nothing left to hash again. OneUptime, started on the backup without it, ends the rotation and empties the list.`,
     });
     expect(judge(backup(OLD, NEW, 1), NEW, OLD).line).toContain(
       "\nThis backup lists 1 password, API key or token not presented since its rotation of ENCRYPTION_SECRET began,",
@@ -568,6 +569,43 @@ describe("a backup made during a rotation of ENCRYPTION_SECRET (#13025)", () => 
     // Not when it stops: the keys come first.
     expect(judge(backup(OLD, NEW, 3), NEW).line).not.toContain(
       "This backup lists",
+    );
+  });
+
+  /*
+   * Once OneUptime has started without ENCRYPTION_SECRET_PREVIOUS after the
+   * rotation finished, the rotation has ended: the list is empty and the
+   * rotation's key check gone (RotationEnd). A backup made from then on is
+   * a backup of the new key, and asks for no retired key.
+   */
+  test("a backup made after its rotation ended says nothing of the list, nor of the rotation (#13025)", () => {
+    const plain =
+      "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.";
+    const afterTheEnd = backup(NEW, null, 0);
+
+    expect(afterTheEnd.rotationKeyCheck).toBeNull();
+    expect(afterTheEnd.pendingRehash).toBe(0);
+    expect(judge(afterTheEnd, NEW)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: plain,
+    });
+    expect(judge(afterTheEnd, NEW, OLD)).toEqual({
+      exitCode: EXIT_MATCHES,
+      line: plain,
+    });
+
+    // As restore.sh runs it: one line, and on.
+    const restored = runScript(
+      DUMP_HEADER + keyCheckData(checkOf(NEW), null) + pendingRehashData(0),
+      NEW,
+    );
+
+    expect(restored.status).toBe(EXIT_MATCHES);
+    expect(restored.stdout).toBe(`${plain}\n`);
+
+    // Made before the end, in the rotation's last phase: it still asks.
+    expect(judge(backup(NEW, NEW, 3), NEW).line).toContain(
+      "\nThis backup lists 3 passwords, API keys or tokens",
     );
   });
 

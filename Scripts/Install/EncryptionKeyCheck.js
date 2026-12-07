@@ -40,6 +40,9 @@ const crypto = require("crypto");
  *     (EncryptionSecretPendingRehash): passwords, API keys and tokens kept
  *     only as a hash of the key it replaced, and not presented since it
  *     began. Each works only while ENCRYPTION_SECRET_PREVIOUS is that key.
+ *     The rotation ends when OneUptime starts without that key once it has
+ *     finished: the list is emptied and the rotation's key check cleared
+ *     (RotationEnd, #13025), so a backup made after that lists none.
  *   - for a backup made before the check, the credentials of the tables
  *     given (a value that starts with ENCRYPTED_VALUE_PREFIX): each must
  *     decrypt to text with a key. A wrong key reads most of them as empty
@@ -442,13 +445,18 @@ const judgeSample = (dump, keys) => {
  * Pure: what restoring a backup whose rotation lists `count` credentials
  * not hashed again yet asks of ENCRYPTION_SECRET_PREVIOUS. The list may
  * hold some that have changed since (a password reset), hence "may".
+ * Without that key in config.env, it is to be set before the restore:
+ * restore.sh starts OneUptime on the backup once it is restored, and
+ * OneUptime started without it ends the rotation and empties the list
+ * (RotationEnd, #13025), which npm run rotate-encryption-secret then
+ * cannot list.
  */
 const pendingRehashLine = (count, keys) => {
   const listed = `This backup lists ${count} ${count === 1 ? "password, API key or token" : "passwords, API keys or tokens"} not presented since its rotation of ENCRYPTION_SECRET began, which may still be hashed with the key that rotation replaced:`;
 
   return keys.length > 1
     ? `${listed} keep ENCRYPTION_SECRET_PREVIOUS set to that key after the restore, until npm run rotate-encryption-secret lists nothing left to hash again (or you have reissued what it lists).`
-    : `${listed} each is refused, and a user signs in only after resetting their password, unless ENCRYPTION_SECRET_PREVIOUS in config.env is set to that key until npm run rotate-encryption-secret lists nothing left to hash again.`;
+    : `${listed} each is refused, and a user signs in only after resetting their password, unless ENCRYPTION_SECRET_PREVIOUS in config.env is set to that key before the restore, and kept until npm run rotate-encryption-secret lists nothing left to hash again. OneUptime, started on the backup without it, ends the rotation and empties the list.`;
 };
 
 /*

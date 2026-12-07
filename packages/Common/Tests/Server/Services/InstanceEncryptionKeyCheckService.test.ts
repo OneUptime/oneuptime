@@ -31,6 +31,9 @@ import EncryptionKeyCheck, {
   EncryptionKeyCheckResult,
   EncryptionKeyCheckVerdict,
 } from "../../../Server/Utils/EncryptionKeyCheck";
+import RotationEnd, {
+  RotationEndOutcome,
+} from "../../../Server/Utils/EncryptionSecretRotation/RotationEnd";
 import logger from "../../../Server/Utils/Logger";
 import SaltedAES from "../../../Server/Utils/SaltedAES";
 import { getTableColumnNames } from "../../../Types/Database/TableColumn";
@@ -225,7 +228,7 @@ afterEach(() => {
 });
 
 describe("a check is stored", () => {
-  test("and the key reads it: one query and one decrypt, nothing written, nothing said", async () => {
+  test("and the key reads it: one query and one decrypt, then the rotation's key check, none here, read - nothing written, nothing said", async () => {
     const db: FakeDatabase = database({
       storedCheck: await EncryptionKeyCheck.makeCheckValue(),
     });
@@ -242,6 +245,11 @@ describe("a check is stored", () => {
     expect(db.queries).toEqual([
       {
         sql: `SELECT "keyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1`,
+        parameters: [INSTANCE_ENCRYPTION_KEY_CHECK_ROW_ID],
+      },
+      // RotationEnd, started without ENCRYPTION_SECRET_PREVIOUS (#13025).
+      {
+        sql: `SELECT "keyCheck", "rotationKeyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1`,
         parameters: [INSTANCE_ENCRYPTION_KEY_CHECK_ROW_ID],
       },
     ]);
@@ -586,6 +594,68 @@ describe("the columns a sample reads", () => {
 
   test("the sample is a dozen values at most", () => {
     expect(KEY_CHECK_SAMPLE_SIZE).toBe(12);
+  });
+});
+
+/*
+ * A rotation of ENCRYPTION_SECRET that has finished ends at a boot started
+ * without ENCRYPTION_SECRET_PREVIOUS (#13025): RotationEnd, whose tests say
+ * when the list is emptied. It is asked only once the key reads the check.
+ */
+describe("the boot ends a rotation of ENCRYPTION_SECRET that has finished", () => {
+  function endsRotations(): RecordedCalls {
+    return jest.spyOn(RotationEnd, "endIfOver").mockResolvedValue({
+      outcome: RotationEndOutcome.NothingToEnd,
+    }) as unknown as RecordedCalls;
+  }
+
+  test("once the key reads the check, on the check's row", async () => {
+    connect(
+      database({ storedCheck: await EncryptionKeyCheck.makeCheckValue() }),
+    );
+    const ends: RecordedCalls = endsRotations();
+
+    await service.checkAtBoot();
+
+    expect(ends.mock.calls).toEqual([
+      [
+        {
+          dataSource: PostgresAppInstance.getDataSource(),
+          keyCheckRowId: INSTANCE_ENCRYPTION_KEY_CHECK_ROW_ID,
+        },
+      ],
+    ]);
+  });
+
+  test("never with a key the check or the sample does not read, nor when it cannot tell", async () => {
+    const ends: RecordedCalls = endsRotations();
+
+    connect(
+      database({
+        storedCheck: encryptWith(ENCRYPTION_KEY_CHECK_TEXT, OTHER_KEY),
+      }),
+    );
+    expect((await service.checkAtBoot({ allowMismatch: true })).verdict).toBe(
+      EncryptionKeyCheckVerdict.DoesNotMatch,
+    );
+
+    connect(
+      database({
+        values: {
+          "GlobalConfig.smtpPassword": [encryptWith("smtp", OTHER_KEY)],
+        },
+      }),
+    );
+    expect((await service.checkAtBoot()).verdict).toBe(
+      EncryptionKeyCheckVerdict.SampleDoesNotMatch,
+    );
+
+    connect(database({ isConnected: false }));
+    expect((await service.checkAtBoot()).verdict).toBe(
+      EncryptionKeyCheckVerdict.Unknown,
+    );
+
+    expect(ends.mock.calls).toEqual([]);
   });
 });
 
