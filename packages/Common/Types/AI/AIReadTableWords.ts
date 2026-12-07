@@ -918,6 +918,7 @@ export const AI_READ_RUNBOOK_STEP_TYPES: Record<RunbookStepType, string> = {
   [RunbookStepType.Kubernetes]: translationKey("kubectl script"),
   [RunbookStepType.Kubectl]: translationKey("kubectl command"),
   [RunbookStepType.ResourceCommand]: translationKey("Resource command"),
+  [RunbookStepType.McpProxy]: translationKey("External MCP Server"),
 };
 
 /*

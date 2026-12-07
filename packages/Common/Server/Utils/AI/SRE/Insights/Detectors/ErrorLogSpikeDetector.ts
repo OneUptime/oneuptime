@@ -163,7 +163,12 @@ export default class ErrorLogSpikeDetector implements InsightDetector {
   public static evaluateSpike(
     recentCount: number,
     priorWindowCount: number,
+    sensitivityMultiplier: number = 1,
   ): ErrorLogSpikeDecision {
+    const effectiveSensitivity: number =
+      Number.isFinite(sensitivityMultiplier) && sensitivityMultiplier > 1
+        ? sensitivityMultiplier
+        : 1;
     const baselineHourlyAverage: number =
       priorWindowCount / ERROR_LOG_SPIKE_BASELINE_WINDOW_HOURS;
     const effectiveBaseline: number = Math.max(baselineHourlyAverage, 1);
@@ -171,7 +176,7 @@ export default class ErrorLogSpikeDetector implements InsightDetector {
 
     const isSpike: boolean =
       recentCount >= ERROR_LOG_SPIKE_MIN_RECENT_COUNT &&
-      multiplier >= ERROR_LOG_SPIKE_MIN_MULTIPLIER;
+      multiplier >= ERROR_LOG_SPIKE_MIN_MULTIPLIER * effectiveSensitivity;
 
     return {
       isSpike,
@@ -230,6 +235,7 @@ export default class ErrorLogSpikeDetector implements InsightDetector {
     const decision: ErrorLogSpikeDecision = ErrorLogSpikeDetector.evaluateSpike(
       recentCount,
       priorCount,
+      context.sensitivityMultiplier,
     );
 
     if (!decision.isSpike) {

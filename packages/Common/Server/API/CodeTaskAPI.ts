@@ -316,9 +316,22 @@ export default class CodeTaskAPI {
       });
     }
 
+    const rawCommitSha: unknown = body["commitSha"];
+    const commitSha: string | undefined =
+      typeof rawCommitSha === "string" &&
+      rawCommitSha.trim().length > 0 &&
+      rawCommitSha.trim().length <= 64
+        ? rawCommitSha.trim()
+        : undefined;
+
     const links: Array<SourceLink> =
       frames.length > 0
-        ? await SourceLocator.locate({ projectId, props, frames })
+        ? await SourceLocator.locate({
+            projectId,
+            props,
+            frames,
+            ...(commitSha ? { commitSha } : {}),
+          })
         : [];
 
     return {
