@@ -87,6 +87,20 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 
 若要關閉內建的全域 Runner，請在 Docker Compose 的 `config.env` 中設定 `GLOBAL_RUNNER_REPLICAS=0`，或在 Helm chart 中將 `globalRunner.enabled` 設為 `false`。完全沒有全域 Runner 時， **運行手冊 → Runner** 只會列出您自己的 Runner，每個 JavaScript 步驟與每個程式碼儲存庫都要選擇其中一個。
 
+### 全域 Runner 停止傳送心跳時
+
+全域 Runner 沒有可通知的擁有者，因此當它停止傳送心跳時，OneUptime 會通知主管理員：
+
+- Admin Dashboard 中的 **OneUptime 健康狀態** 會列出每個已 5 分鐘未傳送心跳的全域 Runner，以及從何時開始。當沒有其他全域 Runner 在傳送心跳時，這是需要修正的問題，因為使用全域 Runner 的運行手冊步驟會先等待，然後失敗。該 Runner 一恢復傳送心跳，這一項就會消失。
+- **故障通知** 會在全域 Runner 離線時通知，並在不再有任何全域 Runner 離線時再通知一次，就像電子郵件或全域探測器停止時一樣。請參閱 [在電子郵件或探測器停止時收到通知](/docs/emails/email-providers#在電子郵件或探測器停止時收到通知)。
+- `/admin/setup` 的檢查清單會在有全域 Runner 時，顯示是否有全域 Runner 在傳送心跳。
+
+從未傳送過心跳的全域 Runner 不會被說成離線，因為還沒有人啟動它；OneUptime 本身停機的那幾分鐘也不計入。當伺服器上的運行手冊和程式碼都已關閉時，不會顯示任何關於全域 Runner 的訊息。
+
+若要讓它恢復，請在其主機上再次啟動它的容器，並閱讀其日誌以了解原因。對於安裝內建的全域 Runner，請檢查 Docker Compose 中的 `global-runner` 服務，或 Helm chart 中的 `globalRunner` deployment。您新增、但已永久不再使用的全域 Runner，請在 **全域 Runner** 頁面上刪除。
+
+**全域 Runner** 頁面也會在每個 Runner 的狀態下方顯示其發行版本，以及它是否比伺服器的發行版本舊：若是如此，請重新提取其映像並重新啟動它。
+
 ## 開始之前
 
 - 您基礎架構中 **一台安裝了 Docker 的主機** ，能透過 HTTPS 連到您的 OneUptime URL，並能連到步驟要操作的系統。
@@ -243,6 +257,8 @@ Runner 認領工作時會取得一個短租約（預設 30 秒）。步驟執行
 ### 沒有在線的代理程式
 
 如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No runbook agent picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runner** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
+
+為了讓您比運行手冊更早得知，Runner 的擁有者（列在其頁面上）會在 Runner 離線時（5 分鐘沒有心跳後）收到一次通知，並在它恢復時再收到一次。沒有擁有者的 Runner 會通知專案擁有者。每個人可以在 **使用者設定 → 通知設定** 下，用 **Runner 狀態已變更** 選擇如何得知此事：它預設以電子郵件開啟。
 
 ### 輸出上限
 

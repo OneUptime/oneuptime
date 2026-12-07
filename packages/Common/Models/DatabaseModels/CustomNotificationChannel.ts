@@ -11,6 +11,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
@@ -201,6 +202,37 @@ class CustomNotificationChannel extends BaseModel {
     default: true,
   })
   public pageEveryoneByDefault?: boolean = undefined;
+
+  /*
+   * HOW ITS PAGES GO (#12943) (Types/CustomNotificationChannel/
+   * CustomChannelHealth): when one last got through, since when they have
+   * been failing, and why - the HTTP status its service answered, or how it
+   * did not answer - with the attempts the last failed page took. Written
+   * by the sender as it sends, at most once an hour while nothing changes,
+   * and started again when the channel's URL or secret are saved.
+   *
+   * In OneUptime's words only, never the service's answer or the error a
+   * request threw, which can carry the URL; and read by master admins
+   * alone, as the URL is.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    canReadOnRelationQuery: false,
+    title: "Delivery Health",
+    description:
+      "How the pages sent through this channel went: when one last got through, since when they have been failing, and the HTTP status or why the service did not answer. Written by OneUptime, and started again when the channel's URL or signing secret are saved.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public deliveryHealth?: JSONObject = undefined;
 
   /*
    * When OneUptime finished adding the channel to the rules of everybody who

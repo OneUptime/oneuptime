@@ -20,7 +20,7 @@ flowchart TB
 @tab OneUptime Cloud
 En anpassad domän och dess kostnadsfria SSL-certifikat ingår i alla planer. Free-planen har en statussida per projekt: har du redan en, öppnar du dess **Anpassade domäner** och börjar vid steget som lägger till din domän. En ny statussida är offentlig; att göra den privat kräver Growth-planen.
 @tab Egenvärdad
-Din server behöver ett eget värdnamn med en A-post som pekar på den, till exempel `oneuptime.example.com`, som svarar på portarna 80 och 443. Ange det som `STATUS_PAGE_CNAME_RECORD` i `config.env` (`statusPage.cnameRecord` i Helm-diagrammet), i stället för exempelvärdet där. Gratis certifikat kräver också `LETS_ENCRYPT_ACCOUNT_KEY` (`letsEncrypt.accountKey`): en privat nyckel som skapats med openssl och kodats i base64. Starta om OneUptime när du har ändrat dem. **Lägg till anpassad domän** kontrollerar servern först och listar det som fortfarande saknas.
+Din server behöver ett eget värdnamn med en A-post som pekar på den, till exempel `oneuptime.example.com`, som svarar på portarna 80 och 443. Ange det som `STATUS_PAGE_CNAME_RECORD` i `config.env` (`statusPage.cnameRecord` i Helm-diagrammet), i stället för exempelvärdet där. Gratis certifikat kommer med `PROVISION_SSL=true` (`ssl.provision`), eller `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` (`letsEncrypt.enabled: true`) bakom din egen proxy. Starta om OneUptime när du har ändrat dem. **Lägg till anpassad domän** kontrollerar servern först och listar det som fortfarande saknas.
 :::
 
 ## Steg
@@ -88,11 +88,11 @@ Mer behövs inte: OneUptime förnyar certifikatet av sig självt. Så snart dom�
 :::
 
 :::details Kolumnen Status säger att den inte kunde utfärda ett gratis certifikat
-En CAA-post på din domän som utesluter `letsencrypt.org` blockerar certifikatet. På en egenvärdad server måste Let's Encrypt nå servern på port 80. Åtgärda orsaken: OneUptime fortsätter att försöka av sig självt, och **Kontrollera nu** i **DNS-inställning** beställer på nytt, högst en gång var 15:e minut per domän.
+Status anger Let's Encrypts orsak och vad du kan göra, till exempel en CAA-post som utesluter `letsencrypt.org` eller, på en egenvärdad server, en stängd port 80. Åtgärda orsaken: OneUptime fortsätter att försöka av sig självt, och **Kontrollera nu** i **DNS-inställning** beställer på nytt, högst en gång var 15:e minut per domän.
 :::
 
 :::details Egenvärdad: servern är inte redo för anpassade domäner
-**Lägg till anpassad domän** säger **Den här servern är inte redo för anpassade domäner än**, med en rad för varje sak som fortfarande saknas och vad som ska ändras: inställningarna i [Det här behöver du](#det-här-behöver-du). Utan `LETS_ENCRYPT_ACCOUNT_KEY` säger en verifierad domän **Verifierad. Använder din egen proxys HTTPS.**: låt din egen proxy servera dess HTTPS. [Statussidans varumärke och domäner](/docs/status-pages/branding-and-domains#innan-du-börjar) har detaljerna.
+**Lägg till anpassad domän** säger **Den här servern är inte redo för anpassade domäner än**, med en rad för varje sak som fortfarande saknas och vad som ska ändras: inställningarna i [Det här behöver du](#det-här-behöver-du). Utan gratis certifikat säger en verifierad domän **Verifierad. Använder din egen proxys HTTPS.**: låt din egen proxy servera dess HTTPS. [Statussidans varumärke och domäner](/docs/status-pages/branding-and-domains#innan-du-börjar) har detaljerna.
 :::
 
 ## Nästa steg

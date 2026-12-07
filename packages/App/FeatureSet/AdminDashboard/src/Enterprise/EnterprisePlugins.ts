@@ -88,14 +88,13 @@ export interface AdminDashboardEnterprisePlugins {
   /*
    * OneUptime Health. HealthOverview is what the landing page adds on top of
    * the Community content (capacity and links to Migrations / Support). The
-   * instance log has no key: it is Community content that core renders on
-   * every edition.
+   * instance log and the diagnostic logs (#12830) have no key: they are
+   * Community content that core renders on every edition.
    */
   HealthOverview?: EnterprisePluginComponent | undefined;
   HealthQueues?: EnterprisePluginComponent | undefined;
   HealthPostgres?: EnterprisePluginComponent | undefined;
   HealthRedis?: EnterprisePluginComponent | undefined;
-  HealthLogs?: EnterprisePluginComponent | undefined;
   HealthTelemetry?: EnterprisePluginComponent | undefined;
   HealthQueryConsole?: EnterprisePluginComponent | undefined;
   /*
@@ -150,7 +149,6 @@ const PLUGIN_KEY_SET: Record<AdminDashboardEnterprisePluginKey, true> = {
   HealthQueues: true,
   HealthPostgres: true,
   HealthRedis: true,
-  HealthLogs: true,
   HealthTelemetry: true,
   HealthQueryConsole: true,
   HealthClickhouseCluster: true,

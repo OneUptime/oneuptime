@@ -182,8 +182,8 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | `not-enabled-for-application` | この RUM アプリケーションでセッションリプレイがオフになっている、識別子が何にも一致しない、またはプロジェクトがリプレイを使えません。 `disabledDetail` がどれかを示します。 `application-not-enabled` (このアプリケーションのスイッチ)、 `project-not-allowed` ( **リアルユーザーモニタリング → 設定 → セッションリプレイ** にあるプロジェクト全体のスイッチ)、 `application-unknown` (この `appIdentifier` を持つアプリケーションがない。アプリケーションの **リプレイポリシー** ページでつづりを確認してください)、または `project-killed` (このデプロイメントでのオペレーターのキルスイッチ) です。 |
 | `budget-exhausted` | プロジェクトの日次のバイト予算、またはアプリケーションの月間予算をすでに使い切っているため、拒否されるだけのチャンクをアップロードする代わりに、録画しないようレコーダーに指示しています。 `disabledDetail` は `project-daily-budget-exhausted` または `app-monthly-budget-exhausted` で、 `budgetResetsAt` で解除される時刻がわかります。 **リプレイポリシー** ページで予算を引き上げるか、リセットを待ってください。 |
 | `recorder-not-built` | **デプロイメントにレコーダーのアーティファクトがありません。** 顧客側では何も直せません。 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` を生成するビルドが実行されなかったか、その出力が実行中のイメージに入りませんでした。OneUptime アプリを再ビルドして再デプロイしてください。リプレイが一度も動いたことのないセルフホスト環境では、これが典型的な答えです。 |
-| `disabled-by-default` | このデプロイメントでは `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` です。 `true` に設定してください。セルフホストの場合は、リプレイが最も重いテーブルなので、先に `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` を設定してください。 |
-| `ingest-disabled` | このデプロイメントでは `SESSION_REPLAY_INGEST_ENABLED=false` です。 |
+| `disabled-by-default` | セルフホストのサーバーの出荷時の設定どおり、このデプロイメントではセッションリプレイがオフになっています（ `SESSION_REPLAY_ENABLED_BY_DEFAULT=false` ）。Docker Compose では `config.env` で `true` に設定するか、Helm の値で `sessionReplay.enabledByDefault: true` を設定してください。ただし、リプレイは最も重いテーブルなので、先に `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY` を設定してください。 [セルフホストに関する注意](/docs/telemetry/session-replay#セルフホストに関する注意) を参照してください。 |
+| `ingest-disabled` | このデプロイメントでは `SESSION_REPLAY_INGEST_ENABLED=false` です（Helm の値では `sessionReplay.ingestEnabled: false` ）。 |
 | `policy-unavailable` | サーバーがポリシーを決定できませんでした。通常は Redis か Postgres が原因です。意図的にフェイルクローズします。OneUptime アプリのログを確認してください。 |
 | `not-reported` | サーバーがこのフィールドより古いバージョンです。代わりに、ダッシュボードの **リプレイポリシー** ページにある **インストールをテスト** パネルを使ってください。 |
 

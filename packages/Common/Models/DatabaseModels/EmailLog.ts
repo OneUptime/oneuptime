@@ -121,6 +121,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["projectSmtpConfigId"], {
   where: '"projectSmtpConfigId" IS NOT NULL',
 })
+/*
+ * ("providerMessageId"): each event a mail service posts names its email
+ * by this id (#12950, EmailEventRecorder). An email that was not sent, or
+ * was sent before the ids were kept, has none.
+ */
+@Index(["providerMessageId"], {
+  where: '"providerMessageId" IS NOT NULL',
+})
 export default class EmailLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -347,6 +355,37 @@ export default class EmailLog extends BaseModel {
     length: ColumnLength.ShortText,
   })
   public status?: MailStatus = undefined;
+
+  /*
+   * The id the mail service gave the email when it took it (#12950,
+   * MailProviderMessageId): Amazon SES's MessageId, SendGrid's
+   * X-Message-Id, Postmark's MessageID, Resend's id, else the Message-ID it
+   * was sent with. What the mail service's events name the email by.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadEmailLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Provider Message ID",
+    description: "The ID the mail service gave the email when it took it.",
+    canReadOnRelationQuery: false,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+  })
+  public providerMessageId?: string = undefined;
 
   @ColumnAccessControl({
     create: [],

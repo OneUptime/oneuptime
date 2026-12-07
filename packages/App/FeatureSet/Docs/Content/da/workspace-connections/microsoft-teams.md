@@ -314,6 +314,12 @@ Når projektets offentlige noter kræver godkendelse, og du slår Microsoft Team
 Microsoft afviste opslaget, fordi botten ikke er i det team. Føj appen til teamet (se [Forbind Microsoft Teams](#forbind-microsoft-teams)) eller, for en privat kanal, til selve kanalen. At føje den til ét team gør intet for de andre.
 :::
 
+:::details Microsoft Teams-kortet eller en regel siger Virker ikke
+Projektets Microsoft Teams-kort siger **Virker ikke**, siden hvornår og hvad Microsoft Teams svarede, når det afviser alle opslag, OneUptime laver for projektet: en Teams-administrator har blokeret appen (`403 BotDisabledByAdmin`), eller forbindelsen har mistet sin adgang (`401`, `403`). OneUptime finder ud af det ved det første opslag, Microsoft afviser. Projektejerne og Projektadministratorerne får en e-mail én gang, hver gang det sker, og **Opsætningens tilstand** viser det. Fjern blokeringen af appen i Teams Administration, hvis den blev blokeret, og tryk derefter på **Forbind igen** på kortet, som igen beder en Microsoft 365-administrator om samtykke: notifikationsreglerne bevares.
+
+En regel, hvis team eller kanal afviser dens opslag, fordi appen ikke er med i teamet, eller kanalen er slettet, siger **Virker ikke** på sit kort og under **Meddelelse Regler** med det, Microsoft svarede. Føj appen til teamet, eller vælg en anden kanal i reglen. Det næste opslag, der kommer igennem dér, rydder det, og det gør en redigering af reglen også. At Microsoft har travlt (`429`, `503`), markerer intet.
+:::
+
 :::details Microsoft Teams blev ikke forbundet
 Når Microsoft sender dig tilbage uden en forbindelse, siger den side, du startede fra, **Microsoft Teams blev ikke forbundet**, og én sætning siger hvorfor: du mangler rettigheden, linket var brugt eller udløbet, du loggede ind i en anden Microsoft 365-organisation, eller din organisation har endnu ingen teams. Se [Forbindelsen blev ikke fuldført](/docs/self-hosted/microsoft-teams-integration#forbindelsen-blev-ikke-fuldført) for hver sætning, og hvad du skal gøre.
 :::

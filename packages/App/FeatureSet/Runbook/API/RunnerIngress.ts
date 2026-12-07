@@ -36,6 +36,12 @@ import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurfac
 import BadDataException from "Common/Types/Exception/BadDataException";
 import NotFoundException from "Common/Types/Exception/NotFoundException";
 import ObjectID from "Common/Types/ObjectID";
+import RaisedLogLevelStore from "Common/Server/Utils/RaisedLogLevelStore";
+import { RaisedLogLevelService } from "Common/Types/AdminDashboard/RaisedLogLevel";
+import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
+import { CHECK_IN_LOG_LINES_FIELD } from "Common/Types/Fleet/FleetLog";
+import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import RunnerJobOrigin, {
   AI_COMMAND_JOB_ORIGINS,
 } from "Common/Types/Runbook/RunnerJobOrigin";
@@ -376,6 +382,33 @@ export default class RunnerIngressAPI {
           typeof takesCodeFixesRaw === "boolean" ? takesCodeFixesRaw : null,
       });
 
+      /*
+       * A global Runner's warnings and errors since its last answered
+       * heartbeat, for OneUptime Health > Diagnostic Logs (#12827): kept,
+       * never awaited. A project's own Runner's lines belong to its
+       * project, and are never kept.
+       */
+      if (agent.isGlobalRunner) {
+        FleetLogStream.keepSentLines(
+          FleetRole.Runner,
+          body[CHECK_IN_LOG_LINES_FIELD],
+        );
+
+        /*
+         * And it is a running OneUptime process, listed under its host
+         * with its release (#12796): never awaited.
+         */
+        const hostname: unknown = hostInfoValue?.["hostname"];
+
+        if (typeof hostname === "string") {
+          void FleetProcessRegistry.record({
+            role: FleetRole.Runner,
+            hostname: hostname,
+            version: typeof versionRaw === "string" ? versionRaw : null,
+          });
+        }
+      }
+
       return Response.sendJsonObjectResponse(
         req,
         res,
@@ -446,6 +479,12 @@ export default class RunnerIngressAPI {
           canRunCodeFixTasks: !isCodeFixesTurnedOffInOneUptime(agent),
           canRunAiCommands: false,
         },
+        /*
+         * Its log level, while a master admin has raised it in OneUptime
+         * Health > Diagnostic Logs (#12835). A project's own Runner is never
+         * told: its project runs it.
+         */
+        ...RaisedLogLevelStore.answerFor(RaisedLogLevelService.Runner),
       };
     }
 

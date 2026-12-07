@@ -157,6 +157,8 @@ describe.each(signals)(
         expect(res.send).toHaveBeenCalledWith({
           message: "Telemetry queue unavailable. Please retry.",
         });
+        // When to send it again, as every OTLP exporter reads it (#12923).
+        expect(res.set).toHaveBeenCalledWith("Retry-After", "5");
         expect(next).not.toHaveBeenCalled();
       },
     );

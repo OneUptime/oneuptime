@@ -106,7 +106,7 @@ Telegram begrenzt, wie schnell ein Bot sendet, besonders an eine Gruppe. Eine H�
 ## Nächste Schritte
 
 :::cards
-- [Telegram-Integration](/docs/self-hosted/telegram-integration): Verbinden Sie einen Telegram-Bot auf einem selbst gehosteten Server für persönliche Bereitschafts-Alarme.
+- [Telegram-Integration](/docs/self-hosted/telegram-integration): Verbinden Sie einen Telegram-Bot auf einem selbst gehosteten Server für persönliche Bereitschaftswarnungen.
 - [Workflow-Komponenten](/docs/workflows/components#telegram): Jede Einstellung des Schritts und was seine Ausgänge bedeuten.
 - [Discord](/docs/integrations/discord): Dieselbe Idee, in einem Discord-Kanal.
 - [Workflow-Ausführungen](/docs/workflows/runs-and-logs): Lesen Sie, was jeder Lauf des Arbeitsablaufs getan hat.

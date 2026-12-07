@@ -1,4 +1,4 @@
-import { DisableTelemetry } from "../../EnvironmentConfig";
+import SelfMonitoringState from "./SelfMonitoringState";
 import TelemetryContext from "./TelemetryContext";
 import OpenTelemetryAPI, { Span } from "@opentelemetry/api";
 import Telemetry from "../Telemetry";
@@ -36,7 +36,7 @@ export default class SpanUtil {
    * is disabled.
    */
   public static addAttributesToCurrentSpan(attributes: SpanAttributes): void {
-    if (DisableTelemetry) {
+    if (SelfMonitoringState.isTelemetryDisabled()) {
       return;
     }
 
@@ -71,7 +71,7 @@ export default class SpanUtil {
    * Safe to call with no active span or with telemetry disabled.
    */
   public static recordExceptionOnCurrentSpan(exception: unknown): void {
-    if (DisableTelemetry) {
+    if (SelfMonitoringState.isTelemetryDisabled()) {
       return;
     }
 

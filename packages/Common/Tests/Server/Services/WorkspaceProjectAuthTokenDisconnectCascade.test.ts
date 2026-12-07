@@ -21,10 +21,10 @@ import {
  * a workspace the sender deterministically refuses. The on-call fallback
  * would pick them into its zero-cost tier and stop looking, and the
  * readiness surface would keep reporting the responder reachable: the exact
- * false green both of those surfaces exist to make impossible. (The
- * Slack-side app_uninstall webhook already deleted the user tokens — but it
- * only fires for uninstalls initiated inside Slack, and Microsoft Teams has
- * no uninstall webhook at all.)
+ * false green both of those surfaces exist to make impossible. (An
+ * uninstall made inside Slack deletes nothing: its app_uninstalled event
+ * marks the project's connection as not working and keeps it for
+ * connecting again, #12939. Microsoft Teams has no uninstall webhook.)
  *
  * The hook deletes the workspace's user tokens THROUGH THEIR SERVICE, so
  * WorkspaceUserAuthTokenService.onBeforeDelete fires and cascades to the

@@ -118,7 +118,7 @@ Auf einer selbst gehosteten Installation ändern diese Umgebungsvariablen der On
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Einladungen aus einem Projekt an eine Adresse pro Zeitfenster, zu seinen privaten Statusseiten und in seine Teams zusammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Einladungen an eine Adresse pro Zeitfenster, aus allen Projekten zusammen. |
 
-Weder `config.env` noch die Werte des Helm-Charts reichen sie weiter: Fügen Sie sie selbst der Umgebung des Containers `app` hinzu, im Helm-Chart mit `app.extraEnv` oder dem chartweiten `extraEnv`, oder bei Docker Compose in einer `docker-compose.override.yml`. `TRUSTED_PROXY_HOPS` entscheidet, welche Adresse die Grenzen pro Netzwerk zählen.
+Bei Docker Compose setzen Sie sie in `config.env` und führen `npm start` erneut aus. Die Werte des Helm-Charts reichen sie nicht weiter: Fügen Sie sie selbst der Umgebung des Containers `app` hinzu, mit `app.extraEnv` oder dem chartweiten `extraEnv`. `TRUSTED_PROXY_HOPS` entscheidet, welche Adresse die Grenzen pro Netzwerk zählen.
 
 ## Abonnenten Ressourcen und Ereignistypen wählen lassen
 
@@ -466,6 +466,8 @@ Vier weitere Abschnitte unter **Weitere Einstellungen** unten in den **Abonnente
 - **E-Mail-Fußzeile** – die Zeile am Ende jeder E-Mail an die Abonnenten der Seite. **Fußzeile bearbeiten** fragt nach der **Fußzeile**: **Die Standard-Fußzeile**, eine Zeile, die sagt, dass sie die E-Mail bekommen, weil sie abonniert haben, oder **Ihr eigener Text**, der **Fußzeilentext**, den Sie schreiben (`enableCustomSubscriberEmailNotificationFooterText` und `subscriberEmailNotificationFooterText`). Bleibt Ihr eigener Text leer, geht die Standard-Fußzeile hinaus.
 - **Benutzerdefiniertes SMTP** – **Benutzerdefinierte SMTP-Konfiguration** verschickt Abonnenten-E-Mails über Ihren eigenen Mailserver statt über den Standard.
 - **Twilio-Konfiguration** – **Twilio-Konfiguration** ist das Twilio-Konto für SMS-Abonnenten.
+
+Wenn die benutzerdefinierte SMTP-Konfiguration oder die Twilio-Konfiguration einer Seite nicht mehr sendet, etwa weil sich ihr Passwort oder ihr Auth Token geändert hat, kommen die Nachrichten an ihre Abonnenten nicht an. Die Spalte **Status** ihrer Tabelle, unter **Weitere Einstellungen** in **Projekteinstellungen > Benachrichtigungen > Benachrichtigungskanäle**, zeigt dann **Fehlerhaft** und seit wann, mit dem, was der Mailserver oder Twilio gesagt hat, unter **Details**; **Einrichtungsstatus** führt sie unter **Alarmierungen kommen nicht an** auf; und die Projektinhaber erhalten jedes Mal, wenn sie zu scheitern beginnt, eine E-Mail. Lehnt der Empfänger nur eine Adresse oder eine Nummer ab, bleibt die Konfiguration, wie sie ist. Die nächste Nachricht, die über sie hinausgeht, oder das Speichern ihrer Einstellungen hebt das auf.
 
 Eigenes SMTP lohnt sich früh, wenn Sie E-Mail-Abonnenten haben: Mail von Ihrer eigenen Domain wird weit seltener gefiltert und weit eher von dem Kunden vertraut, der sie um 2 Uhr nachts liest.
 

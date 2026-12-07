@@ -1452,8 +1452,9 @@ describe("every page heading, side menu title, tooltip and metric card title wri
     expect(states(keyed)).toEqual(allLookedUpAndSaid(keyed));
 
     /*
-     * Settings' menu: its 14 entries (Push Notifications added in #9134; Help
-     * and Support moved to Enterprise Edition in #13153). StatusPage's
+     * Settings' menu: its 16 entries (Push Notifications too, #9134,
+     * Monitor This OneUptime, #12833, and Configuration, #12880; Help and
+     * Support moved to the Enterprise Edition in #13153). StatusPage's
      * Subscribe menu no longer uses SideMenuItem since #11859 replaced it with
      * a responsive channel nav of UILink items drawing <span>{item.title}</span>
      * directly.
@@ -1464,7 +1465,7 @@ describe("every page heading, side menu title, tooltip and metric card title wri
       ).filter((site: PlaceholderSite): boolean => {
         return site.handedTo === MENU_LINK_TITLE && site.isSaidTranslated;
       }).length,
-    ).toBe(14);
+    ).toBe(16);
     expect(handedIn(STATUS_PAGE, [MENU_LINK_TITLE])).toEqual([]);
   });
 

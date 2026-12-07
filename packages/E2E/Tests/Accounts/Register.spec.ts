@@ -2,6 +2,7 @@ import {
   BASE_URL,
   E2E_SIGNUP_PASSWORD,
   IS_USER_REGISTERED,
+  registerUrl,
 } from "../../Config";
 import { Page, expect, test, Response } from "@playwright/test";
 import URL from "Common/Types/API/URL";
@@ -35,11 +36,7 @@ test.describe("Account Registration", () => {
       }
     }
 
-    let pageResult: Response | null = await page.goto(
-      URL.fromString(BASE_URL.toString())
-        .addRoute("/accounts/register")
-        .toString(),
-    );
+    let pageResult: Response | null = await page.goto(registerUrl().toString());
 
     while (pageResult?.status() === 504 || pageResult?.status() === 502) {
       try {
@@ -47,11 +44,7 @@ test.describe("Account Registration", () => {
         pageResult = await page.reload();
       } catch {
         // reload page if it fails to load
-        pageResult = await page.goto(
-          URL.fromString(BASE_URL.toString())
-            .addRoute("/accounts/register")
-            .toString(),
-        );
+        pageResult = await page.goto(registerUrl().toString());
       }
     }
 

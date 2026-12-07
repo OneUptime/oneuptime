@@ -182,17 +182,40 @@ const ENGLISH_LOCALE: Record<string, unknown> = JSON.parse(
 let currentConfig: GlobalConfig;
 let i18nInstance: i18n;
 
-const makeConfig: (overrides?: Partial<GlobalConfig>) => GlobalConfig = (
-  overrides: Partial<GlobalConfig> = {},
+// The settings a test gives the page: one left out, or undefined, stays unset.
+type ConfigOverrides = {
+  metaWhatsAppAccessToken?: string | undefined;
+  metaWhatsAppPhoneNumberId?: string | undefined;
+  metaWhatsAppBusinessAccountId?: string | undefined;
+  metaWhatsAppWebhookVerifyToken?: string | undefined;
+  metaWhatsAppAppId?: string | undefined;
+  metaWhatsAppAppSecret?: string | undefined;
+};
+
+const makeConfig: (overrides?: ConfigOverrides) => GlobalConfig = (
+  overrides: ConfigOverrides = {},
 ): GlobalConfig => {
   const cfg: GlobalConfig = new GlobalConfig();
   cfg._id = ObjectID.getZeroObjectID().toString();
-  cfg.metaWhatsAppAccessToken = overrides.metaWhatsAppAccessToken;
-  cfg.metaWhatsAppPhoneNumberId = overrides.metaWhatsAppPhoneNumberId;
-  cfg.metaWhatsAppBusinessAccountId = overrides.metaWhatsAppBusinessAccountId;
-  cfg.metaWhatsAppWebhookVerifyToken = overrides.metaWhatsAppWebhookVerifyToken;
-  cfg.metaWhatsAppAppId = overrides.metaWhatsAppAppId;
-  cfg.metaWhatsAppAppSecret = overrides.metaWhatsAppAppSecret;
+  if (overrides.metaWhatsAppAccessToken !== undefined) {
+    cfg.metaWhatsAppAccessToken = overrides.metaWhatsAppAccessToken;
+  }
+  if (overrides.metaWhatsAppPhoneNumberId !== undefined) {
+    cfg.metaWhatsAppPhoneNumberId = overrides.metaWhatsAppPhoneNumberId;
+  }
+  if (overrides.metaWhatsAppBusinessAccountId !== undefined) {
+    cfg.metaWhatsAppBusinessAccountId = overrides.metaWhatsAppBusinessAccountId;
+  }
+  if (overrides.metaWhatsAppWebhookVerifyToken !== undefined) {
+    cfg.metaWhatsAppWebhookVerifyToken =
+      overrides.metaWhatsAppWebhookVerifyToken;
+  }
+  if (overrides.metaWhatsAppAppId !== undefined) {
+    cfg.metaWhatsAppAppId = overrides.metaWhatsAppAppId;
+  }
+  if (overrides.metaWhatsAppAppSecret !== undefined) {
+    cfg.metaWhatsAppAppSecret = overrides.metaWhatsAppAppSecret;
+  }
   return cfg;
 };
 

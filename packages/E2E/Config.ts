@@ -52,3 +52,39 @@ export const IS_BILLING_ENABLED: boolean = env("BILLING_ENABLED") === "true";
 export const STATUS_PAGE_URL: URL | null = env("E2E_TEST_STATUS_PAGE_URL")
   ? URL.fromString(env("E2E_TEST_STATUS_PAGE_URL"))
   : null;
+
+/*
+ * The setup token of the stack under test (ONEUPTIME_SETUP_TOKEN, #12837).
+ * Only a sign-up that holds it creates a new self-hosted server's first
+ * account, its admin, and such a server's register page draws its form only
+ * when opened with it (?setup=). Every sign-up these suites make carries it,
+ * so on a fresh stack whichever spec signs up first creates that account, as
+ * the first sign-up always did; a server that has an account ignores it.
+ * Empty when the stack has no token of its own, or only config.example.env's
+ * placeholder, which a server never takes as its token.
+ */
+export const SETUP_TOKEN: string = ((): string => {
+  const token: string = env("ONEUPTIME_SETUP_TOKEN").trim();
+
+  if (!token || token === "secret" || token.includes("please-change-this")) {
+    return "";
+  }
+
+  return token;
+})();
+
+// The register page of the stack under test, with its setup token.
+export const registerUrl: () => URL = (): URL => {
+  const url: URL = URL.fromString(BASE_URL.toString()).addRoute(
+    "/accounts/register",
+  );
+
+  return SETUP_TOKEN ? url.addQueryParam("setup", SETUP_TOKEN, true) : url;
+};
+
+// What a sign-up sends beside the account: the stack's setup token.
+export const setupTokenMiscData: () => { setupToken?: string } = (): {
+  setupToken?: string;
+} => {
+  return SETUP_TOKEN ? { setupToken: SETUP_TOKEN } : {};
+};

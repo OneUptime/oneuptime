@@ -149,6 +149,7 @@ Het manifest stelt deze functies in. Elke functie bereikt uw server via de getoo
 | Events | Vermeldingen, berichten, reacties en pins, bijvoorbeeld om een bericht als notitie op te slaan | `POST /api/slack/events` |
 | Het tabblad **Home** van de app | Je diensten en de open incidenten en waarschuwingen, met knoppen om een incident te melden, onderhoud te plannen, iemand op te roepen en te zien wie dienst heeft | `POST /api/slack/events` en `POST /api/slack/interactive` |
 | Een begroeting in elk kanaal waaraan de app wordt toegevoegd | Hoe je OneUptime AI een vraag stelt en waar je een meldingsregel toevoegt | `POST /api/slack/events` |
+| Horen dat de app is verwijderd | De Slack-kaart van het project zegt meteen **Werkt niet**, en de Projecteigenaar en de Projectbeheerder krijgen een e-mail | `POST /api/slack/events` |
 
 ### Afbeeldingen in berichten
 
@@ -171,6 +172,8 @@ Een app die is aangemaakt vóór `/oneuptime page` heeft dezelfde update nodig: 
 Een app die vóór het tabblad **Home** is gemaakt, heeft dezelfde update nodig: zolang hij die niet heeft, toont Slack geen tabblad **Home** voor de app, en plaatst de app geen begroeting in een kanaal waaraan hij wordt toegevoegd. De update zet het tabblad aan en abonneert de app op de events `app_home_opened` en `member_joined_channel`. Er komt geen scope bij, dus hoeft er niets opnieuw gekoppeld te worden.
 
 Een app die voor een hele organisatie op Slack Enterprise Grid is geïnstalleerd, heeft dezelfde update nodig om te horen wanneer een beheerder OneUptime aan een van de workspaces van de organisatie toevoegt of eruit verwijdert. De update abonneert de app op de events `team_access_granted` en `team_access_revoked`, en OneUptime leest de workspaces dan meteen opnieuw. Tot die tijd leest het ze opnieuw wanneer ze nodig zijn en meer dan 10 minuten geleden voor het laatst zijn gelezen, of wanneer iemand op de kaart **Slack-werkruimtes** op **Vernieuwen** klikt. Er komt geen scope bij, dus hoeft er niets opnieuw gekoppeld te worden.
+
+Een app die is gemaakt voordat OneUptime hoorde wanneer de app werd verwijderd, heeft dezelfde update nodig om dat meteen te zeggen. De update abonneert de app op de events `app_uninstalled` en `tokens_revoked`: wanneer de app uit een workspace wordt verwijderd, of het token van zijn bot wordt ingetrokken, zegt de Slack-kaart van elk project dat ermee verbonden is **Werkt niet**, en krijgen de Projecteigenaar en de Projectbeheerder een e-mail. Tot die tijd merkt OneUptime het pas bij het eerste bericht dat Slack weigert. Er komt geen scope bij, dus hoeft er niets opnieuw gekoppeld te worden.
 
 ## Netwerktoegang voor zelf gehoste installaties
 
@@ -249,6 +252,18 @@ Als Slack u terugstuurt en de verbinding niet tot stand is gekomen, toont de Sla
 | **"De verbinding is geannuleerd, dus er is niets gewijzigd."** | Het verzoek is in Slack niet toegestaan. Begin opnieuw en sta het toe. |
 | **"Slack is niet ingesteld op deze OneUptime-server."** | Stel `SLACK_APP_CLIENT_ID` en `SLACK_APP_CLIENT_SECRET` in (zie [Omgevingsvariabelen](#omgevingsvariabelen)) en start OneUptime opnieuw. |
 | **"OneUptime kon het verbinden niet afronden. Probeer het opnieuw."** | Slack antwoordde met een fout, of een verzoek of een schrijfactie mislukte bij het afronden. Het log van de OneUptime-server zegt welke. Probeer het opnieuw; blijft het gebeuren, controleer dan het log en de instellingen van de Slack-app. |
+
+### Wanneer OneUptime-gezondheid zegt dat de Slack-app niet werkt
+
+De instellingen van de Slack-app zijn die van de server, dus wanneer ze niet meer werken, werkt Slack in alle projecten tegelijk niet meer. OneUptime controleert ze terwijl Slack wordt gebruikt, en **OneUptime-gezondheid** en **Serverinstelling** in het Admin Dashboard zeggen wat er mis is, met de oplossing. `npm run doctor` toont dezelfde bevinding.
+
+| OneUptime-gezondheid zegt | Wat u moet doen |
+| --- | --- |
+| OneUptime weigert de verzoeken van Slack: hun handtekening komt niet overeen met `SLACK_APP_SIGNING_SECRET` | De verzoeken van Slack worden al 10 minuten of langer geweigerd, en sindsdien is er geen enkel aangenomen, dus knoppen, slash-commando's en events doen niets. Kopieer het **Signing Secret** opnieuw van de pagina **Basic Information** van de app, stel `SLACK_APP_SIGNING_SECRET` in en [pas de configuratie toe](#pas-de-configuratie-toe). De bevinding verdwijnt bij het volgende verzoek van Slack dat wel overeenkomt. |
+| Slack weigert de client-ID of het clientgeheim van de Slack-app | Slack antwoordde op een verbinding met `invalid_client_id` of `bad_client_secret`, dus geen enkel project kan Slack koppelen en niemand kan ermee inloggen. Kopieer de **Client ID** en het **Client Secret** opnieuw (het nieuwe, als u het opnieuw hebt gegenereerd), stel `SLACK_APP_CLIENT_ID` en `SLACK_APP_CLIENT_SECRET` in en pas de configuratie toe. De bevinding verdwijnt bij de volgende verbinding die wordt voltooid. |
+| De Slack-app is maar gedeeltelijk ingesteld | Sommige van de drie instellingen zijn ingesteld en andere niet. Stel alle drie in, zoals in [Omgevingsvariabelen](#omgevingsvariabelen). |
+
+Totdat Slack de server een verzoek stuurt, zoals een druk op een knop, zegt Serverinstelling dat de app nog niet is gecontroleerd, en een wijziging van de instellingen start de controle opnieuw. Een verzoek met een ontbrekende, ongeldige of verouderde handtekening wordt net als voorheen geweigerd en nooit meegeteld.
 
 ### Andere problemen
 

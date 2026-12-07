@@ -66,6 +66,9 @@ HelmChart
 # The air-gapped image bundle script, which the App image serves at
 # /install/air-gapped (packages/App/Dockerfile.tpl).
 !HelmChart/AirGap/install.sh
+# The diagnostic script of a Helm install, which the App image serves at
+# /install/diagnose (packages/App/Dockerfile.tpl).
+!HelmChart/Public/diagnose.sh
 Scripts
 # Every Node image runs this while it is built (see the script's header).
 !Scripts/Docker/UpdateNpmCli.js
@@ -75,6 +78,15 @@ Scripts
 # The App and Probe images fetch Data Security's names-and-addresses model
 # with this, checking each file against its pinned SHA-256.
 !Scripts/Docker/FetchDataSecurityModel.js
+# The quickstart's doctor and the modules it shares with npm run doctor,
+# which the App image carries for compose.quickstart.yml's doctor service.
+!Scripts/Install/QuickstartDoctor.js
+!Scripts/Install/DoctorFinding.js
+!Scripts/Install/DoctorOutput.js
+!Scripts/Install/DoctorReport.js
+!Scripts/Install/ServerFindings.js
+!Scripts/Install/StartOutput.js
+!Scripts/Install/UncheckedChecks.js
 .git
 GoSDK
 

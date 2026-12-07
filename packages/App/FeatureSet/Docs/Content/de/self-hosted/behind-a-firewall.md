@@ -21,6 +21,7 @@ Das Senden braucht nie eingehenden Zugriff: OneUptime verbindet sich von sich au
 | Jemand verknüpft sein Telegram-Konto | Telegram | Ja, oder Telegram abfragen und nichts freigeben |
 | Jemand klickt auf eine Schaltfläche in einer Slack- oder Microsoft-Teams-Nachricht | Slack oder Microsoft | Nein: Keiner von beiden veröffentlicht feste Adressen |
 | WhatsApp meldet, dass eine Nachricht zugestellt oder gelesen wurde | Meta | Nein: Meta veröffentlicht keine festen Adressen |
+| Der Maildienst des Servers meldet, dass eine E-Mail unzustellbar war, als Spam markiert oder zugestellt wurde | Amazon SNS, SendGrid, Mailgun, Postmark oder Resend | Nur wo der Maildienst die Adressen veröffentlicht, von denen er sendet |
 
 Ein selbst gehosteter Server spricht direkt mit diesen Anbietern, nie über die Server von OneUptime selbst, daher gibt es keine Liste von OneUptime-Adressen, die Sie freigeben müssten.
 
@@ -78,6 +79,10 @@ Wenn eine alarmierte Person bei einem Anruf die 1 drückt, um zu bestätigen, se
 ### WhatsApp
 
 Warnungen zu senden und zu bestätigen braucht keinen eingehenden Zugriff. Meta sendet Zustell- und Lesebestätigungen an `/api/notification/whatsapp/webhook`; ohne sie kann das WhatsApp-Protokoll von OneUptime nicht zeigen, ob eine Nachricht zugestellt oder gelesen wurde oder fehlgeschlagen ist, nachdem Meta sie angenommen hatte. Meta signiert jede Anfrage und veröffentlicht keine festen Adressen.
+
+### E-Mail
+
+Zum Senden von E-Mails ist nichts eingehend nötig. Um Unzustellbarkeitsmeldungen und Spam-Beschwerden zu lesen, sendet der Maildienst des Servers sie an `POST /api/notification/email/events/<mail service>`, etwa `/api/notification/email/events/sendgrid`; ohne sie bleibt eine E-Mail, die nach der Annahme durch den Maildienst unzustellbar war, im E-Mail-Protokoll auf **Erfolg**. Jeder Maildienst signiert seine Ereignisse, und OneUptime lehnt jedes Ereignis ab, das nicht mit dem signiert ist, was Sie gespeichert haben: siehe [Unzustellbarkeitsmeldungen und Spam-Beschwerden lesen](/docs/emails/email-providers#unzustellbarkeitsmeldungen-und-spam-beschwerden-lesen).
 
 ### Slack und Microsoft Teams
 

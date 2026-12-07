@@ -121,7 +121,7 @@ En server med et sertifikat den har signert selv, eller som din egen CA har sign
 Når mange trinn kaller tjenester som din egen CA har signert, lagrer du sertifikatet dens i en [runbook-variabel](/docs/runbooks/variables) og skriver bare `{{global.variables.INTERNAL_CA}}` i **CA-sertifikat**. Trinnet leser variabelen hver gang det kjører, så når CA-en endres, endrer du variabelen én gang. En vanlig variabel er nok, siden et sertifikat ikke er en hemmelighet; en hemmelig fungerer også, og skjules i det trinnet registrerer. En variabel som ikke finnes, eller som ikke inneholder noe sertifikat, får trinnet til å feile før noe sendes, og feilen nevner variabelen. Så lenge **Tillat selvsignerte sertifikater** er på, leser ikke trinnet variabelen.
 
 > [!TIP]
-> For heller å stole på din egen CA for alle forespørsler på én gang, monitorer inkludert, setter en selvhostet installasjon `NODE_EXTRA_CA_CERTS` på containerne sine.
+> For heller å stole på din egen CA for alle forespørsler på én gang, monitorer inkludert, setter en selvhostet installasjon `TRUSTED_CA_CERTIFICATES_FILE` på Docker Compose, eller `ssl.trustedCaBundle` på Kubernetes. Se [Stol på din egen sertifiseringsinstans](/docs/self-hosted/private-network-access#stol-på-din-egen-sertifiseringsinstans).
 
 Gjennom API-et og Terraform er bryteren `allowSelfSignedCertificates` i trinnets konfigurasjon, `true` eller `false`, og CA-sertifikatet er dens `caCertificate`: PEM-en som tekst, eller én variabelreferanse alene. En lagring avvises når `caCertificate` er ingen av delene, eller inneholder en privat nøkkel.
 

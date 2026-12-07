@@ -204,6 +204,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       announcementApiPath: PUBLIC_PAGE,
       episodesListApiPath: PUBLIC_PAGE,
       episodeApiPath: PUBLIC_PAGE,
+      /*
+       * #12976: the address check's bodies, sent to HOST through the proxy
+       * in front of OneUptime and counted, never kept: what it reads is how
+       * a request arrives, which is not a product's.
+       */
+      "`${new this.entityType() .getCrudApiPath() ?.toString()}/custom-domain-readiness/:proof`":
+        OUTSIDE,
     },
   },
   /*
@@ -1503,12 +1510,47 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         /*
          * #9762: clearing the sign-in settings of everyone the server's SSO
          * requirement covers. (Help and Support moved to ee/Server/HelpAndSupport.)
+         * #12787: Send Test, on the Emails page's Outage Notifications card.
+         * #12789: its alert destinations - add one, remove one, and Send
+         * Test to one.
          */
-        "packages/Common/Server/API/GlobalConfigAPI.ts": 7,
-        "packages/Common/Server/API/ProbeAPI.ts": 1,
+        "packages/Common/Server/API/GlobalConfigAPI.ts": 11,
+        /*
+         * #12952: Move Monitors, a master admin's move of every monitor of
+         * one global probe to another, beside the global probes' list.
+         * #12954: Add to Existing Monitors, a master admin's adding of one
+         * global probe to the monitors made before it, beside it.
+         */
+        "packages/Common/Server/API/ProbeAPI.ts": 3,
         "packages/Common/Server/API/RunnerAPI.ts": 1,
         "packages/Common/Server/API/OpenSourceDeploymentAPI.ts": 2,
-        "packages/App/API/AdminHealth.ts": 3,
+        /*
+         * #12778: a master admin running the Network check from the Health
+         * page. #12933: a master admin retrying or discarding a queue's
+         * failed jobs from it. #12797: the support bundle asked on the
+         * server itself, with the cluster key alone, by npm run doctor --
+         * --bundle and ./diagnose.sh --bundle - it only reads, of no one
+         * product. #12802: a master admin running a finding's fix (turning
+         * on ClickHouse pruning, a test email, retrying failed jobs, the
+         * pending migrations, killing a mutation, ending a blocking
+         * process). #12820: what the scheduled doctor saw on the server or
+         * in the cluster, posted with the cluster key alone by npm run
+         * doctor -- --report and the chart's doctor CronJob - the server's
+         * own health, of no one product. #12976: `npm run doctor` and
+         * diagnose.sh running the address check, with the cluster key.
+         */
+        "packages/App/API/AdminHealth.ts": 10,
+        /*
+         * #12835: a master admin raising one kind of service's log level
+         * for a while, and ending the raise early (OneUptime Health >
+         * Diagnostic Logs): the server's own logging, of no one product.
+         */
+        "packages/App/API/AdminLogLevel.ts": 2,
+        /*
+         * #12833: Monitor This OneUptime, a master admin turning on or off
+         * the project that watches this OneUptime (Settings).
+         */
+        "packages/App/API/AdminSelfMonitoring.ts": 1,
         "packages/App/FeatureSet/Notification/API/BroadcastEmail.ts": 2,
         /*
          * #7380: Notification/API/ServerAwsIdentity.ts, beside it, registers
@@ -1545,9 +1587,20 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Notification/API/Call.ts": 4,
         "packages/App/FeatureSet/Notification/API/SMS.ts": 3,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
+        /*
+         * #12950: the server's mail service posts its bounces, spam
+         * complaints and deliveries, signed by it, for every product's email.
+         */
+        "packages/App/FeatureSet/Notification/API/EmailEvents.ts": 1,
         "packages/App/FeatureSet/Notification/API/Webhook.ts": 1,
-        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 3,
-        "packages/App/FeatureSet/Notification/API/Telegram.ts": 3,
+        /*
+         * #13268 and #13173: the Admin Dashboard's set-up of the server's own
+         * WhatsApp and Telegram - connect, check the connection or the bot,
+         * the webhook, the templates - for a master admin only, as its test
+         * send is: how every product's messages go, of no one product.
+         */
+        "packages/App/FeatureSet/Notification/API/WhatsApp.ts": 7,
+        "packages/App/FeatureSet/Notification/API/Telegram.ts": 7,
         "packages/App/FeatureSet/Notification/API/PushRelay.ts": 2,
         /*
          * #7378: SMTPConfig.ts also registers GET /aws-role-setup - what a

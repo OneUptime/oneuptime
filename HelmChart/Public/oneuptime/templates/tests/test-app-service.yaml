@@ -1,0 +1,35 @@
+{{- /*
+  The Service the `helm test` pod (test.yaml) asks an app pod through. Unlike
+  the app's own Services it also reaches app pods that are not ready
+  (publishNotReadyAddresses): an app pod that cannot reach PostgreSQL or Valkey
+  is not ready, so the app Service has no address for it, and it is the one to
+  ask what is wrong. A hook like the Pod (weighted before it), it exists while
+  helm test runs and is deleted when the test passes; after a test that fails,
+  the next helm test replaces it.
+*/ -}}
+{{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-test-app" $.Release.Name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: test
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  type: ClusterIP
+  publishNotReadyAddresses: true
+  ports:
+    - name: http
+      port: {{ $.Values.app.ports.http }}
+      targetPort: {{ $.Values.app.ports.http }}
+      protocol: TCP
+  selector:
+    app: {{ printf "%s-%s" $.Release.Name "app" }}
+{{- end }}

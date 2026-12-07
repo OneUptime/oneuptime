@@ -132,5 +132,5 @@ Telegram leverer bare webhooks til offentlige HTTPS-endepunkter med et klarert T
 - [Varslingsmetoder](/docs/notifications/notification-methods): Hvordan vakthavende kobler til og bekrefter Telegram-kontoene sine.
 - [Bak en VPN eller brannmur](/docs/self-hosted/behind-a-firewall#telegram): Hold OneUptime unna det offentlige internettet mens du bruker Telegram-varsler.
 - [Telegram-arbeidsflytsteg](/docs/integrations/telegram): Send varsel- og hendelsesoppdateringer til en Telegram-gruppe eller -kanal fra en arbeidsflyt.
-- [Metrikker for varslingslevering](/docs/self-hosted/notification-delivery-metrics): Mål leveringsrater og feil for Telegram.
+- [Målinger for varslingslevering](/docs/self-hosted/notification-delivery-metrics): Mål leveringsrater og feil for Telegram.
 :::

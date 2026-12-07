@@ -31,6 +31,9 @@ import OneUptimeDate from "../../../Types/Date";
 import PromptText from "../../../Utils/AI/PromptText";
 import BlockedProjectNotifications from "../Notification/BlockedProjectNotifications";
 import WorkspaceDeliveryMetrics from "./WorkspaceDeliveryMetrics";
+import WorkspaceBrokenState, {
+  WorkspacePostOutcome,
+} from "./WorkspaceBrokenState";
 import ProductBrandingText from "../ProductBrandingText";
 
 export interface WorkspaceChannelMessage {
@@ -388,6 +391,9 @@ export default class WorkspaceUtil {
       );
     }
 
+    // How each post went, for the connections and the rules (#12939).
+    const outcomes: Array<WorkspacePostOutcome> = [];
+
     for (const messagePayloadByWorkspace of data.messagePayloadsByWorkspace) {
       const workspaceType: WorkspaceType =
         messagePayloadByWorkspace.workspaceType;
@@ -398,8 +404,19 @@ export default class WorkspaceUtil {
        * it or make an earlier post look failed: each payload is a different
        * channel, often in a different workspace (#9094).
        */
+      /*
+       * The connection posted with, and what the post answered or threw:
+       * written on the connection and on the rules whose channels they were
+       * once every post of the message is made (WorkspaceBrokenState,
+       * #12939).
+       */
+      let projectAuthToken: WorkspaceProjectAuthToken | null = null;
+      let sent: WorkspaceSendMessageResponse | null = null;
+      let hasThrown: boolean = false;
+      let thrown: unknown = undefined;
+
       try {
-        const projectAuthToken: WorkspaceProjectAuthToken | null =
+        projectAuthToken =
           await WorkspaceProjectAuthTokenService.getProjectAuth({
             projectId: data.projectId,
             workspaceType: workspaceType,
@@ -456,8 +473,12 @@ export default class WorkspaceUtil {
             workspaceMessagePayload: messagePayloadByWorkspace,
           });
 
+        sent = result;
         responses.push(result);
       } catch (err) {
+        hasThrown = true;
+        thrown = err;
+
         logger.error(
           `Error posting message to ${workspaceType} as bot`,
           workspaceLogAttributes,
@@ -486,6 +507,23 @@ export default class WorkspaceUtil {
           ],
         });
       }
+
+      if (projectAuthToken && (sent || hasThrown)) {
+        outcomes.push({
+          workspaceType: workspaceType,
+          connection: projectAuthToken,
+          payload: messagePayloadByWorkspace,
+          ...(sent ? { response: sent } : { thrown: thrown }),
+        });
+      }
+    }
+
+    // Never throws: what was posted stands whatever it does.
+    if (outcomes.length > 0) {
+      await WorkspaceBrokenState.recordPosts({
+        projectId: data.projectId,
+        posts: outcomes,
+      });
     }
 
     logger.debug(

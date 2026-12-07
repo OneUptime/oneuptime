@@ -47,7 +47,7 @@ Esta página explica qué incluye cada edición, cómo ejecutar la Enterprise Ed
 | Listas de IP permitidas para páginas de estado, paneles públicos y formularios | No | Sí | Plan Scale y superiores |
 | Controles de acceso de las páginas de estado: cuánto tiempo siguen con la sesión iniciada los lectores de una página de estado privada, y quién puede suscribirse | No | Sí | Plan Scale y superiores |
 | Ocultar «Powered by OneUptime» en las páginas de estado | No | Sí | Plan Scale y superiores |
-| Paneles **Health** de la administración: resumen de la instancia, colas en segundo plano, logs de la instancia, PostgreSQL, Valkey, clúster de ClickHouse, logs de diagnóstico e ingesta de telemetría | No | Sí | No aplica |
+| Paneles **Health** de la administración: resumen de la instancia, colas en segundo plano, PostgreSQL, Valkey, clúster de ClickHouse, logs de diagnóstico e ingesta de telemetría | No | Sí | No aplica |
 | **Query Console** de la administración | No | Sí | No disponible |
 | Alertas de salud de PostgreSQL y Valkey (Redis) | No | Sí | No aplica |
 | [Copias de seguridad](/docs/installation/backups) de PostgreSQL y ClickHouse en un almacenamiento propio, según una programación, con restauración | No | Sí | No aplica |
@@ -55,7 +55,8 @@ Esta página explica qué incluye cada edición, cómo ejecutar la Enterprise Ed
 | [Duración de la sesión](/docs/self-hosted/session-length): cuánto tiempo permanecen las personas con la sesión iniciada, y cuánto tiempo sin usar OneUptime | No | Sí | No aplica |
 | [Ayuda y soporte](/docs/self-hosted/help-and-support): dirige el correo de soporte, el chat, los enlaces de ayuda, los comentarios, los avisos de la app móvil y los mensajes de inicio de sesión a tu propio equipo | No | Sí | No aplica |
 | Vista de capacidad de ClickHouse, alertas de capacidad y depuración automática del disco | Sí | Sí | No aplica |
-| Estado de las migraciones, paquete de soporte y sondas globales en el panel de administración | Sí | Sí | No aplica |
+| Estado de OneUptime: lo que necesita atención, la capacidad con alertas por correo, los avisos de caídas y el registro de salud | Sí | Sí | No aplica |
+| El estado de las migraciones, el paquete de soporte, los registros de diagnóstico, las sondas globales, las esperas de bloqueo de PostgreSQL, por qué fallaron los trabajos en segundo plano, lo que necesitó atención y cuándo, y lo que cambió en el servidor, en el Admin Dashboard | Sí | Sí | No aplica |
 | Gestión de la licencia Enterprise, de los puestos y de las instancias | No | Sí | No aplica |
 
 El inicio de sesión único incluye «Require SSO to sign in» para proyectos, páginas de estado privadas y toda la instancia, en ambas ediciones.

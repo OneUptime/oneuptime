@@ -763,10 +763,10 @@ describe("installing with Docker Compose", () => {
   test("npm start ends with the status check, which says OneUptime is up only once the backend holds ready", () => {
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    // Then only the doctor's quiet run, which says what needs attention (#6826).
+    // Then only the doctor's quiet run, which says what needs attention (#6826); its full run when the check fails (#12806).
     expect(
       packageJson.scripts.start.endsWith(
-        "&& npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
     expect(packageJson.scripts["status-check"]).toContain(
@@ -788,12 +788,25 @@ describe("installing with Docker Compose", () => {
     },
   );
 
-  test("the first account to sign up becomes the instance's admin", () => {
-    expect(read("packages/Common/Server/Services/UserService.ts")).toContain(
-      "data.user.isMasterAdmin = await this.isInstanceAwaitingFirstUser();",
+  /*
+   * #12837: the first account becomes the instance's admin, and only a
+   * sign-up that holds the server's setup token creates it. npm start prints
+   * the link that holds it once OneUptime is up (Tests/Scripts/status-check.sh).
+   */
+  test("only the sign-up link npm start prints creates the first account, the instance's admin", () => {
+    const userService = read("packages/Common/Server/Services/UserService.ts");
+    const statusCheck = read("Tests/Scripts/status-check.sh");
+
+    expect(userService).toContain(
+      "FirstAdminSetupToken.assertMatches(data.setupToken);",
+    );
+    expect(userService).toContain("data.user.isMasterAdmin = isFirstAccount;");
+    expect(statusCheck).toContain("/accounts/register?setup=$(url_encode");
+    expect(statusCheck.indexOf("/accounts/register?setup=")).toBeGreaterThan(
+      statusCheck.indexOf("OneUptime is up!"),
     );
     expect(ENGLISH.text).toContain(
-      "open `http://localhost`, or your server's address, and sign up. The first account becomes the instance's admin.",
+      "it prints the sign-up link that creates the instance's admin account, on `http://localhost` or your server's address: open it and sign up. Only that link, which holds your server's setup token, can create the first account.",
     );
   });
 

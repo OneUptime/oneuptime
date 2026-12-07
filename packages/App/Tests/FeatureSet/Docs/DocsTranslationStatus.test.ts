@@ -2,6 +2,7 @@ import DocsTranslations, {
   ENGLISH_COPY_SHARE,
   UNTRANSLATED_PAGE_MARKER,
   getSentences,
+  getWrittenPart,
   isEnglishCopy,
 } from "../../../FeatureSet/Docs/Utils/Translations";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
@@ -358,7 +359,9 @@ describe("the languages a docs page is written in", () => {
 
     for (const copy of copies) {
       const english: Set<string> = new Set(getSentences(copy.english));
-      const sentences: Array<string> = getSentences(copy.markdown);
+      const sentences: Array<string> = getSentences(
+        getWrittenPart(copy.markdown),
+      );
 
       if (sentences.length === 0) {
         continue;

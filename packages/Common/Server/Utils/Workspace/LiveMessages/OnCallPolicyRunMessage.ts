@@ -85,6 +85,7 @@ import { isOnCallPolicyStartedByHand } from "../../../../Types/OnCallDutyPolicy/
 import { isOnCallObserverPage } from "../../../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import { isOnCallPageAgainRun } from "../../../../Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import { isOnCallEmptyLevelMovedOnAtOnce } from "../../../../Types/OnCallDutyPolicy/OnCallEmptyLevel";
+import { isOnCallLevelNotDeliveredMessage } from "../../../../Types/OnCallDutyPolicy/OnCallUndeliveredLevel";
 import { MarkdownText } from "../../../../Utils/Markdown/FeedMarkdown";
 import OnCallPolicyRunMessageView, {
   ON_CALL_RUN_NOT_PAGED,
@@ -1474,6 +1475,17 @@ export default class OnCallPolicyRunMessage {
        * is on, has nothing to say of it.
        */
       if (isOnCallLevelSkippedByEscalationMessage(step.statusMessage)) {
+        continue;
+      }
+
+      /*
+       * A level none of whose pages was delivered, which the run moved on
+       * from at once (OnCallUndeliveredLevel): the people it paged each have
+       * a step of their own, and their notifications say how each failed.
+       * Its line adds nobody, and the message names the level the run moved
+       * on to.
+       */
+      if (isOnCallLevelNotDeliveredMessage(step.statusMessage)) {
         continue;
       }
 

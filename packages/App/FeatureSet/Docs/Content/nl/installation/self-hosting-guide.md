@@ -44,6 +44,8 @@ npm start
 ```
 
 **Het is gelukt als** `npm start` eindigt met **OneUptime is up!** en het adres om te openen. De eerste start duurt enkele minuten, terwijl Docker de images downloadt. Stopt `npm start` eerder, dan zegt het wat u moet wijzigen. [Docker Compose](/docs/installation/docker-compose) heeft alle details.
+
+Alleen om OneUptime uit te proberen start de [zelfstandige snelstart](/docs/installation/docker-compose#zelfstandige-snelstart-geen-clone-geen-nodejs) het vanuit één bestand, zonder clone en zonder Node.js, maar zonder de scripts die het bijwerken, er een back-up van maken en het controleren.
 @tab Kubernetes
 Maak een `values.yaml` met uw domeinnaam of IP-adres, zonder `http://`:
 
@@ -77,6 +79,8 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 ```
 
 Draait u al een reverse proxy, zoals Caddy, Nginx of een load balancer? Houd `PROVISION_SSL=false`, zet `HTTP_PROTOCOL=https` en `TRUSTED_PROXY_HOPS=2`, en lees [Uw eigen reverse proxy gebruiken](/docs/installation/docker-compose#uw-eigen-reverse-proxy-gebruiken).
+
+Hebt u al een certificaat, van uw eigen certificeringsinstantie, een wildcardcertificaat of een dat u hebt gekocht? Houd `PROVISION_SSL=false` en lees [Uw eigen certificaat gebruiken](/docs/installation/docker-compose#uw-eigen-certificaat-gebruiken).
 @tab Kubernetes
 Zet deze waarden in `values.yaml` en pas ze daarna toe:
 
@@ -91,20 +95,22 @@ ssl:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-Om TLS in plaats daarvan bij een eigen ingress controller te laten eindigen, laat u `ssl.provision` uit en zet u alleen `httpProtocol: https`.
+Wilt u TLS liever beëindigen bij een eigen ingress-controller, laat dan `ssl.provision` uit, stel `httpProtocol: https` in, en stel `ingress.enabled: true` in met de `ingress.className` van uw controller. De chart maakt de Service van zijn gateway dan intern en stelt `trustedProxyHops` in, zodat OneUptime het eigen adres van elke bezoeker ziet.
+
+Wilt u in plaats daarvan een certificaat serveren dat u al hebt, laat dan `ssl.provision` uit en noem in `ssl.certificate.existingSecret` een `kubernetes.io/tls`-Secret dat het bevat: zie [Uw eigen certificaat gebruiken](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
 :::
 
-**Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam.
+**Het is gelukt als** `https://oneuptime.example.com` opent zonder certificaatwaarschuwing. Het eerste certificaat komt meestal binnen een paar minuten. Probeert u OneUptime op `localhost`? Sla deze stap over: een certificaat vraagt een domeinnaam. Vanaf dan controleert OneUptime-gezondheid in het Admin Dashboard het certificaat dat mensen op dit adres krijgen, wie het ook aanbiedt, en mailt het de hoofdbeheerders wanneer browsers het weigeren of wanneer het bijna verloopt. Een server die zijn eigen adres niet kan openen, achter hairpin-NAT of split DNS, zegt dat hij het niet kon controleren: een SSL-certificaatmonitor op het adres, in welk project ook, bewaakt het certificaat dan van buitenaf.
 
 ## Het beheerdersaccount aanmaken
 
-Open uw adres, zoals `https://oneuptime.example.com`, en registreer u. Het eerste account op een nieuwe server wordt de hoofdbeheerder ervan, die het Admin Dashboard op `/admin` kan openen.
+Open de registratielink met het installatietoken van uw server, en maak een account aan. Het eerste account op een nieuwe server wordt de hoofdbeheerder ervan, die het Admin Dashboard op `/admin` kan openen. Alleen die link kan het aanmaken: een registratie zonder het token wordt geweigerd. Met Docker Compose toont `npm start` de link zodra OneUptime draait, en `npm run status-check` toont hem opnieuw. Met de Helm-chart toont `helm install` de opdracht die hem uitleest. Wilt u dat OneUptime het account bij het starten zelf aanmaakt, zie dan [Docker Compose](/docs/installation/docker-compose) of [Kubernetes en Helm](/docs/installation/kubernetes).
 
 **Het is gelukt als** `/admin` het Admin Dashboard opent. Zolang e-mail, HTTPS of de keuze over registraties nog openstaan, opent het op **Rond de inrichting van deze server af**.
 
 ## De server afmaken
 
-De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina.
+De pagina **Serverinstelling** van het Admin Dashboard, op `/admin/setup`, somt op wat een nieuwe server nodig heeft, het belangrijkste eerst. E-mail, HTTPS en wie zich mag registreren zijn verplicht. Tweefactorauthenticatie voor elke hoofdbeheerder, sms en oproepen, een globale sonde, back-ups en updatecontroles worden aanbevolen: elke hoofdbeheerder zet tweefactorauthenticatie aan in het eigen profiel in het Dashboard, en tot die tijd noemen de checklist en de pagina OneUptime-gezondheid wie dat nog niet heeft gedaan. Elk punt heeft een knop die de plek opent waar het wordt ingesteld, en `npm start` eindigt met het adres van deze pagina. Eén keer per dag, en binnen vijf minuten nadat hun instellingen zijn opgeslagen, vraagt OneUptime de providers van e-mail, sms en oproepen, WhatsApp en Telegram of ze de inloggegevens van deze server nog accepteren, zonder iets te versturen. Deze pagina en de instellingenpagina's van WhatsApp en Telegram zeggen wanneer ze voor het laatst zijn gecontroleerd, en een kanaal waarvan de provider ze weigerde, staat als mislukt, in de woorden van de provider, zoals in OneUptime-gezondheid.
 
 :::steps
 ### E-mail instellen
@@ -143,7 +149,7 @@ Hij controleert elke container, `config.env`, of `HOST` deze server bereikt, het
 Voer het diagnosescript van de chart uit tegen uw cluster, zoals de [probleemoplossingsgids van de chart](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md#run-it) laat zien. Het leest alleen, en eindigt met een samenvatting van wat het vond, het ergste eerst.
 :::
 
-**Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. Op Kubernetes heeft de samenvatting geen enkele bevinding `CRITICAL`.
+**Het is gelukt als** de doctor eindigt met **Everything looks right.** en stopt met `0`. Hij stopt met `1` als er iets te verhelpen is, en met `2` als hij zijn controles niet kon uitvoeren. Op Kubernetes stopt het diagnosescript op dezelfde manier: met `0` als de samenvatting geen bevinding `CRITICAL` heeft en elke controle is uitgevoerd, met `1` als er iets te verhelpen is, en met `2` als het een controle niet kon uitvoeren, die de samenvatting dan onder `COULD NOT CHECK` noemt.
 
 ## Iets bewaken en gealarmeerd worden
 

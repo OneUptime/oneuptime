@@ -1,11 +1,11 @@
 {{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $.Values)) "true" }}
 {{- if and $twEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $twEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "telemetryWriter" "Configured" $.Values.telemetryWriter.resources) | fromYaml }}
-{{- $twExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.telemetryWriter.extraVolumes) }}
-{{- $twExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.telemetryWriter.extraVolumeMounts) }}
+{{- $twExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.telemetryWriter.extraVolumes "Root" $) }}
+{{- $twExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.telemetryWriter.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
-{{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv) }}
+{{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv "Root" $) }}
 # OneUptime telemetry-writer Deployment
 #
 # Runs the SAME image as `app` (App/Index.ts) but as the "telemetry writer"
@@ -68,6 +68,7 @@ spec:
         appname: oneuptime
     spec:
       terminationGracePeriodSeconds: {{ include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" $.Values.telemetryWriter.terminationGracePeriodSeconds "Default" 90) }}
+      enableServiceLinks: false
       {{- with (include "oneuptime.serviceAccountName" $) }}
       serviceAccountName: {{ . | quote }}
       {{- end }}
@@ -75,13 +76,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.telemetryWriter.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.telemetryWriter.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.telemetryWriter.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.telemetryWriter.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.telemetryWriter.hostAliases | nindent 8 }}
@@ -107,11 +102,9 @@ spec:
         {{- . | nindent 8 }}
         {{- end }}
       {{- end }}
-      initContainers:
-        # The telemetry writer connects to PostgreSQL as it starts: wait for it
-        # here rather than exit and restart while it starts
-        # (oneuptime.postgres.runtimeWaitInitContainer).
-        {{- include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Values" $.Values "Release" $.Release "ServiceName" "telemetry-writer" "ImageName" "app" "SecurityContext" ($.Values.telemetryWriter.containerSecurityContext | default $.Values.containerSecurityContext)) | nindent 8 }}
+      # No init container waits for PostgreSQL: the telemetry writer waits for
+      # its datastores itself, live and not ready, and says which and why
+      # (#12920).
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "telemetry-writer" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "telemetry-writer"  }}
@@ -148,18 +141,16 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.telemetryWriter.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.telemetryWriter.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.telemetryWriter.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" . | nindent 12 }}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "LogLevel" $.Values.telemetryWriter.logLevel) | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "telemetry-writer")) | nindent 12 }}
             {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.telemetryWriter.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" false) | nindent 12 }}
             {{- end }}
@@ -187,6 +178,9 @@ spec:
               value: "false"
             - name: DISABLE_TELEMETRY
               value: {{ $.Values.telemetryWriter.disableTelemetryCollection | quote }}
+            {{- with (include "oneuptime.metrics.env" (dict "Values" $.Values "DisableTelemetry" $.Values.telemetryWriter.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.telemetryWriter.enableProfiling | quote }}
             # Admission cap for concurrently-served insert requests; beyond it
@@ -221,6 +215,8 @@ spec:
             - name: CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS
               value: {{ $.Values.telemetryWriter.clickhouseIngestMaxOpenConnections | default ($.Values.telemetryWriter.clickhouseMaxOpenConnections | default 100) | squote }}
             {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.telemetryWriter.nodeMaxHeapMb "Resources" $twEffResources) | nindent 12 }}
+            {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.telemetryWriter.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $.Values.telemetryWriter.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $twExtraEnv) | nindent 12 }}
+            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $twExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $twExtraEnv }}
             {{- $twExtraEnv | nindent 12 }}
             {{- end }}
@@ -237,6 +233,9 @@ spec:
             - containerPort: {{ $.Values.telemetryWriter.ports.http }}
               protocol: TCP
               name: http
+            {{- with (include "oneuptime.metrics.containerPort" (dict "Values" $.Values "DisableTelemetry" $.Values.telemetryWriter.disableTelemetryCollection)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if $twEffResources }}
           resources:
             {{- toYaml $twEffResources | nindent 12 }}

@@ -14,6 +14,7 @@ import {
 } from "Common/Tests/Server/TestingUtils/InMemoryRepository";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import { HELP_AND_SUPPORT_SEED_VARIABLES } from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
+import { CLICKHOUSE_CAPACITY_SEED_VARIABLES } from "Common/Types/InstanceCapacity/ClickhouseCapacitySeed";
 import FakeEnterpriseModule, {
   installFakeEnterpriseModule,
   uninstallEnterpriseModule,
@@ -82,6 +83,8 @@ const SMTP_VARIABLES: ReadonlyArray<string> = [
   "DISABLE_SIGNUP",
   // Help and Support from the configuration (#10938), cleared like the rest.
   ...Object.values(HELP_AND_SUPPORT_SEED_VARIABLES),
+  // The ClickHouse page's settings from the configuration (#12783).
+  ...Object.values(CLICKHOUSE_CAPACITY_SEED_VARIABLES),
 ];
 
 const SETTINGS_ID: string = ObjectID.getZeroObjectID().toString();
@@ -439,5 +442,116 @@ describe("a fresh server's Help and Support, from its configuration", () => {
 
     expect(seedSpy).toHaveBeenCalledTimes(1);
     expect(fake.seedHelpAndSupportCount).toBe(1);
+  });
+});
+
+/*
+ * A NEW SERVER'S CLICKHOUSE PAGE, FROM ITS CONFIGURATION (#12783).
+ *
+ * clickhouseCapacity in the Helm chart, or CLICKHOUSE_CAPACITY_* and
+ * CLICKHOUSE_DATA_PRUNING_* in config.env, set the ClickHouse page of
+ * OneUptime Health on a new server - pruning turned on without a click -
+ * through the real GlobalConfigService, which checks them as the page
+ * does. A value the page would refuse is left out and logged, and the
+ * rest are still set; a write that fails never fails the migration.
+ */
+describe("a fresh server's ClickHouse page, from its configuration", () => {
+  const CLICKHOUSE_COLUMNS: ReadonlyArray<string> = Object.keys(
+    CLICKHOUSE_CAPACITY_SEED_VARIABLES,
+  );
+
+  function clickhouseColumnsOf(row: StoredRow): StoredRow {
+    const columns: StoredRow = {};
+
+    for (const column of CLICKHOUSE_COLUMNS) {
+      if (row[column] !== undefined) {
+        columns[column] = row[column];
+      }
+    }
+
+    return columns;
+  }
+
+  test("nothing configured: nothing written, so the page keeps its defaults", async () => {
+    const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
+      defaultRow(),
+    ]);
+
+    await new UpdateGlobalConfigFromEnv().migrate();
+
+    expect(clickhouseColumnsOf(table.get(SETTINGS_ID)!)).toEqual({});
+  });
+
+  test("configured: pruning on from the first start, and the threshold the email goes out from", async () => {
+    process.env["CLICKHOUSE_DATA_PRUNING_ENABLED"] = "true";
+    process.env["CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT"] = "85";
+    process.env["CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT"] = "75";
+    process.env["CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT"] = "70";
+
+    const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
+      defaultRow(),
+    ]);
+
+    await new UpdateGlobalConfigFromEnv().migrate();
+
+    expect(clickhouseColumnsOf(table.get(SETTINGS_ID)!)).toEqual({
+      clickhouseCapacityNotificationThresholdPercent: 70,
+      clickhouseDataPruningEnabled: true,
+      clickhouseDataPruningThresholdPercent: 85,
+      clickhouseDataPruningTargetPercent: 75,
+    });
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("CLICKHOUSE_DATA_PRUNING_ENABLED"),
+    );
+  });
+
+  test("a value the page would refuse is left out and said, and the rest still set", async () => {
+    process.env["CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED"] = "False";
+    process.env["CLICKHOUSE_DATA_PRUNING_ENABLED"] = "yes";
+    // Above the pruning trigger, 90% unless set: it would prune nothing.
+    process.env["CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT"] = "95";
+
+    const table: InMemoryTable = useInMemoryTable(GlobalConfigService, [
+      defaultRow(),
+    ]);
+
+    await new UpdateGlobalConfigFromEnv().migrate();
+
+    expect(clickhouseColumnsOf(table.get(SETTINGS_ID)!)).toEqual({
+      clickhouseCapacityNotificationEnabled: false,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("CLICKHOUSE_DATA_PRUNING_ENABLED=yes"),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT=95"),
+    );
+  });
+
+  test("a write that fails is logged, and the migration still finishes", async () => {
+    process.env["CLICKHOUSE_DATA_PRUNING_ENABLED"] = "true";
+
+    const update: SpyInstance<typeof GlobalConfigService.updateOneById> = jest
+      .spyOn(GlobalConfigService, "updateOneById")
+      .mockImplementation(async (input: { data: unknown }): Promise<number> => {
+        if (
+          (input.data as Record<string, unknown>)[
+            "clickhouseDataPruningEnabled"
+          ] !== undefined
+        ) {
+          throw new Error("database went away");
+        }
+
+        return 1;
+      });
+
+    await expect(
+      new UpdateGlobalConfigFromEnv().migrate(),
+    ).resolves.toBeUndefined();
+
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("CLICKHOUSE_DATA_PRUNING_ENABLED"),
+    );
   });
 });

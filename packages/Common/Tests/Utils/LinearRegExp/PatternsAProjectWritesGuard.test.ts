@@ -138,6 +138,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom: "the address prefixes its callers name: monitor, workflow",
   },
   {
+    file: "packages/Common/Server/Utils/SecretPatterns.ts",
+    count: 2,
+    builtFrom:
+      "the patterns of SecretPatterns.json, the repository's own list of the setting names that hold secrets and the secrets found in text, which the support bundles share (#12797): written by OneUptime, never by a project's people, and held by SecretPatterns.test.ts and TokenPatternsGuard",
+  },
+  {
     file: "packages/Common/Server/Utils/Telemetry/ExceptionGrouping.ts",
     count: 1,
     builtFrom:
@@ -319,6 +325,12 @@ const LISTED: ReadonlyArray<ListedFile> = [
  * pattern written in the file: what each file's calls read as a pattern.
  */
 const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
+  {
+    file: "packages/App/FeatureSet/Notification/Services/EmailEvents/EmailEventReader.ts",
+    count: 1,
+    builtFrom:
+      "the SMTP status code patterns the file writes (ENHANCED_CODE, REPLY_CODE), pattern literals of bounded quantifiers, run over what a mail service said of a bounce (#12950)",
+  },
   {
     file: "packages/Common/Server/Utils/AI/Eval/Benchmark/BenchmarkScorer.ts",
     count: 1,

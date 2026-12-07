@@ -197,7 +197,7 @@ What differs from a stock install:
 | PostgreSQL | `postgres:latest` | `opensource/postgres/postgresql:17.11`, as user 1001 |
 | ClickHouse | `clickhouse/clickhouse-server:26.7` | `opensource/clickhouse:26.3.20.7`, as user 998 |
 | Valkey | `valkey/valkey:9.1-alpine` | `opensource/valkey-io/valkey:9.1.3`, as user 1001 |
-| kubectl, for the cleanup CronJobs (off by default) | `bitnami/kubectl:latest` | `opensource/kubernetes/kubectl:v1.36.6` |
+| kubectl, for the chart's kubectl Jobs: the hook that grows a volume, the cleanup CronJobs (off by default) and others | the Runner image, `oneuptime/runner:<version>` | `opensource/kubernetes/kubectl:v1.36.6` |
 | `helm test` | runs `oneuptime/test` | off: that image is not on Iron Bank |
 
 - **For new installs.** An existing install's data cannot move onto these

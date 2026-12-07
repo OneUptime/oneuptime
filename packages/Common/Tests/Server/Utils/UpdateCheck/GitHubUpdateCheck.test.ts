@@ -3,7 +3,9 @@ import GitHubUpdateCheck, {
   GITHUB_REQUEST_HEADERS,
   LatestRelease,
   MAX_ADVISORY_PAGES,
+  MAX_RELEASE_PAGES,
   MAX_RESPONSE_BYTES,
+  RELEASES_PER_PAGE,
   REQUEST_TIMEOUT_IN_MS,
   UpdateCheckResult,
 } from "../../../../Server/Utils/UpdateCheck/GitHubUpdateCheck";
@@ -12,6 +14,11 @@ import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import URL from "../../../../Types/API/URL";
 import APIException from "../../../../Types/Exception/ApiException";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
+import { NewerReleases } from "../../../../Types/UpdateCheck/NewerReleases";
+import {
+  ReleaseChannel,
+  STABLE_RELEASE_LABEL,
+} from "../../../../Types/UpdateCheck/ReleaseChannel";
 import {
   SecurityAdvisory,
   SecurityAdvisorySeverity,
@@ -43,6 +50,9 @@ const RELEASE_URL: URL = URL.fromString(
 );
 const ADVISORIES_URL: URL = URL.fromString(
   "https://api.github.com/repos/OneUptime/oneuptime/security-advisories",
+);
+const RELEASES_URL: URL = URL.fromString(
+  "https://api.github.com/repos/OneUptime/oneuptime/releases",
 );
 
 const PUBLISHED: JSONArray = JSON.parse(
@@ -558,6 +568,479 @@ describe("the published security advisories", () => {
   });
 });
 
+/*
+ * #12885: the releases above the version that runs, newest first, each
+ * with the breaking changes its notes list.
+ */
+describe("the releases above a version", () => {
+  const NOTES_WITH_BREAKING_CHANGES: string = [
+    "## ⚠️ Breaking changes",
+    "",
+    "- **Helm:** A stock install's pods request CPU and memory (#12133)",
+    "- **Retention**",
+    "  - Notification logs are deleted after 30 days (#12200)",
+    "  - Run logs are deleted after 90 days ([b278bcf](https://github.com/OneUptime/oneuptime/commit/b278bcf))",
+    "",
+    "## 🚀 Features",
+    "",
+    "- **Monitors:** Something new (#12345)",
+  ].join("\n");
+
+  const release: (tag: string, overrides?: JSONObject) => JSONObject = (
+    tag: string,
+    overrides?: JSONObject,
+  ): JSONObject => {
+    return {
+      tag_name: tag,
+      draft: false,
+      prerelease: false,
+      published_at: "2026-11-20T09:00:00Z",
+      body: "## 🚀 Features\n\n- **Monitors:** Something (#1)\n",
+      ...(overrides || {}),
+    };
+  };
+
+  // A full page of releases above 18.0.0, each its own version.
+  const fullPage: (page: number) => JSONArray = (page: number): JSONArray => {
+    return Array.from(
+      { length: RELEASES_PER_PAGE },
+      (_value: unknown, index: number): JSONObject => {
+        return release(`19.${100 - page}.${RELEASES_PER_PAGE - index}`);
+      },
+    );
+  };
+
+  const read: (result: UpdateCheckResult<NewerReleases>) => NewerReleases = (
+    result: UpdateCheckResult<NewerReleases>,
+  ): NewerReleases => {
+    expect(result.ok).toBe(true);
+
+    return (result as { value: NewerReleases }).value;
+  };
+
+  test("are listed where the latest release is, without its /latest; a mirror at another address has none", () => {
+    expect(GitHubUpdateCheck.getReleasesUrl(RELEASE_URL)?.toString()).toBe(
+      "https://api.github.com/repos/OneUptime/oneuptime/releases",
+    );
+    expect(
+      GitHubUpdateCheck.getReleasesUrl(
+        URL.fromString(
+          "https://github.example.com/api/v3/repos/OneUptime/oneuptime/releases/latest",
+        ),
+      )?.toString(),
+    ).toBe(
+      "https://github.example.com/api/v3/repos/OneUptime/oneuptime/releases",
+    );
+    expect(
+      GitHubUpdateCheck.getReleasesUrl(
+        URL.fromString("https://mirror.example.com/oneuptime/latest.json"),
+      ),
+    ).toBeNull();
+  });
+
+  test("asks 100 a page, from the first, with no token", async () => {
+    get.mockResolvedValue(ok([release("14.0.60")]));
+
+    await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "14.0.60");
+
+    const asked: globalThis.URL = new globalThis.URL(requested(0).url);
+
+    expect(`${asked.origin}${asked.pathname}`).toBe(RELEASES_URL.toString());
+    expect(Object.fromEntries(asked.searchParams.entries())).toEqual({
+      per_page: String(RELEASES_PER_PAGE),
+      page: "1",
+    });
+    expect(requested(0).headers["Authorization"]).toBeUndefined();
+    expect(RELEASES_URL.toString()).toBe(
+      "https://api.github.com/repos/OneUptime/oneuptime/releases",
+    );
+  });
+
+  test("reads each release above the version, newest first, with when it came out and the breaking changes its notes list", async () => {
+    get.mockResolvedValue(
+      ok([
+        release("18.4.0", {
+          published_at: "2026-12-03T10:00:00Z",
+          body: NOTES_WITH_BREAKING_CHANGES,
+        }),
+        release("v18.3.0", { published_at: null }),
+        release("18.0.0"),
+        release("17.3.0"),
+      ]),
+    );
+
+    expect(
+      read(await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0")),
+    ).toEqual({
+      readAbove: "18.0.0",
+      newestRead: "18.4.0",
+      isComplete: true,
+      releases: [
+        {
+          version: "18.4.0",
+          publishedAt: "2026-12-03T10:00:00.000Z",
+          breakingChanges: [
+            "Helm: A stock install's pods request CPU and memory (#12133)",
+            "Retention: Notification logs are deleted after 30 days (#12200)",
+            "Retention: Run logs are deleted after 90 days (b278bcf)",
+          ],
+        },
+        { version: "18.3.0", publishedAt: null, breakingChanges: [] },
+      ],
+    });
+  });
+
+  test("leaves out drafts, pre-releases, repeats and tags that are not versions", async () => {
+    get.mockResolvedValue(
+      ok([
+        release("18.5.0", { draft: true }),
+        release("18.5.0-rc.1"),
+        release("18.4.1", { prerelease: true }),
+        release("build-number-7866"),
+        release("18.4.0"),
+        release("v18.4.0"),
+        release("18.0.0"),
+      ]),
+    );
+
+    const releases: NewerReleases = read(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"),
+    );
+
+    expect(releases.newestRead).toBe("18.4.0");
+    expect(
+      releases.releases.map((item: { version: string }) => {
+        return item.version;
+      }),
+    ).toEqual(["18.4.0"]);
+  });
+
+  test("reads the rest of the page on which it meets the version: a patch made later for an older line sits out of order", async () => {
+    get.mockResolvedValue(
+      ok([
+        release("18.4.0"),
+        release("17.3.5"),
+        release("18.3.0"),
+        release("18.2.0"),
+        release("18.0.0"),
+      ]),
+    );
+
+    const releases: NewerReleases = read(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"),
+    );
+
+    expect(
+      releases.releases.map((item: { version: string }) => {
+        return item.version;
+      }),
+    ).toEqual(["18.4.0", "18.3.0", "18.2.0"]);
+    expect(releases.isComplete).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  test("goes on page by page until it meets the version, or GitHub has no more", async () => {
+    get
+      .mockResolvedValueOnce(ok(fullPage(1)))
+      .mockResolvedValueOnce(ok([release("19.0.5"), release("18.0.0")]));
+
+    const releases: NewerReleases = read(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"),
+    );
+
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(new globalThis.URL(requested(1).url).searchParams.get("page")).toBe(
+      "2",
+    );
+    expect(releases.releases).toHaveLength(RELEASES_PER_PAGE + 1);
+    expect(releases.isComplete).toBe(true);
+
+    get.mockReset();
+    get.mockResolvedValueOnce(ok([release("19.0.5")]));
+
+    // A short page is the last one: nothing older is listed.
+    expect(
+      read(await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"))
+        .isComplete,
+    ).toBe(true);
+  });
+
+  test("reads at most MAX_RELEASE_PAGES pages, and then says the read is not complete", async () => {
+    get.mockImplementation(async (argument: unknown): Promise<unknown> => {
+      const page: number = Number(
+        new globalThis.URL(
+          (argument as { url: URL }).url.toString(),
+        ).searchParams.get("page"),
+      );
+
+      return ok(fullPage(page));
+    });
+
+    const releases: NewerReleases = read(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"),
+    );
+
+    expect(get).toHaveBeenCalledTimes(MAX_RELEASE_PAGES);
+    expect(releases.isComplete).toBe(false);
+    expect(releases.releases).toHaveLength(
+      MAX_RELEASE_PAGES * RELEASES_PER_PAGE,
+    );
+  });
+
+  test("an empty list is an answer: nothing is above it", async () => {
+    get.mockResolvedValue(ok([]));
+
+    expect(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "v18.0.0"),
+    ).toEqual({
+      ok: true,
+      value: {
+        readAbove: "18.0.0",
+        newestRead: null,
+        isComplete: true,
+        releases: [],
+      },
+    });
+  });
+
+  test("a version that is not one is refused without asking", async () => {
+    expect(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "unknown"),
+    ).toMatchObject({
+      ok: false,
+      failure: UpdateCheckFailure.MalformedResponse,
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  test("an answer that is not a list, or a page of anything but releases, is malformed", async () => {
+    for (const body of [
+      { message: "Not Found" },
+      "<html>Blocked</html>",
+      [1, "x", null, { name: "no tag" }],
+    ]) {
+      get.mockResolvedValueOnce(ok(body as unknown as JSONObject));
+
+      expect(
+        await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"),
+      ).toMatchObject({
+        ok: false,
+        failure: UpdateCheckFailure.MalformedResponse,
+      });
+    }
+  });
+
+  test("a page that fails fails the whole read, so a partial list never replaces a whole one", async () => {
+    get
+      .mockResolvedValueOnce(ok(fullPage(1)))
+      .mockResolvedValueOnce(error(502, { message: "Bad gateway" }));
+
+    expect(
+      await GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "18.0.0"),
+    ).toMatchObject({ ok: false, failure: UpdateCheckFailure.HttpError });
+  });
+});
+
+/*
+ * #12895: on the stable channel, the latest release is the newest release
+ * labelled stable, which Scripts/Release/StableChannel.js does by putting
+ * STABLE_RELEASE_LABEL on top of its notes when it promotes it.
+ */
+describe("the newest stable release", () => {
+  const STABLE_NOTES: string = `${STABLE_RELEASE_LABEL}\n> **Stable channel** since 2026-11-27: out 7 days with no fix release.\n\n## 🚀 Features\n`;
+
+  const release: (
+    tag: string,
+    isStable: boolean,
+    overrides?: JSONObject,
+  ) => JSONObject = (
+    tag: string,
+    isStable: boolean,
+    overrides?: JSONObject,
+  ): JSONObject => {
+    return {
+      tag_name: tag,
+      draft: false,
+      prerelease: false,
+      published_at: "2026-11-20T09:00:00Z",
+      body: isStable ? STABLE_NOTES : "## 🚀 Features\n",
+      ...(overrides || {}),
+    };
+  };
+
+  const read: (
+    result: UpdateCheckResult<LatestRelease | null>,
+  ) => LatestRelease | null = (
+    result: UpdateCheckResult<LatestRelease | null>,
+  ): LatestRelease | null => {
+    expect(result.ok).toBe(true);
+
+    return (result as { value: LatestRelease | null }).value;
+  };
+
+  test("is the newest release whose notes carry the label, not the newest release", async () => {
+    get.mockResolvedValue(
+      ok([
+        release("18.4.1", false),
+        release("18.4.0", false),
+        release("18.3.2", true, { published_at: "2026-11-20T09:00:00Z" }),
+        release("18.3.1", true),
+        release("18.2.0", true),
+      ]),
+    );
+
+    expect(
+      read(await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL)),
+    ).toEqual({
+      version: "18.3.2",
+      publishedAt: new Date("2026-11-20T09:00:00Z"),
+    });
+  });
+
+  test("asks for the list of releases, 100 a page, with no token", async () => {
+    get.mockResolvedValue(ok([release("18.3.2", true)]));
+
+    await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL);
+
+    const asked: globalThis.URL = new globalThis.URL(requested(0).url);
+
+    expect(`${asked.origin}${asked.pathname}`).toBe(RELEASES_URL.toString());
+    expect(Object.fromEntries(asked.searchParams.entries())).toEqual({
+      per_page: String(RELEASES_PER_PAGE),
+      page: "1",
+    });
+    expect(requested(0).headers["Authorization"]).toBeUndefined();
+  });
+
+  test("leaves out drafts, pre-releases and tags that are not versions, labelled or not", async () => {
+    get.mockResolvedValue(
+      ok([
+        release("18.5.0", true, { draft: true }),
+        release("18.5.0-rc.1", true),
+        release("18.4.1", true, { prerelease: true }),
+        release("build-number-7866", true),
+        release("v18.3.2", true, { published_at: null }),
+      ]),
+    );
+
+    expect(
+      read(await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL)),
+    ).toEqual({ version: "18.3.2", publishedAt: null });
+  });
+
+  test("goes on to the next page until one has a labelled release, and stops there", async () => {
+    const unlabelledPage: JSONArray = Array.from(
+      { length: RELEASES_PER_PAGE },
+      (_value: unknown, index: number): JSONObject => {
+        return release(`18.9.${RELEASES_PER_PAGE - index}`, false);
+      },
+    );
+
+    get
+      .mockResolvedValueOnce(ok(unlabelledPage))
+      .mockResolvedValueOnce(ok([release("18.8.0", true)]))
+      .mockResolvedValueOnce(ok([release("19.0.0", true)]));
+
+    expect(
+      read(await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL)),
+    ).toMatchObject({ version: "18.8.0" });
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  test("none labelled yet - the first promotion is to come - is an answer: no stable release", async () => {
+    get.mockResolvedValue(ok([release("18.4.0", false)]));
+
+    expect(
+      read(await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL)),
+    ).toBeNull();
+  });
+
+  test("reads at most MAX_RELEASE_PAGES pages", async () => {
+    get.mockImplementation((): Promise<unknown> => {
+      return Promise.resolve(
+        ok(
+          Array.from(
+            { length: RELEASES_PER_PAGE },
+            (_value: unknown, index: number): JSONObject => {
+              return release(`18.9.${index}`, false);
+            },
+          ),
+        ),
+      );
+    });
+
+    expect(
+      read(await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL)),
+    ).toBeNull();
+    expect(get).toHaveBeenCalledTimes(MAX_RELEASE_PAGES);
+  });
+
+  test("an answer that is not a list, or a page of anything but releases, is malformed; a page that fails fails the read", async () => {
+    get.mockResolvedValueOnce(ok({ message: "Not Found" }));
+
+    expect(
+      await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL),
+    ).toMatchObject({
+      ok: false,
+      failure: UpdateCheckFailure.MalformedResponse,
+    });
+
+    get.mockResolvedValueOnce(ok([{ name: "not a release" }]));
+
+    expect(
+      await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL),
+    ).toMatchObject({
+      ok: false,
+      failure: UpdateCheckFailure.MalformedResponse,
+    });
+
+    get.mockResolvedValueOnce(error(502, { message: "Bad gateway" }));
+
+    expect(
+      await GitHubUpdateCheck.fetchNewestStableRelease(RELEASES_URL),
+    ).toMatchObject({ ok: false, failure: UpdateCheckFailure.HttpError });
+  });
+
+  test("the channel's release: the latest release on the release channel, the newest stable one on the stable channel", async () => {
+    get.mockResolvedValueOnce(ok({ tag_name: "18.4.1", published_at: null }));
+
+    expect(
+      await GitHubUpdateCheck.fetchChannelRelease({
+        channel: ReleaseChannel.Release,
+        latestReleaseUrl: RELEASE_URL,
+      }),
+    ).toEqual({ ok: true, value: { version: "18.4.1", publishedAt: null } });
+    expect(requested(0).url).toBe(RELEASE_URL.toString());
+
+    get.mockResolvedValueOnce(ok([release("18.3.2", true)]));
+
+    expect(
+      await GitHubUpdateCheck.fetchChannelRelease({
+        channel: ReleaseChannel.Stable,
+        latestReleaseUrl: RELEASE_URL,
+      }),
+    ).toMatchObject({ ok: true, value: { version: "18.3.2" } });
+    expect(new globalThis.URL(requested(1).url).pathname).toBe(
+      "/repos/OneUptime/oneuptime/releases",
+    );
+  });
+
+  test("a mirror with no list of releases has no stable release to give, and nothing is asked", async () => {
+    expect(
+      await GitHubUpdateCheck.fetchChannelRelease({
+        channel: ReleaseChannel.Stable,
+        latestReleaseUrl: URL.fromString(
+          "https://mirror.example.com/oneuptime/latest.json",
+        ),
+      }),
+    ).toMatchObject({
+      ok: false,
+      failure: UpdateCheckFailure.MalformedResponse,
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
+});
+
 describe("when GitHub refuses, fails or cannot be reached", () => {
   const both: Array<[string, () => Promise<UpdateCheckResult<unknown>>]> = [
     [
@@ -572,6 +1055,13 @@ describe("when GitHub refuses, fails or cannot be reached", () => {
         return GitHubUpdateCheck.fetchPublishedSecurityAdvisories(
           ADVISORIES_URL,
         );
+      },
+    ],
+    // And, since #12885, the releases in between.
+    [
+      "the releases above a version",
+      (): Promise<UpdateCheckResult<unknown>> => {
+        return GitHubUpdateCheck.fetchReleasesAbove(RELEASES_URL, "14.0.60");
       },
     ],
   ];

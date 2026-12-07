@@ -14,8 +14,17 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SERVER_SETUP]: new Route(`/admin/setup`),
   [PageMap.FEEDBACK]: new Route(`/admin/feedback`),
   [PageMap.HEALTH]: new Route(`/admin/health`),
+  [PageMap.HEALTH_HISTORY]: new Route(`/admin/health/history`),
   [PageMap.HEALTH_CAPACITY]: new Route(`/admin/health/capacity`),
   [PageMap.HEALTH_QUEUES]: new Route(`/admin/health/queues`),
+  // InstallationHealth's process findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).
+  [PageMap.HEALTH_PROCESSES]: new Route(`/admin/health/processes`),
+  // InstallationHealth's version findings link here (INSTALLATION_HEALTH_ADMIN_PATHS).
+  [PageMap.HEALTH_VERSIONS]: new Route(`/admin/health/versions`),
+  [PageMap.HEALTH_FLEET]: new Route(`/admin/health/fleet`),
+  [PageMap.HEALTH_NETWORK]: new Route(`/admin/health/network`),
+  [PageMap.HEALTH_SCHEDULED_JOBS]: new Route(`/admin/health/scheduled-jobs`),
+  [PageMap.HEALTH_DELIVERY]: new Route(`/admin/health/delivery`),
   [PageMap.HEALTH_INSTANCE_LOGS]: new Route(`/admin/health/instance-logs`),
   [PageMap.HEALTH_POSTGRES]: new Route(`/admin/health/postgres`),
   [PageMap.HEALTH_CLICKHOUSE]: new Route(`/admin/health/clickhouse`),
@@ -108,6 +117,7 @@ const RouteMap: Dictionary<Route> = {
   ),
   [PageMap.SETTINGS_SSO]: new Route(`/admin/settings/sso`),
   [PageMap.SETTINGS_PRODUCTS]: new Route(`/admin/settings/products`),
+  [PageMap.SETTINGS_CONFIGURATION]: new Route(`/admin/settings/configuration`),
   /*
    * The instance-wide providers' own pages live under these. The two list
    * addresses were pages of their own; they open Single Sign-On now.
@@ -127,6 +137,10 @@ const RouteMap: Dictionary<Route> = {
   // Every project's default telemetry ingestion budgets.
   [PageMap.SETTINGS_INGESTION_BUDGETS]: new Route(
     `/admin/settings/ingestion-budgets`,
+  ),
+  // Monitor This OneUptime (#12833).
+  [PageMap.SETTINGS_SELF_MONITORING]: new Route(
+    `/admin/settings/monitor-this-oneuptime`,
   ),
 
   [PageMap.SEND_EMAIL]: new Route(`/admin/send-email`),

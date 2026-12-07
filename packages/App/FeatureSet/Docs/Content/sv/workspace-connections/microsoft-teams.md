@@ -314,6 +314,12 @@ När projektets offentliga anteckningar behöver godkännas och du slår på Mic
 Microsoft avvisade publiceringen eftersom boten inte finns i det teamet. Lägg till appen i teamet (se [Anslut Microsoft Teams](#anslut-microsoft-teams)) eller, för en privat kanal, i själva kanalen. Att lägga till den i ett team gör ingenting för de andra.
 :::
 
+:::details Microsoft Teams-kortet eller en regel visar Fungerar inte
+Projektets Microsoft Teams-kort visar **Fungerar inte**, sedan när och vad Microsoft Teams svarade, när det avvisar varje inlägg som OneUptime gör för projektet: en Teams-administratör blockerade appen (`403 BotDisabledByAdmin`), eller anslutningen förlorade sin åtkomst (`401`, `403`). OneUptime får veta det vid det första inlägget som Microsoft avvisar. Projektägarna och Projektadministratörerna får e-post en gång varje gång det händer, och **Inställningarnas hälsa** listar det. Avblockera appen i Teams administrationscenter om den blockerades, och tryck sedan på **Anslut igen** på kortet, som ber en Microsoft 365-administratör om medgivande igen: aviseringsreglerna behålls.
+
+En regel vars team eller kanal avvisar dess inlägg, eftersom appen inte finns i teamet eller kanalen har tagits bort, visar **Fungerar inte** på sitt kort och under **Aviseringsregler**, med det som Microsoft svarade. Lägg till appen i teamet, eller välj en annan kanal på regeln. Nästa inlägg som går ut där rensar det, och det gör även en ändring av regeln. När Microsoft är upptaget (`429`, `503`) markeras ingenting.
+:::
+
 :::details Microsoft Teams anslöts inte
 När Microsoft skickar tillbaka dig utan en anslutning säger sidan du började på **Microsoft Teams anslöts inte**, och en mening säger varför: du saknar behörigheten, länken var redan använd eller hade gått ut, du loggade in i en annan Microsoft 365-organisation, eller din organisation har inga team ännu. Se [Anslutningen slutfördes inte](/docs/self-hosted/microsoft-teams-integration#anslutningen-slutfördes-inte) för varje mening och vad du ska göra.
 :::

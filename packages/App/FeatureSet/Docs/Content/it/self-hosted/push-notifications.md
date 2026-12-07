@@ -39,7 +39,7 @@ Le notifiche Web Push continuano a usare le chiavi VAPID e il protocollo Web Pus
 
 ## Configurazione self-hosted
 
-Con l'app mobile ufficiale e il relay predefinito, sul server non servono credenziali Expo. Per la consegna diretta tramite Expo, configura `EXPO_ACCESS_TOKEN` con credenziali adatte al progetto Expo della tua app. Il Web Push richiede `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e `VAPID_SUBJECT`.
+Con l'app mobile ufficiale e il relay predefinito, sul server non servono credenziali Expo. Per la consegna diretta tramite Expo, configura `EXPO_ACCESS_TOKEN` con credenziali adatte al progetto Expo della tua app. Il Web Push richiede una coppia di chiavi VAPID, e OneUptime ne crea una propria.
 
 | Variabile | Valore Helm | Predefinito | Che cosa fa |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Con l'app mobile ufficiale e il relay predefinito, sul server non servono creden
 | `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED` | `pushNotification.relayServerEnabled` | Vuoto | Inoltra i push mobili di altri server OneUptime, con l'`EXPO_ACCESS_TOKEN` di questo server. Vuoto significa disattivato, a meno che `BILLING_ENABLED` sia `true`. |
 | `VAPID_PUBLIC_KEY` | `vapid.publicKey` | Vuoto | La metà pubblica della coppia di chiavi con cui si iscrivono i browser. |
 | `VAPID_PRIVATE_KEY` | `vapid.privateKey` | Vuoto | La metà privata, che firma ogni Web Push. |
-| `VAPID_SUBJECT` | `vapid.subject` | `mailto:support@oneuptime.com` | Un indirizzo di contatto a cui i servizi push dei browser possono raggiungerti. |
+| `VAPID_SUBJECT` | `vapid.subject` | Vuoto | Un indirizzo di contatto a cui i servizi push dei browser possono raggiungerti: un indirizzo `https://`, oppure `mailto:` e un indirizzo email. Vuoto significa `https://` e il tuo `HOST`. |
 
-Genera una coppia di chiavi VAPID una sola volta con `npx web-push generate-vapid-keys` e conservala: i browser che si sono iscritti con una coppia di chiavi smettono di ricevere push quando cambia.
+Finché entrambe le chiavi sono vuote, OneUptime crea la coppia da sé: `npm start` ne scrive una in `config.env`, e in qualsiasi altro caso, come su Kubernetes, OneUptime ne crea una al primo avvio e la conserva nel suo database, con la chiave privata cifrata. Per usare una coppia tua, imposta entrambe le chiavi. Conserva la coppia: i browser che si sono iscritti con una coppia di chiavi smettono di ricevere push quando cambia.
 
 :::tabs
 @tab Docker Compose
@@ -242,7 +242,7 @@ Che Expo accetti un push non significa che abbia raggiunto il dispositivo: Apple
 - `DeviceNotRegistered`: l'app mobile è stata rimossa dal dispositivo, oppure il suo token push non è più valido. Vedi la sezione successiva.
 - `MessageRateExceeded`: al dispositivo sono state inviate troppe notifiche in poco tempo. I push successivi verso di esso vengono inviati come di consueto.
 - `MessageTooBig`: la notifica era più grande di quanto accettino i servizi push. OneUptime accorcia le notifiche perché ci stiano, quindi non dovrebbe succedere; segnalalo se succede.
-- `InvalidCredentials` o `MismatchSenderId`: le credenziali push del progetto Expo che ha inviato il push non sono valide. Con `EXPO_ACCESS_TOKEN`, controlla le credenziali push del tuo progetto Expo; con il relay predefinito, contatta il supporto di OneUptime.
+- `InvalidCredentials` o `MismatchSenderId`: le credenziali push del progetto Expo che ha inviato il push non sono valide. Con `EXPO_ACCESS_TOKEN`, controlla le credenziali push del tuo progetto Expo; con il relay predefinito, contatta il supporto di OneUptime. Ogni push verso quel tipo di telefono allora non riesce, quindi anche l'Admin Dashboard dice che i push non funzionano.
 
 Quando Expo rifiuta subito un push, il log dei push ne riporta immediatamente il motivo. Tramite il relay push funziona allo stesso modo: il relay trasmette il codice di errore di Expo invece di rispondere con un errore del server.
 
@@ -258,7 +258,7 @@ Se nulla di tutto questo aiuta, scrivici a [hello@oneuptime.com](mailto:hello@on
 
 ### L'Admin Dashboard dice che i push non funzionano
 
-L'Admin Dashboard dice che i push non funzionano quando le notifiche push del server non partono più: il relay push, Expo Push o Web Push le ha rifiutate o non era raggiungibile. Indica da quando e che cosa è stato risposto. Un push rifiutato da un solo dispositivo, come uno verso un'app disinstallata, non conta. Appena un push riparte, i push risultano funzionanti. Invia un push di prova per verificarlo.
+L'Admin Dashboard dice che i push non funzionano quando le notifiche push del server non partono più: il relay push, Expo Push o Web Push le ha rifiutate o non era raggiungibile. Lo dice anche quando una ricevuta di consegna dice che Apple o Google hanno rifiutato le credenziali push, anche se Expo continua ad accettare i push. Indica da quando, e che cosa è stato risposto o cosa fare. Un push rifiutato da un solo dispositivo, come uno verso un'app disinstallata, non conta. Appena un push riparte, i push risultano funzionanti; dopo credenziali rifiutate, solo quando una ricevuta dice che un push verso quel tipo di telefono, iPhone o Android, è stato consegnato, circa 15 minuti dopo il suo invio. Invia un push di prova per verificarlo.
 
 ## Passaggi successivi
 

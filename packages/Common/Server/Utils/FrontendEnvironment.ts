@@ -2,6 +2,7 @@ import {
   getFrontendEnvVars,
   isEnterpriseEditionRequested,
 } from "../EnvironmentConfig";
+import { parseBooleanEnvVar } from "./EnvParse";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "../Enterprise/EnterpriseFeature";
 import { ExpressRequest, ExpressResponse } from "./Express";
@@ -18,6 +19,9 @@ import {
   toHelpAndSupportEnvironmentValue,
 } from "../../Types/HelpAndSupport/HelpAndSupport";
 import { toInlineScriptJson } from "../../Utils/InlineScriptJson";
+import { getServerInstallKind } from "./ServerSetup/ServerInstallKind";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../Types/InstallationHealth/InstallKindWords";
+import VapidKeys, { VAPID_PUBLIC_KEY_SETTING } from "./VapidKeys";
 
 export const FRONTEND_ENVIRONMENT_CACHE_CONTROL: string =
   "private, no-store, no-cache, must-revalidate";
@@ -36,6 +40,22 @@ export interface FrontendEnvironmentOptions {
   frontend?: string | undefined;
   helpAndSupport?: HelpAndSupportSettings | null | undefined;
 }
+
+/*
+ * The switches a frontend reads as well as the server, handed to it as the
+ * server reads them (#12876). The server takes true and false in any case; a
+ * frontend reads only "true" - so DISABLE_INSTANCE_CHECK_IN=TRUE, which turns
+ * the check-in off, reaches the sign-up page as "true" too, and a value the
+ * server refuses reaches it as "false", the default both keep. Each is handed
+ * only while it is set, as before. (BILLING_ENABLED and HTTP_PROTOCOL are
+ * read exactly as written on both sides, and need no such care.)
+ */
+export const FRONTEND_SWITCHES: ReadonlyArray<string> = [
+  "CAPTCHA_ENABLED",
+  "DISABLE_INSTANCE_CHECK_IN",
+  "DISABLE_TELEMETRY",
+  "GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY",
+];
 
 /*
  * The edition the frontends are told about is the EFFECTIVE one: whether the
@@ -58,6 +78,13 @@ export const getFrontendEnvironmentVariables: (
   options?: FrontendEnvironmentOptions | undefined,
 ): JSONObject => {
   const frontendEnv: JSONObject = getFrontendEnvVars();
+
+  for (const name of FRONTEND_SWITCHES) {
+    if (typeof frontendEnv[name] === "string") {
+      frontendEnv[name] = parseBooleanEnvVar(name, false) ? "true" : "false";
+    }
+  }
+
   const isEnterpriseEditionLoaded: boolean = EnterpriseEdition.isLoaded();
   const isEnterpriseEditionExpected: boolean = isEnterpriseEditionRequested(
     process.env,
@@ -70,6 +97,20 @@ export const getFrontendEnvironmentVariables: (
     isEnterpriseEditionExpected && !isEnterpriseEditionLoaded
       ? "true"
       : "false";
+
+  /*
+   * The public key browsers subscribe to push with (#12843): of the pair the
+   * server pushes with - VAPID_PUBLIC_KEY with VAPID_PRIVATE_KEY, or the
+   * installation's own when neither is set - and none when there is no
+   * pair, so the Dashboard never registers a browser nothing is pushed to.
+   */
+  const vapidPublicKey: string | null = VapidKeys.getPublicKey();
+
+  if (vapidPublicKey) {
+    frontendEnv[VAPID_PUBLIC_KEY_SETTING] = vapidPublicKey;
+  } else {
+    delete frontendEnv[VAPID_PUBLIC_KEY_SETTING];
+  }
 
   /*
    * How the installation names and shows itself, only when the enterprise
@@ -104,6 +145,19 @@ export const getFrontendEnvironmentVariables: (
 
   if (helpAndSupportValue) {
     frontendEnv[HELP_AND_SUPPORT_ENVIRONMENT_KEY] = helpAndSupportValue;
+  }
+
+  /*
+   * How the server was installed (#12793), derived, never copied: under an
+   * error the server could not explain, a page tells the person who runs
+   * it where to look on this install - kubectl and diagnose.sh on
+   * Kubernetes, not npm run doctor. OneUptime Cloud, which never tells
+   * them, says nothing of it.
+   */
+  if (frontendEnv["BILLING_ENABLED"] !== "true") {
+    frontendEnv[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = getServerInstallKind(
+      process.env,
+    );
   }
 
   return frontendEnv;
