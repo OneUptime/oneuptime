@@ -10,9 +10,9 @@ OneUptime हर 5 मिनट में ख़ुद की जाँच क�
 - [ClickHouse स्वास्थ्य](#clickhouse-स्वास्थ्य): अस्वीकार किए गए इंसर्ट, म्यूटेशन, पार्ट्स, इसकी डिस्क और इसका स्कीमा।
 - [टेलीमेट्री और घड़ियाँ](#टेलीमेट्री-और-घड़ियाँ): अस्वीकार की गई टेलीमेट्री, और घड़ियाँ जो मेल नहीं खातीं।
 - [प्रोब](#प्रोब): बैचिंग, पिंग, सिंथेटिक ब्राउज़र और रेप्लिका।
-- [Address and certificates](#पता-और-प्रमाणपत्र): Visitor addresses, live updates, the proxy in front of OneUptime, TLS, your own certificate authority and custom domains' certificates.
+- [पता और प्रमाणपत्र](#पता-और-प्रमाणपत्र): विज़िटर के पते, लाइव अपडेट, OneUptime के आगे की प्रॉक्सी, TLS, आपका अपना प्रमाणपत्र प्राधिकरण और कस्टम डोमेन के प्रमाणपत्र।
 - [सेटिंग्स, लाइसेंस और संदेश](#सेटिंग्स-लाइसेंस-और-संदेश): एनवायरनमेंट वेरिएबल, स्टार्टअप माइग्रेशन, मास्टर एडमिन का दो-कारक प्रमाणीकरण, Enterprise लाइसेंस, संदेश और कस्टम चैनल, और Slack और Microsoft Teams।
-- [Seen from the host and the cluster](#seen-from-the-host-and-the-cluster): What the scheduled doctor found on the server or in the cluster, and when its reports stop.
+- [होस्ट और क्लस्टर से दिखा](#होस्ट-और-क्लस्टर-से-दिखा): शेड्यूल किए गए doctor को सर्वर पर या क्लस्टर में क्या मिला, और उसकी रिपोर्ट कब रुकती हैं।
 - [जो जाँचें नहीं चल सकीं](#जो-जाँचें-नहीं-चल-सकीं): जब OneUptime वह नहीं पढ़ सका जिसकी वह जाँच करता है।
 - [अपनी अलग गाइड वाले निष्कर्ष](#अपनी-अलग-गाइड-वाले-निष्कर्ष): माइग्रेशन और अपग्रेड, बैकग्राउंड और शेड्यूल किए गए जॉब, प्रक्रियाएँ और रिलीज़, ClickHouse के अस्वीकार किए गए इंसर्ट और प्रतिधारण, सीक्रेट, हार्टबीट, नेटवर्क, Twilio के कॉलबैक और अपडेट।
 :::
@@ -128,7 +128,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 
 PostgreSQL `max_connections` के करीब है। हर कनेक्शन लिए जाने के बाद यह नए कनेक्शन अस्वीकार करता है, और अनुरोध और बैकग्राउंड जॉब विफल होते हैं।
 
-OneUptime Health counts every connection against what OneUptime's role can open, and judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 80% it is worth a look: Capacity says it is near its limit and emails the master admins. From 90% it is something to fix: the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once the count is back under 80%.
+OneUptime स्वास्थ्य हर कनेक्शन को उतने कनेक्शन के सामने गिनता है जितने OneUptime का रोल खोल सकता है, और उसे एक ही नियम से आँकता है: अपने निष्कर्षों में, **स्वास्थ्य > क्षमता** पर और उसके ईमेल में, और आउटेज सूचनाओं में। 80% से यह देखने लायक है: क्षमता इसे सीमा के करीब बताती है, और मास्टर एडमिन को ईमेल करती है। 90% से इसे ठीक करना ज़रूरी है: क्षमता का ईमेल गंभीर चिह्नित होता है, और एक आउटेज सूचना भेजी जाती है। गिनती फिर से 80% से नीचे आते ही सूचना बताती है कि यह खत्म हो गया।
 
 :::tabs
 @tab Docker Compose
@@ -470,9 +470,9 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 ### Valkey मेमोरी
 
-Valkey is close to its `maxmemory`, or has none. Once full it refuses writes: background jobs cannot be queued, and telemetry is refused.
+Valkey अपनी `maxmemory` के करीब है, या उसकी कोई सीमा ही नहीं है। भर जाने पर वह राइट अस्वीकार करता है: बैकग्राउंड जॉब क्यू में नहीं डाले जा सकते, और टेलीमेट्री अस्वीकार होती है।
 
-OneUptime Health judges it by one rule in its findings, on **Health > Capacity** and in its emails, and in the outage notifications. From 70% of `maxmemory` it is worth a look: Capacity says it is near its limit and emails the master admins. From 85% it is something to fix: OneUptime refuses telemetry there (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, which is something to fix from its own line when you set it lower), the Capacity email is marked critical, and an outage notification goes out. The notification says it is over once Valkey is back under 70%. A Valkey with no `maxmemory` is worth a look too: it grows until its server runs out of memory, and is then killed.
+OneUptime स्वास्थ्य इसे एक ही नियम से आँकता है: अपने निष्कर्षों में, **स्वास्थ्य > क्षमता** पर और उसके ईमेल में, और आउटेज सूचनाओं में। `maxmemory` के 70% से यह देखने लायक है: क्षमता इसे सीमा के करीब बताती है, और मास्टर एडमिन को ईमेल करती है। 85% से इसे ठीक करना ज़रूरी है: वहाँ OneUptime टेलीमेट्री अस्वीकार करता है (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`; जब आप इसे कम सेट करते हैं, तो इसकी अपनी सीमा से ही इसे ठीक करना ज़रूरी हो जाता है), क्षमता का ईमेल गंभीर चिह्नित होता है, और एक आउटेज सूचना भेजी जाती है। Valkey के फिर से 70% से नीचे आते ही सूचना बताती है कि यह खत्म हो गया। बिना `maxmemory` वाला Valkey भी देखने लायक है: वह तब तक बढ़ता है जब तक उसके सर्वर की मेमोरी खत्म नहीं हो जाती, और फिर उसे बंद कर दिया जाता है।
 
 :::tabs
 @tab Docker Compose
@@ -493,7 +493,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 Valkey ने जगह बनाने के लिए कुंजियाँ हटा दी हैं, और उनके साथ बैकग्राउंड जॉब, रेट लिमिट काउंटर या लॉक भी। ऐसा तब होता है जब निष्कासन नीति `noeviction` नहीं होती और मेमोरी भरी होती है। दोनों ठीक करें, जैसा [Valkey निष्कासन नीति](#valkey-निष्कासन-नीति) और [Valkey मेमोरी](#valkey-मेमोरी) में है।
 
-Valkey counts the keys it evicted from the moment it started. OneUptime Health tells you how many it evicted in the last 30 minutes, with the count since it started: it keeps a reading of Valkey's counters in Valkey every few minutes, and compares them. Half an hour after the last eviction the finding goes away, and so does the outage notification, with no restart of Valkey. Without an earlier reading, a count on a Valkey that started less than an hour ago counts as recent; one on a Valkey that has run longer is not said, as OneUptime cannot tell when it happened.
+Valkey शुरू होने के समय से अपनी हटाई गई कुंजियाँ गिनता है। OneUptime स्वास्थ्य बताता है कि उसने पिछले 30 मिनट में कितनी कुंजियाँ हटाईं, साथ में शुरू होने के बाद की गिनती भी: वह हर कुछ मिनट में Valkey के काउंटर की एक रीडिंग Valkey में रखता है, और उनकी तुलना करता है। आखिरी निष्कासन के आधे घंटे बाद निष्कर्ष हट जाता है, और आउटेज सूचना भी, Valkey को रीस्टार्ट किए बिना। पहले की कोई रीडिंग न होने पर, एक घंटे से कम पहले शुरू हुए Valkey की गिनती हाल की मानी जाती है; उससे ज़्यादा समय से चल रहे Valkey की गिनती नहीं बताई जाती, क्योंकि OneUptime नहीं बता सकता कि निष्कासन कब हुआ।
 
 :::tabs
 @tab Docker Compose
@@ -510,7 +510,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 Valkey ने कनेक्शन अस्वीकार किए, क्योंकि वह `maxclients` तक पहुँच गया। हर ऐप, वर्कर और प्रोब कनेक्शन गिना जाता है।
 
-As with evicted keys, OneUptime Health tells you how many it refused in the last 30 minutes, and the finding goes away half an hour after the last one. From 100 in that time it is something to fix.
+हटाई गई कुंजियों की तरह, OneUptime स्वास्थ्य बताता है कि उसने पिछले 30 मिनट में कितने कनेक्शन अस्वीकार किए, और आखिरी के आधे घंटे बाद निष्कर्ष हट जाता है। उस समय में 100 से इसे ठीक करना ज़रूरी है।
 
 :::tabs
 @tab Docker Compose
@@ -551,13 +551,13 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 वॉल्यूम भरा हो: `valkey.master.persistence.size` बढ़ाएँ, फिर `helm upgrade` चलाएँ।
 :::
 
-### Valkey restarted
+### Valkey रीस्टार्ट हुआ
 
-The Valkey that holds OneUptime's queues restarted in the last day: its container or pod was restarted, killed for its memory or moved to another node, or its server rebooted. By default Valkey keeps nothing on disk, so it comes back empty, and every job that waited in it is lost: notifications not yet sent, such as the emails, SMS and calls for an incident just opened, workflow runs, retries waiting their turn, and monitor results and telemetry not yet processed. Scheduled jobs are not lost: each OneUptime server adds them again when Valkey is back.
+OneUptime की क्यू रखने वाला Valkey पिछले एक दिन में रीस्टार्ट हुआ: उसका कंटेनर या पॉड रीस्टार्ट किया गया, मेमोरी के कारण बंद किया गया या किसी दूसरे नोड पर ले जाया गया, या उसका सर्वर रीबूट हुआ। डिफ़ॉल्ट रूप से Valkey डिस्क पर कुछ नहीं रखता, इसलिए वह ख़ाली लौटता है, और उसमें इंतज़ार कर रहा हर जॉब खो जाता है: अभी न भेजी गई सूचनाएँ, जैसे अभी खुली किसी घटना के ईमेल, SMS और कॉल, वर्कफ़्लो रन, अपनी बारी का इंतज़ार कर रहे दोबारा प्रयास, और मॉनिटर के नतीजे और टेलीमेट्री जो अभी प्रोसेस नहीं हुए। शेड्यूल किए गए जॉब नहीं खोते: Valkey के लौटने पर OneUptime का हर सर्वर उन्हें फिर से जोड़ देता है।
 
-The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
+निष्कर्ष एक दिन तक बताता है कि Valkey कब रीस्टार्ट हुआ। जब Valkey एक append-only फ़ाइल रखता है, तो वह बताता है कि क्यू किए गए जॉब बचे रहे। जब OneUptime के चलते समय Valkey अपना रखा हुआ सब खो देता है, तो OneUptime यह भी दर्ज करता है कि किन क्यू में जॉब थे और कितने, और खोई हुई टेलीमेट्री का निष्कर्ष और डाउनटाइम और खोई हुई टेलीमेट्री कार्ड उनके नाम बताते हैं।
 
-Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
+जॉब बचाए रखने की एक कीमत है: Valkey हर बदलाव डिस्क पर, हर सेकंड सिंक होने वाली एक append-only फ़ाइल में लिखता है, जो डिस्क की जगह लेती है और धीमी डिस्क पर थोड़ी देरी जोड़ती है। Kubernetes पर उसकी मेमोरी सीमा भी कम रखी जाती है, ताकि फ़ाइल को फिर से लिखने की जगह बचे।
 
 :::tabs
 @tab Docker Compose
@@ -567,7 +567,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs --services=valkey
 ```
 
-To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, `config.env` में `VALKEY_APPEND_ONLY=yes` सेट करें, फिर `npm start` चलाएँ। इसे चालू करने के लिए Valkey एक बार रीस्टार्ट होता है, और वह रीस्टार्ट उसका रखा हुआ नहीं बचाता।
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
@@ -575,7 +575,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | gr
 kubectl describe pod my-oneuptime-valkey-0
 ```
 
-To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, क्यू को उनके अपने, डिस्क पर रखे जाने वाले Valkey पर चलाएँ (`valkey.queue.enabled: true`), या तेज़ डिस्क पर `valkey.master.persistence.enabled: true` सेट करें, फिर `helm upgrade` चलाएँ। Kubernetes किसी अपग्रेड को Valkey StatefulSet में वॉल्यूम नहीं जोड़ने देता, इसलिए उससे पहले StatefulSet हटाएँ और उसका पॉड चलता रहने दें: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`।
 :::
 
 ## ClickHouse स्वास्थ्य
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## पता और प्रमाणपत्र
 
-**Network & domains**, under **OneUptime Health** in the Admin Dashboard, shows on one page what this section checks, with the fix of each thing that fails: your address opened the way visitors open it (its name, the host name and HTTPS it reaches OneUptime with, WebSockets, requests of 50 MB, OTLP over gRPC, HSTS and the certificate people get), how OneUptime tells visitors' addresses apart, every project's custom domains and why their certificates fail to renew, and each service outside the server that its settings use, reached directly or through your outbound proxy. It asks only the hosts your settings name. Opening the page shows what the checks last found, and runs them when none ran in the last day; **Run again** runs them now. **Copy for support** copies all of it, and the Support Bundle carries the same in `networkAndDomains`.
+Admin Dashboard में **OneUptime स्वास्थ्य** के नीचे **नेटवर्क और डोमेन** एक ही पेज पर दिखाता है कि यह सेक्शन क्या जाँचता है, विफल होने वाली हर चीज़ के सुधार के साथ: आपका पता, वैसे खोला गया जैसे विज़िटर उसे खोलते हैं (उसका नाम, वह होस्ट नाम और HTTPS जिसके साथ वह OneUptime तक पहुँचता है, WebSockets, 50 MB के अनुरोध, gRPC पर OTLP, HSTS और लोगों को मिलने वाला प्रमाणपत्र), OneUptime विज़िटर के पतों में फ़र्क कैसे करता है, हर प्रोजेक्ट के कस्टम डोमेन और उनके प्रमाणपत्र नवीनीकृत क्यों नहीं हो पाते, और सर्वर के बाहर की हर सेवा जिसे उसकी सेटिंग्स इस्तेमाल करती हैं, सीधे या आपकी आउटबाउंड प्रॉक्सी से होकर। यह केवल उन्हीं होस्ट से पूछता है जिनके नाम आपकी सेटिंग्स देती हैं। पेज खोलने पर दिखता है कि जाँचों को पिछली बार क्या मिला, और अगर पिछले एक दिन में कोई जाँच नहीं चली तो वह उन्हें चलाता है; **फिर से चलाएँ** उन्हें अभी चलाता है। **सपोर्ट के लिए कॉपी करें** यह सब कॉपी करता है, और सपोर्ट बंडल यही `networkAndDomains` में रखता है।
 
 ### साझा आगंतुक पता
 
@@ -961,7 +961,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 TRUSTED_PROXY_HOPS=2
 ```
 
-`TRUSTED_PROXY_HOPS=2` counts your proxy and OneUptime's ingress: add one for each further proxy that appends to `X-Forwarded-For`, such as a CDN. Then run `npm start`. With the proxy on another machine, let only the proxy reach ports 80 and 443, with your firewall. [Use your own reverse proxy](/docs/installation/docker-compose#अपनी-ख़ुद-की-रिवर्स-प्रॉक्सी-इस्तेमाल-करें) has each step. A load balancer that ends each connection itself, such as DigitalOcean's or Hetzner's, adds no `X-Forwarded-For`: have it send the PROXY protocol, and set `INGRESS_PROXY_PROTOCOL=true` with its addresses in `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES`, as [Behind a load balancer that sends the PROXY protocol](/docs/installation/docker-compose#proxy-प्रोटोकॉल-भेजने-वाले-लोड-बैलेंसर-के-पीछे) shows.
+`TRUSTED_PROXY_HOPS=2` आपकी प्रॉक्सी और OneUptime के ingress को गिनता है: `X-Forwarded-For` में जोड़ने वाली हर अगली प्रॉक्सी के लिए, जैसे कोई CDN, एक जोड़ें। फिर `npm start` चलाएँ। प्रॉक्सी किसी दूसरी मशीन पर हो, तो अपने फ़ायरवॉल से पोर्ट 80 और 443 तक केवल प्रॉक्सी को पहुँचने दें। [अपनी ख़ुद की रिवर्स प्रॉक्सी इस्तेमाल करें](/docs/installation/docker-compose#अपनी-ख़ुद-की-रिवर्स-प्रॉक्सी-इस्तेमाल-करें) में हर चरण है। जो लोड बैलेंसर हर कनेक्शन ख़ुद खत्म करता है, जैसे DigitalOcean या Hetzner का, वह कोई `X-Forwarded-For` नहीं जोड़ता: उससे PROXY प्रोटोकॉल भिजवाएँ, और `INGRESS_PROXY_PROTOCOL=true` सेट करें और उसके पते `INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES` में दें, जैसा [PROXY प्रोटोकॉल भेजने वाले लोड बैलेंसर के पीछे](/docs/installation/docker-compose#proxy-प्रोटोकॉल-भेजने-वाले-लोड-बैलेंसर-के-पीछे) दिखाता है।
 @tab Kubernetes
 जब चार्ट की गेटवे Service `LoadBalancer` या `NodePort` हो, तो गेटवे तक के रास्ते में हर आगंतुक का पता बनाए रखें। इसे अपनी Helm values में सेट करें, फिर `helm upgrade` चलाएँ:
 
@@ -973,12 +973,12 @@ nginx:
 
 अपने खुद के इनग्रेस कंट्रोलर (`ingress.enabled`) के पीछे, इसके बजाय कंट्रोलर की अपनी Service पर `externalTrafficPolicy: Local` सेट करें। चार्ट गेटवे की Service को आंतरिक बना देता है, ताकि कंट्रोलर ही अंदर आने का एकमात्र रास्ता हो, और कंट्रोलर की क्लास के लिए `trustedProxyHops` सेट करता है।
 
-A load balancer that ends the connection itself, such as an AWS Classic Load Balancer, shows its own address whatever the policy: have it send the PROXY protocol, and set `nginx.proxyProtocol.enabled: true` with its addresses in `nginx.proxyProtocol.trustedAddresses`, as [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) in the chart's guide shows; or put an ingress controller that reads the PROXY protocol in front, and bring people in through the chart's Ingress. Do not raise `trustedProxyHops` to make up for a shared address: past the proxies a visitor really passes through, it reads an entry the visitor writes.
+जो लोड बैलेंसर कनेक्शन ख़ुद खत्म करता है, जैसे AWS Classic Load Balancer, वह नीति चाहे जो हो, अपना ही पता दिखाता है: उससे PROXY प्रोटोकॉल भिजवाएँ, और `nginx.proxyProtocol.enabled: true` सेट करें और उसके पते `nginx.proxyProtocol.trustedAddresses` में दें, जैसा चार्ट की गाइड का [Behind a load balancer that sends the PROXY protocol](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#behind-a-load-balancer-that-sends-the-proxy-protocol) दिखाता है; या आगे PROXY प्रोटोकॉल पढ़ने वाला कोई इनग्रेस कंट्रोलर लगाएँ, और लोगों को चार्ट के Ingress से अंदर लाएँ। साझा पते की भरपाई के लिए `trustedProxyHops` न बढ़ाएँ: विज़िटर जिन प्रॉक्सी से सच में गुज़रता है, उनसे आगे वह ऐसी प्रविष्टि पढ़ता है जिसे विज़िटर ख़ुद लिखता है।
 :::
 
 ### लाइव अपडेट
 
-Pages update on their own through a connection to `/realtime/socket`. A proxy in front of OneUptime that does not pass the `Upgrade` and `Connection` headers on stops WebSockets; one that closes connections that stay open cuts them; one that spreads a page's long-polling requests across App servers breaks the fallback. When none of a whole day's connections had a WebSocket, OneUptime says a proxy in front of it blocks WebSockets, with the fix for the proxy [the address check](#the-proxy-in-front-of-oneuptime) last named; one WebSocket connection clears it.
+पेज `/realtime/socket` से एक कनेक्शन के ज़रिए अपने आप अपडेट होते हैं। OneUptime के आगे की जो प्रॉक्सी `Upgrade` और `Connection` हेडर आगे नहीं भेजती, वह WebSockets रोक देती है; जो खुले रहने वाले कनेक्शन बंद कर देती है, वह उन्हें काट देती है; जो किसी पेज के लॉन्ग-पोलिंग अनुरोध अलग-अलग ऐप सर्वर पर बाँट देती है, वह फ़ॉलबैक को तोड़ देती है। जब पूरे एक दिन के किसी भी कनेक्शन में WebSocket नहीं था, तो OneUptime बताता है कि उसके आगे की कोई प्रॉक्सी WebSockets रोकती है, उस प्रॉक्सी के सुधार के साथ जिसका नाम [पते की जाँच](#oneuptime-के-आगे-की-प्रॉक्सी) ने पिछली बार लिया; एक WebSocket कनेक्शन इसे हटा देता है।
 
 :::tabs
 @tab Docker Compose
@@ -987,17 +987,17 @@ Pages update on their own through a connection to `/realtime/socket`. A proxy in
 OneUptime का गेटवे WebSockets आगे भेजता है। अपने खुद के इनग्रेस कंट्रोलर के पीछे, उसके रीड और सेंड टाइमआउट एक मिनट से ऊपर बढ़ाएँ, और उसे WebSockets आगे भेजने दें: [लाइव अपडेट ब्राउज़र तक नहीं पहुँचते](/docs/installation/kubernetes#लाइव-अपडेट-ब्राउज़र-तक-नहीं-पहुँचते) देखें।
 :::
 
-### The proxy in front of OneUptime
+### OneUptime के आगे की प्रॉक्सी
 
-`npm run doctor` and `diagnose.sh` have OneUptime open the address people open, through whatever stands in front of it, the way browsers and exporters do. Each thing that does not get through is a finding, with the line to change in the proxy that answered:
+`npm run doctor` और `diagnose.sh` OneUptime से वह पता खुलवाते हैं जिसे लोग खोलते हैं, उसके आगे जो कुछ भी हो उससे होकर, वैसे ही जैसे ब्राउज़र और एक्सपोर्टर खोलते हैं। जो भी चीज़ पार नहीं होती, वह एक निष्कर्ष है, जवाब देने वाली प्रॉक्सी में बदलने वाली पंक्ति के साथ:
 
-- **The host name.** OneUptime tells its own address, status pages and custom domains apart by the `Host` header, so the proxy must pass on the one the browser sent. Nginx: `proxy_set_header Host $host;`. Apache: `ProxyPreserveHost On`.
-- **HTTPS.** A proxy that ends TLS must send `X-Forwarded-Proto: https`, or OneUptime writes `http://` links and does not keep sign-in cookies on HTTPS. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
-- **WebSockets.** Live updates open a WebSocket on `/realtime/`. Without one, pages fall back to long-polling, which is slower and needs each page's requests to reach the same App server. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection "upgrade";`. Cloudflare: **WebSockets**, under **Network**.
-- **Requests of 50 MB.** OneUptime takes requests of up to 50 MB: attachments, probes' screenshots, telemetry batches. Nginx refuses more than 1 MB unless told otherwise: `client_max_body_size 50M;`. ingress-nginx: the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **OTLP over gRPC.** Nothing to change unless exporters send OTLP over gRPC to this address. Then the proxy must speak HTTP/2 and pass `/opentelemetry.proto.collector.` on to port 4317, as [Through your own proxy](/docs/installation/docker-compose#अपनी-प्रॉक्सी-से-होकर) shows.
+- **होस्ट नाम।** OneUptime अपने पते, स्थिति पृष्ठों और कस्टम डोमेन में `Host` हेडर से फ़र्क करता है, इसलिए प्रॉक्सी को वही आगे भेजना होगा जो ब्राउज़र ने भेजा। Nginx: `proxy_set_header Host $host;`। Apache: `ProxyPreserveHost On`।
+- **HTTPS।** TLS खत्म करने वाली प्रॉक्सी को `X-Forwarded-Proto: https` भेजना होगा, वरना OneUptime `http://` लिंक लिखता है और HTTPS पर साइन-इन कुकी नहीं रखता। Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`।
+- **WebSockets।** लाइव अपडेट `/realtime/` पर एक WebSocket खोलते हैं। उसके बिना पेज लॉन्ग-पोलिंग पर लौट आते हैं, जो धीमी है और जिसमें हर पेज के अनुरोधों का एक ही ऐप सर्वर तक पहुँचना ज़रूरी है। Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;` और `proxy_set_header Connection "upgrade";`। Cloudflare: **Network** के नीचे **WebSockets**।
+- **50 MB के अनुरोध।** OneUptime 50 MB तक के अनुरोध लेता है: अटैचमेंट, प्रोब के स्क्रीनशॉट, टेलीमेट्री बैच। जब तक Nginx को कुछ और न बताया जाए, वह 1 MB से ज़्यादा अस्वीकार करता है: `client_max_body_size 50M;`। ingress-nginx: एनोटेशन `nginx.ingress.kubernetes.io/proxy-body-size: 50m`।
+- **gRPC पर OTLP।** कुछ बदलने की ज़रूरत नहीं, जब तक एक्सपोर्टर इस पते पर gRPC से OTLP नहीं भेजते। तब प्रॉक्सी को HTTP/2 बोलना होगा और `/opentelemetry.proto.collector.` को पोर्ट 4317 पर आगे भेजना होगा, जैसा [अपनी प्रॉक्सी से होकर](/docs/installation/docker-compose#अपनी-प्रॉक्सी-से-होकर) दिखाता है।
 
-OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and its error pages. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, and AWS's and Google Cloud's load balancers each get their own line; any other gets the lines of the usual ones. The check sends about 55 MB through the proxy, of which OneUptime keeps nothing. A `HOST` of the server's own, such as `localhost`, is not checked.
+OneUptime प्रॉक्सी को उसके जवाबों से पहचानता है: उसके `Server` और `Via` हेडर, और उसके त्रुटि पेज। Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, और AWS और Google Cloud के लोड बैलेंसर, हर एक को अपनी अलग पंक्ति मिलती है; किसी और को आम प्रॉक्सी की पंक्तियाँ मिलती हैं। जाँच प्रॉक्सी से होकर लगभग 55 MB भेजती है, जिसमें से OneUptime कुछ नहीं रखता। सर्वर का अपना `HOST`, जैसे `localhost`, जाँचा नहीं जाता।
 
 :::tabs
 @tab Docker Compose
@@ -1005,13 +1005,13 @@ OneUptime tells the proxy by its answers: its `Server` and `Via` headers, and it
 npm run doctor
 ```
 
-Change the line a finding names in your proxy, reload the proxy, then run `npm run doctor` again. [Configure the proxy](/docs/installation/docker-compose#प्रॉक्सी-कॉन्फ़िगर-करें) has configurations for Caddy and Nginx that let everything through. Without a proxy of your own, OneUptime's ingress answers, and lets everything through.
+निष्कर्ष जिस पंक्ति का नाम लेता है, उसे अपनी प्रॉक्सी में बदलें, प्रॉक्सी रीलोड करें, फिर `npm run doctor` दोबारा चलाएँ। [प्रॉक्सी कॉन्फ़िगर करें](/docs/installation/docker-compose#प्रॉक्सी-कॉन्फ़िगर-करें) में Caddy और Nginx के ऐसे कॉन्फ़िगरेशन हैं जो सब कुछ पार होने देते हैं। आपकी अपनी प्रॉक्सी न होने पर, OneUptime का ingress जवाब देता है, और सब कुछ पार होने देता है।
 @tab Kubernetes
 ```bash
 bash diagnose.sh
 ```
 
-`diagnose.sh` runs the check from an app pod, through whatever fronts the release: [Check your installation](/docs/installation/kubernetes#अपने-इंस्टॉलेशन-की-जाँच-करें) says how to get it. The chart's gateway lets everything through, and so does an ingress controller of the `nginx` class (`ingress.enabled`), with the annotations the chart sets on its Ingress. For another class, add what its controller needs to `ingress.annotations` in your Helm values, then run `helm upgrade` and `diagnose.sh` again. A load balancer or CDN in front of the cluster is set up in its own console.
+`diagnose.sh` जाँच को एक app पॉड से चलाता है, रिलीज़ के आगे जो कुछ भी हो उससे होकर: [अपने इंस्टॉलेशन की जाँच करें](/docs/installation/kubernetes#अपने-इंस्टॉलेशन-की-जाँच-करें) बताता है कि इसे कैसे पाएँ। चार्ट का गेटवे सब कुछ पार होने देता है, और `nginx` क्लास का इनग्रेस कंट्रोलर (`ingress.enabled`) भी, उन एनोटेशन के साथ जो चार्ट अपने Ingress पर सेट करता है। किसी दूसरी क्लास के लिए, उसके कंट्रोलर को जो चाहिए वह अपनी Helm values में `ingress.annotations` में जोड़ें, फिर `helm upgrade` और `diagnose.sh` दोबारा चलाएँ। क्लस्टर के आगे का लोड बैलेंसर या CDN उसके अपने कंसोल में सेट किया जाता है।
 :::
 
 ### TLS प्रमाणपत्र
@@ -1037,18 +1037,18 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 
 ### TLS प्रमाणपत्र सत्यापन
 
-`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#अपने-खुद-के-प्रमाणपत्र-प्राधिकरण-पर-भरोसा-करें) has each step.
+`NODE_TLS_REJECT_UNAUTHORIZED=0` OneUptime के हर HTTPS कनेक्शन के लिए प्रमाणपत्र की जाँच बंद कर देता है, इसलिए नेटवर्क पर कोई भी वह पढ़ और बदल सकता है जो वह भेजता है। इसके बजाय, एक सेटिंग से, उस प्रमाणपत्र प्राधिकरण पर भरोसा करें जिसे आपका नेटवर्क इस्तेमाल करता है: [अपने खुद के प्रमाणपत्र प्राधिकरण पर भरोसा करें](/docs/self-hosted/private-network-access#अपने-खुद-के-प्रमाणपत्र-प्राधिकरण-पर-भरोसा-करें) में हर चरण है।
 
 :::tabs
 @tab Docker Compose
-Remove `NODE_TLS_REJECT_UNAUTHORIZED` from the `docker-compose.override.yml` that sets it: `config.env` passes it, and `NODE_EXTRA_CA_CERTS`, to no container. Put your certificate authority's certificate in a PEM file on the server, and name it with `TRUSTED_CA_CERTIFICATES_FILE` in `config.env`. Then run `npm start`.
+जो `docker-compose.override.yml` `NODE_TLS_REJECT_UNAUTHORIZED` सेट करती है, उससे इसे हटाएँ: `config.env` इसे, और `NODE_EXTRA_CA_CERTS` को, किसी कंटेनर तक नहीं पहुँचाती। अपने प्रमाणपत्र प्राधिकरण का प्रमाणपत्र सर्वर पर एक PEM फ़ाइल में रखें, और `config.env` में `TRUSTED_CA_CERTIFICATES_FILE` से उसका नाम दें। फिर `npm start` चलाएँ।
 @tab Kubernetes
-Set `ssl.skipVerification` to `false`, and remove `NODE_TLS_REJECT_UNAUTHORIZED` from any `extraEnv`. Give your certificate authority's certificate in `ssl.trustedCaBundle`, which mounts it in every pod that runs OneUptime's code. Then run `helm upgrade`.
+`ssl.skipVerification` को `false` पर सेट करें, और किसी भी `extraEnv` से `NODE_TLS_REJECT_UNAUTHORIZED` हटाएँ। अपने प्रमाणपत्र प्राधिकरण का प्रमाणपत्र `ssl.trustedCaBundle` में दें, जो उसे OneUptime का कोड चलाने वाले हर पॉड में माउंट करता है। फिर `helm upgrade` चलाएँ।
 :::
 
-### Your own certificate authority
+### आपका अपना प्रमाणपत्र प्राधिकरण
 
-OneUptime trusts the certificate authorities of your own it is given, besides the public ones: for an SMTP relay, an SSO provider, a webhook, a monitored site or a proxy that inspects TLS. The finding says that the file of them could not be read or holds no certificate, so OneUptime refuses the servers they signed, or that one of them expires soon or has expired.
+OneUptime सार्वजनिक प्रमाणपत्र प्राधिकरणों के अलावा, उसे दिए गए आपके अपने प्रमाणपत्र प्राधिकरणों पर भी भरोसा करता है: किसी SMTP रिले, SSO प्रदाता, वेबहुक, निगरानी की जा रही साइट या TLS की जाँच करने वाली प्रॉक्सी के लिए। निष्कर्ष बताता है कि उनकी फ़ाइल पढ़ी नहीं जा सकी या उसमें कोई प्रमाणपत्र नहीं है, इसलिए OneUptime उनके हस्ताक्षरित सर्वर अस्वीकार करता है, या यह कि उनमें से कोई जल्द समाप्त होने वाला है या समाप्त हो चुका है।
 
 :::tabs
 @tab Docker Compose
@@ -1057,7 +1057,7 @@ grep TRUSTED_CA_CERTIFICATES_FILE config.env
 openssl crl2pkcs7 -nocrl -certfile <that file> | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The second command lists the certificates in the file `TRUSTED_CA_CERTIFICATES_FILE` names: each one's expiry, then its subject. Put your certificate authorities' certificates in that file as PEM, renewed ones included, and let everyone read it (`chmod 644`). Then restart OneUptime: `npm stop`, then `npm start`. `npm run doctor` checks the file too.
+दूसरा कमांड उस फ़ाइल के प्रमाणपत्र सूचीबद्ध करता है जिसका नाम `TRUSTED_CA_CERTIFICATES_FILE` देता है: हर एक की समाप्ति, फिर उसका Subject। अपने प्रमाणपत्र प्राधिकरणों के प्रमाणपत्र, नवीनीकृत प्रमाणपत्रों समेत, उस फ़ाइल में PEM के रूप में रखें, और सभी को उसे पढ़ने दें (`chmod 644`)। फिर OneUptime रीस्टार्ट करें: `npm stop`, फिर `npm start`। `npm run doctor` भी फ़ाइल की जाँच करता है।
 @tab Kubernetes
 ```bash
 helm get values my-oneuptime --all | grep -A 4 trustedCaBundle
@@ -1065,10 +1065,10 @@ kubectl get configmap <its existingConfigMap> -o jsonpath='{.data.ca\.crt}' > ca
 openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -noout | grep -E 'Subject:|Not After'
 ```
 
-The last command lists the certificates in the bundle: each one's expiry, then its subject; with `ssl.trustedCaBundle.pem`, put them in `ca.pem` yourself; with a key other than `ca.crt`, name it in place of `ca\.crt`. Put your certificate authorities' certificates in the bundle as PEM, renewed ones included. Then run `helm upgrade`, and restart OneUptime's pods when the bundle is a ConfigMap or Secret of yours: they read it as they start.
+आखिरी कमांड बंडल के प्रमाणपत्र सूचीबद्ध करता है: हर एक की समाप्ति, फिर उसका Subject; `ssl.trustedCaBundle.pem` के साथ, उन्हें ख़ुद `ca.pem` में रखें; `ca.crt` के अलावा किसी कुंजी के साथ, `ca\.crt` की जगह उसका नाम दें। अपने प्रमाणपत्र प्राधिकरणों के प्रमाणपत्र, नवीनीकृत प्रमाणपत्रों समेत, बंडल में PEM के रूप में रखें। फिर `helm upgrade` चलाएँ, और जब बंडल आपका अपना ConfigMap या Secret हो, तो OneUptime के पॉड रीस्टार्ट करें: वे शुरू होते समय उसे पढ़ते हैं।
 :::
 
-[Trust your own certificate authority](/docs/self-hosted/private-network-access#अपने-खुद-के-प्रमाणपत्र-प्राधिकरण-पर-भरोसा-करें) has each step.
+[अपने खुद के प्रमाणपत्र प्राधिकरण पर भरोसा करें](/docs/self-hosted/private-network-access#अपने-खुद-के-प्रमाणपत्र-प्राधिकरण-पर-भरोसा-करें) में हर चरण है।
 
 ### कस्टम डोमेन प्रमाणपत्र
 
@@ -1314,16 +1314,16 @@ kubectl logs deploy/my-oneuptime-app --tail=2000 | grep -i "email event"
 ```
 :::
 
-## Seen from the host and the cluster
+## होस्ट और क्लस्टर से दिखा
 
-OneUptime checks itself from inside, so it cannot see a container of its own that keeps restarting, the server's disk filling up, or a pod that never starts. The scheduled doctor checks those from outside, and reports what it finds to OneUptime Health: under **Seen from the host** on Docker Compose, and **Seen from the cluster** on Kubernetes, each with the time of its last report. A finding to fix is told to the master admins once, as OneUptime's own findings are. A report holds each finding's words and fix, and never a log line or a setting.
+OneUptime अंदर से ख़ुद की जाँच करता है, इसलिए वह अपना ऐसा कंटेनर नहीं देख सकता जो बार-बार रीस्टार्ट होता है, सर्वर की भरती डिस्क, या ऐसा पॉड जो कभी शुरू नहीं होता। शेड्यूल किया गया doctor इन्हें बाहर से जाँचता है, और जो मिलता है उसे OneUptime स्वास्थ्य को बताता है: Docker Compose पर **होस्ट से दिखा** के नीचे, और Kubernetes पर **क्लस्टर से दिखा** के नीचे, हर एक अपनी पिछली रिपोर्ट के समय के साथ। ठीक करने लायक निष्कर्ष मास्टर एडमिन को एक बार बताया जाता है, जैसे OneUptime के अपने निष्कर्ष बताए जाते हैं। रिपोर्ट में हर निष्कर्ष के शब्द और सुधार होते हैं, कभी कोई लॉग पंक्ति या सेटिंग नहीं।
 
-- On Docker Compose, `npm start` schedules `npm run doctor -- --report` every 15 minutes, with a systemd timer, or a cron line where it cannot use systemd. `DOCTOR_SCHEDULE` in `config.env` says how often: `5m`, `10m`, `15m`, `30m` or `1h`, or `off`.
-- On Kubernetes, the Helm chart's doctor CronJob runs `diagnose.sh` in OneUptime's namespace every 15 minutes. Its role reads OneUptime's pods, events, Jobs, Deployments, volume claims and autoscalers there, and neither a secret, a log nor a shell. `doctor.schedule.everyMinutes` in your Helm values says how often, and `doctor.schedule.enabled: false` turns it off.
+- Docker Compose पर, `npm start` हर 15 मिनट पर `npm run doctor -- --report` शेड्यूल करता है, एक systemd टाइमर से, या जहाँ वह systemd इस्तेमाल नहीं कर सकता वहाँ एक cron पंक्ति से। `config.env` में `DOCTOR_SCHEDULE` बताता है कि कितनी बार: `5m`, `10m`, `15m`, `30m` या `1h`, या `off`।
+- Kubernetes पर, Helm चार्ट का doctor CronJob हर 15 मिनट पर OneUptime के नेमस्पेस में `diagnose.sh` चलाता है। उसका रोल वहाँ OneUptime के पॉड, इवेंट, Jobs, Deployments, वॉल्यूम क्लेम और ऑटोस्केलर पढ़ता है, और न कोई सीक्रेट, न कोई लॉग, न कोई शेल। आपकी Helm values में `doctor.schedule.everyMinutes` बताता है कि कितनी बार, और `doctor.schedule.enabled: false` इसे बंद करता है।
 
-### Seen from the host or the cluster
+### होस्ट या क्लस्टर से दिखा
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+हर निष्कर्ष बताता है कि doctor को क्या मिला, और उसका सुधार। हर एक को पूरा देखने के लिए doctor चलाएँ:
 
 :::tabs
 @tab Docker Compose
@@ -1331,23 +1331,23 @@ Each finding gives what the doctor found, and its fix. Run the doctor to see eac
 npm run doctor
 ```
 
-Fix what it says. The next report leaves out what is fixed, and the finding goes.
+जो यह बताता है, उसे ठीक करें। अगली रिपोर्ट ठीक हो चुकी चीज़ों को छोड़ देती है, और निष्कर्ष हट जाता है।
 @tab Kubernetes
 ```bash
 curl -fsSL http://oneuptime.example.com/install/diagnose -o diagnose.sh
 bash diagnose.sh
 ```
 
-Fix what it says. The CronJob's next report leaves out what is fixed, and the finding goes.
+जो यह बताता है, उसे ठीक करें। CronJob की अगली रिपोर्ट ठीक हो चुकी चीज़ों को छोड़ देती है, और निष्कर्ष हट जाता है।
 :::
 
-### No report from the scheduled doctor
+### शेड्यूल किए गए doctor से कोई रिपोर्ट नहीं
 
-OneUptime Health says so when no report came for twice the schedule: what only the host or the cluster sees is not checked until one comes.
+जब शेड्यूल के दोगुने समय तक कोई रिपोर्ट नहीं आती, तो OneUptime स्वास्थ्य यह बताता है: जो केवल होस्ट या क्लस्टर देखता है, वह तब तक नहीं जाँचा जाता जब तक कोई रिपोर्ट नहीं आती।
 
 :::tabs
 @tab Docker Compose
-See whether the schedule runs, and why a run did not report:
+देखें कि शेड्यूल चलता है या नहीं, और किसी रन ने रिपोर्ट क्यों नहीं की:
 
 ```bash
 systemctl status oneuptime-doctor.timer
@@ -1355,16 +1355,16 @@ journalctl -u oneuptime-doctor.service -n 50
 npm run doctor -- --report
 ```
 
-Without systemd, `crontab -l` shows its line, or `/etc/cron.d/oneuptime-doctor` as root. `npm start` puts the schedule back. To stop it, set `DOCTOR_SCHEDULE=off` in `config.env` and run `npm start`.
+systemd के बिना, `crontab -l` उसकी पंक्ति दिखाता है, या root के रूप में `/etc/cron.d/oneuptime-doctor`। `npm start` शेड्यूल वापस लगा देता है। इसे रोकने के लिए, `config.env` में `DOCTOR_SCHEDULE=off` सेट करें और `npm start` चलाएँ।
 @tab Kubernetes
-See the CronJob's last runs, and read one's log:
+CronJob के पिछले रन देखें, और किसी एक का लॉग पढ़ें:
 
 ```bash
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
-To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
+इसे रोकने के लिए, अपनी Helm values में `doctor.schedule.enabled` को `false` पर सेट करें और `helm upgrade` चलाएँ। OneUptime स्वास्थ्य आखिरी रिपोर्ट के 7 दिन बाद उसकी रिपोर्ट का इंतज़ार करना बंद कर देता है।
 :::
 
 ## जो जाँचें नहीं चल सकीं
@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | Twilio कॉलबैक जो इस सर्वर तक नहीं पहुँचते | [निजी डिप्लॉयमेंट से कॉलबैक प्रकाशित करें](/docs/self-hosted/twilio-integration#निजी-डिप्लॉयमेंट-से-कॉलबैक-प्रकाशित-करें) |
 | Helm चार्ट, Kubernetes पर | [चार्ट किस बारे में चेतावनी देता है](/docs/installation/kubernetes#चार्ट-किन-बातों-की-चेतावनी-देता-है) |
 | टेलीमेट्री लेखन | [वे सेटिंग्स जिनका डिफ़ॉल्ट बदल गया](/docs/installation/upgrading#सेटिंग्स-जिनका-डिफ़ॉल्ट-बदला) |
-| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#त्वरित-शुरुआत-अपडेट-करें) |
+| संस्करण, चल रहा अपग्रेड, और किसी नए संस्करण द्वारा माइग्रेट किया गया डेटाबेस | [अपग्रेड करना](/docs/installation/upgrading), स्टैंडअलोन त्वरित शुरुआत पर [त्वरित शुरुआत अपडेट करें](/docs/installation/docker-compose#त्वरित-शुरुआत-अपडेट-करें) |
 | डेटास्टोर संस्करण: OneUptime जिन संस्करणों पर चलता है उनसे पुराने, जिनका जीवनकाल समाप्त हो चुका है, या OneUptime जिन पर परखा गया है उनसे नए | [डेटास्टोर संस्करण](/docs/installation/upgrading#डेटास्टोर-संस्करण) |
