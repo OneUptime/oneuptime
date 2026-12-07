@@ -19,7 +19,7 @@ import type { Mock } from "jest-mock";
 /*
  * The platform checks are the half of "Test connection" that looks at
  * OneUptime instead of the source. Their whole value is being right when
- * Redis or the workers are broken, so the probes are exercised with a
+ * Valkey or the workers are broken, so the probes are exercised with a
  * hand-built queue that can answer, be missing a method, or throw - and
  * every one of those must land as a value or a null, never as a rejected
  * test. The check text is pinned because the docs quote it.
@@ -552,7 +552,7 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
 
   test("a leftover Google SecOps cron alone does not mark the scheduler registered", async () => {
     /*
-     * The retired cron's repeatable can survive an upgrade in Redis. It
+     * The retired cron's repeatable can survive an upgrade in Valkey. It
      * enqueues nothing any more, so on its own it must read as a missing
      * scheduler (a failed check), never as a healthy one.
      */
@@ -848,7 +848,7 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
   test("a storage probe that throws reads as unreachable, never as unknown or healthy", async () => {
     /*
      * The other probes answer "unknown" on a throw because the thing being
-     * probed (Redis) is not the thing being reported on. Here the probe IS
+     * probed (Valkey) is not the thing being reported on. Here the probe IS
      * the database that has to accept the imported rows, so an exception
      * from it is the failure itself.
      */
@@ -877,7 +877,7 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
 
   test("a Worker queue that cannot even be opened leaves every queue value unknown", async () => {
     getJestSpyOn(Queue, "getQueue").mockImplementation((): never => {
-      throw new Error("Redis is not configured");
+      throw new Error("Valkey is not configured");
     });
 
     const status: ConnectorPlatformStatus =
@@ -1101,7 +1101,64 @@ describe("ConnectorPlatformHealth.toPlatformChecks", () => {
     );
 
     expect(check.status).toBe("warn");
-    expect(check.remediation).toContain("Redis");
+    // OneUptime runs Valkey (#13333), as the Background workers check says (#13043).
+    expect(check.remediation).toBe(
+      "Check that Valkey is reachable and that the Workers feature set started without errors.",
+    );
+  });
+
+  test("no check's fix names Redis, and a message names it only among the managed services that do not list their connections (#13333)", () => {
+    const statuses: Array<ConnectorPlatformStatus> = [
+      healthyStatus(),
+      { ...healthyStatus(), workerConsumers: 0 },
+      { ...healthyStatus(), workerConsumers: null },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.QueueUnreadable,
+      },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.ClientListRefused,
+      },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.ClientListRefused,
+        workerQueueOverdueJobs: 0,
+      },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.ClientListRefused,
+        workerQueueOverdueJobs: 4,
+      },
+      { ...healthyStatus(), schedulerRegistered: null },
+      { ...healthyStatus(), schedulerRegistered: false },
+      { ...healthyStatus(), queueWaiting: null, queueFailed: null },
+      { ...healthyStatus(), queueWaiting: 5000, queueFailed: 300 },
+      { ...healthyStatus(), storageReachable: null },
+      { ...healthyStatus(), storageReachable: false },
+    ];
+    const checks: Array<SecurityConnectorCheck> = statuses.flatMap(
+      (status: ConnectorPlatformStatus): Array<SecurityConnectorCheck> => {
+        return ConnectorPlatformHealth.toPlatformChecks(status);
+      },
+    );
+    const MANAGED_SERVICES: string = "managed Valkey and Redis services";
+
+    expect(checks.length).toBeGreaterThan(statuses.length);
+    for (const check of checks) {
+      expect(check.remediation || "").not.toMatch(/redis/i);
+      expect(check.message.split(MANAGED_SERVICES).join("")).not.toMatch(
+        /redis/i,
+      );
+    }
   });
 
   test("a registered scheduler passes and shows its next tick when known", () => {

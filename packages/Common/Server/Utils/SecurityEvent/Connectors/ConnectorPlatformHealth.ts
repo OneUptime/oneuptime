@@ -21,11 +21,11 @@ import { makeCheck } from "./Types";
  * ingested", and half the time the source is fine: the poll never ran
  * because no process consumes the Worker queue (DISABLE_QUEUE_WORKERS=true
  * on the app with no worker deployment), or the Workers feature set never
- * registered the scheduler. Those facts live in Redis, not in the
+ * registered the scheduler. Those facts live in Valkey, not in the
  * connection row, so a connection that was never polled looks exactly like
  * a healthy one that found nothing. These probes read them out.
  *
- * Every probe is best-effort and independent: an unreachable Redis makes a
+ * Every probe is best-effort and independent: an unreachable Valkey makes a
  * value null ("unknown"), never a thrown error and never a fake pass.
  */
 
@@ -33,7 +33,7 @@ import { makeCheck } from "./Types";
  * The job name the poll cron is registered under. Every Security Event
  * Connection provider, Google SecOps included, is enqueued by this one
  * cron. The retired "SecurityEvents:PollGoogleSecOpsConnections" is
- * deliberately NOT listed: its repeatable can outlive its code in Redis
+ * deliberately NOT listed: its repeatable can outlive its code in Valkey
  * after an upgrade, and matching it would report the scheduler as
  * registered while the cron that actually enqueues polls is missing.
  *
@@ -70,7 +70,7 @@ export interface ConnectorScheduleFacts {
 
 /*
  * The fields of BullMQ's JobSchedulerJson this probe reads. Optional and
- * loosely typed on purpose: the value comes out of Redis, and
+ * loosely typed on purpose: the value comes out of Valkey, and
  * getJobSchedulers() maps a repeat key whose metadata hash is gone to
  * undefined instead of dropping it, so an entry may be missing entirely.
  */
@@ -447,7 +447,7 @@ export default class ConnectorPlatformHealth {
           startedAtMs,
           message: "Could not read the scheduler registration from the queue.",
           remediation:
-            "Check that Redis is reachable and that the Workers feature set started without errors.",
+            "Check that Valkey is reachable and that the Workers feature set started without errors.",
         }),
       );
     } else if (!status.schedulerRegistered) {
