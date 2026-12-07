@@ -485,7 +485,7 @@ describe("a global Runner takes code fixes, and runs no repository command", () 
 
   it("it runs no repository command, offers the code agent no command tool, and reaches Git by the global Runner's rule", () => {
     expect(source("packages/Runner/Config.ts")).toContain(
-      "export function runsProjectAuthoredCommands(): boolean {\n  return !GlobalRunnerMode.isActive();\n}",
+      "export function runsProjectAuthoredCommands(): boolean {\n  return !GlobalRunnerMode.isActive() || isVerifiedCodeFixSandboxActive();\n}",
     );
     expect(source("packages/Runner/Utils/BuildVerification.ts")).toContain(
       "if (!runsProjectAuthoredCommands()) {",

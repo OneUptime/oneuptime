@@ -1,54 +1,54 @@
-# Settings Reference
+# सेटिंग्स संदर्भ
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it.
+OneUptime जो भी सेटिंग पढ़ता है, उनमें से हर एक: वह किसलिए है, वह कौन-सी वैल्यू लेती है, उसका डिफ़ॉल्ट, Helm चार्ट की वह वैल्यू जो उसे सेट करती है, और उसे बदलने के लिए क्या चाहिए। Docker Compose पर सेटिंग `config.env` में जाती है। Kubernetes पर वह यहाँ बताई गई Helm चार्ट की वैल्यू में जाती है, या `extraEnv` में, जहाँ चार्ट के पास उसके लिए अपनी कोई वैल्यू नहीं है।
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+**OneUptime Cloud only** और **Development and tests only** समूहों की सेटिंग्स OneUptime Cloud के लिए, और OneUptime को विकसित करने और परखने के लिए हैं। सेल्फ़-होस्टेड सर्वर को इनमें से किसी की ज़रूरत नहीं, इसलिए `config.example.env` उन्हें छोड़ देती है: वे `config.cloud.example.env` में हैं।
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [अपनी सेटिंग्स जाँचें](#अपनी-सेटिंग्स-जाँचें): ग़लत लिखा नाम, ऐसी वैल्यू जिसे OneUptime नहीं पढ़ सकता, और अब भी अपने प्लेसहोल्डर पर रखा सीक्रेट ढूँढें।
+- [बदलाव के लिए क्या चाहिए](#बदलाव-के-लिए-क्या-चाहिए): ज़्यादातर सेटिंग्स `npm start` या `helm upgrade` चलाने पर लागू होती हैं।
+- [देखें कि आपका सर्वर किन सेटिंग्स के साथ चलता है](#देखें-कि-आपका-सर्वर-किन-सेटिंग्स-के-साथ-चलता-है): हर सेटिंग की वैल्यू, और वह कहाँ से आई।
 :::
 
-## Check your settings
+## अपनी सेटिंग्स जाँचें
 
-On Docker Compose, run this in the folder `config.env` is in:
+Docker Compose पर, इसे उस फ़ोल्डर में चलाएँ जिसमें `config.env` है:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+यह `config.env` को वैसे ही पढ़ता है जैसे OneUptime पढ़ता है, और बताता है:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a password or key still at the placeholder `config.example.env` ships.
+- ऐसा नाम जिसे OneUptime नहीं पढ़ता, उस सेटिंग के साथ जो शायद आपका मतलब थी: `PORT` का मतलब `ONEUPTIME_HTTP_PORT` है;
+- ऐसी वैल्यू जिसे OneUptime नहीं पढ़ सकता, और वह वैल्यू जो वह इसके बजाय इस्तेमाल करता है: `DISABLE_INSTANCE_CHECK_IN=yes` न `true` है, न `false`;
+- ऐसी वैल्यू जिसे OneUptime पढ़ता तो है, पर दूसरी तरह लिखता है: `LOG_LEVEL=debug` काम करता है, और `DEBUG` लिखा जाता है;
+- ऐसी सेटिंग्स जो आपस में मेल नहीं खातीं, जैसे प्रमाणपत्र के बिना `HTTP_PROTOCOL=https`;
+- ऐसा पासवर्ड या कुंजी जो अब भी उस प्लेसहोल्डर पर है जिसके साथ `config.example.env` आती है।
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+यह कुछ नहीं बदलता, और 1 के साथ तभी बाहर निकलता है जब `npm start` शुरू होने से मना कर देता। `npm start` और `npm run doctor` भी यही बताते हैं।
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+Kubernetes पर, इसे वहाँ चलाएँ जहाँ से `kubectl` आपके क्लस्टर तक पहुँचता है। यह वह पढ़ता है जो Helm चार्ट OneUptime के हर कंटेनर को देता है, `extraEnv` समेत:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install` और `helm upgrade` भी हर उस `extraEnv` प्रविष्टि का नाम बताते हैं जो OneUptime की पढ़ी जाने वाली सेटिंग नहीं है, और Admin Dashboard में OneUptime स्वास्थ्य भी।
 
-## What a change needs
+## बदलाव के लिए क्या चाहिए
 
-| A change needs | What to do |
+| A change needs | क्या करें |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
+| npm start / helm upgrade | इसे बदलें, फिर Docker Compose पर `npm start`, या Kubernetes पर `helm upgrade` चलाएँ। इसे पढ़ने वाला हर कंटेनर या पॉड नई वैल्यू के साथ फिर से शुरू होता है। |
+| applies live | यह एक शुरुआती वैल्यू है। Admin Dashboard में इसका पेज एक बार सहेजे जाने के बाद, इसे वहीं बदलें: तब से पेज इसे रखता है। |
+| more than a restart | इसने जो सेट अप किया, वह पुरानी वैल्यू रखता है, जैसे किसी डेटाबेस का पासवर्ड। इसकी गाइड बताती है कि इसे कैसे बदलें। |
 
-## See what your server runs with
+## देखें कि आपका सर्वर किन सेटिंग्स के साथ चलता है
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+Admin Dashboard में, **सेटिंग्स** > **कॉन्फ़िगरेशन** हर सेटिंग को उस वैल्यू के साथ सूचीबद्ध करता है जिसके साथ OneUptime चलता है, वह कहाँ से आई, और क्या वह मान्य है। कोई सीक्रेट केवल सेट है, साथ आया प्लेसहोल्डर या अनसेट के रूप में दिखाया जाता है। सपोर्ट बंडल भी यही सूचीबद्ध करता है, सीक्रेट के बिना।
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+Kubernetes पर, OneUptime के अलग-अलग हिस्सों के लिए अलग-अलग सेट की गई सेटिंग, जैसे केवल वर्कर के लिए लॉग स्तर, हर हिस्से के लिए दिखाई जाती है।
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -312,7 +312,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` |  | npm start / helm upgrade |
+| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` | `externalClickhouse.isHostHttps` | npm start / helm upgrade |
 | `CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_HOST` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
@@ -326,10 +326,10 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CA` |  | a secret |  | `externalClickhouse.tls.ca` | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CERT` |  | a secret |  | `externalClickhouse.tls.cert` | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_ENABLED` |  | true or false | `false` | `externalClickhouse.tls.enabled` | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_KEY` |  | a secret |  | `externalClickhouse.tls.key` | npm start / helm upgrade |
 | `DATABASE_CONNECTION_MAX_LIFETIME_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `5000` |  | npm start / helm upgrade |
 | `DATABASE_DISABLE_JIT` |  | true or false | `true` |  | npm start / helm upgrade |
@@ -400,8 +400,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `VALKEY_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_TLS_CERT` |  | a secret |  | `externalValkey.tls.cert` | npm start / helm upgrade |
+| `VALKEY_TLS_KEY` |  | a secret |  | `externalValkey.tls.key` | npm start / helm upgrade |
 
 ## OneUptime's services inside Docker
 
@@ -610,6 +610,9 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, more than 0 | `3000` | `onCallCalendarFeed.rateLimit.perIpPerWindow` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS` | An MCP client may identify itself by an https URL that this server fetches to read the client's name and redirect URIs (a Client ID Metadata Document). | true or false | `false` | `mcpOAuth.disableClientIdMetadataDocuments` | npm start / helm upgrade |
+| `EXTERNAL_MCP_CONNECT_TIMEOUT_MS` | Outbound timeouts (in milliseconds) when OneUptime AI connects to External MCP servers configured in Project Settings -&gt; AI -&gt; External MCP Servers. | a whole number of milliseconds, 1000 to 300000 | `20000` | `externalMcp.connectTimeoutInMs` | npm start / helm upgrade |
+| `EXTERNAL_MCP_LIST_TIMEOUT_MS` |  | a whole number of milliseconds, 1000 to 300000 | `30000` | `externalMcp.listTimeoutInMs` | npm start / helm upgrade |
+| `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS` |  | a whole number of milliseconds, 1000 to 3600000 | `300000` | `externalMcp.toolCallTimeoutInMs` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_MAPS_PER_RELEASE` | Browser source maps, uploaded from CI so exception stack traces show original file names and line numbers instead of minified ones. | a whole number, more than 0 | `1000` | `sourceMaps.maxMapsPerRelease` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILES_PER_REQUEST` |  | a whole number, more than 0 | `50` | `sourceMaps.maxFilesPerRequest` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILE_SIZE_BYTES` |  | a whole number, more than 0 | `52428800` | `sourceMaps.maxFileSizeBytes` | npm start / helm upgrade |

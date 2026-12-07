@@ -76,6 +76,8 @@ export function isOutsideAddressTable(tableName: string): boolean {
 
 // A tool that changes nothing.
 export function readOnlyToolAnnotations(options?: {
+  // Calling it again with the same arguments changes nothing and runs the same read.
+  idempotent?: boolean | undefined;
   // It reads public status pages beyond the caller's project.
   openWorld?: boolean | undefined;
 }): ToolAnnotations {
@@ -83,6 +85,7 @@ export function readOnlyToolAnnotations(options?: {
     readOnlyHint: true,
     destructiveHint: false,
     openWorldHint: options?.openWorld === true,
+    ...(options?.idempotent ? { idempotentHint: true } : {}),
   };
 }
 

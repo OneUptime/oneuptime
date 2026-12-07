@@ -448,25 +448,25 @@ oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <c
 
 使用 `--json` 時，`server-health` 檢查會有一份 `findings` 清單，每一項都有伺服器的固定 `id`（例如 `postgres` 或 `setup-email`）、`level`（`fix` 或 `warn`）、`title`、`sentence`、`fix` 和 `link`（修正它的 Admin Dashboard 頁面或指南），以及一份 `unchecked` 清單，列出無法執行的檢查，每一項都有 `check`、`title` 和 `sentence`。
 
-With `--compose` or `--kubernetes`, it checks an installation itself, with no API key. `--compose` runs the checks of `npm run doctor` in the folder OneUptime was installed in with Docker Compose, the one given or the current one: that folder's own checks, so always those of the release installed there. `--kubernetes` checks the Helm release that `kubectl` reaches, on any computer with `kubectl`, Windows included, with no bash, jq or curl: each pod and why one does not start or keeps restarting, the nodes they run on, the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, asked inside the app pod, and whether the address people open reaches this OneUptime from your computer with a certificate it trusts. `--context` names the kubectl context there, as `--kube-context` does. `diagnose.sh` still checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+使用 `--compose` 或 `--kubernetes` 時，它會直接檢查安裝本身，不需要 API 金鑰。`--compose` 會在以 Docker Compose 安裝 OneUptime 的資料夾（指定的資料夾或目前的資料夾）中執行 `npm run doctor` 的檢查：也就是該資料夾自己的檢查，因此一律是安裝在那裡的版本的檢查。`--kubernetes` 會在任何裝有 `kubectl` 的電腦上（包括 Windows，不需要 bash、jq 或 curl）檢查 `kubectl` 能連到的 Helm 發行：每個 Pod 以及某個 Pod 無法啟動或不斷重新啟動的原因、它們執行所在的節點、升級的 migrate Job、PersistentVolumeClaim、自動調整規模、chart 在你的 values 中發現的內容、在 app Pod 內詢問 OneUptime 認為自身出了什麼問題，以及從你的電腦能否以它信任的憑證，透過大家開啟的位址連到這個 OneUptime。`--context` 在那裡指定 kubectl 情境，作用與 `--kube-context` 相同。`diagnose.sh` 仍會從資料庫的 Pod 內部檢查資料庫，並檢查資源使用量和 ingress，以及寫出支援套件。
 
-Both print what they found worst first, each finding with its fix, under the ids `npm run doctor` and `diagnose.sh` give them, and what OneUptime says is wrong with itself in the same words. With `--json` both print the run as one JSON document of one shape, the one `Scripts/Install/DoctorReport.schema.json` describes, whose `tool` is `npm-run-doctor` for `--compose` and `oneuptime-doctor` for `--kubernetes`. With `-q` they print nothing when all is well, and otherwise only what needs attention. Both exit with `0` when nothing needs fixing, `1` when something does, and `2` when the checks, or some of them, could not run, as `npm run doctor` and `diagnose.sh` do.
+兩者都會先列出最嚴重的發現，每項發現都附有修正方法，使用 `npm run doctor` 和 `diagnose.sh` 給它們的 ID，並以相同的說法列出 OneUptime 認為自身出了什麼問題。使用 `--json` 時，兩者都會把這次執行輸出為一份格式固定的 JSON 文件，也就是 `Scripts/Install/DoctorReport.schema.json` 所描述的格式，其中的 `tool` 在 `--compose` 時為 `npm-run-doctor`，在 `--kubernetes` 時為 `oneuptime-doctor`。使用 `-q` 時，一切正常就不會輸出任何內容，否則只輸出需要注意的事項。沒有需要修正的問題時，兩者都以 `0` 結束；有需要修正的問題時以 `1` 結束。`--compose` 就像 `npm run doctor` 一樣，只在 doctor 本身無法執行或無法完成時以 `2` 結束：它不接受的選項、沒有安裝任何 OneUptime 的資料夾、無法寫出的支援套件，或它本身的錯誤。OneUptime 自身無法執行的檢查會列在那裡，但不會改變結束代碼。`--kubernetes` 就像 `diagnose.sh` 一樣，在沒有需要修正的問題、但它自己的某項檢查無法執行或所有檢查都無法執行時以 `2` 結束：沒有 `kubectl`、無法連到叢集，或 Kubernetes 沒有給予某項檢查所需的權限。OneUptime 自身無法執行的檢查在那裡同樣不會改變結束代碼。
 
-| Option | Required | What it is | Default |
+| 選項 | 必要 | 說明 | 預設值 |
 | --- | --- | --- | --- |
-| `--compose [folder]` | No | Check the OneUptime installed with Docker Compose in this folder, with the checks of `npm run doctor` | The current folder |
-| `--kubernetes` | No | Check the OneUptime Helm release that `kubectl` reaches | |
-| `-n, --namespace <namespace>` | No | With `--kubernetes`: the namespace OneUptime runs in | The namespace of the pods labelled `appname=oneuptime` |
-| `-r, --release <release>` | No | With `--kubernetes`: the Helm release | Read from the app pod's labels |
-| `--kube-context <context>` | No | With `--kubernetes`: the kubectl context to use | The current context |
-| `--component <component>` | No | With `--kubernetes`: read the logs of this component only, such as `app` or `nginx` | Every component |
-| `--all` | No | List the checks that passed too | |
-| `--logs` | No | Show the errors each component logged | |
-| `--since <duration>` | No | With `--logs`: how far back to read, such as `30m`, `6h` or `2d` | `1h` |
-| `--reference <reference>` | No | With `--compose`: show the log lines that name the reference an error message gave | |
-| `--fix` | No | With `--compose`: offer each fix it can make, and make it when you answer yes | |
-| `--yes` | No | With `--fix`: make every fix it offers without asking | |
-| `--bundle` | No | With `--compose`: also write one archive to attach to a support request. On Kubernetes, `diagnose.sh --bundle` writes it | |
+| `--compose [folder]` | 否 | 以 `npm run doctor` 的檢查，檢查在此資料夾中以 Docker Compose 安裝的 OneUptime | 目前的資料夾 |
+| `--kubernetes` | 否 | 檢查 `kubectl` 能連到的 OneUptime Helm 發行 | |
+| `-n, --namespace <namespace>` | 否 | 搭配 `--kubernetes`：OneUptime 執行所在的命名空間 | 帶有 `appname=oneuptime` 標籤的 Pod 所在的命名空間 |
+| `-r, --release <release>` | 否 | 搭配 `--kubernetes`：Helm 發行 | 從 app Pod 的標籤讀取 |
+| `--kube-context <context>` | 否 | 搭配 `--kubernetes`：要使用的 kubectl 情境 | 目前的情境 |
+| `--component <component>` | 否 | 搭配 `--kubernetes`：只讀取此元件的日誌，例如 `app` 或 `nginx` | 每個元件 |
+| `--all` | 否 | 也列出通過的檢查 | |
+| `--logs` | 否 | 顯示每個元件記錄的錯誤 | |
+| `--since <duration>` | 否 | 搭配 `--logs`：要往回讀取多久，例如 `30m`、`6h` 或 `2d` | `1h` |
+| `--reference <reference>` | 否 | 搭配 `--compose`：顯示提及錯誤訊息所給參考編號的日誌行 | |
+| `--fix` | 否 | 搭配 `--compose`：提供它能進行的每項修正，並在你回答是時進行 | |
+| `--yes` | 否 | 搭配 `--fix`：不經詢問就進行它提供的每項修正 | |
+| `--bundle` | 否 | 搭配 `--compose`：另外寫出一個可附加到支援請求的封存檔。在 Kubernetes 上，由 `diagnose.sh --bundle` 寫出 | |
 
 ### `oneuptime logs`
 

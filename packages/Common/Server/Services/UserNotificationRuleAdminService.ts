@@ -24,6 +24,7 @@ import URL from "../../Types/API/URL";
 import AuditLogAction from "../../Types/AuditLog/AuditLogAction";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Dictionary from "../../Types/Dictionary";
+import { ON_CALL_RULES_PAGE_PATH } from "../../Types/NotificationRule/OnCallRuleKind";
 import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
@@ -1267,7 +1268,7 @@ export class UserNotificationRuleAdminService extends BaseService {
      * duplicates its path segments.
      */
     return URL.fromString(dashboardUrl.toString()).addRoute(
-      `/${projectId.toString()}/user-settings/notification-methods`,
+      `/${projectId.toString()}/user-settings/${ON_CALL_RULES_PAGE_PATH}`,
     );
   }
 

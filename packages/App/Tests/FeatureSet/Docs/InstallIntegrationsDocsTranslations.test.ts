@@ -329,6 +329,8 @@ const ADMIN_KEYS: Record<string, string> = {
   Disconnected: "common.disconnected",
   // The Health page, which says when several people sign in from one address.
   "OneUptime Health": "OneUptime Health",
+  // The same pages in short, as the Admin's locale words its "Health" group.
+  Health: "Health",
   // Its Capacity page, which shows how full ClickHouse's disk is (#12783).
   Capacity: "Capacity",
   /*
@@ -385,6 +387,8 @@ const ADMIN_LABELS: Record<string, Array<string>> = {
     "Choose products one by one",
     "This server is backed up",
     "PostgreSQL connections",
+    // Where PostgreSQL's connections and disk are read (#12913, #12766).
+    "Health > Capacity",
     // Whether a server needs the scale overlay (#12915).
     "Admin Dashboard → OneUptime Health → Capacity",
     "Capacity plan",

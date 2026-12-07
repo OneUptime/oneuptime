@@ -8,6 +8,9 @@ import {
   sanitizeExceptionMessage,
   sanitizeStackTrace,
 } from "../../Telemetry/ExceptionSanitizer";
+import ExceptionStackFrameEnricher, {
+  EnrichedExceptionStackTrace,
+} from "../../Telemetry/ExceptionStackFrameEnricher";
 import AIToolbox, { ToolCallOutcome } from "../Toolbox/Index";
 import ToolResultSerializer from "../Toolbox/Serializer";
 import Alert from "../../../../Models/DatabaseModels/Alert";
@@ -263,6 +266,8 @@ export default class CodeTaskContextBuilder {
           environment: true,
           isResolved: true,
           primaryEntityId: true,
+          firstSeenInRelease: true,
+          lastSeenInRelease: true,
         },
         props: context.props,
       });
@@ -289,10 +294,33 @@ export default class CodeTaskContextBuilder {
 
     const message: string = sanitizeExceptionMessage(exception.message || "");
     const exceptionType: string = exception.exceptionType || "Exception";
-    const stackTrace: string = sanitizeStackTrace(exception.stackTrace || "")
+    const enriched: EnrichedExceptionStackTrace | null =
+      exception.primaryEntityId &&
+      exception.stackTrace &&
+      (exception.lastSeenInRelease || exception.firstSeenInRelease)
+        ? await ExceptionStackFrameEnricher.enrich({
+            projectId: context.projectId,
+            serviceId: exception.primaryEntityId,
+            serviceVersion: exception.lastSeenInRelease || null,
+            fallbackServiceVersion: exception.firstSeenInRelease || null,
+            stackTrace: exception.stackTrace,
+            includeSnippets: true,
+          })
+        : null;
+    const rawOrResolvedStack: string =
+      enriched && enriched.resolvedCount > 0
+        ? enriched.enrichedStackTrace
+        : exception.stackTrace || "";
+    const stackTrace: string = sanitizeStackTrace(rawOrResolvedStack)
       .split("\n")
       .slice(0, STACK_TRACE_LINES)
       .join("\n");
+    const sourceSnippets: string =
+      enriched && enriched.resolvedCount > 0
+        ? ExceptionStackFrameEnricher.formatSourceSnippets(enriched.frames, {
+            maxSnippets: 3,
+          })
+        : "";
 
     return {
       type: CodeTaskContextType.Exception,
@@ -312,6 +340,14 @@ export default class CodeTaskContextBuilder {
           ["Resolved", exception.isResolved ? "yes" : undefined],
         ]),
         CodeTaskContextBuilder.section("Stack trace", stackTrace),
+        ...(sourceSnippets
+          ? [
+              CodeTaskContextBuilder.section(
+                "Source code context (from source maps)",
+                sourceSnippets,
+              ),
+            ]
+          : []),
       ]),
     };
   }

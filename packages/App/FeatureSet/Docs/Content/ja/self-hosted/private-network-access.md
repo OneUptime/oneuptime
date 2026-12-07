@@ -170,7 +170,7 @@ OneUptime 自身のサービスには、`NO_PROXY` の内容にかかわらず�
 
 サーバーが何を使っているかは、管理者ダッシュボードでサポートバンドルを開くとわかります。その `outboundProxy` は、プロキシをホストとポートで示し (ユーザー名やパスワードは決して示しません)、`NO_PROXY` の内容にかかわらず直接接続するホストを一覧にします。
 
-To see what gets through, open **Network & domains** under **OneUptime のヘルス** in the Admin Dashboard and choose **Run again**. Its **Outbound** card connects to each service your settings use, the way OneUptime's own requests do, and says for each whether it went directly or through the proxy, and what stopped it: a name that does not resolve, a firewall that refuses or drops the connection, the proxy refusing the tunnel (`407` when it did not take the user name and password), or a certificate signed by an authority the server does not trust.
+何が通るかを確かめるには、管理者ダッシュボードの **OneUptime のヘルス** にある **ネットワークとドメイン** を開き、 **再実行** を選びます。その **送信方向** カードは、設定が使う各サービスに OneUptime 自身のリクエストと同じ方法で接続し、それぞれについて、直接接続したかプロキシを経由したか、そして何に止められたかを示します: 名前が解決できない、ファイアウォールが接続を拒否または破棄する、プロキシがトンネルを拒否する (ユーザー名とパスワードを受け付けなかったときは `407`)、またはサーバーが信頼していない認証局が署名した証明書です。
 
 ## 独自の認証局を信頼する
 
@@ -196,7 +196,7 @@ Docker Compose では、ファイルはサーバー上にあり、Docker Compose
 
 ## プローブとモニター
 
-影響を受けるモニタータイプは **API**、**ウェブサイト**、**外部ステータスページ**、**カスタム JavaScript コード** の四つです。標準のプローブでは、これらは公開されている HTTP(S) の宛先には到達できますが、プライベートなアドレス空間は拒否します。API、Website、外部ステータスページ のモニターは、接続ごとに DNS の結果を検証して固定し、リダイレクトのたびに再検証します。カスタム JavaScript コード は、サンドボックスのブリッジで同じアドレスポリシーを適用します。
+影響を受けるモニタータイプは **API**、**ウェブサイト**、**外部ステータスページ**、**カスタム JavaScript コード**、**シンセティックモニター** の五つです。標準のプローブでは、これらは公開されている HTTP(S) の宛先には到達できますが、プライベートなアドレス空間は拒否します。API、ウェブサイト、外部ステータスページのモニターは、接続ごとに DNS の結果を検証して固定し、リダイレクトのたびに再検証します。カスタム JavaScript コードは、サンドボックスのブリッジで同じアドレスポリシーを適用します。シンセティックモニターのブラウザーとそのスクリプトの HTTP リクエストは、すべてプローブ上のプロキシを経由して送信されます。このプロキシは、すべてのページ、リクエスト、WebSocket、リダイレクトにそのポリシーを適用し、確認したアドレスにだけ接続します。プロキシが拒否したナビゲーションは、その理由をスクリプトのエラーとして失敗し、実行のログにも記録されます。
 
 スイッチは API サーバーの環境ではなく、**プローブのプロセスが自身の環境から**読み取ります。そして、すべてのプローブがそれを読み取ります。Docker Compose に同梱のもの、Helm チャートがデプロイするもの、自分で実行する[カスタムプローブ](/docs/probe/custom-probe)のすべてです。プローブをデプロイする人がその環境を管理し、そのプローブからどのネットワークが見えるかを知っています。カスタムプローブは通常は別のマシンで、多くの場合は別の人が運用しており、API サーバーの設定を読むことはありません。
 

@@ -68,15 +68,15 @@ bash diagnose.sh
 
 릴리스와 네임스페이스는 스크립트가 스스로 찾으며, 찾지 못하면 `--namespace`와 `--release`로 지정하세요. OneUptime이 응답하지 않는 동안에는 이전 릴리스도 확인하는 최신 릴리스의 스크립트를 `https://oneuptime.com/install/diagnose`에서 내려받으세요. 고칠 것이 있으면 `1`로, 확인을 실행하지 못하면 `2`로 종료합니다.
 
-### Check it without bash
+### bash 없이 확인하기
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Windows를 포함해 bash가 없는 컴퓨터에서는 [OneUptime CLI](/docs/cli/index)가 `kubectl`만으로 릴리스를 확인합니다:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+`diagnose.sh`와 같은 방식으로 릴리스와 네임스페이스를 찾고, `--namespace`, `--release`, `--context`, `--logs`, `--json`도 똑같이 받습니다. 먼저 잘못되는 것들을 `diagnose.sh`가 발견 사항에 붙이는 것과 같은 id와 같은 종료 코드로 확인합니다. 각 파드와 파드가 시작되지 않는 이유, 노드, 업그레이드의 migrate Job, 볼륨, 자동 확장, 차트가 값에서 찾은 것, OneUptime이 스스로 잘못되었다고 말하는 것, 그리고 사용자의 컴퓨터에서 본, 사람들이 여는 주소입니다. `diagnose.sh`는 이에 더해 데이터베이스를 각 파드 안에서 확인하고, 리소스 사용량과 ingress도 확인하며, 지원 번들을 작성합니다.
 
 ## 데이터 백업하기
 

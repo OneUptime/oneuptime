@@ -29,6 +29,13 @@ export const RUNNER_FEATURE_KUBECTL_SCRIPT: string = "kubectl-script";
 export const RUNNER_FEATURE_SSH_HOST_KEY: string = "ssh-host-key";
 
 /*
+ * A private-VPC HTTP/SSE or allowlisted stdio external MCP proxy call
+ * (RunbookStepType.McpProxy, issue #13206). Older Runners that do not
+ * advertise this feature are never handed an McpProxy job.
+ */
+export const RUNNER_FEATURE_MCP_PROXY: string = "mcp-proxy";
+
+/*
  * How a claim's `credential` says what it holds: { credentialType, ... }.
  *
  * An SSH step's sign-in is sent as { credentialType: "SSH", hostname, port,
@@ -50,6 +57,7 @@ export const KUBECONFIG_CREDENTIAL_TYPE: string = "Kubeconfig";
 export const RUNNER_FEATURES: ReadonlyArray<string> = [
   RUNNER_FEATURE_KUBECTL_SCRIPT,
   RUNNER_FEATURE_SSH_HOST_KEY,
+  RUNNER_FEATURE_MCP_PROXY,
 ];
 
 // The features a claim body names, read defensively: only known strings.

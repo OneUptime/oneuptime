@@ -26,6 +26,14 @@ export interface InsightScanContext {
    * this. Unset, `now` stands in.
    */
   tickStartedAt?: Date | undefined;
+  /*
+   * Adaptive threshold sensitivity multiplier from AdaptiveAutonomyEvaluator
+   * (>= 1.0; 1.0 = built-in baseline). Detectors scale their minimum spike /
+   * drift ratio by this multiplier when > 1.0.
+   */
+  sensitivityMultiplier?: number | undefined;
+  // Chronically dismissed finding fingerprints suppressed for this detector.
+  suppressedFingerprints?: ReadonlyArray<string> | undefined;
 }
 
 /*

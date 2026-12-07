@@ -36,7 +36,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HEALTH_MIGRATIONS]: new Route(`/admin/health/migrations`),
   [PageMap.HEALTH_SUPPORT_BUNDLE]: new Route(`/admin/health/support-bundle`),
   [PageMap.LOGOUT]: new Route(`/admin/logout`),
-  [PageMap.SETTINGS]: new Route(`/admin/settings/host`),
+  /*
+   * Settings opens on Authentication, the first entry of the Settings side
+   * menu. Legacy /admin/settings and /admin/settings/host redirect here in
+   * App.tsx so existing bookmarks and links keep working (#13011).
+   */
+  [PageMap.SETTINGS]: new Route(`/admin/settings/authentication`),
 
   [PageMap.PROJECTS]: new Route(`/admin/projects`),
   // Every project's telemetry usage, heaviest first.
@@ -113,10 +118,6 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_SSO]: new Route(`/admin/settings/sso`),
   [PageMap.SETTINGS_PRODUCTS]: new Route(`/admin/settings/products`),
   [PageMap.SETTINGS_CONFIGURATION]: new Route(`/admin/settings/configuration`),
-  // Where the server sends its people for help (#10864-#10866).
-  [PageMap.SETTINGS_HELP_AND_SUPPORT]: new Route(
-    `/admin/settings/help-and-support`,
-  ),
   /*
    * The instance-wide providers' own pages live under these. The two list
    * addresses were pages of their own; they open Single Sign-On now.

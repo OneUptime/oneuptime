@@ -5,9 +5,11 @@ import {
 } from "./CustomDomainKinds";
 import CustomDomainDnsSetupModal from "./CustomDomainDnsSetupModal";
 import {
+  CUSTOM_DOMAIN_STATUS,
   CustomDomainCopy,
   CustomDomainInstallation,
   CustomDomainState,
+  getCustomDomainCertificateError,
   getCustomDomainState,
 } from "./CustomDomainCopy";
 import PublicAddressCopy, {
@@ -109,6 +111,14 @@ export interface ComponentProps {
   onDomainsRead?:
     | ((domains: ReadonlyArray<CustomDomainModel>) => void)
     | undefined;
+  /*
+   * Told the custom domain certificates after every read, so sibling cards
+   * on the same Overview (such as the Status Page hero) can share the same
+   * live certificate state without making a second request.
+   */
+  onCertificatesRead?:
+    | ((certificates: ReadonlyMap<string, CustomDomainCertificate>) => void)
+    | undefined;
 }
 
 enum LoadState {
@@ -153,6 +163,12 @@ const ADDRESS_LINK_CLASS_NAME: string =
  */
 const ADDRESS_TILE_CLASS_NAME: string =
   "flex h-8 w-8 flex-none items-center justify-center rounded-md bg-gray-100 text-gray-500 max-sm:hidden";
+
+const ADDRESS_TILE_DANGER_CLASS_NAME: string =
+  "flex h-8 w-8 flex-none items-center justify-center rounded-md bg-red-50 text-red-600 max-sm:hidden";
+
+const ADDRESS_TILE_WARNING_CLASS_NAME: string =
+  "flex h-8 w-8 flex-none items-center justify-center rounded-md bg-amber-50 text-amber-600 max-sm:hidden";
 
 const PublicAddresses: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -267,15 +283,22 @@ const PublicAddresses: FunctionComponent<ComponentProps> = (
       setCertificates(nextCertificates);
       setLoadState(LoadState.Loaded);
       props.onDomainsRead?.(result.data);
+      props.onCertificatesRead?.(nextCertificates);
     } catch {
       if (read !== readRef.current) {
         return;
       }
 
+      const emptyCertificates: Map<string, CustomDomainCertificate> = new Map<
+        string,
+        CustomDomainCertificate
+      >();
+
       setDomains([]);
-      setCertificates(new Map<string, CustomDomainCertificate>());
+      setCertificates(emptyCertificates);
       setLoadState(LoadState.Failed);
       props.onDomainsRead?.([]);
+      props.onCertificatesRead?.(emptyCertificates);
     }
   };
 
@@ -284,10 +307,16 @@ const PublicAddresses: FunctionComponent<ComponentProps> = (
 
     if (isReadRefused) {
       readRef.current += 1;
+      const emptyCertificates: Map<string, CustomDomainCertificate> = new Map<
+        string,
+        CustomDomainCertificate
+      >();
+
       setDomains([]);
-      setCertificates(new Map<string, CustomDomainCertificate>());
+      setCertificates(emptyCertificates);
       setLoadState(LoadState.NotRead);
       props.onDomainsRead?.([]);
+      props.onCertificatesRead?.(emptyCertificates);
       return;
     }
 
@@ -411,6 +440,19 @@ const PublicAddresses: FunctionComponent<ComponentProps> = (
     const addressText: string = getAddressText(address);
     const isCustomDomain: boolean =
       address.kind === PublicAddressKind.CustomDomain;
+    const isCertificateBroken: boolean =
+      address.state === CustomDomainState.CertificateExpired ||
+      address.state === CustomDomainState.CertificateFailed;
+    const isRenewalFailing: boolean =
+      address.isLive && address.state === CustomDomainState.RenewalFailed;
+    const certificateError: string | undefined = address.state
+      ? getCustomDomainCertificateError(address.state, address.certificate)
+      : undefined;
+    const tileClassName: string = isCertificateBroken
+      ? ADDRESS_TILE_DANGER_CLASS_NAME
+      : isRenewalFailing
+        ? ADDRESS_TILE_WARNING_CLASS_NAME
+        : ADDRESS_TILE_CLASS_NAME;
     const action: ReactElement | null = getRowAction(address, addressText);
 
     return (
@@ -425,7 +467,7 @@ const PublicAddresses: FunctionComponent<ComponentProps> = (
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <div
             aria-hidden="true"
-            className={ADDRESS_TILE_CLASS_NAME}
+            className={tileClassName}
             data-testid={PUBLIC_ADDRESS_TEST_IDS.tile}
           >
             <Icon
@@ -493,26 +535,76 @@ const PublicAddresses: FunctionComponent<ComponentProps> = (
                 <Pill
                   dataTestId={PUBLIC_ADDRESS_TEST_IDS.notLive}
                   text={PublicAddressCopy.notLiveYet}
-                  tone={PillTone.Warning}
+                  tone={
+                    isCertificateBroken ? PillTone.Danger : PillTone.Warning
+                  }
                   className="flex-none"
                 />
               </div>
             )}
             {address.isLive ? (
-              <p className="text-xs text-gray-500">
-                {translator.translateText(
-                  isCustomDomain
-                    ? PublicAddressCopy.customDomain
-                    : PublicAddressCopy.oneUptimeAddress,
+              <>
+                <p className="text-xs text-gray-500">
+                  {translator.translateText(
+                    isCustomDomain
+                      ? PublicAddressCopy.customDomain
+                      : PublicAddressCopy.oneUptimeAddress,
+                  )}
+                </p>
+                {isRenewalFailing ? (
+                  <div
+                    className="mt-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700"
+                    data-testid={PUBLIC_ADDRESS_TEST_IDS.renewalWarning}
+                  >
+                    <span className="flex items-start gap-1.5 font-medium">
+                      <Icon
+                        icon={IconProp.Alert}
+                        className="mt-0.5 h-3.5 w-3.5 flex-none text-amber-500"
+                      />
+                      <span>
+                        {translator.translateText(
+                          CUSTOM_DOMAIN_STATUS[CustomDomainState.RenewalFailed],
+                        )}
+                      </span>
+                    </span>
+                    {certificateError ? (
+                      <p
+                        className="mt-1 break-words pl-5 text-xs text-amber-700"
+                        data-testid={PUBLIC_ADDRESS_TEST_IDS.certificateError}
+                      >
+                        {certificateError}
+                      </p>
+                    ) : (
+                      <></>
+                    )}
+                  </div>
+                ) : (
+                  <></>
                 )}
-              </p>
+              </>
             ) : (
-              <p
-                className="text-xs text-gray-500"
-                data-testid={PUBLIC_ADDRESS_TEST_IDS.reason}
-              >
-                {translator.translateText(getNotLiveReason(address))}
-              </p>
+              <>
+                <p
+                  className={
+                    isCertificateBroken
+                      ? "text-xs font-medium text-red-700"
+                      : "text-xs text-gray-500"
+                  }
+                  data-testid={PUBLIC_ADDRESS_TEST_IDS.reason}
+                >
+                  {translator.translateText(getNotLiveReason(address))}
+                </p>
+                {certificateError ? (
+                  <p
+                    className="mt-1.5 break-words rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700"
+                    data-testid={PUBLIC_ADDRESS_TEST_IDS.certificateError}
+                  >
+                    {certificateError}
+                  </p>
+                ) : (
+                  <></>
+                )}
+              </>
             )}
           </div>
         </div>

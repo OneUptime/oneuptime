@@ -106,6 +106,7 @@ Telegram सीमित करता है कि एक बॉट कित�
 ## अगले कदम
 
 :::cards
+- [Telegram एकीकरण](/docs/self-hosted/telegram-integration): व्यक्तिगत ऑन-कॉल अलर्ट के लिए सेल्फ-होस्टेड सर्वर पर Telegram बॉट कनेक्ट करें।
 - [वर्कफ़्लो घटक](/docs/workflows/components#telegram): चरण की हर सेटिंग, और उसके आउटपुट का मतलब।
 - [Discord](/docs/integrations/discord): यही विचार, Discord चैनल में।
 - [वर्कफ़्लो रन](/docs/workflows/runs-and-logs): पढ़ें कि वर्कफ़्लो के हर रन ने क्या किया।

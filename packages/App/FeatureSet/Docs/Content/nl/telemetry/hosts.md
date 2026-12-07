@@ -217,7 +217,7 @@ Voer de opdracht opnieuw uit om een van deze te wijzigen, of om over te stappen 
 | `--key KEY` | `-Key KEY` | Een telemetrie-ingestiesleutel van je project. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Labelt de host. Herhaal het voor meer labels; op Windows som je ze op met komma's. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Geeft de collector een omgevingsvariabele, voor configuraties die `${env:NAME}` lezen. |
-| `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.165.0. |
+| `--version VERSION` | `-Version VERSION` | De collectorrelease die wordt geïnstalleerd, standaard 0.166.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloadt de releases van een mirror met dezelfde mappenstructuur als die van GitHub. |
 | `--proxy URL` | `-Proxy URL` | Stuurt de downloads en al het verkeer van de collector via een HTTP-proxy. |
 | `--memory-limit MIB` | `-MemoryLimit MIB` | Hoeveel geheugen de collector hooguit mag gebruiken, in MiB: standaard 1024, minstens 512, of 0 voor geen limiet. Op Linux wordt de collector herstart als hij meer gebruikt. |

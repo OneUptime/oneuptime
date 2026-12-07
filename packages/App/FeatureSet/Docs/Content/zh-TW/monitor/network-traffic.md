@@ -58,7 +58,7 @@ OneUptime 知道名稱的位址會以名稱顯示，位址顯示在旁邊。請�
 | PROBE_SFLOW_RECEIVER_PORT           | sFlow 連接埠；設為 `0` 則不再監聽該連接埠                           | 6343    |
 | PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE | 所有裝置和連接埠合計每分鐘接受的資料包數                            | 6000    |
 
-On `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, set the first four in `config.env` as `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` and `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT`, then run `npm start`.
+在 `probe-1`（自行託管的 OneUptime 以 Docker Compose 執行的探測器）上，請在 `config.env` 中以 `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT` 和 `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` 設定前四項，然後執行 `npm start`。
 
 每分鐘這 6000 個資料包由所有向探測器匯出的裝置共用。裝置有數百台時，請調高 `PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`，或把裝置分散到多個探測器上：超出限制的資料包會被丟棄，探測器的記錄會顯示丟棄了多少（請參閱[疑難排解](#疑難排解)）。Meraki 環境完全不需要匯出：請參閱[不用 NetFlow 的 Cisco Meraki](#不用-netflow-的-cisco-meraki)。
 

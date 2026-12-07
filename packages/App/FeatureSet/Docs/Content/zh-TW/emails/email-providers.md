@@ -276,41 +276,41 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 
 伺服器自身的簡訊、電話、推播通知、WhatsApp 和 Telegram 停止送出時也會通知，且絕不透過已停止的那一個。關於簡訊或電話的訊息會附上 Twilio 的錯誤代碼及其含義。
 
-備份失敗，或一週內沒有任何備份時，也會通知，說法與 Admin Dashboard 中 **伺服器設定** 的說法相同；OneUptime 健康狀態發現的任何其他需要修正的問題也一樣：在兩次檢查都看到它時通知一次，問題持續期間每天通知一次，修正後再通知一次，並附上持續了多久。容量電子郵件已告知每位主管理員的內容，不會再以電子郵件寄給他們。
+備份失敗，或一週內沒有任何備份時，也會通知，說法與 Admin Dashboard 中 **伺服器初始設定** 的說法相同；OneUptime 健康狀態發現的任何其他需要修正的問題也一樣：在兩次檢查都看到它時通知一次，問題持續期間每天通知一次，修正後再通知一次，並附上持續了多久。容量電子郵件已告知每位主管理員的內容，不會再以電子郵件寄給他們。
 
 卡片會在選項下方列出它通知的所有事項、上次通知的時間，以及下一則訊息會送往何處。它會顯示推播能送達多少部裝置，並在電子郵件停止時沒有人會收到通知的情況下發出警告。**傳送測試** 會透過每種已選擇的方式傳送一則測試，並說明每種方式的結果。
 
-### A weekly summary
+### 每週摘要
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+每週一早上，在伺服器時間 08:00 到 09:00 之間，每位主要管理員和 **管理員通知電子郵件** 都會收到一封電子郵件，總結這一週的 OneUptime 健康狀態：
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- 每天的健康分數：沒有發現需要修正之問題的檢查所佔的比例；
+- 仍未解除的問題，以及這一週內出現和解除的問題，需要修正的排在最前，其次是持續最久的：列出五項，每一項都附有修正它的頁面連結，其餘的則有一個連到 OneUptime 健康狀態的連結；
+- 依目前的速度會在 30 天內耗盡的資源，例如 ClickHouse 磁碟或 Valkey 的記憶體；
+- OneUptime 的較新版本（有新版本推出時）。
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+只有在有事可說時才會寄出：一週內沒有任何未解除的問題、沒有問題出現或解除，也沒有任何資源即將耗盡時，就不會寄出任何內容。若要停止它，請在 **故障通知** 卡片上關閉 **每週健康狀態摘要**。在主要管理員做出選擇之前，它在自行託管的伺服器上預設開啟，在 OneUptime Cloud 上則預設關閉。
 
-### Send them somewhere else too
+### 也傳送到其他地方
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+在 **故障通知** 卡片下方的 **警示目標** 下，最多可新增 10 個每則故障通知也會傳送到的地方，讓照顧 OneUptime 的人在他們平常工作的地方就能得知：
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**：每個事件都會以 JSON 張貼到該 URL，並以共用密鑰簽署。請參閱 [Webhook 的事件](#webhook-的事件)。
+- **Slack** 和 **Microsoft Teams**：頻道的傳入 Webhook，或張貼到頻道的 Teams 工作流程的 URL。訊息內容與電子郵件相同，並附有 OneUptime 健康狀態和指南的連結。
+- **PagerDuty**：服務的 Events API v2 整合金鑰，位於 US 或 EU 區域。每個事項會開啟一個事件，在事項結束時解決。
+- **Opsgenie**：團隊 API 整合的金鑰，位於 US 或 EU 區域。每個事項會開啟一個警示，在事項結束時關閉。
+- **另一個 OneUptime 或 OneUptime Cloud**：它的 URL，以及要在其中開啟警示之專案的 API 金鑰。
+- **此伺服器上的專案**。
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+與其使用此伺服器上的專案，不如使用另一個 OneUptime 或 OneUptime Cloud。此伺服器停止運作時，它上面的專案也會停止運作，而且該專案是透過此伺服器自己的電子郵件、簡訊、電話和推播來呼叫其待命人員。因此，此伺服器上的專案永遠不會收到關於會讓它無法呼叫之問題的訊息：此伺服器的電子郵件、簡訊、電話、推播、WhatsApp、Telegram、自訂通知管道、背景工作、Valkey 或 PostgreSQL 連線。
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+OneUptime 專案會為每個事項收到一個警示，嚴重性為該專案最高的警示嚴重性，並標上 `oneuptime-server` 標籤，讓專案的警示待命規則可以呼叫為該標籤指定的人。提供待命策略的 ID，也會呼叫該策略。事項結束時，警示會被解決。
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+某個目標不接受訊息，不會妨礙其他目標收到它。只要有一個目標收到了，主要管理員自己的電子郵件就不會收到。目標不接受的解決通知會在 5 分鐘後再次傳送。目標那一列上的 **傳送測試** 會向它傳送一則測試（若它會開啟事件或警示，則立即解決），並說明測試是否送達，若未送達，則說明接收端的回應。
 
-#### A webhook's events
+#### Webhook 的事件
 
-Each event is a `POST` of JSON:
+每個事件都是一個 JSON 的 `POST`：
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` 是 `opened`、`reminder`（事項持續期間每天一次）、`cleared` 或 `test`。
+- `findingKey` 指出事項：OneUptime 健康狀態的某個發現，或 `outage:` 加上停止的項目，例如 `outage:email`。
+- `level` 是 `fix` 或 `warn`。`fix` 說明要做什麼，當 `words` 已經說明時則為空。
+- `adminUrl` 會開啟修正該事項的頁面，或 OneUptime 健康狀態。`guideUrl` 會開啟其指南，或為 `null`。
+- `X-OneUptime-Event` 標頭也會指出事件，例如 `server-alert.opened`。
+- `X-OneUptime-Signature` 標頭是 `sha256=` 加上本文的 HMAC-SHA256（十六進位），以共用密鑰為金鑰。在根據事件採取行動之前，請以收到時的原始本文檢查它：
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+收到事件後，請以 2xx 回應。回應 429 或 5xx 的接收端會再收到該事件，最多兩次，分別在 1 秒和 2 秒後，或在它提供 `Retry-After` 時依其值，最長 5 秒。
 
 ## 疑難排解
 

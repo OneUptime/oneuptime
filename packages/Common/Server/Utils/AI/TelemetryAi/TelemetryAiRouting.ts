@@ -2,7 +2,9 @@ import AIInsightService from "../../../Services/AIInsightService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
+import InsightPriorityRanker from "../SRE/Insights/InsightPriorityRanker";
 import InsightTriage, { InsightTriageResult } from "../SRE/Insights/Triage";
+import InsightCorrelator from "../../../../Utils/AI/InsightCorrelator";
 import ExceptionInsightFix from "./ExceptionInsightFix";
 import ProfileInsightFix from "./ProfileInsightFix";
 import { TelemetryAiFixResult } from "./TelemetryAiFix";
@@ -125,12 +127,13 @@ export default class TelemetryAiRouting {
 
     // Strictly `=== false`, as every enableAi read: unset means on.
     const isAiEnabled: boolean = data.project.enableAi !== false;
-    const isLaneOn: boolean = TelemetryAiRules.isLaneOn(
+    const isInsightsOn: boolean = TelemetryAiRules.isInsightsOn(
       data.project,
       data.lane,
     );
+    const isFixOn: boolean = TelemetryAiRules.isFixOn(data.project, data.lane);
 
-    if (!projectId || !isAiEnabled || !isLaneOn) {
+    if (!projectId || !isAiEnabled || !isInsightsOn) {
       return result;
     }
 
@@ -156,10 +159,13 @@ export default class TelemetryAiRouting {
           _id: true,
           projectId: true,
           insightType: true,
+          severity: true,
           status: true,
           title: true,
           serviceName: true,
           telemetryServiceId: true,
+          telemetryExceptionId: true,
+          occurrenceCount: true,
           evidence: true,
           firstSeenAt: true,
           lastSeenAt: true,
@@ -181,10 +187,10 @@ export default class TelemetryAiRouting {
       return result;
     }
 
-    // Nothing left to do for a problem with both.
+    // Nothing left to do for a problem with its investigation (and fix, if fixing is on).
     const open: Array<AIInsight> = problems.filter(
       (problem: AIInsight): boolean => {
-        return !problem.triageAiRunId || !problem.fixAiRunId;
+        return !problem.triageAiRunId || (isFixOn && !problem.fixAiRunId);
       },
     );
 
@@ -217,13 +223,39 @@ export default class TelemetryAiRouting {
     const workByService: Map<string, TelemetryAiWork> =
       TelemetryAiRules.decideForServices({
         isAiEnabled,
-        isLaneOn,
+        isInsightsOn,
+        isFixOn,
         rules,
         serviceIds,
         services,
       });
 
-    for (const problem of open) {
+    /*
+     * Prioritize open problems by unified business & user impact so scarce
+     * daily fix-run budget slots (TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY)
+     * and LLM triage budgets go to customer-blocking findings first instead
+     * of arbitrary lastSeenAt tie order.
+     */
+    const prioritized: Array<AIInsight> =
+      await InsightPriorityRanker.rankInsightsForRouting({
+        projectId,
+        insights: open,
+        now: data.now,
+        preloadedServices: services,
+      });
+
+    const dispatchedFixEpisodes: Set<string> = new Set<string>();
+
+    for (const problem of problems) {
+      const existingEpisodeKey: string | undefined =
+        problem.evidence?.correlation?.episodeKey;
+
+      if (existingEpisodeKey && problem.fixAiRunId) {
+        dispatchedFixEpisodes.add(existingEpisodeKey);
+      }
+    }
+
+    for (const problem of prioritized) {
       try {
         const work: TelemetryAiWork | undefined = workByService.get(
           TelemetryAiRules.getServiceId(problem),
@@ -239,6 +271,7 @@ export default class TelemetryAiRouting {
           work,
           now: data.now,
           result,
+          dispatchedFixEpisodes,
         });
       } catch (error) {
         logger.error(
@@ -260,10 +293,23 @@ export default class TelemetryAiRouting {
     work: TelemetryAiWork;
     now: Date;
     result: TelemetryAiSweepResult;
+    dispatchedFixEpisodes?: Set<string> | undefined;
   }): Promise<void> {
     const problem: AIInsight = data.problem;
 
     if (!problem.id || !problem.firstSeenAt || !problem.lastSeenAt) {
+      return;
+    }
+
+    /*
+     * Correlated Insight Episode dedupe (#13195): secondary siblings defer
+     * investigation and fix PR creation to their episode's primary finding so
+     * a single underlying fault never fans out into duplicate PRs across lanes.
+     */
+    if (InsightCorrelator.isDuplicateFixSuppressed(problem.evidence)) {
+      logger.debug(
+        `AI: skipping duplicate ${data.lane} work for correlated secondary insight ${problem.id.toString()} (episode ${problem.evidence?.correlation?.episodeKey || "unknown"}, primary ${problem.evidence?.correlation?.primaryFingerprint || "unknown"}).`,
+      );
       return;
     }
 
@@ -306,12 +352,22 @@ export default class TelemetryAiRouting {
       }
     }
 
-    if (steps.startFix) {
+    const episodeKey: string | undefined =
+      problem.evidence?.correlation?.episodeKey;
+
+    if (
+      steps.startFix &&
+      !(episodeKey && data.dispatchedFixEpisodes?.has(episodeKey))
+    ) {
       const fix: TelemetryAiFixResult = await TELEMETRY_AI_FIX_STARTERS[
         data.lane
       ]({ insight: problem, work: data.work });
 
       if (fix.taskId) {
+        if (episodeKey) {
+          data.dispatchedFixEpisodes?.add(episodeKey);
+        }
+
         /*
          * Conditional: only an insight still without a fix takes this one,
          * so two looks at once can only ever attach one, and a person who

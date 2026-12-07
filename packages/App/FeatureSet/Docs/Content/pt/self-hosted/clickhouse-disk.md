@@ -22,7 +22,7 @@ Conta o disco mais cheio: num cluster, é o disco mais cheio de qualquer shard o
 | 80%, o limite de notificação | **Integridade do OneUptime > Capacidade** mostra **Disco do ClickHouse** como perto do limite, com a configuração que lhe dá mais espaço. Cada administrador mestre recebe um e-mail. |
 | Previsão de encher em até 14 dias | O mesmo que no limite. O e-mail diz quando o disco enche. |
 | Previsão de encher em até 3 dias | Cada administrador mestre recebe o segundo e-mail, marcado como crítico. |
-| 90% | Every master admin gets the second email, marked critical, and an outage notification by push and SMS, through the channels chosen under **Settings > Notifications > Emails** in the Admin Dashboard. |
+| 90% | Cada administrador mestre recebe o segundo e-mail, marcado como crítico, e uma notificação de interrupção por push e SMS, pelos canais escolhidos em **Configurações > Notificações > E-mails** no Admin Dashboard. |
 | 5 pontos abaixo do limite (75%) | Saudável de novo. Na próxima vez que o disco encher, você é avisado de novo. |
 | Abaixo de 85% depois de uma notificação de interrupção | Uma notificação de interrupção diz que o disco tem espaço de novo. |
 
@@ -35,7 +35,7 @@ Isso vale para todo servidor, novo ou atualizado. Um servidor atualizado a parti
 O OneUptime prevê quando cada disco do ClickHouse vai encher a partir do que o ClickHouse já sabe: quanto um dia de telemetria ocupa no disco, nos últimos sete dias completos, e por quanto tempo um dia dela fica até que a retenção o exclua. Então um disco que ainda está enchendo até o que a retenção dele mantém não é dado como prestes a encher: a telemetria mantida por 15 dias para de fazer o disco crescer assim que o primeiro dia dela é excluído.
 
 - **Integridade do OneUptime > Capacidade** e **Integridade do OneUptime > ClickHouse** mostram os últimos 30 dias de cada disco, e dizem quando ele enche, como "A 40 GB por dia, ele enche em cerca de 5 dias", ou em quanto a retenção o mantém, como "Com a retenção dele, ele se estabiliza em cerca de 480 GB de 500 GB".
-- **OneUptime Health > Capacity**, under **Capacity plan**, says whether the disk has room for half again as much as its data settles at, and the size that does: with the `helm upgrade` that sets it on Kubernetes, or as the size to grow the server's disk to on Docker Compose.
+- **Integridade do OneUptime > Capacidade**, em **Plano de capacidade**, diz se o disco tem espaço para uma vez e meia o tamanho em que os dados dele se estabilizam, e qual tamanho teria esse espaço: com o `helm upgrade` que o define, no Kubernetes, ou como o tamanho até o qual aumentar o disco do servidor, no Docker Compose.
 - Um disco com previsão de encher em até 14 dias está perto do limite, por mais cheio que esteja: cada administrador mestre recebe o e-mail, que diz quando ele enche, e a Integridade do OneUptime mostra uma descoberta **Disco do ClickHouse** com o dia. Com até 3 dias, eles recebem o segundo e-mail, marcado como crítico, e a descoberta passa a ser algo a corrigir. A notificação de interrupção por push e SMS continua sendo enviada com 90% de uso.
 - Um servidor novo diz que ainda não há histórico suficiente: a previsão precisa de três dias de telemetria no disco.
 - Onde as partes do ClickHouse não podem ser lidas, como num nó que não responde, a previsão lê as próprias amostras do disco: a mediana das variações de um dia para o outro nas últimas duas semanas.

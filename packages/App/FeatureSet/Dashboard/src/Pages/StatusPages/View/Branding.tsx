@@ -152,6 +152,14 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
   }, [props.searchFromRouter, urlTab]);
 
   const [previewRefreshToken, setPreviewRefreshToken] = useState<number>(0);
+  const headerLinksSignatureRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  const footerLinksSignatureRef: React.MutableRefObject<string | null> = useRef<
+    string | null
+  >(null);
+  const barColorRulesSignatureRef: React.MutableRefObject<string | null> =
+    useRef<string | null>(null);
 
   const bumpPreviewRefresh: () => void = useCallback((): void => {
     setPreviewRefreshToken((current: number): number => {
@@ -204,6 +212,7 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
     setBarColorRulesReloads((reloads: number): number => {
       return reloads + 1;
     });
+    bumpPreviewRefresh();
     setIsAddingRecommendedRules(false);
   };
 
@@ -412,6 +421,20 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
           bumpPreviewRefresh();
           return Promise.resolve(item);
         }}
+        onFetchSuccess={(links: Array<StatusPageHeaderLink>): void => {
+          const signature: string = links
+            .map((link: StatusPageHeaderLink): string => {
+              return `${link._id || ""}:${link.title || ""}:${link.order ?? ""}`;
+            })
+            .join("|");
+          if (
+            headerLinksSignatureRef.current !== null &&
+            headerLinksSignatureRef.current !== signature
+          ) {
+            bumpPreviewRefresh();
+          }
+          headerLinksSignatureRef.current = signature;
+        }}
         singularName={StatusPageBrandingCopy.headerLink}
         pluralName={StatusPageBrandingCopy.headerLinks}
         createVerb="Add"
@@ -608,6 +631,20 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
           bumpPreviewRefresh();
           return Promise.resolve(item);
         }}
+        onFetchSuccess={(links: Array<StatusPageFooterLink>): void => {
+          const signature: string = links
+            .map((link: StatusPageFooterLink): string => {
+              return `${link._id || ""}:${link.title || ""}:${link.order ?? ""}`;
+            })
+            .join("|");
+          if (
+            footerLinksSignatureRef.current !== null &&
+            footerLinksSignatureRef.current !== signature
+          ) {
+            bumpPreviewRefresh();
+          }
+          footerLinksSignatureRef.current = signature;
+        }}
         singularName={StatusPageBrandingCopy.footerLink}
         pluralName={StatusPageBrandingCopy.footerLinks}
         createVerb="Add"
@@ -774,6 +811,7 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
             description: StatusPageBrandingCopy.faviconDescription,
           }}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           editButtonText={"Edit Favicon"}
           editModalTitle={"Edit Favicon"}
           formFields={[
@@ -889,6 +927,18 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
               barColorRuleCount: totalCount,
               barColorRules: rules,
             });
+            const signature: string = rules
+              .map((rule: StatusPageHistoryChartBarColorRule): string => {
+                return `${rule._id || ""}:${rule.uptimePercentGreaterThanOrEqualTo ?? ""}:${rule.barColor?.toString() || ""}:${rule.order ?? ""}`;
+              })
+              .join("|");
+            if (
+              barColorRulesSignatureRef.current !== null &&
+              barColorRulesSignatureRef.current !== signature
+            ) {
+              bumpPreviewRefresh();
+            }
+            barColorRulesSignatureRef.current = signature;
           }}
           topContent={
             addRecommendedRulesError ? (
@@ -1021,6 +1071,7 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
           editButtonText={StatusPageBrandingCopy.languagesEditButton}
           editModalTitle={StatusPageBrandingCopy.languagesEditButton}
           isEditable={true}
+          onSaveSuccess={bumpPreviewRefresh}
           formFields={[
             {
               field: {
@@ -1139,7 +1190,7 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       <div
-        className="min-w-0 xl:col-span-7"
+        className="min-w-0 xl:col-span-6"
         data-testid={STATUS_PAGE_APPEARANCE_TABS_TEST_ID}
       >
         <Tabs
@@ -1169,7 +1220,7 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
         />
       </div>
 
-      <div className="min-w-0 xl:col-span-5">
+      <div className="min-w-0 xl:col-span-6">
         <StatusPageLivePreview
           statusPageId={modelId}
           refreshToken={previewRefreshToken}

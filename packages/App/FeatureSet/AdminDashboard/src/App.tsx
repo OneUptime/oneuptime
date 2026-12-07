@@ -32,7 +32,6 @@ import SettingsAuthentication from "./Pages/Settings/Authentication/Index";
 import SettingsSso from "./Pages/Settings/SSO/Index";
 import SettingsProducts from "./Pages/Settings/Products/Index";
 import SettingsConfiguration from "./Pages/Settings/Configuration/Index";
-import SettingsHelpAndSupport from "./Pages/Settings/HelpAndSupport/Index";
 import SettingsGlobalSSOView from "./Pages/Settings/GlobalSSO/View";
 import SettingsGlobalOIDCView from "./Pages/Settings/GlobalOIDC/View";
 import SettingsDataRetention from "./Pages/Settings/DataRetention/Index";
@@ -358,9 +357,31 @@ const App: () => JSX.Element = () => {
           element={<Logout />}
         />
 
+        {/*
+         * Settings opens on Authentication (/admin/settings/authentication).
+         * Keep the bare /admin/settings path and legacy /admin/settings/host
+         * redirecting there (replaced, so Back skips the redirect) so bookmarks
+         * and links keep working while the Authentication side-menu entry is
+         * highlighted (#13011).
+         */}
         <PageRoute
-          path={RouteMap[PageMap.SETTINGS]?.toString() || ""}
-          element={<SettingsAuthentication />}
+          path="/admin/settings"
+          element={
+            <Navigate
+              replace={true}
+              to={RouteMap[PageMap.SETTINGS_AUTHENTICATION]?.toString() || ""}
+            />
+          }
+        />
+
+        <PageRoute
+          path="/admin/settings/host"
+          element={
+            <Navigate
+              replace={true}
+              to={RouteMap[PageMap.SETTINGS_AUTHENTICATION]?.toString() || ""}
+            />
+          }
         />
 
         <PageRoute
@@ -396,11 +417,6 @@ const App: () => JSX.Element = () => {
         <PageRoute
           path={RouteMap[PageMap.SETTINGS_CONFIGURATION]?.toString() || ""}
           element={<SettingsConfiguration />}
-        />
-
-        <PageRoute
-          path={RouteMap[PageMap.SETTINGS_HELP_AND_SUPPORT]?.toString() || ""}
-          element={<SettingsHelpAndSupport />}
         />
 
         <PageRoute

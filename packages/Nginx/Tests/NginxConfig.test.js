@@ -1839,7 +1839,7 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
 // ---------------------------------------------------------------------------
 
 const AI_GENERATION_LOCATION_SPEC =
-  '~ "^/api/(ai-chat/|ai-insight/|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
+  '~ "^/api/(ai-chat/|ai-insight/|external-mcp-server/test$|llm-provider/test$|data-observability/checks/suggest$|[^/]+/(generate-(postmortem|note)-from-ai|draft-with-ai|ai-explanation|similar-ai-check|ai-digest)(/|$)|(dashboard|monitor)/import/convert-query-with-ai$)"';
 
 const CUSTOM_DOMAIN_VERIFICATION_LOCATION_SPEC =
   '~ "^/api/(status-page-domain|dashboard-domain|form-domain)/(verify-cname|check-dns|order-ssl|reissue-ssl)(/|$)"';
@@ -1899,6 +1899,8 @@ test("the AI /api ingress waits out a synchronous AI generation while regular /a
     "/api/scheduled-maintenance/generate-note-from-ai/00000000-0000-4000-8000-000000000000",
     "/api/ai-chat/send-message",
     "/api/ai-insight/triage-run",
+    "/api/external-mcp-server/test",
+    "/api/llm-provider/test",
     "/api/data-observability/checks/suggest",
     "/api/detection-rule/draft-with-ai",
     "/api/telemetry-exception/ai-explanation/00000000-0000-4000-8000-000000000000",
@@ -1911,11 +1913,17 @@ test("the AI /api ingress waits out a synchronous AI generation while regular /a
     );
   }
 
-  assert.equal(
-    resolveLocation(locations, "/api/incident/get-list").spec,
-    "/api",
-    "regular /api traffic must stay on location /api (60s default timeout)",
-  );
+  for (const regularApiPath of [
+    "/api/incident/get-list",
+    "/api/external-mcp-server/get-list",
+    "/api/llm-provider/get-list",
+  ]) {
+    assert.equal(
+      resolveLocation(locations, regularApiPath).spec,
+      "/api",
+      `${regularApiPath} must stay on location /api (60s default timeout)`,
+    );
+  }
 
   for (const domainResource of [
     "status-page-domain",

@@ -280,37 +280,37 @@ App レプリカについての知らせは、レプリカの名前、プロー�
 
 カードの選択肢の下には、知らせるすべてのもの、最後に知らせた日時、次のメッセージの送り先が一覧表示されます。プッシュが届くデバイスの数が表示され、メールが止まったことを誰にも知らせられない場合は警告が出ます。 **テストを送信** は、選んだすべての方法でテストを送り、それぞれの結果を表示します。
 
-### A weekly summary
+### 週ごとのまとめ
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+月曜日の朝、サーバー時刻の 08:00 から 09:00 の間に、各マスター管理者と **管理者通知メール** に、OneUptime のヘルスの一週間をまとめたメールが 1 通届きます:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- 各日のヘルススコア: 直すべきものがなかったチェックの割合。
+- まだ続いているものと、その週に発生して解消したもの: 直すべきものを先に、次に長く続いたものの順で五つまで、それぞれを直すページへのリンクとともに示し、残りについては OneUptime のヘルスへのリンクを示します。
+- ClickHouse のディスクや Valkey のメモリなど、今のペースで 30 日以内に尽きるもの。
+- OneUptime の新しいリリースが出ている場合は、そのリリース。
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+伝えることがあるときだけ送られます: 続いているものも、発生または解消したものも、尽きそうなものもない週には、何も送られません。止めるには、 **停止の通知** カードで **週次ヘルスダイジェスト** をオフにします。マスター管理者が選ぶまでは、セルフホストのサーバーではオン、OneUptime Cloud ではオフです。
 
-### Send them somewhere else too
+### ほかの送り先にも送る
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+**停止の通知** カードの下にある **アラートの送信先** に、すべての停止の通知が届く送り先を 10 か所まで追加すると、OneUptime を管理する人が普段使っている場所で知らせを受け取れます:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**: 各イベントは、共有シークレットで署名された JSON として URL に POST されます。 [Webhook のイベント](#webhook-のイベント) を参照してください。
+- **Slack** と **Microsoft Teams**: チャネルの Incoming Webhook、またはチャネルに投稿する Teams のワークフローの URL。メッセージはメールと同じ内容を、OneUptime のヘルスとガイドへのリンクとともに伝えます。
+- **PagerDuty**: サービスの Events API v2 のインテグレーションキー (US または EU リージョン)。知らせる事柄ごとにインシデントが一つ開かれ、終わると解決されます。
+- **Opsgenie**: チームの API インテグレーションのキー (US または EU リージョン)。知らせる事柄ごとにアラートが一つ開かれ、終わるとクローズされます。
+- **別の OneUptime または OneUptime Cloud**: その URL と、アラートを開くプロジェクトの API キー。
+- **このサーバー上のプロジェクト**。
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+このサーバー上のプロジェクトより、別の OneUptime または OneUptime Cloud を選んでください。このサーバーが停止すると、その上のプロジェクトも停止します。また、プロジェクトはこのサーバー自身のメール、SMS、電話、プッシュでオンコールを呼び出します。そのため、このサーバー上のプロジェクトには、その呼び出しを止めてしまう事柄についてのメッセージは送られません: このサーバーのメール、SMS、電話、プッシュ、WhatsApp、Telegram、カスタム通知チャネル、バックグラウンドの処理、Valkey や PostgreSQL への接続です。
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+OneUptime のプロジェクトには、知らせる事柄ごとに、プロジェクトで最も重いアラートの重大度で、`oneuptime-server` のラベルが付いたアラートが届きます。そのため、プロジェクトのアラートのオンコールルールで、そのラベルに対して指定した人を呼び出せます。オンコールポリシーの ID を指定すると、そのポリシーも呼び出します。事柄が終わると、アラートは解決されます。
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+ある送り先がメッセージを受け付けなくても、ほかの送り先には届きます。どれか一つの送り先が受け付けた場合、マスター管理者自身のメールには届きません。送り先が受け付けなかった解決の知らせは、5 分後にもう一度送られます。送り先の行にある **テストを送信** は、その送り先にテストを送り (インシデントやアラートを開く送り先では、すぐに解決されます)、届いたかどうかと、届かなかった場合は受信側が何と応答したかを示します。
 
-#### A webhook's events
+#### Webhook のイベント
 
-Each event is a `POST` of JSON:
+各イベントは JSON の `POST` です:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` は `opened`、`reminder` (事柄が続く間、1 日に 1 回)、`cleared`、`test` のいずれかです。
+- `findingKey` は事柄を示します: OneUptime のヘルスの検出事項、または `outage:` と止まったもの (`outage:email` など) です。
+- `level` は `fix` または `warn` です。`fix` はすべきことを示し、`words` がそれを述べている場合は空です。
+- `adminUrl` は、事柄を直すページ、または OneUptime のヘルスを開きます。`guideUrl` はそのガイドを開くか、`null` です。
+- `X-OneUptime-Event` ヘッダーもイベントを示します (`server-alert.opened` など)。
+- `X-OneUptime-Signature` ヘッダーは、`sha256=` に続けて、共有シークレットをキーとした本文の HMAC-SHA256 を 16 進数で書いたものです。イベントに応じて動く前に、届いたままの本文と照合してください:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+イベントを受け取ったら 2xx で応答してください。429 または 5xx で応答した受信側には、最大 2 回、1 秒後と 2 秒後に、または `Retry-After` が示されていればその時間 (最大 5 秒) の後に、もう一度送られます。
 
 ## トラブルシューティング
 

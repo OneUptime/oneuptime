@@ -69,7 +69,7 @@ flowchart TB
 
 | بخش | آنچه بررسی می‌کند |
 | --- | --- |
-| **So we can reach you** | You have a method, every method you added is verified, at least one of them is on a channel the project has turned on, and none is a number whose last pages were not delivered |
+| **تا بتوانیم با شما تماس بگیریم** | روشی دارید، هر روشی که افزوده‌اید تأیید شده است، دست‌کم یکی از آن‌ها روی کانالی است که پروژه روشن کرده است، و هیچ‌کدام شماره‌ای نیست که آخرین فراخوان‌های فرستاده‌شده به آن تحویل داده نشدند |
 | **اینکه چگونه می‌خواهید فراخوانده شوید** | هر شدت روی هر یک از چهار زبانهٔ **راه‌های تماس با من** قاعده‌ای دارد |
 | **باخبر ماندن** | هنگام شروع نوبت باخبر می‌شوید، و پشت هر کانالی که در **تنظیمات اعلان** روشن کرده‌اید یک روش تأییدشده هست |
 | **خوب است داشته باشید** | شماره‌ای برای تماس‌های ورودی، حساب‌های Slack و Microsoft Teams شما، پیوند تقویم و فیلدهای پروفایلتان |
@@ -82,12 +82,12 @@ flowchart TB
 | --- | --- |
 | **همه‌چیز آماده است** | فراخوانی‌ها به شما می‌رسند، و کاری باقی نمانده است |
 | **هنوز چند مورد باید راه‌اندازی شود** | شدتی قاعده ندارد، یا گامی هنوز انجام نشده است |
-| **Nothing can reach you yet** | None of your methods can be used: none is verified, or each verified one is on a channel this project has turned off or is a number whose last pages were not delivered |
+| **هنوز هیچ راهی برای رسیدن به شما نیست** | از هیچ‌یک از روش‌هایتان نمی‌توان استفاده کرد: هیچ‌کدام تأیید نشده است، یا هر روش تأییدشده روی کانالی است که این پروژه خاموش کرده است یا شماره‌ای است که آخرین فراخوان‌های فرستاده‌شده به آن تحویل داده نشدند |
 | **همه‌چیز برای شما راه‌اندازی شده و الان آنکال نیستید** | همه‌چیز برای روزی که سیاستی نام شما را ببرد آماده است |
 
 تا وقتی گامی مانده است، **تنظیمات کاربر** روی همین فهرست باز می‌شود، و وقتی چیز ضروری‌ای نمانده باشد روی **روش‌های اعلان**. پیوندی به هر صفحهٔ دیگری از **تنظیمات کاربر** همچنان همان صفحه را باز می‌کند.
 
-When you are on an on-call policy and your setup is not finished, the bell at the top of every page says **Finish setting up your notifications**, and why: your last pages were not delivered, nothing can reach you, a severity has no rule, or your project asks for a phone method you have not verified. It opens this checklist, or **How to Reach Me** for the phone. **Hide for a week** puts it away in this browser, and it goes by itself once your setup is finished.
+وقتی در یک سیاست آنکال هستید و راه‌اندازی‌تان کامل نشده است، زنگولهٔ بالای هر صفحه می‌گوید **راه‌اندازی اعلان‌های خود را کامل کنید**، و چرا: آخرین فراخوان‌های شما تحویل داده نشدند، هیچ راهی برای رسیدن به شما نیست، شدتی قاعده ندارد، یا پروژه‌تان روشی تلفنی می‌خواهد که آن را تأیید نکرده‌اید. این چک‌لیست را باز می‌کند، یا برای تلفن **راه‌های تماس با من** را. **پنهان کردن برای یک هفته** آن را در این مرورگر کنار می‌گذارد، و وقتی راه‌اندازی‌تان کامل شود خودبه‌خود می‌رود.
 
 ## وقتی هیچ قاعده‌ای مطابقت ندارد
 

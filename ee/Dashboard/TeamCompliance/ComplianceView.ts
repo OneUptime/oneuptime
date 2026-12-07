@@ -2,6 +2,11 @@ import PageMap from "@oneuptime/dashboard/Utils/PageMap";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
+import {
+  NotificationMethodsTab,
+  getNotificationMethodsTabForChannel,
+  getNotificationMethodsTabQuery,
+} from "Common/Types/NotificationMethod/NotificationMethodsTab";
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import { getSettingsPageForRuleType } from "@oneuptime/dashboard/Components/OnCallPolicy/Readiness/ReadinessTypes";
 import ComplianceNotificationChannel from "Common/Types/Team/ComplianceNotificationChannel";
@@ -1481,8 +1486,16 @@ export const getSelfFix: (ruleType: string | undefined) => SelfFix = (
     !definition ||
     definition.category === ComplianceRuleCategory.NotificationMethod
   ) {
+    const tab: NotificationMethodsTab | null = definition?.methodChannel
+      ? getNotificationMethodsTabForChannel(definition.methodChannel)
+      : null;
+    const query: Dictionary<string> = tab
+      ? getNotificationMethodsTabQuery(tab)
+      : {};
+
     return {
       page: PageMap.USER_SETTINGS_NOTIFICATION_METHODS,
+      ...(Object.keys(query).length > 0 ? { query } : {}),
       title: translationKey("Open my notification methods"),
     };
   }

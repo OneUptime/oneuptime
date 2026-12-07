@@ -5,22 +5,19 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * The setup guide on Admin Dashboard > Settings > Telegram, as Markdown.
+ * The setup guide opened from Admin Dashboard > Settings > Telegram (via the
+ * "Setup Guide" button in the Telegram Bot card header).
  *
- * The last part walks the server admin through a first message end to end.
- * Telegram starts off in every project (each project switches its own SMS,
- * phone calls, WhatsApp and Telegram on), and until a project has it on
- * nobody there can link a Telegram account - UserTelegramService refuses
- * the row. Only a project owner, a Billing Admin or someone with Manage
- * Billing may switch it on (the Project column's own update permissions,
- * Common/Utils/Project/NotificationChannels), and the server admin reading
- * this is often neither, so the guide says who turns it on, and where,
- * before it sends anyone to link an account.
- *
- * Linking an account means OneUptime receiving the `/start <code>` a person
- * sends the bot, so the guide's second part is how that message gets here:
- * polling first, which needs nothing to reach the server
- * (Common/Server/Utils/TelegramUpdatePolling), then the webhook.
+ * Kept concise and aligned with the redesigned 60-second setup flow:
+ * 1. Create a bot with @BotFather and paste its token into Bot Token -> Connect Bot.
+ *    OneUptime verifies the token via Telegram getMe, detects the bot username,
+ *    and turns on Poll Telegram for Messages automatically.
+ * 2. Start a chat with the bot (/start), grab your Chat ID from @userinfobot,
+ *    and send a test message.
+ * 3. Turn Telegram on in each project (Project Owner, Billing Admin, or
+ *    Manage Billing — NOT Project Admin — in Project Settings > Notifications >
+ *    Notification Channels) before team members link accounts.
+ * 4. Optional: switch to Webhook under More settings with one-click registration.
  */
 
 export const TELEGRAM_PROJECT_SWITCH_STEP: string = translationKey(
@@ -40,73 +37,51 @@ export const buildTelegramSetupMarkdown: (
   };
 
   return [
-    t("### What you'll need"),
-    t(
-      "- A Telegram account and access to [@BotFather](https://t.me/BotFather).",
-    ),
-    t(
-      "- Admin access to OneUptime with permission to edit global notification settings.",
-    ),
-    "",
-    t("### 1. Create a bot and grab its token"),
+    t("### 1. Create a bot and connect it"),
     t("1. Open Telegram and chat with [@BotFather](https://t.me/BotFather)."),
     t(
-      "2. Send `/newbot` and follow the prompts. BotFather will return two things:",
+      "2. Send `/newbot` and follow the prompts to pick a name and a username ending in `bot` (for example, `OneUptimeAlertsBot`).",
     ),
     t(
-      "   - A **bot token** that looks like `8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321` — this goes into the **Bot Token** field above.",
+      "3. Copy the bot token (it looks like `8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321`), paste it into **Bot Token** on this page, and click **Connect Bot**.",
     ),
     t(
-      "   - A **bot username** ending in `bot` (for example, `OneUptimeAlertsBot`) — this goes into the **Bot Username** field above (without the leading `@`).",
-    ),
-    t("3. Save the form."),
-    "",
-    t("### 2. Choose how Telegram reaches OneUptime"),
-    t(
-      "People link their Telegram account by sending `/start <code>` to your bot, so OneUptime has to receive the bot's messages. Pick one way.",
+      "OneUptime verifies the token with Telegram, fills in your bot's username automatically, and turns on **Poll Telegram for Messages**.",
     ),
     "",
-    t("#### Poll Telegram for messages (works behind a VPN or firewall)"),
+    t("### 2. Send a test message"),
     t(
-      "Turn on **Poll Telegram for Messages** in the form above and save. OneUptime then fetches the bot's messages from Telegram every few seconds, over outbound HTTPS: nothing has to reach this server, and you need no webhook secret and no command. If the bot has a webhook, OneUptime removes it, because Telegram sends a bot's messages one way or the other, never both.",
+      "1. Open your new bot in Telegram and send `/start` so Telegram allows the bot to message you.",
+    ),
+    t(
+      "2. Send any message to [@userinfobot](https://t.me/userinfobot) to get your numeric chat ID.",
+    ),
+    t(
+      "3. Enter that chat ID in **Send Test Message** on this page and click **Send Test Message**.",
     ),
     "",
-    t("#### Webhook (Telegram calls this server)"),
+    t("### 3. Enable Telegram in projects"),
+    `1. ${t(TELEGRAM_PROJECT_SWITCH_STEP)}`,
     t(
-      "Telegram sends each message to this server, so the webhook address below must be reachable from the internet. Leave **Poll Telegram for Messages** off, then:",
+      "2. Ask users to open **User Settings → Notification Methods → Telegram** in the OneUptime dashboard. They can scan the QR code or click **Open in Telegram** to send `/start <code>` to your bot and verify their account.",
+    ),
+    t(
+      "3. Once verified, users can toggle Telegram in **User Settings → Notification Settings** and include Telegram in any on-call notification rule.",
     ),
     "",
+    t("### 4. How Telegram reaches OneUptime"),
     t(
-      "1. Pick a strong random string to use as your **Webhook Secret Token**, paste it into the form above and save. OneUptime sends this back to itself via `X-Telegram-Bot-Api-Secret-Token` so spoofed webhook calls get rejected.",
-    ),
-    t(
-      "2. Run this command in a terminal (replace `<BOT_TOKEN>` and `<SECRET>` with the values you just saved). **Do not paste this command back into the form above — it belongs in your shell.**",
+      "People link their Telegram account by sending `/start <code>` to your bot, so OneUptime has to receive those messages.",
     ),
     "",
-    "```bash",
-    `curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \\`,
-    '  -H "Content-Type: application/json" \\',
-    "  -d '{",
-    `    "url": "${webhookUrl}",`,
-    '    "secret_token": "<SECRET>",',
-    '    "allowed_updates": ["message"]',
-    "  }'",
-    "```",
-    "",
+    t("#### Poll Telegram for Messages (recommended)"),
     t(
-      "Confirm the webhook is live with `curl https://api.telegram.org/bot<BOT_TOKEN>/getWebhookInfo` — the `url` field should match the value above.",
+      "Leave **Poll Telegram for Messages** on. OneUptime fetches the bot's messages from Telegram every few seconds over outbound HTTPS: nothing has to reach this server, so it works behind a VPN or firewall with no webhook secret and no command. If the bot had a webhook, OneUptime removes it automatically.",
     ),
     "",
-    t("### 3. Test end-to-end"),
+    t("#### Webhook (optional)"),
     t(
-      "1. Use the **Send Test Telegram Message** card below to confirm your bot can reach a chat. You can get your own chat ID by sending any message to [@userinfobot](https://t.me/userinfobot).",
-    ),
-    `2. ${t(TELEGRAM_PROJECT_SWITCH_STEP)}`,
-    t(
-      "3. Ask users to open **User Settings → Notification Methods → Telegram** in the OneUptime dashboard. They'll scan a QR (or tap a deep link) to send `/start <code>` to your bot — that's how we capture their chat ID and mark the account verified.",
-    ),
-    t(
-      "4. Once verified, users can toggle Telegram in **User Settings → Notification Settings** and include Telegram in any on-call notification rule.",
+      "If this server is reachable over public HTTPS and you prefer Telegram to push `/start` updates directly, expand **More settings**, turn **Poll Telegram for Messages** off, and click **Register Webhook**. OneUptime generates a strong webhook secret and registers the webhook automatically.",
     ),
     "",
     t("### Webhook endpoint"),

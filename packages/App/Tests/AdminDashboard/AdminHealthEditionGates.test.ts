@@ -588,6 +588,7 @@ beforeEach(() => {
     completed: 0,
     failed: 0,
     delayed: 0,
+    scheduled: 0,
     repeatable: 0,
     total: 0,
   });

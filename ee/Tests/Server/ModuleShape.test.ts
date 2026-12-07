@@ -201,7 +201,7 @@ describe("ee/Server/Index.ts default export", () => {
 });
 
 describe("ee/Server/Index.ts assembly", () => {
-  test("is assembled from the fifteen areas, license first", () => {
+  test("is assembled from the sixteen areas, license first", () => {
     expect(
       ENTERPRISE_AREAS.map((area: EnterpriseArea) => {
         return area.name;
@@ -220,9 +220,23 @@ describe("ee/Server/Index.ts assembly", () => {
       "Backup",
       "CustomNotificationChannels",
       "SessionLength",
+      "HelpAndSupport",
       "Billing",
       "CloudMarketplace",
     ]);
+  });
+
+  test("exposes Help and Support settings, cache-invalidation and seeding hooks", () => {
+    expect(typeof EnterpriseModule.getHelpAndSupportSettings).toBe("function");
+    expect(typeof EnterpriseModule.forgetHelpAndSupportSettings).toBe(
+      "function",
+    );
+    expect(typeof EnterpriseModule.seedHelpAndSupportFromConfiguration).toBe(
+      "function",
+    );
+    expect(() => {
+      EnterpriseModule.forgetHelpAndSupportSettings?.();
+    }).not.toThrow();
   });
 
   test("hands core its branding through getProductBranding, which never throws", () => {

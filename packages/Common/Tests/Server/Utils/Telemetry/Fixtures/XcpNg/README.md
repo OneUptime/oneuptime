@@ -14,7 +14,7 @@ What Xen Orchestra serves, and what the XCP-ng Agent sends OneUptime for it.
 bash Tests/Ops/xcp-ng-agent-scrape-behaviour.sh --write-fixtures
 ```
 
-That runs the real collector (`otel/opentelemetry-collector-contrib:0.165.0`, the
+That runs the real collector (`otel/opentelemetry-collector-contrib:0.166.0`, the
 image `agents/XcpNgAgent/docker-compose.yml` pins) with the shipped
 `otel-collector-config.yaml`, scraping every 5 seconds instead of 60, against a
 stand-in Xen Orchestra (`Tests/Ops/Utils/FakeXenOrchestra.js`) that serves the
@@ -43,7 +43,7 @@ Everything else is as the collector sent it.
   is its name, and is absent for the pool XAPI names nothing (Xen Orchestra sends
   `pool_name=""` on `xcp_pool_connected`, and Prometheus reads an empty label as no
   label). Each also carries `xen_orchestra.name` (`xo-behaviour`, the test's
-  `XO_NAME`), `oneuptime.agent.version` (`0.165.0`) and the three attributes the
+  `XO_NAME`), `oneuptime.agent.version` (`0.166.0`) and the three attributes the
   receiver adds (`server.address`, `server.port`, `url.scheme`); no
   `service.name`, no `service.instance.id`, no `pool_id` / `pool_name`.
 - Only `xcp_*` series: no `xo_*`, no `up` / `scrape_*`, and no
