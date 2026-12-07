@@ -3,6 +3,10 @@ import McpSignIn, {
   clearMcpSignInCachesForTests,
 } from "../../../../../Server/Utils/AI/Mcp/McpSignIn";
 import McpClientError from "../../../../../Server/Utils/AI/Mcp/McpClientError";
+import {
+  McpHttpRequest,
+  McpHttpResponse,
+} from "../../../../../Server/Utils/AI/Mcp/McpHttpTransport";
 import ExternalMcpServerAuthType from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerAuthType";
 import { ExternalMcpServerFailureKind } from "../../../../../Types/AI/ExternalMcpServer/ExternalMcpServerConnectionCheck";
 import FakeMcpServer, {
@@ -389,18 +393,23 @@ describe("McpSignIn with OAuth client credentials", () => {
     const stallingTransport: {
       send: LocalMcpHttpTransport["send"];
     } = {
-      send: async (request) => {
-        return await new Promise((_resolve, reject) => {
-          request.signal.addEventListener(
-            "abort",
-            () => {
-              const err: Error = new Error("aborted");
-              err.name = "AbortError";
-              reject(err);
-            },
-            { once: true },
-          );
-        });
+      send: async (request: McpHttpRequest): Promise<McpHttpResponse> => {
+        return await new Promise<McpHttpResponse>(
+          (
+            _resolve: (value: McpHttpResponse) => void,
+            reject: (reason?: unknown) => void,
+          ) => {
+            request.signal.addEventListener(
+              "abort",
+              () => {
+                const err: Error = new Error("aborted");
+                err.name = "AbortError";
+                reject(err);
+              },
+              { once: true },
+            );
+          },
+        );
       },
     };
 

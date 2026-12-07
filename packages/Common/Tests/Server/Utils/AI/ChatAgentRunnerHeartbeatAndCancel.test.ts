@@ -1,10 +1,4 @@
-import {
-  afterEach,
-  describe,
-  expect,
-  jest,
-  test,
-} from "@jest/globals";
+import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import ChatAgentRunner, {
   CHAT_RUN_HEARTBEAT_INTERVAL_IN_MS,
@@ -120,11 +114,13 @@ function countRunningHeartbeats(
   spy: SpyInstance<typeof AIRunService.updateOneBy>,
 ): number {
   return spy.mock.calls.filter((callArgs: Array<unknown>): boolean => {
-    const arg: { query?: Record<string, unknown>; data?: Record<string, unknown> } =
-      (callArgs[0] || {}) as {
-        query?: Record<string, unknown>;
-        data?: Record<string, unknown>;
-      };
+    const arg: {
+      query?: Record<string, unknown>;
+      data?: Record<string, unknown>;
+    } = (callArgs[0] || {}) as {
+      query?: Record<string, unknown>;
+      data?: Record<string, unknown>;
+    };
 
     return (
       arg.query?.["status"] === AIRunStatus.Running &&
@@ -341,12 +337,20 @@ describe("ChatAgentRunner periodic heartbeat and cancellation (#13148)", () => {
           role: "assistant",
           content: "",
           toolCalls: [
-            { id: "tc-approve", name: "call_mcp_tool_with_approval", arguments: {} },
+            {
+              id: "tc-approve",
+              name: "call_mcp_tool_with_approval",
+              arguments: {},
+            },
           ],
         },
       ],
       pendingToolCalls: [
-        { id: "tc-approve", name: "call_mcp_tool_with_approval", arguments: {} },
+        {
+          id: "tc-approve",
+          name: "call_mcp_tool_with_approval",
+          arguments: {},
+        },
       ],
       llmCallCount: 1,
       toolCallCount: 0,

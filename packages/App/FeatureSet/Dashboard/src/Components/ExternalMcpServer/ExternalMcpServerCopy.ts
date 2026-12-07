@@ -171,7 +171,7 @@ export function getExternalMcpServerShownToolCallTimeout(data: {
     return data.translator.formatNumber(seconds);
   }
 
-  return data.translator.translateText("Default");
+  return data.translator.translateText("Default") || "Default";
 }
 
 // How a server is doing, as its list and its page say it.

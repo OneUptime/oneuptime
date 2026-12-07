@@ -347,12 +347,16 @@ test.describe("Project Settings > AI > External MCP Servers", () => {
     ).toContainText("Tool Call Timeout (Seconds)");
     await shoot(page, "create-server-step");
 
-    await dialog(page).getByRole("button", { name: /More fields/ }).click();
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
     await expect(
       dialog(page).getByTestId("external-mcp-server-tool-call-timeout"),
     ).toBeVisible();
     await shoot(page, "create-server-step-more-fields");
-    await dialog(page).getByRole("button", { name: /More fields/ }).click();
+    await dialog(page)
+      .getByRole("button", { name: /More fields/ })
+      .click();
 
     await fillServer(page, "AWS production", "https://mcp.aws.example.com/mcp");
 
