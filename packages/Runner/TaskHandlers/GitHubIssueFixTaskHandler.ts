@@ -146,6 +146,8 @@ export default class GitHubIssueFixTaskHandler extends GitHubTaskHandlerBase {
       title: this.buildPullRequestTitle(details),
       body: prBody,
       verification,
+      changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
+      repositoryPath: cloneResult.repositoryPath,
     });
 
     const resultData: TaskResultData = {

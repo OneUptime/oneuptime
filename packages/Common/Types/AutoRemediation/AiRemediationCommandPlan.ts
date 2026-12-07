@@ -28,6 +28,10 @@ import {
   RemediationTrackRecord,
 } from "./RemediationTrackRecord";
 import {
+  TelemetryVerificationBaseline,
+  TelemetryVerificationBaselineUtil,
+} from "./TelemetryVerificationBaseline";
+import {
   OpenStackChangeReach,
   parseStoredOpenStackChangeReach,
 } from "../../Utils/AiRemediation/Resource/OpenStackChangeReach";
@@ -320,6 +324,12 @@ export interface AiRemediationCommandPlan {
    * recovery sweep resumes it instead of leaving the cluster half-reverted.
    */
   rollbackHeartbeatAt?: string | undefined;
+  /*
+   * Pre-remediation telemetry / SLO snapshot captured for monitor-less
+   * subjects (TelemetryRemediationVerifier) so every verification sweep
+   * compares live post-remediation signals against one immutable baseline.
+   */
+  telemetryVerificationBaseline?: TelemetryVerificationBaseline | undefined;
 }
 
 /*
@@ -745,6 +755,14 @@ export class AiRemediationCommandPlanUtil {
     }
     if (typeof json["rollbackHeartbeatAt"] === "string") {
       plan.rollbackHeartbeatAt = json["rollbackHeartbeatAt"];
+    }
+    const telemetryVerificationBaseline:
+      | TelemetryVerificationBaseline
+      | undefined = TelemetryVerificationBaselineUtil.parse(
+      json["telemetryVerificationBaseline"],
+    );
+    if (telemetryVerificationBaseline) {
+      plan.telemetryVerificationBaseline = telemetryVerificationBaseline;
     }
 
     return plan;
