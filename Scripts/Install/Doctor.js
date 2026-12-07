@@ -1771,32 +1771,48 @@ const isLoopbackOrEmpty = (host) => {
 };
 
 /*
- * What the app said is not ready, from /status/ready's JSON body, which
- * names the check that failed ("Postgres is not connected", "Valkey is not
- * connected", "OneUptime is starting..."). Null for any other answer: the
- * ingress's own error pages are not JSON.
+ * What the app said is not ready, from /status/ready's JSON body. Once the
+ * app runs, StatusAPI names the check that failed in `message` ("Postgres
+ * is not connected", "Valkey is not connected"). While it starts, BootStatus
+ * says why in `error` (#12920, #12924): the datastore it waits for
+ * ("Waiting for PostgreSQL at postgres:5432: connection refused."), the
+ * migration it applies and that a restart rolls back, the start itself, or
+ * a shutdown. Both are read (#13113): the ingress can be up while the app
+ * behind it starts, as npm run upgrade recreates it, and its words are then
+ * the one line that says why. Null for any other answer: the ingress's own
+ * error pages are not JSON. Cut at NOT_READY_REASON_LENGTH, which holds
+ * the longest of BootStatus's sentences whole.
  */
+const NOT_READY_REASON_LENGTH = 300;
+
 const notReadyReasonOf = (response) => {
   if (
     !response ||
     response.error ||
     response.status === 200 ||
     !response.json ||
-    typeof response.json.message !== "string"
+    typeof response.json !== "object"
   ) {
     return null;
   }
 
-  const message = response.json.message
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/\.$/, "");
+  const said = [response.json.message, response.json.error]
+    .map((value) => {
+      return typeof value === "string"
+        ? value.replace(/\s+/g, " ").trim().replace(/\.$/, "")
+        : "";
+    })
+    .find((value) => {
+      return value !== "";
+    });
 
-  if (!message) {
+  if (!said) {
     return null;
   }
 
-  return message.length > 200 ? `${message.slice(0, 200)}...` : message;
+  return said.length > NOT_READY_REASON_LENGTH
+    ? `${said.slice(0, NOT_READY_REASON_LENGTH)}...`
+    : said;
 };
 
 /*

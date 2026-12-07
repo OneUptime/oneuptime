@@ -19,6 +19,7 @@ const http = require("http");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const ts = require("typescript");
 const {
   DOCTOR_PATH,
   READY_PATH,
@@ -2153,6 +2154,158 @@ describe("OneUptime at the ingress", () => {
       "OneUptime does not answer at http://localhost on this server (HTTP 503), so nobody can use it.",
     );
   });
+
+  /*
+   * While the app starts, BootStatus answers /status/ready, and says why in
+   * `error` (#12920, #12924; Common's BootStatus.test.ts pins these
+   * bodies). The ingress can be up meanwhile: npm run upgrade recreates
+   * the app while it serves, and the app restarts after a crash. Its words
+   * are the reason, never "does not answer" (#13113). The longest migration
+   * there is keeps the sentence that says a restart rolls it back.
+   */
+  const LONGEST_MIGRATION =
+    "AddTelemetryExceptionFormerFingerprintAndSplitFromIndexesAndKeys1809187540628";
+  const MIGRATING = `Applying schema migration ${LONGEST_MIGRATION} (312 of 340), 12m05s so far. The app is ready once its migrations are done: restarting it rolls this one back, and the next start runs it again.`;
+
+  test.each([
+    [
+      "waiting for PostgreSQL",
+      {
+        error: "Waiting for PostgreSQL at postgres:5432: connection refused.",
+        waitingFor: "postgres",
+        reason: "connection refused",
+        since: "2026-12-04T09:58:00.000Z",
+      },
+      "Waiting for PostgreSQL at postgres:5432: connection refused",
+    ],
+    [
+      "applying a migration",
+      {
+        error: MIGRATING,
+        waitingFor: null,
+        phase: "migrating",
+        migration: LONGEST_MIGRATION,
+        since: "2026-12-04T09:48:00.000Z",
+      },
+      MIGRATING.replace(/\.$/, ""),
+    ],
+    [
+      "starting",
+      {
+        error: "OneUptime is starting. Please try again in a few seconds.",
+        waitingFor: null,
+      },
+      "OneUptime is starting. Please try again in a few seconds",
+    ],
+    [
+      "shutting down",
+      { error: "Server is shutting down.", waitingFor: null },
+      "Server is shutting down",
+    ],
+  ])(
+    "an app that is starting, %s, says why in error, and it is said (#13113)",
+    (_case, body, reason) => {
+      const said = ingressFindings("http://localhost", {
+        status: 503,
+        body: JSON.stringify(body),
+        json: body,
+      })[0];
+
+      expect(said.id).toBe("ingress-not-ready");
+      expect(said.message).toBe(
+        `OneUptime is not ready at http://localhost on this server (HTTP 503: ${reason}), so nobody can use it.`,
+      );
+    },
+  );
+
+  test("message wins over error; one that is empty or not words says nothing more; a hostile one is cut short", () => {
+    const reasonOf = (json) => {
+      const said = ingressFindings("http://localhost", {
+        status: 503,
+        body: JSON.stringify(json),
+        json: json,
+      })[0].message;
+      const match = /\(HTTP 503: (.*)\), so nobody can use it\.$/.exec(said);
+
+      return match ? match[1] : null;
+    };
+
+    expect(
+      reasonOf({
+        message: "Postgres is not connected",
+        error: "Server is shutting down.",
+      }),
+    ).toBe("Postgres is not connected");
+    expect(
+      reasonOf({ message: " . ", error: "Server is shutting down." }),
+    ).toBe("Server is shutting down");
+    expect(reasonOf({ error: { code: 503 } })).toBeNull();
+    expect(reasonOf({ error: "  " })).toBeNull();
+    expect(reasonOf(["Server is shutting down."])).toBeNull();
+    expect(reasonOf({ error: "x".repeat(5000) })).toBe(`${"x".repeat(300)}...`);
+  });
+
+  /*
+   * Every answer BootStatus.getNotReadyAnswer gives names its sentence in
+   * `error` or `message`, the two the doctor reads: one renamed would be
+   * said as "does not answer" again.
+   */
+  test("every answer BootStatus gives /status/ready says why in a field the doctor reads", () => {
+    const file = path.join(
+      REPO_ROOT,
+      "packages/Common/Server/Utils/BootStatus.ts",
+    );
+    const source = ts.createSourceFile(
+      file,
+      fs.readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    let method = null;
+
+    const findMethod = (node) => {
+      if (
+        ts.isMethodDeclaration(node) &&
+        node.name.getText(source) === "getNotReadyAnswer"
+      ) {
+        method = node;
+      }
+
+      ts.forEachChild(node, findMethod);
+    };
+
+    findMethod(source);
+    expect(method).not.toBeNull();
+
+    const answers = [];
+
+    const findReturns = (node) => {
+      if (ts.isReturnStatement(node) && node.expression) {
+        answers.push(node.expression);
+      }
+
+      ts.forEachChild(node, findReturns);
+    };
+
+    findReturns(method.body);
+    expect(answers.length).toBeGreaterThanOrEqual(4);
+
+    for (const answer of answers) {
+      const fields = ts.isObjectLiteralExpression(answer)
+        ? answer.properties.map((property) => {
+            return property.name ? property.name.getText(source) : "";
+          })
+        : [];
+
+      expect({
+        answer: answer.getText(source).slice(0, 60),
+        readable: fields.includes("error") || fields.includes("message"),
+      }).toEqual({
+        answer: answer.getText(source).slice(0, 60),
+        readable: true,
+      });
+    }
+  });
 });
 
 describe("when OneUptime is not ready at the ingress, asked inside the containers (#12808)", () => {
@@ -2263,6 +2416,42 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     for (const datastore of ["postgres", "valkey", "clickhouse"]) {
       expect(execsIn(result, datastore)).toEqual([]);
     }
+  });
+
+  /*
+   * The app restarting behind the ingress, as npm run upgrade recreates it
+   * or after a crash: BootStatus answers /status/ready, with why in `error`
+   * (#13113). The doctor says what it waits for, not that OneUptime does
+   * not answer.
+   */
+  test("the app starting behind the ingress, waiting for PostgreSQL: its own words are the reason", async () => {
+    const waiting = {
+      error: "Waiting for PostgreSQL at postgres:5432: connection refused.",
+      waitingFor: "postgres",
+      reason: "connection refused",
+      since: "2026-12-04T09:58:00.000Z",
+    };
+    const result = await runDoctor({
+      network: {
+        ready: { status: 503, body: JSON.stringify(waiting), json: waiting },
+      },
+      docker: {
+        containers: containersWith({
+          postgres: {
+            Service: "postgres",
+            State: "exited",
+            Health: "",
+            ExitCode: 0,
+          },
+        }),
+      },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "✗ OneUptime is not ready at http://localhost on this server (HTTP 503: Waiting for PostgreSQL at postgres:5432: connection refused), so nobody can use it.",
+    );
+    expect(result.output).not.toContain("OneUptime does not answer at");
   });
 
   test("the ingress stopped and the app healthy: the server's findings are still said, and HOST is not asked for its proof", async () => {
