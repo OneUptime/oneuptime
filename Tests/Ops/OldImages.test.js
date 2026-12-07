@@ -1289,6 +1289,8 @@ describe("the Docker Compose guide (#12845)", () => {
         "`npm run update -- --keep-old-images`",
         "`ONEUPTIME_KEEP_OLD_IMAGES=true`",
         "`npm run cleanup`",
+        // What removes an image kept for another installation (#13083).
+        "`docker image rm`",
       ]) {
         expect({ language, code, said: section.includes(code) }).toEqual({
           language,
@@ -1311,6 +1313,13 @@ describe("the Docker Compose guide (#12845)", () => {
     );
     expect(section).toContain(
       "never an image a container uses, and never a volume.",
+    );
+    // #13083: what it keeps for another installation, and says.
+    expect(section).toContain(
+      "It removes only OneUptime's images left with no tag and the ones this installation ran,",
+    );
+    expect(section).toContain(
+      "An image with a tag stays while another installation on the server may still need it, such as a stopped staging copy: it is named, with the `docker image rm` that removes it once nothing needs it.",
     );
   });
 });
