@@ -62,6 +62,8 @@ const { durationOf } = require("./PreUpgradeBackup");
  * ONEUPTIME_SKIP_BACKUP, ...) are read by Update.js.
  */
 
+const UPGRADE_COMMAND = "npm run upgrade";
+
 const isTruthy = (value) => {
   const text = String(value || "")
     .trim()
@@ -84,7 +86,14 @@ const parseUpgradeFlags = (argv, env) => {
   };
 };
 
-// The new release's migrations, by a one-off container of its app image, beside the containers that run.
+/*
+ * The new release's migrations, by a one-off container of its app image,
+ * beside the containers that run. Their first step (App/Migrate.ts) refuses
+ * a major-version skip, unless ONEUPTIME_ALLOW_MAJOR_SKIP says to let it
+ * through, as it let Update.js through: Compose hands the container only
+ * the names its service lists, so -e hands it this one, from the
+ * environment npm run upgrade runs in (#13238).
+ */
 const MIGRATE_COMMAND = [
   "./Scripts/Install/WithConfig.sh",
   "docker",
@@ -93,6 +102,8 @@ const MIGRATE_COMMAND = [
   "--rm",
   "--no-deps",
   "-T",
+  "-e",
+  "ONEUPTIME_ALLOW_MAJOR_SKIP",
   "app",
   "npm",
   "run",
@@ -376,7 +387,11 @@ const run = async (options) => {
     fileSystem: given.fileSystem,
     // Its "Updating OneUptime:" heading, and the command it names: this is npm run upgrade.
     heading: false,
-    command: "npm run upgrade",
+    /*
+     * What it says to run again names npm run upgrade, not npm run update,
+     * which would skip this command's own steps (#13098).
+     */
+    command: UPGRADE_COMMAND,
     beforeChanges: async (facts) => {
       const goesOn = checkBeforeChanges({
         cwd: cwd,
@@ -572,6 +587,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  UPGRADE_COMMAND,
   MIGRATE_COMMAND,
   PULL_COMMAND,
   parseUpgradeFlags,

@@ -42,7 +42,8 @@ import { DataSource, QueryRunner } from "typeorm";
  *      before this has finished - stops at boot rather than read "".
  *   3. ENCRYPTION_SECRET_PREVIOUS taken out, once what is kept only as a
  *      hash (RehashedOnUseColumn) has been presented and hashed again, or
- *      reissued: this lists what has not.
+ *      reissued: this lists what has not. The first process started
+ *      without it then ends the rotation, and the list (RotationEnd).
  *
  * Each value is read with the key that wrote it (KeyOfCiphertext), so a run
  * that is interrupted is run again: what the first run re-encrypted reads
