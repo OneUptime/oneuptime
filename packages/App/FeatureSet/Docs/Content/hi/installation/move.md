@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because OneUptime starts once PostgreSQL is restored, with the `npm start` below.
+आखिरी पंक्ति रीस्टोर की id और `RESTORED` छापती है। `oneuptime` `config.env` में `CLICKHOUSE_DATABASE` है: अगर आपने इसे बदला है, तो इसकी जगह अपना नाम लिखें। ClickHouse PostgreSQL से पहले आता है, क्योंकि PostgreSQL रीस्टोर होते ही OneUptime शुरू हो जाता है, नीचे वाले `npm start` से।
 
 ### नए सर्वर पर PostgreSQL रीस्टोर करें
 
@@ -353,7 +353,7 @@ CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-On Docker Compose, use the major version your install runs, `POSTGRES_VERSION` in `config.env` (17 on a new install, 15 when it is not set): `npm run backup` dumps with that version's `pg_dump`, which cannot dump a newer server.
+Docker Compose पर, वही मेजर संस्करण लें जो आपका इंस्टॉलेशन चलाता है, यानी `config.env` में `POSTGRES_VERSION` (नए इंस्टॉलेशन पर 17, सेट न होने पर 15): `npm run backup` उसी संस्करण के `pg_dump` से डंप करता है, जो अपने से नए सर्वर को डंप नहीं कर सकता।
 
 ### OneUptime को रोकें और PostgreSQL का बैकअप लें
 

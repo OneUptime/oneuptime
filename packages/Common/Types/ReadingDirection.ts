@@ -512,7 +512,7 @@ export const isSetApartInSentence: (
   value: string,
   sentenceDirection: ReadingDirection,
 ): boolean => {
-  if (!value) {
+  if (typeof value !== "string" || !value) {
     return false;
   }
 
@@ -541,6 +541,10 @@ export const setApartInSentence: (
   value: string,
   sentenceDirection: ReadingDirection,
 ) => string = (value: string, sentenceDirection: ReadingDirection): string => {
+  if (typeof value !== "string") {
+    return "";
+  }
+
   return isSetApartInSentence(value, sentenceDirection)
     ? `${FIRST_STRONG_ISOLATE}${value}${POP_DIRECTIONAL_ISOLATE}`
     : value;
@@ -603,6 +607,10 @@ const NUMBER_ALONE_LENGTH: number = 64;
 export const isNumberAlone: (value: string) => boolean = (
   value: string,
 ): boolean => {
+  if (typeof value !== "string") {
+    return false;
+  }
+
   return value.length <= NUMBER_ALONE_LENGTH && NUMBER_ALONE_REGEX.test(value);
 };
 
@@ -617,7 +625,12 @@ export const isNumberJoinedToASign: (
   before: string,
   after: string,
 ) => boolean = (value: string, before: string, after: string): boolean => {
-  if (!isNumberAlone(value)) {
+  if (
+    typeof value !== "string" ||
+    typeof before !== "string" ||
+    typeof after !== "string" ||
+    !isNumberAlone(value)
+  ) {
     return false;
   }
 

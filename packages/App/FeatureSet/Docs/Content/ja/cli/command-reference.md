@@ -448,25 +448,25 @@ oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <c
 
 `--json` では、`server-health` チェックに `findings` リストが含まれ、それぞれにサーバーの安定した `id`（`postgres` や `setup-email` など）、`level`（`fix` または `warn`）、`title`、`sentence`、`fix`、`link`（それを直す Admin Dashboard のページまたはガイド）があります。また、実行できなかったチェックの `unchecked` リストもあり、それぞれに `check`、`title`、`sentence` があります。
 
-With `--compose` or `--kubernetes`, it checks an installation itself, with no API key. `--compose` runs the checks of `npm run doctor` in the folder OneUptime was installed in with Docker Compose, the one given or the current one: that folder's own checks, so always those of the release installed there. `--kubernetes` checks the Helm release that `kubectl` reaches, on any computer with `kubectl`, Windows included, with no bash, jq or curl: each pod and why one does not start or keeps restarting, the nodes they run on, the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, asked inside the app pod, and whether the address people open reaches this OneUptime from your computer with a certificate it trusts. `--context` names the kubectl context there, as `--kube-context` does. `diagnose.sh` still checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+`--compose` または `--kubernetes` を付けると、API キーなしでインストールそのものをチェックします。`--compose` は、OneUptime を Docker Compose でインストールしたフォルダー (指定したフォルダー、または現在のフォルダー) で `npm run doctor` のチェックを実行します。そのフォルダー自身のチェックなので、常にそこにインストールされたリリースのチェックです。`--kubernetes` は、`kubectl` が届く Helm リリースを、Windows を含め `kubectl` のあるどのコンピューターからでも、bash、jq、curl なしでチェックします: 各 Pod と、起動しない理由や再起動を繰り返す理由、それらが動くノード、アップグレードのマイグレーションの Job、PersistentVolumeClaim、オートスケーリング、チャートが values の中に見つけたもの、app の Pod の中で問い合わせた、OneUptime が自身について問題だとしているもの、そして利用者が開くアドレスが、お使いのコンピューターから、そのコンピューターが信頼する証明書でこの OneUptime に届くかどうかです。そこでは `--context` も、`--kube-context` と同じように kubectl のコンテキストを指定します。`diagnose.sh` は引き続き、データベースを各 Pod の中から、リソースの使用量、Ingress をチェックし、サポートバンドルを書き出します。
 
-Both print what they found worst first, each finding with its fix, under the ids `npm run doctor` and `diagnose.sh` give them, and what OneUptime says is wrong with itself in the same words. With `--json` both print the run as one JSON document of one shape, the one `Scripts/Install/DoctorReport.schema.json` describes, whose `tool` is `npm-run-doctor` for `--compose` and `oneuptime-doctor` for `--kubernetes`. With `-q` they print nothing when all is well, and otherwise only what needs attention. Both exit with `0` when nothing needs fixing, `1` when something does, and `2` when the checks, or some of them, could not run, as `npm run doctor` and `diagnose.sh` do.
+どちらも、見つけたものを重大な順に、それぞれの直し方とともに、`npm run doctor` と `diagnose.sh` が付けるのと同じ ID で表示し、OneUptime が自身について問題だとしているものも同じ言葉で表示します。`--json` を付けると、どちらも実行結果を、`Scripts/Install/DoctorReport.schema.json` が記述する同じ形の一つの JSON ドキュメントとして出力します。その `tool` は、`--compose` では `npm-run-doctor`、`--kubernetes` では `oneuptime-doctor` です。`-q` を付けると、すべて問題がなければ何も表示せず、そうでなければ対応が必要なものだけを表示します。どちらも、直すべきものがなければ `0`、あれば `1` で終了します。`--compose` が `2` で終了するのは、`npm run doctor` と同じように、doctor 自体を実行できなかったか最後まで実行できなかった場合だけです: 受け付けないオプション、OneUptime がインストールされていないフォルダー、書き出せなかったサポートバンドル、doctor 自身のエラーです。OneUptime 自身のチェックのうち実行できなかったものは一覧に示されますが、終了コードは変わりません。`--kubernetes` は、`diagnose.sh` と同じように、直すべきものはないがチェックのどれかを実行できなかった場合、またはどれも実行できなかった場合に `2` で終了します: 受け付けないオプションを渡された、`kubectl` がない、クラスターに届かない、OneUptime が動く namespace を見分けられない、チェックに必要な権限を Kubernetes が与えなかった、チェックに必要なものを `kubectl` が読めなかった、OneUptime が動かしていないコンポーネントを `--component` が指定した、OneUptime 自身のチェックのどれかを実行できなかった、のいずれかの場合です。
 
-| Option | Required | What it is | Default |
+| オプション | 必須 | 内容 | 既定値 |
 | --- | --- | --- | --- |
-| `--compose [folder]` | No | Check the OneUptime installed with Docker Compose in this folder, with the checks of `npm run doctor` | The current folder |
-| `--kubernetes` | No | Check the OneUptime Helm release that `kubectl` reaches | |
-| `-n, --namespace <namespace>` | No | With `--kubernetes`: the namespace OneUptime runs in | The namespace of the pods labelled `appname=oneuptime` |
-| `-r, --release <release>` | No | With `--kubernetes`: the Helm release | Read from the app pod's labels |
-| `--kube-context <context>` | No | With `--kubernetes`: the kubectl context to use | The current context |
-| `--component <component>` | No | With `--kubernetes`: read the logs of this component only, such as `app` or `nginx` | Every component |
-| `--all` | No | List the checks that passed too | |
-| `--logs` | No | Show the errors each component logged | |
-| `--since <duration>` | No | With `--logs`: how far back to read, such as `30m`, `6h` or `2d` | `1h` |
-| `--reference <reference>` | No | With `--compose`: show the log lines that name the reference an error message gave | |
-| `--fix` | No | With `--compose`: offer each fix it can make, and make it when you answer yes | |
-| `--yes` | No | With `--fix`: make every fix it offers without asking | |
-| `--bundle` | No | With `--compose`: also write one archive to attach to a support request. On Kubernetes, `diagnose.sh --bundle` writes it | |
+| `--compose [folder]` | いいえ | このフォルダーに Docker Compose でインストールされた OneUptime を、`npm run doctor` のチェックでチェックします | 現在のフォルダー |
+| `--kubernetes` | いいえ | `kubectl` が届く OneUptime の Helm リリースをチェックします | |
+| `-n, --namespace <namespace>` | いいえ | `--kubernetes` のとき: OneUptime が動く namespace | `appname=oneuptime` のラベルが付いた Pod の namespace |
+| `-r, --release <release>` | いいえ | `--kubernetes` のとき: Helm リリース | app の Pod のラベルから読み取ります |
+| `--kube-context <context>` | いいえ | `--kubernetes` のとき: 使用する kubectl のコンテキスト | 現在のコンテキスト |
+| `--component <component>` | いいえ | `--kubernetes` のとき: このコンポーネント (`app` や `nginx` など) のログだけを読みます | すべてのコンポーネント |
+| `--all` | いいえ | 合格したチェックも一覧表示します | |
+| `--logs` | いいえ | 各コンポーネントが記録したエラーを表示します | |
+| `--since <duration>` | いいえ | `--logs` のとき: どこまでさかのぼって読むか (`30m`、`6h`、`2d` など) | `1h` |
+| `--reference <reference>` | いいえ | `--compose` のとき: エラーメッセージが示した参照を含むログの行を表示します | |
+| `--fix` | いいえ | `--compose` のとき: 実行できる修正をそれぞれ提案し、yes と答えると実行します | |
+| `--yes` | いいえ | `--fix` のとき: 提案するすべての修正を、確認せずに実行します | |
+| `--bundle` | いいえ | `--compose` のとき: サポートリクエストに添付するアーカイブも一つ書き出します。Kubernetes では `diagnose.sh --bundle` が書き出します | |
 
 ### `oneuptime logs`
 

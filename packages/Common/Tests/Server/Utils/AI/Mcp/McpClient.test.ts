@@ -938,3 +938,166 @@ describe("readMcpToolDescription", () => {
     expect(readMcpToolDescription({ name: "n".repeat(129) })).toBeNull();
   });
 });
+
+describe("McpClient timeouts and cancellation (#13148)", () => {
+  test("reads default connect, list, and call timeouts from env vars with 5-minute default call timeout", () => {
+    const prevConnect: string | undefined =
+      process.env["EXTERNAL_MCP_CONNECT_TIMEOUT_MS"];
+    const prevList: string | undefined =
+      process.env["EXTERNAL_MCP_LIST_TIMEOUT_MS"];
+    const prevCall: string | undefined =
+      process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+
+    try {
+      delete process.env["EXTERNAL_MCP_CONNECT_TIMEOUT_MS"];
+      delete process.env["EXTERNAL_MCP_LIST_TIMEOUT_MS"];
+      delete process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+
+      const defaultClient: McpClient = createClient(
+        "https://mcp.example.com/mcp",
+      );
+      expect(defaultClient.getConnectTimeoutMs()).toBe(20_000);
+      expect(defaultClient.getListTimeoutMs()).toBe(30_000);
+      expect(defaultClient.getCallTimeoutMs()).toBe(300_000);
+
+      process.env["EXTERNAL_MCP_CONNECT_TIMEOUT_MS"] = "45000";
+      process.env["EXTERNAL_MCP_LIST_TIMEOUT_MS"] = "60000";
+      process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"] = "1800000";
+
+      const envClient: McpClient = createClient("https://mcp.example.com/mcp");
+      expect(envClient.getConnectTimeoutMs()).toBe(45_000);
+      expect(envClient.getListTimeoutMs()).toBe(60_000);
+      expect(envClient.getCallTimeoutMs()).toBe(1_800_000);
+    } finally {
+      if (prevConnect === undefined) {
+        delete process.env["EXTERNAL_MCP_CONNECT_TIMEOUT_MS"];
+      } else {
+        process.env["EXTERNAL_MCP_CONNECT_TIMEOUT_MS"] = prevConnect;
+      }
+
+      if (prevList === undefined) {
+        delete process.env["EXTERNAL_MCP_LIST_TIMEOUT_MS"];
+      } else {
+        process.env["EXTERNAL_MCP_LIST_TIMEOUT_MS"] = prevList;
+      }
+
+      if (prevCall === undefined) {
+        delete process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"];
+      } else {
+        process.env["EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS"] = prevCall;
+      }
+    }
+  });
+
+  test("cancelling a Streamable HTTP callTool via AbortSignal fails as cancelled rather than TimedOut", async () => {
+    const server: FakeMcpServer = await startFake({
+      mode: "streamable-json",
+      callDelayMs: 5000,
+    });
+    const mcp: McpClient = createClient(server.url("/mcp"), {
+      callTimeoutMs: 10_000,
+    });
+
+    await mcp.connect();
+
+    const controller: AbortController = new AbortController();
+    const cancelTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
+      controller.abort();
+    }, 60);
+
+    try {
+      const error: McpClientError = await expectFailure(
+        mcp.callTool({
+          name: "describe_instances",
+          arguments: { region: "us-east-1" },
+          signal: controller.signal,
+        }),
+        ExternalMcpServerFailureKind.Other,
+      );
+
+      expect(error.message).toBe("The request was cancelled.");
+    } finally {
+      clearTimeout(cancelTimer);
+    }
+  });
+
+  test("pre-aborted signal fails immediately before sending to the server", async () => {
+    const server: FakeMcpServer = await startFake({
+      mode: "streamable-json",
+    });
+    const mcp: McpClient = createClient(server.url("/mcp"));
+    const controller: AbortController = new AbortController();
+    controller.abort();
+
+    const error: McpClientError = await expectFailure(
+      mcp.callTool({
+        name: "describe_instances",
+        arguments: { region: "us-east-1" },
+        signal: controller.signal,
+      }),
+      ExternalMcpServerFailureKind.Other,
+    );
+
+    expect(error.message).toBe("The request was cancelled.");
+    expect(server.requests).toHaveLength(0);
+  });
+
+  test("HTTP+SSE callTool honors a per-call timeoutMs longer than client.callTimeoutMs and supports AbortSignal cancellation", async () => {
+    const server: FakeMcpServer = await startFake({
+      mode: "sse",
+      callDelayMs: 150,
+    });
+    // Short default client timeout (50ms) overridden by per-call timeoutMs (2000ms).
+    const mcp: McpClient = createClient(server.url("/sse"), {
+      callTimeoutMs: 50,
+    });
+
+    const result: JSONObject = await mcp.callTool({
+      name: "describe_instances",
+      arguments: { region: "eu-west-1" },
+      timeoutMs: 2000,
+    });
+    expect(JSON.stringify(result)).toContain("2 instances in eu-west-1");
+
+    // And aborting an in-flight SSE tool call cancels immediately without reporting TimedOut.
+    const slowServer: FakeMcpServer = await FakeMcpServer.start({
+      tools: TOOLS,
+      mode: "sse",
+      callDelayMs: 5000,
+    });
+    const slowClient: McpClient = new McpClient({
+      url: slowServer.url("/sse"),
+      getSignInHeaders: async (): Promise<Record<string, string>> => {
+        return {};
+      },
+      getSecretValues: (): Array<string> => {
+        return [];
+      },
+      clientInfo: { name: "oneuptime-ai", version: "1.0.0" },
+      userAgent: "OneUptime/1.0.0",
+      transport: new LocalMcpHttpTransport(),
+      callTimeoutMs: 10_000,
+    });
+
+    try {
+      await slowClient.connect();
+      const controller: AbortController = new AbortController();
+      setTimeout(() => {
+        controller.abort();
+      }, 60);
+
+      const error: McpClientError = await expectFailure(
+        slowClient.callTool({
+          name: "describe_instances",
+          arguments: { region: "eu-west-1" },
+          signal: controller.signal,
+        }),
+        ExternalMcpServerFailureKind.Other,
+      );
+      expect(error.message).toBe("The request was cancelled.");
+    } finally {
+      await slowClient.close();
+      await slowServer.stop();
+    }
+  });
+});

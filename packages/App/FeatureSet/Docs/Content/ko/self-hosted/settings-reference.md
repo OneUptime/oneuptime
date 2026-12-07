@@ -1,56 +1,56 @@
-# Settings Reference
+# 설정 참조
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it. On Docker Compose, a switch for one run of a command goes before that command instead: `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`.
+OneUptime이 읽는 모든 설정을 나열합니다. 각 설정의 용도, 받는 값, 기본값, 그 설정을 정하는 Helm 차트 값, 변경에 필요한 것을 알려 줍니다. Docker Compose에서는 설정을 `config.env`에 넣습니다. Kubernetes에서는 여기 나온 Helm 차트 값에 넣거나, 차트에 그 설정을 위한 값이 따로 없으면 `extraEnv`에 넣습니다. Docker Compose에서 명령을 한 번 실행할 때만 쓰는 스위치는 대신 그 명령 앞에 씁니다: `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`.
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+**OneUptime Cloud only** 그룹과 **Development and tests only** 그룹의 설정은 OneUptime Cloud와, OneUptime을 개발하고 테스트하는 데 쓰입니다. 자체 호스팅 서버에는 하나도 필요하지 않으므로 `config.example.env`에는 없고, `config.cloud.example.env`에 있습니다.
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [설정 확인하기](#설정-확인하기): 잘못 쓴 이름, OneUptime이 읽을 수 없는 값, 아직 자리 표시자로 남은 시크릿을 찾습니다.
+- [변경에 필요한 것](#변경에-필요한-것): 대부분의 설정은 `npm start`나 `helm upgrade`를 실행하면 적용됩니다.
+- [서버가 실행 중인 설정 보기](#서버가-실행-중인-설정-보기): 각 설정의 값과 그 값의 출처.
 :::
 
-## Check your settings
+## 설정 확인하기
 
-On Docker Compose, run this in the folder `config.env` is in:
+Docker Compose에서는 `config.env`가 있는 폴더에서 다음을 실행하세요:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+OneUptime이 읽는 방식대로 `config.env`를 읽고, 다음을 알려 줍니다:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a switch for one run of a command, which does nothing in `config.env`: `ONEUPTIME_UPDATE_TO` goes before `npm run update`;
-- a password or key still at the placeholder `config.example.env` ships.
+- OneUptime이 읽지 않는 이름과 의도했을 법한 설정: `PORT`는 `ONEUPTIME_HTTP_PORT`입니다;
+- OneUptime이 읽을 수 없는 값과 대신 사용하는 값: `DISABLE_INSTANCE_CHECK_IN=yes`는 `true`도 `false`도 아닙니다;
+- OneUptime이 읽기는 하지만 다르게 쓰는 값: `LOG_LEVEL=debug`는 작동하지만 `DEBUG`로 씁니다;
+- 인증서 없이 설정한 `HTTP_PROTOCOL=https`처럼 서로 맞지 않는 설정;
+- `config.env`에서는 아무 효과가 없는, 명령을 한 번 실행할 때만 쓰는 스위치: `ONEUPTIME_UPDATE_TO`는 `npm run update` 앞에 씁니다;
+- 아직 `config.example.env`가 제공하는 자리 표시자로 남아 있는 비밀번호나 키.
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+아무것도 바꾸지 않으며, `npm start`가 시작을 거부할 때만 1로 종료합니다. `npm start`와 `npm run doctor`도 같은 내용을 알려 줍니다.
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+Kubernetes에서는 `kubectl`이 클러스터에 닿는 곳에서 실행하세요. Helm 차트가 각 OneUptime 컨테이너에 주는 것을 `extraEnv`까지 포함해 읽습니다:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install`과 `helm upgrade`도 OneUptime이 읽는 설정이 아닌 `extraEnv` 항목을 각각 알려 주며, Admin Dashboard의 OneUptime 상태도 마찬가지입니다.
 
-## What a change needs
+## 변경에 필요한 것
 
-| A change needs | What to do |
+| 변경에 필요한 것 | 할 일 |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
-| set in the shell, for one run of … | A switch for one run of the command named. Put it before that command, as in `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: `config.env` does not give it, and `npm run config -- check` says so when it holds one. |
+| npm start / helm upgrade | 값을 바꾼 다음 Docker Compose에서는 `npm start`를, Kubernetes에서는 `helm upgrade`를 실행하세요. 그 설정을 읽는 각 컨테이너나 파드가 새 값으로 다시 시작됩니다. |
+| applies live | 시작 값입니다. Admin Dashboard에서 해당 페이지가 저장된 뒤에는 그곳에서 바꾸세요. 그때부터는 그 페이지가 값을 보관합니다. |
+| more than a restart | 데이터베이스의 비밀번호처럼, 그 설정으로 만든 것은 이전 값을 유지합니다. 바꾸는 방법은 해당 가이드에 나와 있습니다. |
+| set in the shell, for one run of … | 이름이 나온 명령을 한 번 실행할 때만 쓰는 스위치입니다. `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`처럼 그 명령 앞에 쓰세요. `config.env`는 이 스위치를 전달하지 않으며, `config.env`에 이런 스위치가 있으면 `npm run config -- check`가 알려 줍니다. |
 
-## See what your server runs with
+## 서버가 실행 중인 설정 보기
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+Admin Dashboard의 **설정** > **구성**에는 각 설정이 OneUptime이 실행 중인 값, 그 값의 출처, 유효한지 여부와 함께 나열됩니다. 시크릿은 설정됨, 기본 제공 플레이스홀더, 설정 안 됨으로만 표시됩니다. 지원 번들에도 시크릿을 뺀 같은 내용이 나열됩니다.
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+Kubernetes에서 워커에만 설정한 로그 수준처럼 OneUptime의 부분마다 다르게 설정된 설정은 부분별로 표시됩니다.
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -314,7 +314,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` |  | npm start / helm upgrade |
+| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` | `externalClickhouse.isHostHttps` | npm start / helm upgrade |
 | `CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_HOST` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
@@ -328,10 +328,10 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CA` |  | a secret |  | `externalClickhouse.tls.ca` | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CERT` |  | a secret |  | `externalClickhouse.tls.cert` | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_ENABLED` |  | true or false | `false` | `externalClickhouse.tls.enabled` | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_KEY` |  | a secret |  | `externalClickhouse.tls.key` | npm start / helm upgrade |
 | `DATABASE_CONNECTION_MAX_LIFETIME_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `5000` |  | npm start / helm upgrade |
 | `DATABASE_DISABLE_JIT` |  | true or false | `true` |  | npm start / helm upgrade |
@@ -402,8 +402,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `VALKEY_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_TLS_CERT` |  | a secret |  | `externalValkey.tls.cert` | npm start / helm upgrade |
+| `VALKEY_TLS_KEY` |  | a secret |  | `externalValkey.tls.key` | npm start / helm upgrade |
 
 ## OneUptime's services inside Docker
 
@@ -612,6 +612,9 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, more than 0 | `3000` | `onCallCalendarFeed.rateLimit.perIpPerWindow` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS` | An MCP client may identify itself by an https URL that this server fetches to read the client's name and redirect URIs (a Client ID Metadata Document). | true or false | `false` | `mcpOAuth.disableClientIdMetadataDocuments` | npm start / helm upgrade |
+| `EXTERNAL_MCP_CONNECT_TIMEOUT_MS` | Outbound timeouts (in milliseconds) when OneUptime AI connects to External MCP servers configured in Project Settings -&gt; AI -&gt; External MCP Servers. | a whole number of milliseconds, 1000 to 300000 | `20000` | `externalMcp.connectTimeoutInMs` | npm start / helm upgrade |
+| `EXTERNAL_MCP_LIST_TIMEOUT_MS` |  | a whole number of milliseconds, 1000 to 300000 | `30000` | `externalMcp.listTimeoutInMs` | npm start / helm upgrade |
+| `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS` |  | a whole number of milliseconds, 1000 to 3600000 | `300000` | `externalMcp.toolCallTimeoutInMs` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_MAPS_PER_RELEASE` | Browser source maps, uploaded from CI so exception stack traces show original file names and line numbers instead of minified ones. | a whole number, more than 0 | `1000` | `sourceMaps.maxMapsPerRelease` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILES_PER_REQUEST` |  | a whole number, more than 0 | `50` | `sourceMaps.maxFilesPerRequest` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILE_SIZE_BYTES` |  | a whole number, more than 0 | `52428800` | `sourceMaps.maxFileSizeBytes` | npm start / helm upgrade |

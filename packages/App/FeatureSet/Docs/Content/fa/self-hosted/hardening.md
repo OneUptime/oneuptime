@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#اعتماد-به-مرجع-صدور-گواهی-خودتان).
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#گواهیهای-ssl).
 
 ## Hold up under a crowd
@@ -192,6 +192,8 @@ extraEnv:
 ```
 
 The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
+
+با `ONEUPTIME_SECRET_FILE`، `helm test`، CronJob مربوط به doctor و گزارش پشتیبان‌گیری CloudNativePG کلید خوشه را از همان فایل می‌خوانند، پس چارت حجمی را که آن را نگه می‌دارد در پادهای آن‌ها هم سوار می‌کند. این دو CronJob با حساب‌های سرویس خودشان اجرا می‌شوند، `<release>-doctor` و `<release>-postgresql-cnpg-backup-report`: مخزنی که حساب‌های سرویس را با نامشان راه می‌دهد باید این دو را هم راه بدهد.
 
 Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
 

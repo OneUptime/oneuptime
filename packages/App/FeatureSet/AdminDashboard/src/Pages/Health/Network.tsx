@@ -2,7 +2,7 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap from "../../Utils/RouteMap";
 import HealthPage from "./HealthPage";
 import { formatHealthDateTime } from "./HealthTime";
-import { FindingList, FindingRow } from "./InstallationHealthSummary";
+import { FindingRow } from "./InstallationHealthSummary";
 import {
   NETWORK_CHECK_API_ROUTE,
   NETWORK_CHECK_COPY,
@@ -58,7 +58,8 @@ import React, {
  *   - Visitor addresses: TRUSTED_PROXY_HOPS, what X-Forwarded-For held,
  *     and private addresses several people sign in from.
  *   - Custom domains: every project's, counted, with why their free
- *     certificates fail and the projects to open.
+ *     certificates fail. Counts only: each domain's project's Setup health
+ *     says what is wrong with it (#13012).
  *   - Outbound: each host the server's settings use, directly or through
  *     the outbound proxy (#12778).
  *
@@ -510,11 +511,6 @@ const CustomDomainsCard: FunctionComponent<{
               )}
             </ul>
           </div>
-        ) : (
-          <></>
-        )}
-        {props.page.findings.customDomains.length > 0 ? (
-          <FindingList findings={props.page.findings.customDomains} />
         ) : (
           <></>
         )}

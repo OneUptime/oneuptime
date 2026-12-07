@@ -28,7 +28,7 @@
 - **رمزگشایی می‌شود**: چیزی برای گفتن نیست.
 - **رمزگشایی نمی‌شود**: OneUptime راه‌اندازی نمی‌شود، پس چیزی با کلید نادرست نوشته نمی‌شود. لاگ آن، در یک خط و در هر `LOG_LEVEL` جز `OFF`، دلیلش را می‌گوید، و `npm run doctor` و `diagnose.sh` هم همین‌طور.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+نصبی که پیش از این بررسی نسخه‌ای را اجرا کرده، هنوز متن شناخته‌شده‌ای ندارد. نخستین راه‌اندازی آن به‌جای آن نمونه‌ای از اعتبارنامه‌هایی را که نگه می‌دارد می‌خواند، و متن شناخته‌شده را فقط وقتی می‌نویسد که همهٔ آن‌ها با `ENCRYPTION_SECRET` رمزگشایی شوند. وقتی رمزگشایی نشوند، صفحهٔ **سلامت OneUptime** در داشبورد مدیریت و لاگ می‌گویند که `ENCRYPTION_SECRET` کلید درست نیست، و OneUptime با این حال راه‌اندازی می‌شود.
 
 `npm run restore` پیش از آنکه چیزی را تغییر دهد، پشتیبان را به همین روش بررسی می‌کند، و بازیابی Enterprise Edition پیش از بازیابی پشتیبانی که با `ENCRYPTION_SECRET` دیگری ساخته شده، از شما می‌خواهد گزینه‌ای را علامت بزنید.
 
@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET را به آن برگردانید
 
-با Docker Compose، آن را در `config.env` بگذارید و `npm start` را اجرا کنید. با Kubernetes، `encryptionSecret` (یا Secretی که به چارت می‌دهید) را روی آن تنظیم کنید و `helm upgrade` را اجرا کنید.
+با Docker Compose، آن را در `config.env` بگذارید و `npm start` را اجرا کنید. با Kubernetes، `encryptionSecret` (یا Secretی که به چارت می‌دهید) را روی آن تنظیم کنید و `helm upgrade` را اجرا کنید. وقتی `ENCRYPTION_SECRET_FILE` فایلی را نام می‌برد، OneUptime کلید را به‌جای آن از همان فایل می‌خواند، و فقط هنگام شروع: مقدار را در آن فایل بگذارید، یا در انبار رازهایی که فایل از آن می‌آید، سپس OneUptime را دوباره راه‌اندازی کنید (`npm start`، یا `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 بدون آن مقدار، اطلاعات ورود ذخیره‌شده را دیگر نمی‌توان خواند. برای اینکه OneUptime به هر حال با کلیدی که دارد راه‌اندازی شود، `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` را تنظیم کنید: در `config.env` با Docker Compose، یا در `extraEnv` چارت با Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+اگر کلید در فایلی است که `ENCRYPTION_SECRET_FILE` نام می‌برد، مقدار را به‌جای آن از انبار رازهای همان فایل بردارید.
+
 ### پادها را با هر دو کلید اجرا کنید
 
 کلید جدید را تنظیم کنید (`encryptionSecret`، یا Secretی که `externalSecrets.encryptionSecret` نام می‌برد)، کلید قدیمی را نام ببرید، و ارتقا دهید:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 صبر کنید تا همهٔ پادها release جدید را اجرا کنند: پادی که هنوز فقط با کلید قدیمی اجرا می‌شود، مقادیری می‌نویسد که چرخش باید دوباره پیدایشان کند.
+
+اگر کلید در فایلی است که بر `encryptionSecret` برتری دارد، `encryptionSecret` را همان‌طور که هست بگذارید: کلید قدیمی را نام ببرید، ارتقا دهید، و صبر کنید تا همهٔ پادها release جدید را اجرا کنند. سپس کلید جدید را در انبار رازهای فایل بگذارید، و پادها را دوباره راه‌اندازی کنید، چون فایل را فقط هنگام شروع می‌خوانند: `kubectl rollout restart deployment -n <namespace>`. Job چرخش هم همان فایل را می‌خواند.
 
 ### Job چرخش را اجرا کنید
 

@@ -488,6 +488,7 @@ describe("Settings > License", () => {
     setUp();
 
     expect(isLicenseSettingsAvailable()).toBe(false);
+    expect(AdminLicensePlugins.SettingsPages?.[0]?.isAvailable?.()).toBe(false);
 
     const { container } = render(<LicenseSideMenuItem />);
 
@@ -496,6 +497,7 @@ describe("Settings > License", () => {
 
   it("has an entry on a self-hosted Enterprise installation", () => {
     expect(isLicenseSettingsAvailable()).toBe(true);
+    expect(AdminLicensePlugins.SettingsPages?.[0]?.isAvailable?.()).toBe(true);
   });
 });
 

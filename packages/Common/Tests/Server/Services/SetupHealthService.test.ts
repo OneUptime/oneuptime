@@ -22,7 +22,11 @@ import IncidentEpisodeOnCallRule from "../../../Models/DatabaseModels/IncidentEp
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import Dashboard from "../../../Models/DatabaseModels/Dashboard";
+import DashboardDomain from "../../../Models/DatabaseModels/DashboardDomain";
 import DockerHost from "../../../Models/DatabaseModels/DockerHost";
+import Form from "../../../Models/DatabaseModels/Form";
+import FormDomain from "../../../Models/DatabaseModels/FormDomain";
 import Host from "../../../Models/DatabaseModels/Host";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -34,7 +38,11 @@ import Runner, {
   RunnerConnectionStatus,
 } from "../../../Models/DatabaseModels/Runner";
 import CloudConnectionService from "../../../Server/Services/CloudConnectionService";
+import DashboardDomainService from "../../../Server/Services/DashboardDomainService";
+import DashboardService from "../../../Server/Services/DashboardService";
 import DockerHostService from "../../../Server/Services/DockerHostService";
+import FormDomainService from "../../../Server/Services/FormDomainService";
+import FormService from "../../../Server/Services/FormService";
 import HostService from "../../../Server/Services/HostService";
 import KubernetesClusterService from "../../../Server/Services/KubernetesClusterService";
 import ProbeService from "../../../Server/Services/ProbeService";
@@ -4404,5 +4412,136 @@ describe("what no monitor alerts on, in SetupHealthService (#12553)", () => {
         return finding.check === SetupHealthCheck.HostNotWatched;
       }),
     ).toBe(false);
+  });
+
+  test("checks dashboard and form custom domain certificates in the same batch when those products are active (#13012)", async () => {
+    const LETS_ENCRYPT_ACCOUNT_KEY: string = "LETS_ENCRYPT_ACCOUNT_KEY";
+    const keyBefore: string | undefined = process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+
+    process.env[LETS_ENCRYPT_ACCOUNT_KEY] = "an account key";
+
+    try {
+      const DASHBOARD_ID: string = "13012100-0000-4000-8000-0000000000d1";
+      const DASHBOARD_DOMAIN_ID: string =
+        "13012100-0000-4000-8000-0000000000d2";
+      const FORM_ID: string = "13012100-0000-4000-8000-0000000000f1";
+      const FORM_DOMAIN_ID: string = "13012100-0000-4000-8000-0000000000f2";
+
+      world.isDomainVerified = true;
+      world.certificateStates = new Map<string, CustomDomainCertificateState>([
+        [
+          "status.acme.com",
+          {
+            certificateExpiresAt: new Date(Date.now() + 60 * 24 * 3600 * 1000),
+          },
+        ],
+        [
+          "dash.acme.com",
+          { certificateExpiresAt: new Date(Date.now() - 48 * 3600 * 1000) },
+        ],
+        [
+          "intake.acme.com",
+          {
+            lastOrderError: "DNS problem: NXDOMAIN looking up CNAME",
+            lastOrderFailedAt: new Date(),
+          },
+        ],
+      ]);
+
+      jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+        [ProductKey.Dashboards]: true,
+        [ProductKey.Forms]: true,
+      });
+
+      const dashboard: Dashboard = new Dashboard();
+      dashboard.id = new ObjectID(DASHBOARD_ID);
+      dashboard.name = "Ops Board";
+
+      const dashboardDomain: DashboardDomain = new DashboardDomain();
+      dashboardDomain.id = new ObjectID(DASHBOARD_DOMAIN_ID);
+      dashboardDomain.fullDomain = "dash.acme.com";
+      dashboardDomain.dashboardId = new ObjectID(DASHBOARD_ID);
+      dashboardDomain.dashboard = dashboard;
+      dashboardDomain.isCnameVerified = true;
+      dashboardDomain.isCustomCertificate = false;
+      dashboardDomain.createdAt = new Date(Date.now() - 10 * 24 * 3600 * 1000);
+
+      const form: Form = new Form();
+      form.id = new ObjectID(FORM_ID);
+      form.name = "Incident Intake";
+
+      const formDomain: FormDomain = new FormDomain();
+      formDomain.id = new ObjectID(FORM_DOMAIN_ID);
+      formDomain.fullDomain = "intake.acme.com";
+      formDomain.formId = new ObjectID(FORM_ID);
+      formDomain.form = form;
+      formDomain.isCnameVerified = true;
+      formDomain.isCustomCertificate = false;
+      formDomain.createdAt = new Date(Date.now() - 10 * 24 * 3600 * 1000);
+
+      jest
+        .spyOn(DashboardDomainService, "findBy")
+        .mockResolvedValue([dashboardDomain]);
+      jest.spyOn(FormDomainService, "findBy").mockResolvedValue([formDomain]);
+      jest.spyOn(DashboardService, "findBy").mockResolvedValue([dashboard]);
+      jest.spyOn(FormService, "findBy").mockResolvedValue([form]);
+
+      const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+        projectId: PROJECT_ID,
+        props: CALLER,
+      });
+
+      // Single batch lookup for status page + dashboard + form custom domains.
+      expect(
+        reads["CertificateOrder.getCertificateStates"]!.mock.calls,
+      ).toEqual([[["status.acme.com", "dash.acme.com", "intake.acme.com"]]]);
+
+      expect(answer.findings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            check: SetupHealthCheck.DashboardDomainCertificateFailed,
+            reason: SetupHealthCertificateReason.Expired,
+            fix: SetupHealthFix.DashboardDomains,
+            fixRecordId: DASHBOARD_ID,
+          }),
+          expect.objectContaining({
+            check: SetupHealthCheck.FormDomainCertificateFailed,
+            reason: SetupHealthCertificateReason.NotIssued,
+            fix: SetupHealthFix.FormDomains,
+            fixRecordId: FORM_ID,
+          }),
+        ]),
+      );
+
+      // Callers who cannot read dashboards do not see dashboard domain findings.
+      SetupHealthService.clearCache();
+      jest.spyOn(DashboardService, "findBy").mockResolvedValue([]);
+
+      const redacted: SetupHealthAnswer = await SetupHealthService.getForCaller(
+        {
+          projectId: PROJECT_ID,
+          props: CALLER,
+        },
+      );
+
+      expect(
+        redacted.findings.some((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check === SetupHealthCheck.DashboardDomainCertificateFailed
+          );
+        }),
+      ).toBe(false);
+      expect(
+        redacted.findings.some((finding: SetupHealthFinding): boolean => {
+          return finding.check === SetupHealthCheck.FormDomainCertificateFailed;
+        }),
+      ).toBe(true);
+    } finally {
+      if (keyBefore === undefined) {
+        delete process.env[LETS_ENCRYPT_ACCOUNT_KEY];
+      } else {
+        process.env[LETS_ENCRYPT_ACCOUNT_KEY] = keyBefore;
+      }
+    }
   });
 });

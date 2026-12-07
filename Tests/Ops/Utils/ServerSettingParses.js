@@ -151,6 +151,105 @@ function valueOf(ts, node, constants, depth) {
   return undefined;
 }
 
+// Each file's own constants, read once: a path -> its constants map.
+const constantsByFile = new Map();
+
+function fileConstantsOf(ts, file) {
+  if (!constantsByFile.has(file)) {
+    const source = ts.createSourceFile(
+      file,
+      fs.readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+
+    constantsByFile.set(file, constantsOf(ts, source));
+  }
+
+  return constantsByFile.get(file);
+}
+
+// A literal node holding a value valueOf read: what an imported name stands for.
+function literalOf(ts, value) {
+  if (typeof value === "string") {
+    return ts.factory.createStringLiteral(value);
+  }
+
+  if (typeof value === "boolean") {
+    return value ? ts.factory.createTrue() : ts.factory.createFalse();
+  }
+
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value < 0
+      ? ts.factory.createPrefixUnaryExpression(
+          ts.SyntaxKind.MinusToken,
+          ts.factory.createNumericLiteral(-value),
+        )
+      : ts.factory.createNumericLiteral(value);
+  }
+
+  return undefined;
+}
+
+/*
+ * The constants a file imports by name from another file of the repository,
+ * as literals of their values: a parser's bounds may be shared with the
+ * Dashboard from Types (MIN_EXTERNAL_MCP_CONNECT_TIMEOUT_MS, with
+ * EnvironmentConfig's parseIntEnvVar), and are read where they are written.
+ */
+function importedConstantsOf(ts, source, file) {
+  const found = new Map();
+
+  for (const statement of source.statements) {
+    const clause = ts.isImportDeclaration(statement)
+      ? statement.importClause
+      : undefined;
+
+    if (
+      !clause ||
+      clause.isTypeOnly ||
+      !clause.namedBindings ||
+      !ts.isNamedImports(clause.namedBindings) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      !statement.moduleSpecifier.text.startsWith(".")
+    ) {
+      continue;
+    }
+
+    const base = path.resolve(
+      path.dirname(file),
+      statement.moduleSpecifier.text,
+    );
+    const from = [
+      `${base}.ts`,
+      `${base}.tsx`,
+      path.join(base, "index.ts"),
+    ].find((candidate) => {
+      return fs.existsSync(candidate);
+    });
+
+    if (!from) {
+      continue;
+    }
+
+    const theirs = fileConstantsOf(ts, from);
+
+    for (const element of clause.namedBindings.elements) {
+      const name = (element.propertyName || element.name).text;
+      const literal = theirs.has(name)
+        ? literalOf(ts, valueOf(ts, theirs.get(name), theirs))
+        : undefined;
+
+      if (literal) {
+        found.set(element.name.text, literal);
+      }
+    }
+  }
+
+  return found;
+}
+
 // The options object's literal properties: { min: 1, isExact: true }.
 function optionsOf(ts, node, constants) {
   const at = unwrap(ts, node);
@@ -372,7 +471,10 @@ function serverSettingParses(ts, files) {
       true,
       file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     );
-    const constants = constantsOf(ts, source);
+    const constants = new Map([
+      ...importedConstantsOf(ts, source, file),
+      ...constantsOf(ts, source),
+    ]);
     const wrappers = wrappersOf(ts, source, constants);
     const visit = (node) => {
       if (ts.isCallExpression(node)) {

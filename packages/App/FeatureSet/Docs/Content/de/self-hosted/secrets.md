@@ -28,7 +28,7 @@ Die Datenbank enthält einen bekannten Text, den OneUptime bei seinem ersten Sta
 - **Er lässt sich entschlüsseln**: Es gibt nichts zu melden.
 - **Er lässt sich nicht entschlüsseln**: OneUptime startet nicht, sodass nichts mit dem falschen Schlüssel geschrieben wird. Sein Log nennt den Grund, in einer Zeile bei jedem `LOG_LEVEL` außer `OFF`, und ebenso `npm run doctor` und `diagnose.sh`.
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+Eine Installation, die vor dieser Prüfung ein Release betrieben hat, hat noch keinen bekannten Text. Ihr erster Start liest stattdessen eine Stichprobe der Anmeldedaten, die sie speichert, und schreibt den bekannten Text nur, wenn sich jede davon mit `ENCRYPTION_SECRET` entschlüsseln lässt. Ist das nicht der Fall, sagen die Seite **OneUptime-Zustand** des Admin-Dashboards und das Log, dass `ENCRYPTION_SECRET` nicht der Schlüssel ist, und OneUptime startet trotzdem.
 
 `npm run restore` prüft ein Backup auf dieselbe Weise, bevor es etwas ändert, und die Wiederherstellung der Enterprise Edition lässt Sie ein Kästchen ankreuzen, bevor sie ein Backup wiederherstellt, das mit einem anderen `ENCRYPTION_SECRET` erstellt wurde.
 
@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET auf diesen Wert zurücksetzen
 
-Mit Docker Compose tragen Sie ihn in `config.env` ein und führen `npm start` aus. Mit Kubernetes setzen Sie `encryptionSecret` (oder das Secret, das Sie dem Chart geben) auf ihn und führen `helm upgrade` aus.
+Mit Docker Compose tragen Sie ihn in `config.env` ein und führen `npm start` aus. Mit Kubernetes setzen Sie `encryptionSecret` (oder das Secret, das Sie dem Chart geben) auf ihn und führen `helm upgrade` aus. Wenn `ENCRYPTION_SECRET_FILE` eine Datei nennt, liest OneUptime den Schlüssel stattdessen aus dieser Datei, und nur beim Start: Tragen Sie den Wert in diese Datei ein, oder in den Secret Manager, aus dem sie stammt, und starten Sie OneUptime dann neu (`npm start` oder `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Ohne diesen Wert lassen sich die gespeicherten Anmeldedaten nicht zurücklesen. Um OneUptime trotzdem mit dem Schlüssel zu starten, den es hat, setzen Sie `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: mit Docker Compose in `config.env`, mit Kubernetes in `extraEnv` des Charts:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Liegt der Schlüssel in einer Datei, die `ENCRYPTION_SECRET_FILE` nennt, nehmen Sie den Wert stattdessen aus dem Secret Manager dieser Datei.
+
 ### Die Pods mit beiden Schlüsseln ausführen
 
 Setzen Sie den neuen Schlüssel (`encryptionSecret` oder das Secret, das `externalSecrets.encryptionSecret` nennt), nennen Sie den alten und führen Sie das Upgrade aus:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Warten Sie, bis jeder Pod das neue Release ausführt: Ein Pod, der noch nur mit dem alten Schlüssel läuft, schreibt Werte, die die Rotation erneut finden muss.
+
+Liegt der Schlüssel in einer Datei, die Vorrang vor `encryptionSecret` hat, lassen Sie `encryptionSecret`, wie es ist: Nennen Sie den alten Schlüssel, führen Sie das Upgrade aus und warten Sie, bis jeder Pod das neue Release ausführt. Tragen Sie dann den neuen Schlüssel in den Secret Manager der Datei ein und starten Sie die Pods neu, denn sie lesen die Datei nur beim Start: `kubectl rollout restart deployment -n <namespace>`. Der Rotations-Job liest dieselbe Datei.
 
 ### Den Rotations-Job ausführen
 

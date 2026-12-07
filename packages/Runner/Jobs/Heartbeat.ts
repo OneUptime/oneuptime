@@ -10,6 +10,10 @@ import KubernetesPosture from "../Utils/KubernetesPosture";
 import KubernetesAgentMode from "../Utils/KubernetesAgentMode";
 import GlobalRunnerMode from "../Utils/GlobalRunnerMode";
 import JavaScriptSandbox from "../Utils/JavaScriptSandbox/SandboxProcess";
+import {
+  RUNNER_SANDBOX_HOST_INFO_KEY,
+  RunnerSandboxManager,
+} from "../Sandbox/RunnerSandboxDriver";
 import { JSONObject } from "Common/Types/JSON";
 import { KubernetesRunnerPosture } from "Common/Types/Kubernetes/KubernetesClusterAiAccess";
 import logger from "Common/Server/Utils/Logger";
@@ -102,6 +106,17 @@ export async function getHostInfo(): Promise<JSONObject> {
         }`,
       );
     }
+  }
+
+  /*
+   * Advertise the code-agent sandbox driver posture and verification status
+   * (Sandbox/RunnerSandboxDriver) on every non-kubernetes-agent Runner so
+   * operators and the control plane can see whether isolated container or
+   * microVM sandboxing is active and verified.
+   */
+  if (!KubernetesAgentMode.isActive()) {
+    info[RUNNER_SANDBOX_HOST_INFO_KEY] =
+      RunnerSandboxManager.getCapabilityReport() as unknown as JSONObject;
   }
 
   return info;

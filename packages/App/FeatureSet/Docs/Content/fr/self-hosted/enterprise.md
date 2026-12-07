@@ -53,6 +53,7 @@ Cette page décrit ce que comprend chaque édition, comment exécuter l'Enterpri
 | [Sauvegardes](/docs/installation/backups) de PostgreSQL et ClickHouse vers un stockage qui vous appartient, selon un planning, avec restauration | Non | Oui | Sans objet |
 | [Canaux de notification personnalisés](/docs/self-hosted/custom-notification-channels) : alerter les personnes via votre propre service, comme l'application de votre entreprise | Non | Oui | Sans objet |
 | [Durée de session](/docs/self-hosted/session-length) : combien de temps les personnes restent connectées, et combien de temps sans utiliser OneUptime | Non | Oui | Sans objet |
+| [Aide et support](/docs/self-hosted/help-and-support) : orientez l'e-mail de support, le chat, les liens d'aide, les retours, les invites d'application mobile et les messages de connexion vers votre propre équipe | Non | Oui | Sans objet |
 | Vue de la capacité ClickHouse, alertes de capacité et purge automatique du disque | Oui | Oui | Sans objet |
 | Santé OneUptime : ce qui demande votre attention, la capacité avec alertes par e-mail, les notifications de panne et le journal de santé | Oui | Oui | Sans objet |
 | État des migrations, paquet de support, journaux de diagnostic, sondes globales, attentes de verrous PostgreSQL, pourquoi les tâches en arrière-plan ont échoué, ce qui a demandé votre attention et quand, et ce qui a changé sur le serveur, dans l'Admin Dashboard | Oui | Oui | Sans objet |
@@ -198,6 +199,7 @@ Ce qui s'arrête lorsqu'une licence expire :
 - **Les pages de statut affichent de nouveau Powered by OneUptime.** Une page qui masque la ligne l'affiche jusqu'à ce qu'une licence soit activée. Le paramètre est conservé.
 - **Les sauvegardes planifiées s'arrêtent.** Aucune nouvelle sauvegarde n'est effectuée. Les sauvegardes déjà effectuées restent à leur destination, et vous pouvez toujours les restaurer et les supprimer.
 - **Les canaux personnalisés s'arrêtent.** Aucune alerte ni notification n'est envoyée à un canal personnalisé, et aucun n'est proposé dans les règles d'astreinte. Les canaux et les règles qui les utilisent sont conservés, et vous pouvez toujours supprimer un canal.
+- **Aide et support revient aux valeurs par défaut de OneUptime.** Chaque lien et message affiche la valeur par défaut de OneUptime jusqu'à l'activation d'une licence. Vos paramètres enregistrés sont conservés.
 
 Ce qui ne s'arrête **pas** :
 
@@ -224,6 +226,7 @@ Votre configuration reste dans la base de données. Revenir à l'image Enterpris
 - **Les pages de statut affichent de nouveau Powered by OneUptime.** Le paramètre reste dans la base de données et masque de nouveau la ligne lorsque vous revenez en arrière.
 - **Les rôles personnalisés, les listes d'autorisation IP et les contrôles d'accès des pages de statut continuent de s'appliquer.** Leurs paramètres affichent une invitation à passer à un plan supérieur, avec ce qui est encore en place et un bouton pour le supprimer.
 - **Les durées de session cessent de s'appliquer.** Chaque connexion dure comme dans la Community Edition. Les durées restent dans la base de données et s'appliquent de nouveau quand vous revenez en arrière.
+- **Aide et support revient aux valeurs par défaut de OneUptime.** Vos paramètres enregistrés restent dans la base de données et s'appliquent de nouveau lorsque vous revenez en arrière.
 - **Les pages de paramètres Enterprise affichent une invitation à passer à un plan supérieur.** Par l'API, vous pouvez toujours lire et supprimer la configuration Enterprise et réinitialiser un jeton bearer SCIM, mais rien créer ni modifier d'autre. La journalisation d'audit ne peut pas être activée.
 - **Les tableaux de bord Health Enterprise, la Query Console et les alertes de santé PostgreSQL et Valkey s'arrêtent.** La surveillance de la capacité et la purge ClickHouse, l'état des migrations et le bundle de support continuent de fonctionner.
 

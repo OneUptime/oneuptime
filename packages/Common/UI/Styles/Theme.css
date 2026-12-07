@@ -1024,6 +1024,13 @@ html.dark :is(
   color: #a5b4fc;
 }
 
+/* Search box leading icon brightens to dark-mode indigo while focused. */
+html.dark
+  .group:focus-within
+  [class~="group-focus-within:text-indigo-500"] {
+  color: #a5b4fc !important;
+}
+
 html.dark :is(
     .text-violet-500,
     .text-violet-600,

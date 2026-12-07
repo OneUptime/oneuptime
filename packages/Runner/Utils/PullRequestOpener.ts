@@ -1,3 +1,5 @@
+import * as fs from "fs";
+import * as path from "path";
 import CodeHostApiClient, {
   CodeHostApiAnswer,
 } from "Common/Server/Utils/CodeRepository/CodeHost/CodeHostApiClient";
@@ -6,14 +8,26 @@ import {
   CodeHostHttpErrorKind,
   CodeHostTransport,
 } from "Common/Server/Utils/CodeRepository/CodeHost/CodeHostHttp";
-import { GITLAB_TOKEN_SCOPE_HINT } from "Common/Server/Utils/CodeRepository/CodeHost/GitLabApi";
-import { FORGEJO_TOKEN_SCOPE_HINT } from "Common/Server/Utils/CodeRepository/CodeHost/ForgejoApi";
+import GitLabApi, {
+  GITLAB_TOKEN_SCOPE_HINT,
+} from "Common/Server/Utils/CodeRepository/CodeHost/GitLabApi";
+import ForgejoApi, {
+  FORGEJO_TOKEN_SCOPE_HINT,
+} from "Common/Server/Utils/CodeRepository/CodeHost/ForgejoApi";
 import {
+  ResolvedCodeOwners,
+  emptyResolvedCodeOwners,
+  getCodeOwnersSearchPaths,
+  resolveCodeOwnersFromText,
+} from "Common/Server/Utils/CodeRepository/CodeOwnersResolver";
+import {
+  CODE_HOST_API_PATHS,
   CodeHost,
   CodeHostRunnerInfo,
   CodeHostUrl,
 } from "Common/Types/CodeRepository/CodeHost";
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
+import { MAX_CODE_OWNERS_FILE_LENGTH } from "Common/Utils/CodeRepository/CodeOwners";
 import { JSONObject } from "Common/Types/JSON";
 import logger from "Common/Server/Utils/Logger";
 import { RepositoryToken } from "./BackendAPI";
@@ -46,6 +60,14 @@ export interface OpenPullRequestOptions {
   headBranch: string;
   title: string;
   body: string;
+  // Repository-relative changed file paths for best-effort CODEOWNERS reviewer requests.
+  changedFiles?: Array<string> | undefined;
+  // Local clone directory used to read CODEOWNERS directly when Runner opens the PR.
+  repositoryPath?: string | undefined;
+  // Set false to disable automatic CODEOWNERS reviewer requests. Default: true.
+  autoRequestReviewers?: boolean | undefined;
+  // Additional handles (e.g. bot/author login) excluded from reviewer requests.
+  excludeHandles?: Array<string> | undefined;
 }
 
 export default class PullRequestOpener {
@@ -81,9 +103,10 @@ export default class PullRequestOpener {
     const codeHost: CodeHostRunnerInfo | undefined = options.token.codeHost;
 
     if (!codeHost || codeHost.type === CodeRepositoryType.GitHub) {
-      return await new PullRequestCreator(
+      const creator: PullRequestCreator = new PullRequestCreator(
         this.logger || undefined,
-      ).createPullRequest({
+      );
+      const prResult: PullRequestResult = await creator.createPullRequest({
         token: options.token.token,
         organizationName: options.token.organizationName,
         repositoryName: options.token.repositoryName,
@@ -92,6 +115,42 @@ export default class PullRequestOpener {
         title: options.title,
         body: options.body,
       });
+
+      if (
+        options.autoRequestReviewers !== false &&
+        options.repositoryPath &&
+        options.changedFiles &&
+        options.changedFiles.length > 0
+      ) {
+        const excludeHandles: Array<string> = [
+          ...(options.excludeHandles || []),
+          ...(prResult.authorLogin ? [prResult.authorLogin] : []),
+        ];
+        const resolved: ResolvedCodeOwners =
+          PullRequestOpener.resolveLocalCodeOwners({
+            repositoryPath: options.repositoryPath,
+            changedFiles: options.changedFiles,
+            provider: CodeRepositoryType.GitHub,
+            organizationName: options.token.organizationName,
+            excludeHandles,
+          });
+
+        if (
+          resolved.reviewers.length > 0 ||
+          resolved.teamReviewers.length > 0
+        ) {
+          await creator.requestReviewers(
+            options.token.token,
+            options.token.organizationName,
+            options.token.repositoryName,
+            prResult.number,
+            resolved.reviewers,
+            resolved.teamReviewers,
+          );
+        }
+      }
+
+      return prResult;
     }
 
     if (!codeHost.hasPullRequests || !codeHost.apiUrl) {
@@ -173,7 +232,168 @@ export default class PullRequestOpener {
 
     await this.log(`Opened: ${result.htmlUrl}`);
 
+    if (
+      options.autoRequestReviewers !== false &&
+      options.repositoryPath &&
+      options.changedFiles &&
+      options.changedFiles.length > 0
+    ) {
+      await this.requestCodeHostReviewers({
+        codeHost,
+        options,
+        pullRequestNumber: result.number,
+      });
+    }
+
     return result;
+  }
+
+  /*
+   * Resolve CODEOWNERS from the local cloned workspace, staying strictly
+   * inside `repositoryPath` (never following symlinks outside it) and
+   * degrading gracefully when absent or unreadable.
+   */
+  public static resolveLocalCodeOwners(data: {
+    repositoryPath: string;
+    changedFiles: ReadonlyArray<string>;
+    provider?: CodeRepositoryType | undefined;
+    organizationName?: string | undefined;
+    excludeHandles?: ReadonlyArray<string> | undefined;
+  }): ResolvedCodeOwners {
+    if (!data.repositoryPath || data.changedFiles.length === 0) {
+      return emptyResolvedCodeOwners();
+    }
+
+    let rootRealPath: string;
+
+    try {
+      rootRealPath = fs.realpathSync(path.resolve(data.repositoryPath));
+    } catch {
+      return emptyResolvedCodeOwners();
+    }
+
+    const searchPaths: ReadonlyArray<string> = getCodeOwnersSearchPaths(
+      data.provider,
+    );
+
+    for (const candidatePath of searchPaths) {
+      const fullPath: string = path.resolve(rootRealPath, candidatePath);
+
+      try {
+        if (!fs.existsSync(fullPath)) {
+          continue;
+        }
+
+        const resolvedFilePath: string = fs.realpathSync(fullPath);
+
+        if (
+          resolvedFilePath !== rootRealPath &&
+          !resolvedFilePath.startsWith(`${rootRealPath}${path.sep}`)
+        ) {
+          continue;
+        }
+
+        const stats: fs.Stats = fs.statSync(resolvedFilePath);
+
+        if (!stats.isFile()) {
+          continue;
+        }
+
+        const text: string = fs
+          .readFileSync(resolvedFilePath, "utf8")
+          .slice(0, MAX_CODE_OWNERS_FILE_LENGTH);
+
+        return resolveCodeOwnersFromText(text, {
+          filePaths: data.changedFiles,
+          organizationName: data.organizationName,
+          excludeHandles: data.excludeHandles,
+          provider: data.provider,
+          codeOwnersPath: candidatePath,
+        });
+      } catch {
+        continue;
+      }
+    }
+
+    return emptyResolvedCodeOwners();
+  }
+
+  // Best-effort CODEOWNERS reviewer request on GitLab or Forgejo/Gitea. Never throws.
+  private async requestCodeHostReviewers(data: {
+    codeHost: CodeHostRunnerInfo;
+    options: OpenPullRequestOptions;
+    pullRequestNumber: number;
+  }): Promise<void> {
+    try {
+      const { codeHost, options, pullRequestNumber } = data;
+      const excludeHandles: Array<string> = [
+        ...(options.excludeHandles || []),
+        ...(codeHost.username ? [codeHost.username] : []),
+      ];
+      const resolved: ResolvedCodeOwners =
+        PullRequestOpener.resolveLocalCodeOwners({
+          repositoryPath: options.repositoryPath!,
+          changedFiles: options.changedFiles!,
+          provider: codeHost.type,
+          organizationName: options.token.organizationName,
+          excludeHandles,
+        });
+
+      if (
+        resolved.reviewers.length === 0 &&
+        resolved.teamReviewers.length === 0
+      ) {
+        return;
+      }
+
+      const apiPathSuffix: string = CODE_HOST_API_PATHS[codeHost.type] || "";
+      const apiUrlTrimmed: string = CodeHostUrl.trimTrailingSlashes(
+        codeHost.apiUrl || "",
+      );
+      const hostUrl: string =
+        apiPathSuffix && apiUrlTrimmed.endsWith(apiPathSuffix)
+          ? apiUrlTrimmed.slice(0, apiUrlTrimmed.length - apiPathSuffix.length)
+          : apiUrlTrimmed;
+      const transport: CodeHostTransport =
+        this.transport || GitHostGuard.getTransport(codeHost);
+
+      if (codeHost.type === CodeRepositoryType.GitLab) {
+        const gitLab: GitLabApi = new GitLabApi({
+          hostUrl,
+          token: options.token.token,
+          transport,
+        });
+
+        await gitLab.requestPullRequestReviewers({
+          project:
+            codeHost.projectId ||
+            `${options.token.organizationName}/${options.token.repositoryName}`,
+          iid: pullRequestNumber,
+          reviewers: resolved.reviewers,
+        });
+      } else if (codeHost.type === CodeRepositoryType.Forgejo) {
+        const forgejo: ForgejoApi = new ForgejoApi({
+          hostUrl,
+          token: options.token.token,
+          transport,
+          providerName: CodeHost.getFacts(codeHost.type).name,
+        });
+
+        await forgejo.requestPullRequestReviewers({
+          owner: options.token.organizationName,
+          name: options.token.repositoryName,
+          number: pullRequestNumber,
+          reviewers: resolved.reviewers,
+          teamReviewers: resolved.teamReviewers,
+        });
+      }
+    } catch (error) {
+      logger.warn(
+        `PullRequestOpener: best-effort reviewer request failed for PR #${data.pullRequestNumber}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   /*

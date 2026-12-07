@@ -389,6 +389,8 @@ describe("which policies post a handoff, and when", () => {
       // Members, both (#10586).
       currentUserIsMember: true,
       nextUserIsMember: true,
+      // Somebody on call: no off hours (#12654, OnCallRosterOffHours).
+      offHoursUntil: null,
     });
   });
 

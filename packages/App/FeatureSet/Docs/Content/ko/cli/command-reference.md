@@ -448,25 +448,25 @@ oneuptime doctor --kubernetes [-n <namespace>] [-r <release>] [--kube-context <c
 
 `--json`을 사용하면 `server-health` 검사에 `findings` 목록이 들어가며, 각 항목에는 서버의 고정된 `id`(`postgres`나 `setup-email` 등), `level`(`fix` 또는 `warn`), `title`, `sentence`, `fix`, `link`(고치는 곳인 Admin Dashboard 페이지나 가이드)가 있습니다. 실행할 수 없었던 검사의 `unchecked` 목록도 들어가며, 각 항목에는 `check`, `title`, `sentence`가 있습니다.
 
-With `--compose` or `--kubernetes`, it checks an installation itself, with no API key. `--compose` runs the checks of `npm run doctor` in the folder OneUptime was installed in with Docker Compose, the one given or the current one: that folder's own checks, so always those of the release installed there. `--kubernetes` checks the Helm release that `kubectl` reaches, on any computer with `kubectl`, Windows included, with no bash, jq or curl: each pod and why one does not start or keeps restarting, the nodes they run on, the migrate Job of an upgrade, the PersistentVolumeClaims, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, asked inside the app pod, and whether the address people open reaches this OneUptime from your computer with a certificate it trusts. `--context` names the kubectl context there, as `--kube-context` does. `diagnose.sh` still checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+`--compose`나 `--kubernetes`를 사용하면 API 키 없이 설치 자체를 확인합니다. `--compose`는 Docker Compose로 OneUptime을 설치한 폴더(지정한 폴더 또는 현재 폴더)에서 `npm run doctor`의 검사를 실행합니다. 그 폴더 자체의 검사이므로 언제나 그곳에 설치된 릴리스의 검사입니다. `--kubernetes`는 Windows를 포함해 `kubectl`이 있는 어느 컴퓨터에서나 bash, jq, curl 없이 `kubectl`이 닿는 Helm 릴리스를 확인합니다. 각 파드와 파드가 시작되지 않거나 계속 다시 시작되는 이유, 파드가 실행되는 노드, 업그레이드의 migrate Job, PersistentVolumeClaim, 자동 확장, 차트가 값에서 찾은 것, app 파드 안에서 물어본 OneUptime이 스스로 잘못되었다고 말하는 것, 그리고 사람들이 여는 주소가 사용자의 컴퓨터에서 신뢰하는 인증서로 이 OneUptime에 닿는지를 확인합니다. 이 경우 `--context`는 `--kube-context`처럼 kubectl 컨텍스트를 지정합니다. 데이터베이스를 각 파드 안에서 확인하고, 리소스 사용량과 ingress를 확인하고, 지원 번들을 작성하는 일은 여전히 `diagnose.sh`가 합니다.
 
-Both print what they found worst first, each finding with its fix, under the ids `npm run doctor` and `diagnose.sh` give them, and what OneUptime says is wrong with itself in the same words. With `--json` both print the run as one JSON document of one shape, the one `Scripts/Install/DoctorReport.schema.json` describes, whose `tool` is `npm-run-doctor` for `--compose` and `oneuptime-doctor` for `--kubernetes`. With `-q` they print nothing when all is well, and otherwise only what needs attention. Both exit with `0` when nothing needs fixing, `1` when something does, and `2` when the checks, or some of them, could not run, as `npm run doctor` and `diagnose.sh` do.
+두 방식 모두 발견한 것을 가장 심각한 것부터 출력하며, 각 발견 사항을 `npm run doctor`와 `diagnose.sh`가 붙이는 id로 고치는 방법과 함께 보여 주고, OneUptime이 스스로 잘못되었다고 말하는 것도 같은 문구로 보여 줍니다. `--json`을 사용하면 둘 다 실행 결과를 `Scripts/Install/DoctorReport.schema.json`이 설명하는 한 가지 형태의 JSON 문서 하나로 출력하며, 그 `tool`은 `--compose`이면 `npm-run-doctor`, `--kubernetes`이면 `oneuptime-doctor`입니다. `-q`를 사용하면 모두 정상일 때는 아무것도 출력하지 않고, 그렇지 않으면 확인이 필요한 것만 출력합니다. 둘 다 고칠 것이 없으면 `0`, 있으면 `1`로 종료합니다. `--compose`는 `npm run doctor`처럼 doctor 자체를 실행하거나 끝까지 마칠 수 없었을 때만 `2`로 종료합니다. 받지 않는 옵션, OneUptime이 설치되지 않은 폴더, 작성하지 못한 지원 번들, 자체 오류가 그런 경우입니다. 실행할 수 없었던 OneUptime 자체 검사는 거기에 나열되지만 종료 코드를 바꾸지 않습니다. `--kubernetes`는 `diagnose.sh`처럼 고칠 것은 없지만 검사 중 하나를 실행할 수 없었거나 아무 검사도 실행할 수 없었을 때 `2`로 종료합니다. 받지 않는 옵션이 주어졌거나, `kubectl`이 없거나, 클러스터에 닿을 수 없거나, OneUptime이 실행되는 네임스페이스를 알아낼 수 없거나, 검사에 필요한 권한을 Kubernetes가 주지 않았거나, 검사에 필요한 것을 `kubectl`이 읽지 못했거나, `--component`가 OneUptime이 실행하지 않는 구성 요소를 가리키거나, OneUptime 자체 검사 중 하나를 실행할 수 없었던 경우입니다.
 
-| Option | Required | What it is | Default |
+| 옵션 | 필수 | 설명 | 기본값 |
 | --- | --- | --- | --- |
-| `--compose [folder]` | No | Check the OneUptime installed with Docker Compose in this folder, with the checks of `npm run doctor` | The current folder |
-| `--kubernetes` | No | Check the OneUptime Helm release that `kubectl` reaches | |
-| `-n, --namespace <namespace>` | No | With `--kubernetes`: the namespace OneUptime runs in | The namespace of the pods labelled `appname=oneuptime` |
-| `-r, --release <release>` | No | With `--kubernetes`: the Helm release | Read from the app pod's labels |
-| `--kube-context <context>` | No | With `--kubernetes`: the kubectl context to use | The current context |
-| `--component <component>` | No | With `--kubernetes`: read the logs of this component only, such as `app` or `nginx` | Every component |
-| `--all` | No | List the checks that passed too | |
-| `--logs` | No | Show the errors each component logged | |
-| `--since <duration>` | No | With `--logs`: how far back to read, such as `30m`, `6h` or `2d` | `1h` |
-| `--reference <reference>` | No | With `--compose`: show the log lines that name the reference an error message gave | |
-| `--fix` | No | With `--compose`: offer each fix it can make, and make it when you answer yes | |
-| `--yes` | No | With `--fix`: make every fix it offers without asking | |
-| `--bundle` | No | With `--compose`: also write one archive to attach to a support request. On Kubernetes, `diagnose.sh --bundle` writes it | |
+| `--compose [folder]` | 아니요 | 이 폴더에 Docker Compose로 설치된 OneUptime을 `npm run doctor`의 검사로 확인 | 현재 폴더 |
+| `--kubernetes` | 아니요 | `kubectl`이 닿는 OneUptime Helm 릴리스 확인 | |
+| `-n, --namespace <namespace>` | 아니요 | `--kubernetes`와 함께: OneUptime이 실행되는 네임스페이스 | `appname=oneuptime` 레이블이 붙은 파드의 네임스페이스 |
+| `-r, --release <release>` | 아니요 | `--kubernetes`와 함께: Helm 릴리스 | app 파드의 레이블에서 읽음 |
+| `--kube-context <context>` | 아니요 | `--kubernetes`와 함께: 사용할 kubectl 컨텍스트 | 현재 컨텍스트 |
+| `--component <component>` | 아니요 | `--kubernetes`와 함께: `app`이나 `nginx` 같은 이 구성 요소의 로그만 읽기 | 모든 구성 요소 |
+| `--all` | 아니요 | 통과한 검사도 나열 | |
+| `--logs` | 아니요 | 각 구성 요소가 기록한 오류 표시 | |
+| `--since <duration>` | 아니요 | `--logs`와 함께: `30m`, `6h`, `2d`처럼 얼마나 이전부터 읽을지 | `1h` |
+| `--reference <reference>` | 아니요 | `--compose`와 함께: 오류 메시지가 알려 준 참조를 언급하는 로그 줄 표시 | |
+| `--fix` | 아니요 | `--compose`와 함께: 할 수 있는 각 수정을 제안하고, 예라고 답하면 수정 | |
+| `--yes` | 아니요 | `--fix`와 함께: 제안하는 모든 수정을 묻지 않고 수행 | |
+| `--bundle` | 아니요 | `--compose`와 함께: 지원 요청에 첨부할 아카이브 하나도 작성. Kubernetes에서는 `diagnose.sh --bundle`이 작성 | |
 
 ### `oneuptime logs`
 

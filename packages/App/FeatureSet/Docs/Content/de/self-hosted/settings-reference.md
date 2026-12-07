@@ -1,56 +1,56 @@
-# Settings Reference
+# Einstellungsreferenz
 
-Every setting OneUptime reads: what it is for, the values it takes, its default, the Helm chart's value that sets it, and what a change to it needs. On Docker Compose a setting goes in `config.env`. On Kubernetes it goes in the Helm chart's value named here, or in `extraEnv` where the chart has no value of its own for it. On Docker Compose, a switch for one run of a command goes before that command instead: `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`.
+Jede Einstellung, die OneUptime liest: wofür sie da ist, welche Werte sie annimmt, ihr Standardwert, der Wert des Helm-Charts, der sie setzt, und was eine Änderung an ihr erfordert. Mit Docker Compose steht eine Einstellung in `config.env`. Auf Kubernetes steht sie in dem hier genannten Wert des Helm-Charts oder in `extraEnv`, wo das Chart keinen eigenen Wert für sie hat. Mit Docker Compose steht ein Schalter für einen einzelnen Lauf eines Befehls stattdessen vor diesem Befehl: `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`.
 
-The settings of the groups **OneUptime Cloud only** and **Development and tests only** are for OneUptime Cloud and for developing and testing OneUptime. A self-hosted server needs none of them, so `config.example.env` leaves them out: they are in `config.cloud.example.env`.
+Die Einstellungen der Gruppen **OneUptime Cloud only** und **Development and tests only** sind für OneUptime Cloud und für das Entwickeln und Testen von OneUptime gedacht. Ein selbst gehosteter Server braucht keine davon, daher lässt `config.example.env` sie weg: Sie stehen in `config.cloud.example.env`.
 
 :::cards
-- [Check your settings](#check-your-settings): Find a misspelt name, a value OneUptime cannot read, and a secret still at its placeholder.
-- [What a change needs](#what-a-change-needs): Most settings apply when you run `npm start` or `helm upgrade`.
-- [See what your server runs with](#see-what-your-server-runs-with): Each setting's value, and where it came from.
+- [Ihre Einstellungen prüfen](#ihre-einstellungen-prüfen): Finden Sie einen falsch geschriebenen Namen, einen Wert, den OneUptime nicht lesen kann, und ein Geheimnis, das noch auf seinem Platzhalter steht.
+- [Was eine Änderung erfordert](#was-eine-änderung-erfordert): Die meisten Einstellungen greifen, wenn Sie `npm start` oder `helm upgrade` ausführen.
+- [Sehen, womit Ihr Server läuft](#sehen-womit-ihr-server-läuft): Der Wert jeder Einstellung, und woher er kommt.
 :::
 
-## Check your settings
+## Ihre Einstellungen prüfen
 
-On Docker Compose, run this in the folder `config.env` is in:
+Mit Docker Compose führen Sie dies in dem Ordner aus, in dem `config.env` liegt:
 
 ```bash
 npm run config -- check
 ```
 
-It reads `config.env` as OneUptime reads it, and names:
+Es liest `config.env` so, wie OneUptime die Datei liest, und nennt:
 
-- a name OneUptime does not read, with the setting you probably meant: `PORT` is `ONEUPTIME_HTTP_PORT`;
-- a value OneUptime cannot read, and the value it uses instead: `DISABLE_INSTANCE_CHECK_IN=yes` is neither `true` nor `false`;
-- a value OneUptime reads, but spells another way: `LOG_LEVEL=debug` works, and is written `DEBUG`;
-- settings that do not agree, such as `HTTP_PROTOCOL=https` without a certificate;
-- a switch for one run of a command, which does nothing in `config.env`: `ONEUPTIME_UPDATE_TO` goes before `npm run update`;
-- a password or key still at the placeholder `config.example.env` ships.
+- einen Namen, den OneUptime nicht liest, mit der Einstellung, die Sie wahrscheinlich gemeint haben: `PORT` ist `ONEUPTIME_HTTP_PORT`;
+- einen Wert, den OneUptime nicht lesen kann, und den Wert, den es stattdessen verwendet: `DISABLE_INSTANCE_CHECK_IN=yes` ist weder `true` noch `false`;
+- einen Wert, den OneUptime liest, aber anders schreibt: `LOG_LEVEL=debug` funktioniert und wird `DEBUG` geschrieben;
+- Einstellungen, die nicht zueinander passen, etwa `HTTP_PROTOCOL=https` ohne Zertifikat;
+- einen Schalter für einen einzelnen Lauf eines Befehls, der in `config.env` nichts bewirkt: `ONEUPTIME_UPDATE_TO` gehört vor `npm run update`;
+- ein Passwort oder einen Schlüssel, der noch auf dem Platzhalter steht, mit dem `config.example.env` ausgeliefert wird.
 
-It changes nothing, and exits with 1 only when `npm start` would refuse to start. `npm start` and `npm run doctor` say the same.
+Es ändert nichts und beendet sich nur dann mit 1, wenn `npm start` den Start verweigern würde. `npm start` und `npm run doctor` sagen dasselbe.
 
-On Kubernetes, run it where `kubectl` reaches your cluster. It reads what the Helm chart gives each OneUptime container, `extraEnv` included:
+Auf Kubernetes führen Sie es dort aus, wo `kubectl` Ihren Cluster erreicht. Es liest, was das Helm-Chart jedem Container von OneUptime mitgibt, `extraEnv` eingeschlossen:
 
 ```bash
 npm run config -- check --kubernetes --namespace oneuptime
 ```
 
-`helm install` and `helm upgrade` also name each `extraEnv` entry that is not a setting OneUptime reads, and so does OneUptime Health in the Admin Dashboard.
+`helm install` und `helm upgrade` nennen außerdem jeden Eintrag in `extraEnv`, der keine Einstellung ist, die OneUptime liest, und ebenso „OneUptime-Zustand“ im Admin-Dashboard.
 
-## What a change needs
+## Was eine Änderung erfordert
 
-| A change needs | What to do |
+| Eine Änderung erfordert | Was zu tun ist |
 | --- | --- |
-| npm start / helm upgrade | Change it, then run `npm start` on Docker Compose, or `helm upgrade` on Kubernetes. Each container or pod that reads it starts again with the new value. |
-| applies live | It is a starting value. Once its page in the Admin Dashboard is saved, change it there: the page holds it from then on. |
-| more than a restart | What it set up keeps the old value, such as a database's password. Its guide says how to change it. |
-| set in the shell, for one run of … | A switch for one run of the command named. Put it before that command, as in `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: `config.env` does not give it, and `npm run config -- check` says so when it holds one. |
+| npm start / helm upgrade | Ändern Sie sie und führen Sie dann `npm start` mit Docker Compose oder `helm upgrade` auf Kubernetes aus. Jeder Container oder Pod, der sie liest, startet mit dem neuen Wert neu. |
+| applies live | Sie ist ein Startwert. Sobald ihre Seite im Admin-Dashboard gespeichert ist, ändern Sie sie dort: Von da an hält die Seite den Wert. |
+| more than a restart | Was sie eingerichtet hat, behält den alten Wert, etwa das Passwort einer Datenbank. Ihre Anleitung sagt, wie Sie ihn ändern. |
+| set in the shell, for one run of … | Ein Schalter für einen einzelnen Lauf des genannten Befehls. Setzen Sie ihn vor diesen Befehl, wie in `ONEUPTIME_UPDATE_TO=18.3.0 npm run update`: `config.env` gibt ihn nicht weiter, und `npm run config -- check` sagt es, wenn `config.env` einen enthält. |
 
-## See what your server runs with
+## Sehen, womit Ihr Server läuft
 
-In the Admin Dashboard, **Settings** > **Configuration** lists each setting with the value OneUptime runs with, where it came from, and whether it is valid. A secret is shown only as set, placeholder or unset. The support bundle lists the same, without the secrets.
+Im Admin-Dashboard listet **Einstellungen** > **Konfiguration** jede Einstellung mit dem Wert auf, mit dem OneUptime läuft, woher er kommt und ob er gültig ist. Ein Geheimnis wird nur als festgelegt, Platzhalter oder nicht festgelegt angezeigt. Das Support-Paket listet dasselbe auf, ohne die Geheimnisse.
 
-On Kubernetes, a setting set differently for different parts of OneUptime, such as a log level for the workers only, is shown for each part.
+Auf Kubernetes wird eine Einstellung, die für verschiedene Teile von OneUptime unterschiedlich gesetzt ist, etwa ein Log-Level nur für die Worker, für jeden Teil angezeigt.
 
 <!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->
 
@@ -268,8 +268,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `DATABASE_USERNAME` |  | a secret |  | `externalPostgres.username` | npm start / helm upgrade |
 | `DATABASE_NAME` |  | text | `oneuptimedb` | `externalPostgres.database`, `postgresql.auth.database` | npm start / helm upgrade |
 | `DATABASE_HOST` |  | text | `postgres` | `externalPostgres.host` | npm start / helm upgrade |
-| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
-| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) |
+| `POSTGRES_VERSION` | The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-auf-eine-neuere-hauptversion-bringen) |
+| `POSTGRES_VOLUME` | The Docker volume the bundled PostgreSQL keeps its data in: postgres, or postgres-17 once npm run upgrade-postgres has moved it. | text |  |  | more than a restart: see [its guide](/docs/installation/docker-compose#postgresql-auf-eine-neuere-hauptversion-bringen) |
 | `POSTGRES_SHM_SIZE` | Bundled PostgreSQL memory, shared-memory, and connection tuning. | text |  | `postgresql.primary.shmVolume.sizeLimit` | npm start / helm upgrade |
 | `POSTGRES_MAX_CONNECTIONS` |  | text |  |  | npm start / helm upgrade |
 | `POSTGRES_SHARED_BUFFERS` |  | text |  |  | npm start / helm upgrade |
@@ -314,7 +314,7 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_INTERACTIVE_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_INTERACTIVE_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` |  | npm start / helm upgrade |
+| `CLICKHOUSE_IS_HOST_HTTPS` |  | true or false | `false` | `externalClickhouse.isHostHttps` | npm start / helm upgrade |
 | `CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_HOST` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_READ_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
@@ -328,10 +328,10 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `CLICKHOUSE_SUGGESTION_MAX_BYTES_TO_READ` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_RESULT_ROWS` |  | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_SUGGESTION_MAX_ROWS_TO_READ` |  | text |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_CA` |  | a secret |  |  | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CA` |  | a secret |  | `externalClickhouse.tls.ca` | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_CERT` |  | a secret |  | `externalClickhouse.tls.cert` | npm start / helm upgrade |
 | `CLICKHOUSE_TLS_ENABLED` |  | true or false | `false` | `externalClickhouse.tls.enabled` | npm start / helm upgrade |
-| `CLICKHOUSE_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `CLICKHOUSE_TLS_KEY` |  | a secret |  | `externalClickhouse.tls.key` | npm start / helm upgrade |
 | `DATABASE_CONNECTION_MAX_LIFETIME_MS` |  | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_CONNECTION_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more | `5000` |  | npm start / helm upgrade |
 | `DATABASE_DISABLE_JIT` |  | true or false | `true` |  | npm start / helm upgrade |
@@ -402,8 +402,8 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `VALKEY_SENTINEL_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_PASSWORD_FILE` |  | text |  |  | npm start / helm upgrade |
 | `VALKEY_SENTINEL_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_TLS_CERT` |  | a secret |  |  | npm start / helm upgrade |
-| `VALKEY_TLS_KEY` |  | a secret |  |  | npm start / helm upgrade |
+| `VALKEY_TLS_CERT` |  | a secret |  | `externalValkey.tls.cert` | npm start / helm upgrade |
+| `VALKEY_TLS_KEY` |  | a secret |  | `externalValkey.tls.key` | npm start / helm upgrade |
 
 ## OneUptime's services inside Docker
 
@@ -612,6 +612,9 @@ On Kubernetes, a setting set differently for different parts of OneUptime, such 
 | `ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, more than 0 | `3000` | `onCallCalendarFeed.rateLimit.perIpPerWindow` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH` | OAuth sign-in for the MCP server (`https://<host>/mcp`). | true or false | `false` | `mcpOAuth.disabled` | npm start / helm upgrade |
 | `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS` | An MCP client may identify itself by an https URL that this server fetches to read the client's name and redirect URIs (a Client ID Metadata Document). | true or false | `false` | `mcpOAuth.disableClientIdMetadataDocuments` | npm start / helm upgrade |
+| `EXTERNAL_MCP_CONNECT_TIMEOUT_MS` | Outbound timeouts (in milliseconds) when OneUptime AI connects to External MCP servers configured in Project Settings -&gt; AI -&gt; External MCP Servers. | a whole number of milliseconds, 1000 to 300000 | `20000` | `externalMcp.connectTimeoutInMs` | npm start / helm upgrade |
+| `EXTERNAL_MCP_LIST_TIMEOUT_MS` |  | a whole number of milliseconds, 1000 to 300000 | `30000` | `externalMcp.listTimeoutInMs` | npm start / helm upgrade |
+| `EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS` |  | a whole number of milliseconds, 1000 to 3600000 | `300000` | `externalMcp.toolCallTimeoutInMs` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_MAPS_PER_RELEASE` | Browser source maps, uploaded from CI so exception stack traces show original file names and line numbers instead of minified ones. | a whole number, more than 0 | `1000` | `sourceMaps.maxMapsPerRelease` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILES_PER_REQUEST` |  | a whole number, more than 0 | `50` | `sourceMaps.maxFilesPerRequest` | npm start / helm upgrade |
 | `SOURCE_MAP_MAX_FILE_SIZE_BYTES` |  | a whole number, more than 0 | `52428800` | `sourceMaps.maxFileSizeBytes` | npm start / helm upgrade |

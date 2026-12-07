@@ -280,37 +280,37 @@ Een back-up die mislukt, of een week zonder back-up, wordt ook gemeld, zoals **S
 
 Onder de keuzes somt de kaart alles op wat ze meldt, wanneer ze dat voor het laatst deed, en waar haar volgende bericht heen gaat. Ze zegt hoeveel apparaten push bereikt, en waarschuwt wanneer niemand zou horen dat e-mail is gestopt. **Test verzenden** stuurt een test via elke gekozen weg, en zegt wat elke weg deed.
 
-### A weekly summary
+### Een wekelijks overzicht
 
-On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
+Op maandagochtend, tussen 08:00 en 09:00 servertijd, krijgen elke hoofdbeheerder en de **Admin-meldings-e-mail** één e-mail die de week van OneUptime-gezondheid samenvat:
 
-- each day's health score: the share of its checks with nothing to fix;
-- what is still open, and what opened and cleared in the week, what needs fixing first and then the longest: five of them, each with a link to the page it is fixed on, and a link to OneUptime Health for the rest;
-- what runs out within 30 days at its rate, such as a ClickHouse disk or Valkey's memory;
-- a newer release of OneUptime, when one is out.
+- de gezondheidsscore van elke dag: het aandeel van de controles van die dag waarbij niets te verhelpen was;
+- wat nog openstaat, en wat in de week werd geopend en opgelost, eerst wat moet worden verholpen en daarna wat het langst duurde: vijf ervan, elk met een link naar de pagina waarop het wordt verholpen, en een link naar OneUptime-gezondheid voor de rest;
+- wat in het huidige tempo binnen 30 dagen opraakt, zoals een ClickHouse-schijf of het geheugen van Valkey;
+- een nieuwere release van OneUptime, als die er is.
 
-It is sent only when there is something to say: a week with nothing open, nothing that opened or cleared and nothing running out sends nothing. To stop it, turn **Weekly Health Digest** off on the **Outage Notifications** card. Until a master admin chooses, it is on for a self-hosted server and off on OneUptime Cloud.
+Deze e-mail wordt alleen verstuurd als er iets te melden is: een week waarin niets openstaat, niets werd geopend of opgelost en niets opraakt, verstuurt niets. Om hem te stoppen, zet u **Wekelijks gezondheidsoverzicht** uit op de kaart **Storingsmeldingen**. Zolang geen hoofdbeheerder een keuze maakt, staat het overzicht aan op een zelf gehoste server en uit op OneUptime Cloud.
 
-### Send them somewhere else too
+### Ook ergens anders naartoe sturen
 
-Under **Alert Destinations**, below the **Outage Notifications** card, add up to 10 places every outage notification also goes, so the people who look after OneUptime hear of it where they already work:
+Voeg onder **Waarschuwingsbestemmingen**, onder de kaart **Storingsmeldingen**, tot 10 plekken toe waar elke storingsmelding ook naartoe gaat, zodat de mensen die OneUptime beheren het horen waar ze al werken:
 
-- **Webhook**: each event is posted as JSON to the URL, signed with a shared secret. See [A webhook's events](#a-webhooks-events).
-- **Slack** and **Microsoft Teams**: a channel's incoming webhook, or the URL of a Teams workflow that posts to one. The message says what the email says, with links to OneUptime Health and to the guide.
-- **PagerDuty**: the Events API v2 integration key of a service, in the US or EU region. Each thing opens one incident, resolved when it is over.
-- **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
-- **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
-- **A project on this server**.
+- **Webhook**: elke gebeurtenis wordt als JSON naar de URL gepost, ondertekend met een gedeeld geheim. Zie [De gebeurtenissen van een webhook](#de-gebeurtenissen-van-een-webhook).
+- **Slack** en **Microsoft Teams**: de inkomende webhook van een kanaal, of de URL van een Teams-workflow die in een kanaal post. Het bericht zegt wat de e-mail zegt, met links naar OneUptime-gezondheid en naar de handleiding.
+- **PagerDuty**: de integratiesleutel voor Events API v2 van een service, in de regio US of EU. Elk probleem opent één incident, dat wordt opgelost wanneer het voorbij is.
+- **Opsgenie**: de sleutel van een API-integratie van een team, in de regio US of EU. Elk probleem opent één waarschuwing, die wordt gesloten wanneer het voorbij is.
+- **Een andere OneUptime of OneUptime Cloud**: de URL ervan en een API-sleutel van het project waarin waarschuwingen worden geopend.
+- **Een project op deze server**.
 
-Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, custom notification channels, background work, Valkey or PostgreSQL connections.
+Kies liever een andere OneUptime of OneUptime Cloud dan een project op deze server. Ligt deze server eruit, dan ligt een project erop ook plat, en dat roept zijn bereikbaarheidsdienst op via de eigen e-mail, sms, oproepen en push van deze server. Een project op deze server krijgt dus nooit een bericht over wat het oproepen zou stoppen: de e-mail, sms, oproepen, push, WhatsApp, Telegram, aangepaste meldingskanalen, het achtergrondwerk en de Valkey- of PostgreSQL-verbindingen van deze server.
 
-A OneUptime project gets an alert for each thing, at the project's most severe alert severity, labelled `oneuptime-server`, so the project's alert on-call rules can page whoever they name for that label. Give an on-call policy's ID to page that policy too. The alert is resolved when the thing is over.
+Een OneUptime-project krijgt voor elk probleem een waarschuwing, met de zwaarste waarschuwingsernst van het project en het label `oneuptime-server`, zodat de bereikbaarheidsregels voor waarschuwingen van het project kunnen oproepen wie ze voor dat label noemen. Geef de ID van een bereikbaarheidsbeleid op om ook dat beleid op te roepen. De waarschuwing wordt opgelost wanneer het probleem voorbij is.
 
-A destination that does not take a message keeps no other from getting it. When one destination took it, the master admins' own email does not get it. A resolve that a destination does not take is sent again 5 minutes later. **Send Test** on a destination's row sends it a test, resolved at once where it opens an incident or an alert, and says whether it arrived and, if not, what the receiver answered.
+Neemt een bestemming een bericht niet aan, dan krijgen de andere het toch. Heeft één bestemming het aangenomen, dan gaat het niet naar het eigen e-mailadres van de hoofdbeheerders. Een bericht dat iets is opgelost en dat een bestemming niet aanneemt, wordt 5 minuten later opnieuw verstuurd. **Test verzenden** in de rij van een bestemming stuurt die een test, die meteen wordt opgelost waar die een incident of een waarschuwing opent, en zegt of die aankwam en, zo niet, wat de ontvanger antwoordde.
 
-#### A webhook's events
+#### De gebeurtenissen van een webhook
 
-Each event is a `POST` of JSON:
+Elke gebeurtenis is een `POST` van JSON:
 
 ```json
 {
@@ -328,12 +328,12 @@ Each event is a `POST` of JSON:
 }
 ```
 
-- `event` is `opened`, `reminder` (once a day while the thing lasts), `cleared` or `test`.
-- `findingKey` names the thing: a finding of OneUptime Health, or `outage:` and what stopped, such as `outage:email`.
-- `level` is `fix` or `warn`. `fix` says what to do, and is empty when `words` says it.
-- `adminUrl` opens the page where the thing is fixed, or OneUptime Health. `guideUrl` opens its guide, or is `null`.
-- The `X-OneUptime-Event` header names the event too, such as `server-alert.opened`.
-- The `X-OneUptime-Signature` header is `sha256=` and the HMAC-SHA256 of the body, in hex, keyed with the shared secret. Check it against the body as it arrived before you act on the event:
+- `event` is `opened`, `reminder` (één keer per dag zolang het probleem duurt), `cleared` of `test`.
+- `findingKey` noemt het probleem: een bevinding van OneUptime-gezondheid, of `outage:` en wat er stopte, zoals `outage:email`.
+- `level` is `fix` of `warn`. `fix` zegt wat u moet doen, en is leeg wanneer `words` het al zegt.
+- `adminUrl` opent de pagina waarop het probleem wordt verholpen, of OneUptime-gezondheid. `guideUrl` opent de handleiding ervan, of is `null`.
+- De header `X-OneUptime-Event` noemt ook de gebeurtenis, zoals `server-alert.opened`.
+- De header `X-OneUptime-Signature` is `sha256=` en de HMAC-SHA256 van de body, in hex, met het gedeelde geheim als sleutel. Controleer hem tegen de body zoals die aankwam, voordat u op de gebeurtenis reageert:
 
 ```javascript
 const crypto = require("crypto");
@@ -351,7 +351,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 }
 ```
 
-Answer with a 2xx once you have the event. A receiver that answers 429 or a 5xx is sent it again, at most twice, after 1 second and then 2, or after its `Retry-After` when it gives one, up to 5 seconds.
+Antwoord met een 2xx zodra u de gebeurtenis hebt. Een ontvanger die met 429 of een 5xx antwoordt, krijgt haar opnieuw, hoogstens twee keer, na 1 seconde en daarna na 2, of na de `Retry-After` die hij meegeeft, tot 5 seconden.
 
 ## Problemen oplossen
 
@@ -377,7 +377,7 @@ De server meldt zich aan met zijn IAM-rol, maar AWS geeft hem geen inloggegevens
 Het beleid van de rol staat `ses:SendEmail` op uw identiteit niet toe: voeg het beleid hierboven toe. Of, op Amazon EKS, het vertrouwensbeleid van de rol staat `sts:AssumeRoleWithWebIdentity` niet toe voor de OIDC-provider van uw cluster en het serviceaccount van OneUptime.
 :::
 
-:::details "This role lets OneUptime sign in without this config's external ID" of "This role is in this OneUptime's own AWS account"
+:::details "Deze rol laat OneUptime zich aanmelden zonder de externe ID van deze configuratie" of "Deze rol staat in het eigen AWS-account van deze OneUptime"
 OneUptime verzendt niet via de rol, zoals [Aanmelden met een IAM-rol in uw AWS-account](#aanmelden-met-een-iam-rol-in-uw-aws-account) beschrijft. Voeg de voorwaarde `sts:ExternalId` die **De rol in AWS instellen** in de configuratie toont toe aan het vertrouwensbeleid van de rol, of maak de rol in uw eigen AWS-account, en verzend daarna een test-e-mail.
 :::
 

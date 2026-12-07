@@ -1064,7 +1064,7 @@ En enhet som er lagt til med DNS-navnet sitt, matches på adressen navnet slås 
 
 #### Eksempel: opprett en hendelse ved linkDown
 
-- **Filtertype**: SNMP Trap Received (Trap OID)
+- **Filtertype**: SNMP-trap mottatt (trap-OID)
 - **Filtervilkår**: Lik
 - **Verdi**: `1.3.6.1.6.3.1.1.5.3`
 

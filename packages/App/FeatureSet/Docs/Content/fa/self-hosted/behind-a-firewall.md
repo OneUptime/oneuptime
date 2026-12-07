@@ -21,7 +21,7 @@
 | کسی حساب Telegram خود را وصل می‌کند | Telegram | بله، یا Telegram را سرکشی کنید و هیچ چیز را مجاز نکنید |
 | کسی روی دکمه‌ای در پیام Slack یا Microsoft Teams کلیک می‌کند | Slack یا Microsoft | نه: هیچ‌کدام نشانی ثابتی منتشر نمی‌کند |
 | WhatsApp گزارش می‌دهد که پیامی تحویل داده یا خوانده شد | Meta | نه: Meta هیچ نشانی ثابتی منتشر نمی‌کند |
-| The server's mail service reports that an email bounced, was marked as spam or was delivered | Amazon SNS, SendGrid, Mailgun, Postmark or Resend | Only where the mail service publishes the addresses it posts from |
+| سرویس ایمیل سرور گزارش می‌دهد که ایمیلی برگشت خورد، به‌عنوان هرزنامه علامت خورد یا تحویل داده شد | Amazon SNS، SendGrid، Mailgun، Postmark یا Resend | فقط جایی که سرویس ایمیل نشانی‌هایی را که درخواست‌هایش را از آن‌ها می‌فرستد منتشر کند |
 
 سرور خودمیزبان مستقیماً با این ارائه‌دهندگان ارتباط می‌گیرد و هرگز از راه سرورهای خودِ OneUptime نمی‌گذرد، پس هیچ فهرستی از نشانی‌های OneUptime وجود ندارد که لازم باشد مجازشان کنید.
 
@@ -80,9 +80,9 @@
 
 هشدارها و تأییدها به هیچ دسترسی ورودی‌ای نیاز ندارند. Meta رسیدهای تحویل و خواندن را به `/api/notification/whatsapp/webhook` می‌فرستد؛ بدون آن‌ها، گزارش WhatsApp در OneUptime نمی‌تواند نشان دهد که پیامی پس از پذیرفته شدن از سوی Meta تحویل داده شد، خوانده شد یا ناموفق ماند. Meta هر درخواست را امضا می‌کند و هیچ نشانی ثابتی منتشر نمی‌کند.
 
-### Email
+### ایمیل
 
-Sending email needs nothing inbound. To read bounces and spam complaints, the server's mail service posts them to `POST /api/notification/email/events/<mail service>`, such as `/api/notification/email/events/sendgrid`; without them, an email that bounced after the mail service took it stays **Success** in the Email Log. Each mail service signs its events, and OneUptime refuses any event that is not signed with what you saved: see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints).
+فرستادن ایمیل به هیچ دسترسی ورودی‌ای نیاز ندارد. برای خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه، سرویس ایمیل سرور آن‌ها را به `POST /api/notification/email/events/<mail service>` می‌فرستد، مانند `/api/notification/email/events/sendgrid`؛ بدون آن‌ها، ایمیلی که پس از پذیرفته شدن از سوی سرویس ایمیل برگشت خورد در گزارش ایمیل **موفق** می‌ماند. هر سرویس ایمیل رویدادهایش را امضا می‌کند، و OneUptime هر رویدادی را که با آنچه ذخیره کرده‌اید امضا نشده باشد رد می‌کند: [خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه](/docs/emails/email-providers#خواندن-ایمیلهای-برگشتی-و-شکایتهای-هرزنامه) را ببینید.
 
 ### Slack و Microsoft Teams
 
@@ -91,6 +91,8 @@ Sending email needs nothing inbound. To read bounces and spam complaints, the se
 ## گام‌های بعدی
 
 :::cards
+- [یکپارچه‌سازی Telegram](/docs/self-hosted/telegram-integration): اتصال ربات Telegram با نظرسنجی بدون پیکربندی یا با وب‌هوک.
+- [یکپارچه‌سازی WhatsApp](/docs/self-hosted/whatsapp-integration): اتصال Meta WhatsApp Business با وب‌هوک‌های اختیاری وضعیت تحویل.
 - [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration): پیامک و تماس از راه حساب Twilio خودتان.
 - [اعلان‌های پوش](/docs/self-hosted/push-notifications): رلهٔ پوش، و اینکه سرور و گوشی‌های شما به چه چیزهایی می‌رسند.
 - [نمای کلی اپلیکیشن‌ها](/docs/mobile-desktop-apps/index): اپلیکیشن OneUptime On-Call را به سرور خود وصل کنید.

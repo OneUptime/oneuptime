@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import HelpAndSupportSeeding, {
-  HelpAndSupportSeedOutcome,
-} from "Common/Server/Utils/HelpAndSupport/HelpAndSupportSeeding";
+import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import SeedHelpAndSupportFromConfiguration from "../../../FeatureSet/Workers/StartupMigrations/SeedHelpAndSupportFromConfiguration";
 import fs from "fs";
 import path from "path";
@@ -9,16 +7,19 @@ import path from "path";
 /*
  * Admin Dashboard > Settings > Help and Support, seeded from the server's
  * configuration (#10938) - the Helm chart's helpAndSupport values, or the
- * HELP_AND_SUPPORT_* of config.env - at first boot only. What is pinned here:
+ * HELP_AND_SUPPORT_* of config.env - at first boot only, on Enterprise
+ * Edition (ee/Server/HelpAndSupport/HelpAndSupportSeeding.ts). What is pinned
+ * here:
  *
  *   - it is a startup migration, so it runs at every start: a server whose
  *     page was never saved is seeded by the start after a value is set;
  *   - a fresh install seeds as soon as its settings row is made (the data
  *     migration that makes it calls the same seeding), since the first start
  *     may run the startup migrations before that row exists;
- *   - both hand the work to HelpAndSupportSeeding, which writes only while
- *     nothing is saved: its own tests show the first boot, a restart keeping
- *     the admin's change, and a refused unsafe link.
+ *   - both delegate to EnterpriseEdition.seedHelpAndSupportFromConfiguration(),
+ *     which is a no-op on Community Edition or a lapsed Enterprise license
+ *     and forwards to ee/Server/HelpAndSupport/HelpAndSupportSeeding on an
+ *     active Enterprise install.
  */
 
 const WORKERS_DIR: string = path.join(__dirname, "../../../FeatureSet/Workers");
@@ -81,7 +82,7 @@ describe("registration", () => {
       "GlobalConfigService.updateOneById(",
     );
     const seededAt: number = fromEnv.indexOf(
-      "await HelpAndSupportSeeding.seed();",
+      "await EnterpriseEdition.seedHelpAndSupportFromConfiguration();",
     );
 
     expect(writtenAt).toBeGreaterThan(-1);
@@ -90,20 +91,18 @@ describe("registration", () => {
 });
 
 describe("a start", () => {
-  test("seeds through HelpAndSupportSeeding, once", async () => {
+  test("delegates to EnterpriseEdition.seedHelpAndSupportFromConfiguration, once", async () => {
     const seed: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(HelpAndSupportSeeding, "seed")
-      .mockResolvedValue(HelpAndSupportSeedOutcome.Seeded as never);
+      .spyOn(EnterpriseEdition, "seedHelpAndSupportFromConfiguration")
+      .mockResolvedValue(undefined);
 
     await new SeedHelpAndSupportFromConfiguration().migrate();
 
     expect(seed).toHaveBeenCalledTimes(1);
   });
 
-  test("never fails the start: a failed seed is the seeding's to say", async () => {
-    jest
-      .spyOn(HelpAndSupportSeeding, "seed")
-      .mockResolvedValue(HelpAndSupportSeedOutcome.Failed as never);
+  test("on Community Edition (no enterprise module), is a safe no-op", async () => {
+    EnterpriseEdition.resetForTests();
 
     await expect(
       new SeedHelpAndSupportFromConfiguration().migrate(),

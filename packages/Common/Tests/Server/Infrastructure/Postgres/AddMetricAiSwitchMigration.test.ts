@@ -125,8 +125,8 @@ describe("AddMetricAiSwitch: what it runs", () => {
 });
 
 describe("AddMetricAiSwitch: the column the model declares", () => {
-  test("Project's column is the Metric lane's switch", () => {
-    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Metric].switchColumn).toBe(
+  test("Project's column is the Metric lane's fix switch", () => {
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Metric].fixSwitchColumn).toBe(
       COLUMN,
     );
   });

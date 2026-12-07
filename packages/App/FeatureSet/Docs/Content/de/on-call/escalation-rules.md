@@ -88,14 +88,14 @@ Ein Vorfall, eine Warnung oder eine Episode, die bereits bestätigt oder behoben
 
 Eine Stufe, die beim Erreichen niemanden zu alarmieren hat, wird sofort übersprungen: Die nächste Stufe wird gleich alarmiert, ohne die Wartezeit abzuwarten. Das ist eine Stufe ohne Empfänger und eine, bei der über ihre Empfänger in diesem Moment niemand zu alarmieren ist: ein Team ohne Mitglieder, ein Plan, in dem niemand Bereitschaft hat, oder Personen, die abwesend sind, ohne dass jemand sie vertritt, die das Projekt verlassen haben oder gar nicht erreichbar sind. Hat keine Stufe jemanden zu alarmieren, hört die Richtlinie sofort auf und wird nicht wiederholt.
 
-A level none of whose pages was delivered is passed at once too. When the carrier or the push service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:
+Eine Stufe, von deren Alarmierungen keine zugestellt wurde, wird ebenfalls sofort übersprungen. Meldet der Netzbetreiber oder der Push-Dienst, dass jede Alarmierung einer Stufe fehlgeschlagen ist (eine nicht zugestellte SMS, ein fehlgeschlagener Anruf, eine Push-Benachrichtigung, die das Telefon nie bekam), und haben die alarmierten Personen nichts mehr zu senden, wird die nächste Stufe gleich alarmiert, ohne die Wartezeit der Stufe abzuwarten. Der Feed des Vorfalls oder der Warnung vermerkt das. Die Stufe wartet wie bisher, solange eine ihrer Alarmierungen noch jemanden erreichen kann:
 
-- a page not reported yet, or still being sent;
-- an email the mail server accepted: OneUptime cannot tell whether it arrived, so it counts as delivered;
-- a call that rang but was not answered: it reached the phone;
-- a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.
+- eine Alarmierung, die noch nicht gemeldet ist oder noch gesendet wird;
+- eine E-Mail, die der Mailserver angenommen hat: OneUptime kann nicht wissen, ob sie ankam, daher zählt sie als zugestellt;
+- ein Anruf, bei dem es klingelte, der aber nicht angenommen wurde: Er hat das Telefon erreicht;
+- eine Person, deren Regeln noch etwas zu senden haben, etwa einen Anruf nach 5 Minuten oder eine Benachrichtigung, die sich bis zur Bestätigung wiederholt.
 
-A page sent again after a failure is not failed until its last try fails. The last level of the policy always waits out its wait before the policy starts again or stops, so a phone that is off is not paged again within a minute. Paging stops as usual once the incident or alert is acknowledged or resolved.
+Eine Alarmierung, die nach einem Fehlschlag erneut gesendet wird, gilt erst als fehlgeschlagen, wenn ihr letzter Versuch fehlschlägt. Die letzte Stufe der Richtlinie wartet immer ihre Wartezeit ab, bevor die Richtlinie wieder beginnt oder aufhört, damit ein ausgeschaltetes Telefon nicht innerhalb einer Minute erneut alarmiert wird. Die Alarmierung endet wie gewohnt, sobald der Vorfall oder die Warnung bestätigt oder behoben ist.
 
 Um eine Richtlinie zu wiederholen, klicken Sie auf der Karte **Wiederholungsrichtlinie** auf **Bearbeiten**, wählen **Erneut bei Level 1 beginnen** und legen **Wie oft noch?** fest.
 

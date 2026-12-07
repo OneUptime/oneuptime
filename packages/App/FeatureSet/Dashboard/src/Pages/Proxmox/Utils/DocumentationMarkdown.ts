@@ -108,7 +108,7 @@ export const PROXMOX_AGENT_INSTALL_DIR: string = "/opt/oneuptime-proxmox-agent";
  * image below is built on it too.
  */
 export const PROXMOX_AGENT_COLLECTOR_IMAGE: string =
-  "otel/opentelemetry-collector-contrib:0.165.0";
+  "otel/opentelemetry-collector-contrib:0.166.0";
 
 // The containers docker-compose.yml runs (their container_name).
 export const PROXMOX_AGENT_CONTAINER: string = "oneuptime-proxmox-agent";
@@ -331,7 +331,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.165.1"
+        value: "0.166.0"
         action: upsert
       # The prometheus receiver synthesizes service.name (= the scrape job
       # name, "oneuptime-proxmox" or "oneuptime-proxmox-nodes") and

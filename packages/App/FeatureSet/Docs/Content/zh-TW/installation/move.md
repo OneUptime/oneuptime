@@ -108,7 +108,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clic
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-The last line prints the restore's id and `RESTORED`. `oneuptime` is `CLICKHOUSE_DATABASE` in `config.env`: put yours in its place if you changed it. ClickHouse comes before PostgreSQL because OneUptime starts once PostgreSQL is restored, with the `npm start` below.
+最後一行會輸出這次還原的 ID 和 `RESTORED`。`oneuptime` 是 `config.env` 中的 `CLICKHOUSE_DATABASE`：如果你變更過它，請換成你的值。ClickHouse 要在 PostgreSQL 之前還原，因為 PostgreSQL 還原後，OneUptime 就會隨下面的 `npm start` 啟動。
 
 ### 在新伺服器上還原 PostgreSQL
 
@@ -235,7 +235,7 @@ kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clic
 helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f oneuptime-values.yaml
 ```
 
-移轉 Job 會先執行，對於這個版本的資料沒有任何事要做，然後 OneUptime 的 Pod 會啟動。一旦 `kubectl get pods -n $NAMESPACE` 顯示每個 Pod 都是 `Running` 且已就緒，`helm test $RELEASE -n $NAMESPACE --logs` 就會詢問 OneUptime 自身有什麼問題。用 Docker Compose 伺服器的帳號登入，找到你的監測器，並在 Admin Dashboard 中開啟 **OneUptime 健康狀態**。
+遷移 Job 會先執行，對於這個版本的資料沒有任何事要做，然後 OneUptime 的 Pod 會啟動。一旦 `kubectl get pods -n $NAMESPACE` 顯示每個 Pod 都是 `Running` 且已就緒，`helm test $RELEASE -n $NAMESPACE --logs` 就會詢問 OneUptime 自身有什麼問題。用 Docker Compose 伺服器的帳號登入，找到你的監測器，並在 Admin Dashboard 中開啟 **OneUptime 健康狀態**。
 
 ### 讓 DNS 指向叢集
 
@@ -353,7 +353,7 @@ CREATE USER oneuptime WITH PASSWORD '<password>' CREATEDB;
 CREATE DATABASE oneuptimedb OWNER oneuptime;
 ```
 
-On Docker Compose, use the major version your install runs, `POSTGRES_VERSION` in `config.env` (17 on a new install, 15 when it is not set): `npm run backup` dumps with that version's `pg_dump`, which cannot dump a newer server.
+在 Docker Compose 上，請使用你的安裝所執行的主要版本，也就是 `config.env` 中的 `POSTGRES_VERSION`（新安裝為 17，未設定時為 15）：`npm run backup` 會用該版本的 `pg_dump` 進行傾印，而它無法傾印較新版本的伺服器。
 
 ### 停止 OneUptime 並備份 PostgreSQL
 

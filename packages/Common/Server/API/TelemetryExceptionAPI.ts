@@ -19,6 +19,7 @@ import AIAgentTaskPullRequest from "../../Models/DatabaseModels/AIAgentTaskPullR
 import FixProductionCheck, {
   FixProductionCheckHelper,
 } from "../../Types/AI/FixProductionCheck";
+import FixProductionStatus from "../../Types/AI/FixProductionStatus";
 import AIAgentTaskPullRequestService from "../Services/AIAgentTaskPullRequestService";
 import QueryHelper from "../Types/Database/QueryHelper";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
@@ -44,6 +45,11 @@ import ExceptionExplainer, {
 import ExceptionDigester, {
   ExceptionDigestResult,
 } from "../Utils/AI/TelemetryAi/ExceptionDigest";
+import {
+  runTelemetryAiStream,
+  wantsTelemetryAiStream,
+} from "../Utils/AI/TelemetryAi/TelemetryAiStream";
+import { TelemetryAiProgressCallback } from "../../Types/Telemetry/TelemetryAiProgress";
 import ExceptionDuplicateChecker, {
   ExceptionDuplicateCheckResult,
 } from "../Utils/AI/TelemetryAi/ExceptionDuplicateCheck";
@@ -399,6 +405,30 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     const props: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    if (wantsTelemetryAiStream(req)) {
+      await runTelemetryAiStream({
+        req,
+        res,
+        run: async (
+          emitStep: TelemetryAiProgressCallback,
+        ): Promise<JSONObject> => {
+          const result: ExceptionExplanationResult =
+            await ExceptionExplainer.explain({
+              telemetryExceptionId,
+              props,
+              onProgress: emitStep,
+            });
+
+          return {
+            explanation: result.explanation as unknown as JSONObject,
+            generatedAt: result.generatedAt.toISOString(),
+          };
+        },
+      });
+
+      return;
+    }
+
     const result: ExceptionExplanationResult = await ExceptionExplainer.explain(
       { telemetryExceptionId, props },
     );
@@ -744,6 +774,31 @@ export default class TelemetryExceptionAPI extends BaseAPI<
     const props: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    if (wantsTelemetryAiStream(req)) {
+      await runTelemetryAiStream({
+        req,
+        res,
+        run: async (
+          emitStep: TelemetryAiProgressCallback,
+        ): Promise<JSONObject> => {
+          const result: ExceptionDuplicateCheckResult =
+            await ExceptionDuplicateChecker.check({
+              telemetryExceptionId,
+              props,
+              onProgress: emitStep,
+            });
+
+          return {
+            similar: result.similar as unknown as JSONArray,
+            verdicts: result.verdicts as unknown as JSONArray,
+            generatedAt: result.generatedAt.toISOString(),
+          };
+        },
+      });
+
+      return;
+    }
+
     const result: ExceptionDuplicateCheckResult =
       await ExceptionDuplicateChecker.check({ telemetryExceptionId, props });
 
@@ -763,6 +818,33 @@ export default class TelemetryExceptionAPI extends BaseAPI<
 
     if (!props.tenantId) {
       throw new BadDataException("Project ID is required");
+    }
+
+    if (wantsTelemetryAiStream(req)) {
+      const projectId: ObjectID = props.tenantId;
+
+      await runTelemetryAiStream({
+        req,
+        res,
+        run: async (
+          emitStep: TelemetryAiProgressCallback,
+        ): Promise<JSONObject> => {
+          const result: ExceptionDigestResult = await ExceptionDigester.digest({
+            projectId,
+            props,
+            onProgress: emitStep,
+          });
+
+          return {
+            digest: result.digest as unknown as JSONObject,
+            exceptionCount: result.exceptionCount,
+            generatedAt: result.generatedAt.toISOString(),
+            windowHours: result.windowHours,
+          };
+        },
+      });
+
+      return;
     }
 
     const result: ExceptionDigestResult = await ExceptionDigester.digest({
@@ -1048,11 +1130,14 @@ export default class TelemetryExceptionAPI extends BaseAPI<
           select: {
             _id: true,
             aiRunId: true,
+            codeRepositoryId: true,
+            mergeCommitSha: true,
             pullRequestUrl: true,
             productionStatus: true,
             productionCheck: true,
             productionStatusAt: true,
             productionSummary: true,
+            productionBaseline: true,
             deployedAt: true,
             deployedVersion: true,
             deployedCommitSha: true,
@@ -1070,6 +1155,12 @@ export default class TelemetryExceptionAPI extends BaseAPI<
           continue;
         }
 
+        const isRegressed: boolean =
+          pullRequest.productionStatus === FixProductionStatus.Regressed;
+        const pullRequestId: string | undefined =
+          pullRequest.id?.toString() ||
+          (pullRequest._id ? String(pullRequest._id) : undefined);
+
         byRunId.set(runId, {
           status: pullRequest.productionStatus || null,
           // An exception's fixes are watched for the exception.
@@ -1083,6 +1174,29 @@ export default class TelemetryExceptionAPI extends BaseAPI<
           deployedVersion: pullRequest.deployedVersion || null,
           deployedCommitSha: pullRequest.deployedCommitSha || null,
           pullRequestUrl: pullRequest.pullRequestUrl?.toString() || null,
+          ...(isRegressed && pullRequestId ? { pullRequestId } : {}),
+          ...(isRegressed &&
+          pullRequest.mergeCommitSha &&
+          pullRequest.codeRepositoryId
+            ? { canRevert: true }
+            : {}),
+          ...(isRegressed &&
+          pullRequest.productionBaseline?.revert?.pullRequestUrl
+            ? {
+                revertPullRequestUrl:
+                  pullRequest.productionBaseline.revert.pullRequestUrl,
+              }
+            : {}),
+          ...(isRegressed && pullRequest.productionBaseline?.revert?.aiRunId
+            ? { revertAiRunId: pullRequest.productionBaseline.revert.aiRunId }
+            : {}),
+          ...(isRegressed &&
+          pullRequest.productionBaseline?.round2FollowUp?.aiRunId
+            ? {
+                round2AiRunId:
+                  pullRequest.productionBaseline.round2FollowUp.aiRunId,
+              }
+            : {}),
         } as JSONObject);
       }
     } catch (error) {

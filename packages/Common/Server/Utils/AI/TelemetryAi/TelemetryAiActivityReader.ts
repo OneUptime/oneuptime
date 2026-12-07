@@ -131,7 +131,12 @@ export default class TelemetryAiActivityReader {
       lane: data.lane,
       // Strictly `=== false`, as every enableAi read: unset means on.
       isAiEnabled: Boolean(project) && project?.enableAi !== false,
-      isLaneOn: project ? TelemetryAiRules.isLaneOn(project, data.lane) : false,
+      isInsightsOn: project
+        ? TelemetryAiRules.isInsightsOn(project, data.lane)
+        : false,
+      isFixOn: project
+        ? TelemetryAiRules.isFixSwitchOn(project, data.lane)
+        : false,
       connectedRepositoryCount: repositories.length,
       blocker:
         blocker && repositories[0]

@@ -42,7 +42,7 @@ const TEMPLATE =
 const SCRIPT = "Tests/Ops/agent-volume-series-behaviour.sh";
 const WORKFLOW = ".github/workflows/test.ops.yaml";
 
-const PINNED_IMAGE = "otel/opentelemetry-collector-contrib:0.165.0";
+const PINNED_IMAGE = "otel/opentelemetry-collector-contrib:0.166.0";
 const REUSE_VALUES_IMAGE = "otel/opentelemetry-collector-contrib:0.96.0";
 
 const CLAIM_KEY = "k8s.persistentvolumeclaim.name";

@@ -165,4 +165,15 @@ spec:
                 - name: APP_PORT
                   value: {{ .Values.app.ports.http | squote }}
                 {{- include "oneuptime.env.oneuptimeSecret" . | nindent 16 }}
+                {{- with include "oneuptime.keyFile.env" $ }}
+                {{- . | nindent 16 }}
+                {{- end }}
+              {{- with include "oneuptime.keyFile.volumeMounts" $ }}
+              volumeMounts:
+                {{- . | nindent 16 }}
+              {{- end }}
+          {{- with include "oneuptime.keyFile.volumes" $ }}
+          volumes:
+            {{- . | nindent 12 }}
+          {{- end }}
 {{- end }}

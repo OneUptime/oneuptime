@@ -742,8 +742,8 @@ describe("the hero chip", () => {
  * tells an agent on the older files to upgrade.
  */
 describe("the agents that report the collector they pin", () => {
-  // The collector every agent runs since #9828.
-  const COLLECTOR_RELEASE: string = "0.165.0";
+  // The collector every agent runs since #10655 (0.165.0 since #9828).
+  const COLLECTOR_RELEASE: string = "0.166.0";
 
   function outdatedName(pin: string): string {
     return `Agent 0.154.0 is outdated. A newer agent is available: ${pin}. Show how to upgrade.`;

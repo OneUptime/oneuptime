@@ -166,7 +166,7 @@ Para Ceph, DigitalOcean Spaces, Hetzner Object Storage y cualquier almacenamient
 
 Después de cada copia se eliminan, en el destino y de la lista, las copias que empezaron hace más de **Conservar las copias de seguridad (días)**, salvo la copia correcta más reciente, que se conserva por antigua que sea. Así, desactivar las copias o una licencia que caduca nunca te deja sin una copia que restaurar.
 
-With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+Con las copias de seguridad programadas activadas, una actualización que tiene migraciones de base de datos por ejecutar hace primero una copia de seguridad de PostgreSQL, que aparece como **Antes de una actualización**: consulta [La copia de seguridad hecha antes de una actualización](/docs/installation/upgrading#la-copia-de-seguridad-hecha-antes-de-una-actualización). También se conserva la más reciente de estas, por antigua que sea, hasta que la copia de seguridad de la siguiente actualización salga bien.
 
 **Desactivar las copias de seguridad programadas**, en el menú de la tarjeta de estado, detiene la programación. **Hacer copia ahora** sigue funcionando y no se elimina ninguna copia. **Activar** vuelve a iniciar la programación.
 

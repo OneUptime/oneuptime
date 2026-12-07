@@ -149,7 +149,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_TELEMETRY_INGESTION_KEYS] as Route,
             ),
           },
-          icon: IconProp.Terminal,
+          icon: IconProp.Key,
         },
         {
           link: {
@@ -158,7 +158,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_TELEMETRY_SETTINGS] as Route,
             ),
           },
-          icon: IconProp.Settings,
+          icon: IconProp.Archive,
         },
         {
           link: {
@@ -195,7 +195,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_NOTIFICATION_SETTINGS] as Route,
             ),
           },
-          icon: IconProp.Settings,
+          icon: IconProp.AdjustmentHorizontal,
         },
         {
           link: {
@@ -341,7 +341,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_APIKEYS] as Route,
             ),
           },
-          icon: IconProp.Terminal,
+          icon: IconProp.Key,
         },
         /*
          * "This should be in the advanced section in the side menu." (the

@@ -361,6 +361,12 @@ x-common-runtime-variables: &common-runtime-variables
   DISABLE_MCP_OAUTH: ${DISABLE_MCP_OAUTH:-false}
   DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS: ${DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS:-false}
 
+  # Outbound timeouts (ms) when OneUptime AI calls External MCP servers.
+  # Defaulted so an existing config.env upgraded in place gets the defaults.
+  EXTERNAL_MCP_CONNECT_TIMEOUT_MS: ${EXTERNAL_MCP_CONNECT_TIMEOUT_MS:-20000}
+  EXTERNAL_MCP_LIST_TIMEOUT_MS: ${EXTERNAL_MCP_LIST_TIMEOUT_MS:-30000}
+  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: ${EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS:-300000}
+
   # Browser source map upload / symbolication limits. Blank means "use the
   # built-in default", so a config.env upgraded in place keeps today's
   # behaviour. maxFilesPerRequest and maxFileSizeBytes can only be lowered --

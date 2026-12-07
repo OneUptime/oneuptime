@@ -2375,6 +2375,69 @@ GLOBAL_LLM_PROVIDER_API_KEY is rendered only when an API key is configured.
   {{- end }}
 {{- end }}
 
+{{- /*
+  The chart's own pods that present the cluster key beside OneUptime's -
+  helm test, the doctor CronJob and the CloudNativePG backup report - read it
+  as OneUptime's pods do (#13114): from the file ONEUPTIME_SECRET_FILE names
+  when the top-level extraEnv sets it (#12881), which the top-level
+  extraVolumes and extraVolumeMounts put there.
+
+  They get that entry of extraEnv, and of extraVolumeMounts only the mounts
+  that hold the file - at its path, or at a folder above it - with the
+  extraVolumes those name. Not the others: a disk another pod holds, or a
+  mount at a path the pod has its own. When the entry takes the path from
+  valueFrom, which the chart cannot read, every mount and volume. Each is
+  empty when extraEnv sets no ONEUPTIME_SECRET_FILE, or a blank one, which
+  OneUptime ignores: those pods then mount nothing more. Called with the root
+  context.
+*/}}
+{{- define "oneuptime.keyFile.env" -}}
+{{- $entries := list -}}
+{{- range (.Values.extraEnv | default list) -}}
+{{- if and (kindIs "map" .) (eq (toString .name) "ONEUPTIME_SECRET_FILE") -}}
+{{- $entries = append $entries . -}}
+{{- end -}}
+{{- end -}}
+{{- if $entries -}}
+{{- toYaml $entries -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.keyFile.volumeMounts" -}}
+{{- /* The entry Kubernetes uses: the last of that name. */ -}}
+{{- $entry := dict -}}
+{{- range (include "oneuptime.keyFile.env" . | fromYamlArray) -}}
+{{- $entry = . -}}
+{{- end -}}
+{{- $path := trim (toString ($entry.value | default "")) -}}
+{{- $mounts := list -}}
+{{- range (.Values.extraVolumeMounts | default list) -}}
+{{- $at := trimSuffix "/" (toString (.mountPath | default "")) -}}
+{{- if or $entry.valueFrom (and $path $at (or (eq $path $at) (hasPrefix (printf "%s/" $at) $path))) -}}
+{{- $mounts = append $mounts . -}}
+{{- end -}}
+{{- end -}}
+{{- if $mounts -}}
+{{- toYaml $mounts -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.keyFile.volumes" -}}
+{{- $names := dict -}}
+{{- range (include "oneuptime.keyFile.volumeMounts" . | fromYamlArray) -}}
+{{- $_ := set $names (toString .name) true -}}
+{{- end -}}
+{{- $volumes := list -}}
+{{- range (.Values.extraVolumes | default list) -}}
+{{- if hasKey $names (toString .name) -}}
+{{- $volumes = append $volumes . -}}
+{{- end -}}
+{{- end -}}
+{{- if $volumes -}}
+{{- toYaml $volumes -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "oneuptime.env.registerProbeKey" }}
 - name: REGISTER_PROBE_KEY
   {{- if $.Values.registerProbeKey }}
@@ -4294,6 +4357,22 @@ project's owners about its custom domains' certificates (#12983).
 
 - name: DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS
   value: {{ dig "disableClientIdMetadataDocuments" false ($.Values.mcpOAuth | default dict) | squote }}
+
+{{/*
+  Outbound timeouts (ms) when OneUptime AI connects to External MCP servers
+  (issue #13148). Read through `dig` so a values file written before these keys
+  existed still renders, and `int64` so values >= 1e6 never print in exponent
+  form. Emitted in oneuptime.env.runtime so both app (Incident AI / Ask AI) and
+  worker (autonomous investigations & remediation) read the same limits.
+*/}}
+- name: EXTERNAL_MCP_CONNECT_TIMEOUT_MS
+  value: {{ dig "connectTimeoutInMs" 20000 ($.Values.externalMcp | default dict) | int64 | squote }}
+
+- name: EXTERNAL_MCP_LIST_TIMEOUT_MS
+  value: {{ dig "listTimeoutInMs" 30000 ($.Values.externalMcp | default dict) | int64 | squote }}
+
+- name: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS
+  value: {{ dig "toolCallTimeoutInMs" 300000 ($.Values.externalMcp | default dict) | int64 | squote }}
 
 {{/*
   Source map ingestion and resolution limits. `default` is safe on all of
