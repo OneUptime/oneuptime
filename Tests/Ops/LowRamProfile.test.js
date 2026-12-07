@@ -11,6 +11,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const {
   QUESTION,
   answerOf,
@@ -153,7 +154,8 @@ describe("the offer", () => {
 
     return {
       files: files,
-      fileSystem: {
+      // Written as WriteConfig.js writes config.env (#13029).
+      fileSystem: writtenWhole({
         readFileSync: (file) => {
           return files[file];
         },
@@ -163,7 +165,7 @@ describe("the offer", () => {
           }
           files[file] = text;
         },
-      },
+      }),
     };
   }
 

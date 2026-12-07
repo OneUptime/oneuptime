@@ -54,6 +54,11 @@ const { configFindings, finding, linesOf, summaryOf } = require("./Doctor");
 const { diskAt } = require("./DataDisk");
 // One setting changed as by hand, and the commands of ./oneuptime (#12840).
 const { setSetting } = require("./EditConfig");
+const {
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const { operatorLogOf } = require("./OneUptimeCommand");
 const { servicesUsingOf } = require("./DoctorFixes");
 // "a", "a and b", "a, b and c": the workloads a name or a value is in.
@@ -563,7 +568,15 @@ const setConfigSetting = (argv, given, log) => {
 
   const changed = setSetting(contents, name, value);
 
-  fs.writeFileSync(path.resolve(cwd, CONFIG_FILE), changed);
+  // Whole or not at all: a full disk leaves config.env as it was (#13029).
+  try {
+    writeFileAtomically(path.resolve(cwd, CONFIG_FILE), changed);
+  } catch (error) {
+    log(
+      `${CONFIG_FILE} could not be changed, so ${name} is as it was: ${notWrittenReasonOf(error)}. ${notWrittenFixOf(error, "npm run config -- set")}`,
+    );
+    return 1;
+  }
 
   const services = servicesReadingOf(
     { key: name, value: value },

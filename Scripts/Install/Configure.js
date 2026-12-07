@@ -37,6 +37,11 @@ const path = require("path");
 const readline = require("readline");
 const { spawnSync } = require("child_process");
 const { setSetting } = require("./EditConfig");
+const {
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { commandOf, operatorLogOf } = require("./OneUptimeCommand");
 
@@ -402,12 +407,21 @@ const run = async (givenOptions) => {
     return 0;
   }
 
-  fs.writeFileSync(
-    file,
-    changes.reduce((text, change) => {
-      return setSetting(text, change[0], change[1]);
-    }, contents),
-  );
+  // Whole or not at all: a full disk leaves config.env as it was (#13029).
+  try {
+    writeFileAtomically(
+      file,
+      changes.reduce((text, change) => {
+        return setSetting(text, change[0], change[1]);
+      }, contents),
+    );
+  } catch (error) {
+    log("");
+    log(
+      `${CONFIG_FILE} could not be changed, so it is as it was: ${notWrittenReasonOf(error)}. ${notWrittenFixOf(error, `${command} configure`)}`,
+    );
+    return 1;
+  }
 
   log("");
   changes.forEach((change) => {

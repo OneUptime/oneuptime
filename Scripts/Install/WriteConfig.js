@@ -28,6 +28,30 @@ const path = require("path");
  * copying it back. .gitignore keeps the copies, and a temporary file left by
  * a process killed halfway, out of git.
  *
+ * EVERY SCRIPT WRITES IT SO (#13029)
+ *
+ * Every script of Scripts/Install that changes config.env writes it here,
+ * and Tests/Ops/ConfigEnvWrites.test.js fails on one that writes it any
+ * other way. Each copy holds every password and key config.env holds, so
+ * a copy is kept only of a change OneUptime makes on its own to a value
+ * that may have been relied on, and that someone may want back:
+ *
+ *   - npm run doctor -- --fix (Doctor.js, DoctorFixes.js);
+ *   - npm run update, npm run upgrade and npm run rollback: APP_TAG, the
+ *     settings config.example.env gained and the defaults moved, in one
+ *     copy of config.env as the update found it (configWriter);
+ *   - npm run upgrade-postgres: POSTGRES_VERSION and POSTGRES_VOLUME, which
+ *     name the PostgreSQL that holds the data.
+ *
+ * The other writes keep none, so that copies do not pile up: npm start's
+ * steps, which run at every start, make config.env from config.example.env
+ * and fill in what it leaves as a placeholder or what follows from other
+ * settings; a value the operator just gave (npm run
+ * config -- set, ./oneuptime configure, the low-RAM answer, the command
+ * that pins APP_TAG: ReplaceValueInConfig.js), which the command says; and
+ * the merge configure.sh runs. npm run rotate-encryption-secret keeps a copy
+ * of its own, which .gitignore keeps out of git too.
+ *
  * CommonJS with no dependencies and no syntax newer than Node.js 12, as the
  * other install scripts.
  */
@@ -99,7 +123,8 @@ const backUpConfig = (filePath, options) => {
 /*
  * Writes `contents` to `filePath` whole or not at all (see WHY). Throws
  * what failed; `filePath` is then as it was, and the temporary file is
- * gone.
+ * gone. `options.mode`: a new file's, as fs.writeFileSync takes it (the
+ * umask applies); a file that is there keeps its own.
  */
 const writeFileAtomically = (filePath, contents, options) => {
   const given = options || {};
@@ -123,7 +148,11 @@ const writeFileAtomically = (filePath, contents, options) => {
     path.dirname(target),
     `${path.basename(target)}.tmp-${process.pid}`,
   );
-  const mode = existing ? existing.mode & 0o7777 : 0o666;
+  const mode = existing
+    ? existing.mode & 0o7777
+    : given.mode === undefined
+      ? 0o666
+      : given.mode;
   let descriptor = null;
 
   try {
@@ -192,9 +221,78 @@ const rewriteConfig = (filePath, contents, options) => {
   return { backupPath: backupPath };
 };
 
+/*
+ * The writes of one command that may change config.env more than once, as
+ * npm run update does (APP_TAG, then the settings of the template): the
+ * first keeps a copy of config.env as the command found it (rewriteConfig),
+ * the ones after it write alone (writeFileAtomically). `backupPath` is that
+ * copy, once there is one.
+ */
+const configWriter = (options) => {
+  const writer = {
+    backupPath: null,
+    write: (filePath, contents) => {
+      if (writer.backupPath === null) {
+        writer.backupPath = rewriteConfig(
+          filePath,
+          contents,
+          options,
+        ).backupPath;
+      } else {
+        writeFileAtomically(filePath, contents, options);
+      }
+    },
+  };
+
+  return writer;
+};
+
+// Why config.env could not be written, by what the write failed with.
+const NOT_WRITTEN_BECAUSE = {
+  ENOSPC: "the disk it is on is full",
+  EDQUOT: "the disk quota of this user is used up",
+  EACCES: "this user may not write it",
+  EPERM: "this user may not write it",
+  EROFS: "it is on a file system that is read-only",
+};
+
+const codeOf = (error) => {
+  return String((error && error.code) || "");
+};
+
+/*
+ * Why a write of config.env failed, in words: "the disk it is on is full
+ * (ENOSPC)", or what the error says.
+ */
+const notWrittenReasonOf = (error) => {
+  const why = NOT_WRITTEN_BECAUSE[codeOf(error)];
+
+  return why
+    ? `${why} (${codeOf(error)})`
+    : String((error && error.message) || error);
+};
+
+// What to do about it, then run `command` again.
+const notWrittenFixOf = (error, command) => {
+  const code = codeOf(error);
+
+  if (code === "ENOSPC" || code === "EDQUOT") {
+    return `Free up space on that disk, then run ${command} again.`;
+  }
+
+  if (code === "EACCES" || code === "EPERM") {
+    return `Run ${command} again as the user that owns config.env and its folder.`;
+  }
+
+  return `Make config.env writable, then run ${command} again.`;
+};
+
 module.exports = {
   backupPathOf,
   backUpConfig,
   writeFileAtomically,
   rewriteConfig,
+  configWriter,
+  notWrittenReasonOf,
+  notWrittenFixOf,
 };

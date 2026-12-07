@@ -69,7 +69,11 @@ const {
   probeUrlFindings,
   withLinesKept,
 } = require("./DoctorFixes");
-const { rewriteConfig } = require("./WriteConfig");
+const {
+  rewriteConfig,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const {
   CONFIG_FILE,
   dockerFindings,
@@ -661,26 +665,11 @@ const applySafeConfigFixes = (contents, options) => {
  * was (WriteConfig.js, #12826): why, in words, and what to do.
  */
 const configNotWrittenFinding = (error) => {
-  const code = String((error && error.code) || "");
-  const why = {
-    ENOSPC: "the disk it is on is full",
-    EDQUOT: "the disk quota of this user is used up",
-    EACCES: "this user may not write it",
-    EPERM: "this user may not write it",
-    EROFS: "it is on a file system that is read-only",
-  }[code];
-  const fix =
-    code === "ENOSPC" || code === "EDQUOT"
-      ? "Free up space on that disk, then run npm run doctor -- --fix again."
-      : code === "EACCES" || code === "EPERM"
-        ? `Run npm run doctor -- --fix again as the user that owns ${CONFIG_FILE} and its folder.`
-        : `Make ${CONFIG_FILE} writable, then run npm run doctor -- --fix again.`;
-
   return finding(
     "config-not-written",
     "fix",
-    `${CONFIG_FILE} could not be changed, so it is as it was: ${why || String((error && error.message) || error)}${why ? ` (${code})` : ""}.`,
-    fix,
+    `${CONFIG_FILE} could not be changed, so it is as it was: ${notWrittenReasonOf(error)}.`,
+    notWrittenFixOf(error, "npm run doctor -- --fix"),
   );
 };
 

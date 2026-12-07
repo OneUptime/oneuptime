@@ -51,7 +51,7 @@ const {
 } = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
-const { USERS, othersConfig } = require("./Utils/ConfigFileSystems");
+const { USERS, othersConfig, fullDisk } = require("./Utils/ConfigFileSystems");
 
 // root reads every file: only another user can see a file it may not read.
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
@@ -71,6 +71,15 @@ const ADDED_SETTINGS = expect.stringMatching(
   /^ {2}✓ Added \d+ settings config\.example\.env gained to config\.env, each with its default and the comment that explains it: [A-Z0-9_, ]+ and [A-Z0-9_]+\. Your own values stay\.$/,
 );
 
+// The copy of config.env an update that changed it keeps (#13029).
+const BACKUP_KEPT = expect.stringMatching(
+  /^ {2}✓ config\.env as it was before this update: config\.env\.bak-\d{8}-\d{6}(-\d+)?\.$/,
+);
+const backupsIn = (directory) => {
+  return fs.readdirSync(directory).filter((name) => {
+    return name.startsWith("config.env.bak-");
+  });
+};
 const HEAD = "a".repeat(40);
 const LATEST = "b".repeat(40);
 const PIN = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
@@ -1011,10 +1020,11 @@ describe("run: the release that runs, not the checkout, is where an update start
       expect(commands[commands.length - 1]).toBe(
         `merge --ff-only --quiet ${LATEST}`,
       );
-      expect(result.out.lines.slice(-3)).toEqual([
+      expect(result.out.lines.slice(-4)).toEqual([
         "  ✓ Pre-update PostgreSQL backup completed.",
         "  ✓ Pulled the latest release.",
         ADDED_SETTINGS,
+        BACKUP_KEPT,
       ]);
     });
   });
@@ -2642,6 +2652,157 @@ describe("a config.env this user cannot read (#13038)", () => {
 
       expect(result.code).toBe(0);
       expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+});
+
+/*
+ * #13029: npm run update wrote config.env over itself, so a disk that
+ * filled up on the way - or an update stopped halfway - left it cut short,
+ * or empty, with every password and key it held.
+ */
+describe("config.env, written whole or not at all (#13029)", () => {
+  const CONFIG = "APP_TAG=release\nHOST=oneuptime.example.com\n";
+  const RELEASE = {
+    running: "16.0.0",
+    rules: [
+      ["rev-parse --verify", answer(`${"c".repeat(40)}\n`)],
+      ["show", answer(JSON.stringify({ version: "17.3.0" }))],
+    ],
+    env: { ONEUPTIME_UPDATE_TO: "17.3.0", ONEUPTIME_SKIP_BACKUP: "true" },
+  };
+  const leftOver = (directory) => {
+    return fs.readdirSync(directory).filter((name) => {
+      return /^config\.env\.(tmp|bak)-/.test(name);
+    });
+  };
+
+  test("an update that changes it twice, APP_TAG and then the settings, keeps one copy of it as the update found it, private as it is", () => {
+    return inWorkspace("16.0.0", CONFIG, async (directory) => {
+      const configPath = path.join(directory, "config.env");
+
+      fs.chmodSync(configPath, 0o600);
+
+      const result = await runUpdate(directory, RELEASE);
+      const copies = backupsIn(directory);
+      const settings = readSettings(fs.readFileSync(configPath, "utf8"));
+
+      expect(result.code).toBe(0);
+      expect(copies).toHaveLength(1);
+      expect(fs.readFileSync(path.join(directory, copies[0]), "utf8")).toBe(
+        CONFIG,
+      );
+      expect(fs.statSync(path.join(directory, copies[0])).mode & 0o777).toBe(
+        0o600,
+      );
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+      expect(settings.get("APP_TAG")).toBe("17.3.0");
+      expect(settings.get("HOST")).toBe("oneuptime.example.com");
+      expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
+      expect(result.out.lines.slice(-1)).toEqual([
+        `  ✓ config.env as it was before this update: ${copies[0]}.`,
+      ]);
+    });
+  });
+
+  test("an update that changes nothing in it keeps no copy, so copies do not pile up", () => {
+    return inWorkspace("18.3.0", TEMPLATE, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+      });
+
+      expect(result.code).toBe(0);
+      expect(leftOver(directory)).toEqual([]);
+      expect(result.out.lines).not.toContainEqual(BACKUP_KEPT);
+    });
+  });
+
+  test("a full disk: config.env is as it was, nothing of the write is left, and it says why and what to run", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const disk = fullDisk();
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: disk,
+      });
+
+      expect(result.code).toBe(1);
+      expect(disk.failed).toBe(1);
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+      expect(result.out.lines.slice(-2)).toEqual([
+        "  ✗ config.env could not be changed, so it is as it was: the disk it is on is full (ENOSPC). The checkout has moved, and nothing was pulled or restarted.",
+        "    Free up space on that disk, then run npm run update again.",
+      ]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        CONFIG,
+      );
+      expect(leftOver(directory)).toEqual([]);
+    });
+  });
+
+  test("a disk that fills up after APP_TAG was set: config.env has it, is otherwise as it was, and the copy is kept", () => {
+    return inWorkspace("16.0.0", CONFIG, async (directory) => {
+      const disk = fullDisk({ room: 2 });
+      const result = await runUpdate(
+        directory,
+        Object.assign({}, RELEASE, { fileSystem: disk }),
+      );
+      const copies = backupsIn(directory);
+
+      expect(result.code).toBe(1);
+      expect(disk.failed).toBe(1);
+      expect(result.out.lines.slice(-2)).toEqual([
+        "  ✗ config.env has APP_TAG 17.3.0 now, but could not take the rest of this update's changes, so it is otherwise as it was: the disk it is on is full (ENOSPC). The checkout is at 17.3.0 now, and nothing was pulled or restarted.",
+        "    Free up space on that disk, then run npm run update again.",
+      ]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "APP_TAG=17.3.0\nHOST=oneuptime.example.com\n",
+      );
+      expect(copies).toHaveLength(1);
+      expect(fs.readFileSync(path.join(directory, copies[0]), "utf8")).toBe(
+        CONFIG,
+      );
+      expect(leftOver(directory)).toEqual(copies);
+    });
+  });
+
+  test("npm run upgrade's: names npm run upgrade", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: fullDisk(),
+        heading: false,
+        command: "npm run upgrade",
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "    Free up space on that disk, then run npm run upgrade again.",
+      ]);
+    });
+  });
+
+  test("without config.env, a release's makes it whole from config.example.env, private, or not at all", () => {
+    return inWorkspace("16.0.0", null, async (directory) => {
+      const result = await runUpdate(
+        directory,
+        Object.assign({}, RELEASE, { fileSystem: fullDisk() }),
+      );
+
+      expect(result.code).toBe(1);
+      expect(fs.existsSync(path.join(directory, "config.env"))).toBe(false);
+      expect(leftOver(directory)).toEqual([]);
+
+      const made = await runUpdate(directory, RELEASE);
+      const configPath = path.join(directory, "config.env");
+
+      expect(made.code).toBe(0);
+      expect(fs.statSync(configPath).mode & 0o077).toBe(0);
+      expect(
+        readSettings(fs.readFileSync(configPath, "utf8")).get("APP_TAG"),
+      ).toBe("17.3.0");
     });
   });
 });

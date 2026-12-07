@@ -21,6 +21,7 @@ const {
 } = require("../../Scripts/Install/OneUptimeCommand");
 const Configure = require("../../Scripts/Install/Configure");
 const Config = require("../../Scripts/Install/Config");
+const { onFullDisk } = require("./Utils/ConfigFileSystems");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const COMMAND = path.join(REPO_ROOT, "oneuptime");
@@ -523,6 +524,28 @@ describe("./oneuptime configure", () => {
 
     expect(result.code).toBe(1);
   });
+
+  test("on a full disk, config.env is as it was, OneUptime is not restarted, and it says why and what to run (#13029)", async () => {
+    // Room for the test's own config.env, and none for the change.
+    const result = await onFullDisk(
+      () => {
+        return configure({ argv: ["--host", "oneuptime.example.com"] });
+      },
+      { room: 1 },
+    );
+
+    expect(result.code).toBe(1);
+    expect(result.config).toBe(CONFIG);
+    expect(result.started).toEqual([]);
+    expect(result.said.split("\n").slice(-1)).toEqual([
+      "config.env could not be changed, so it is as it was: the disk it is on is full (ENOSPC). Free up space on that disk, then run ./oneuptime configure again.",
+    ]);
+    expect(
+      fs.readdirSync(work).filter((name) => {
+        return name.startsWith("config.env.");
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("./oneuptime config get and set", () => {
@@ -590,6 +613,26 @@ describe("./oneuptime config get and set", () => {
     const get = config(["get", "HOST"], RENDERED);
 
     expect(get).toEqual({ code: 0, said: "oneuptime.example.com", ran: [] });
+  });
+
+  test("set on a full disk: config.env is as it was, and it says why and what to run (#13029)", () => {
+    fs.writeFileSync(path.join(work, "config.env"), CONFIG);
+
+    const set = onFullDisk(() => {
+      return config(["set", "HOST", "oneuptime.example.com"], RENDERED);
+    });
+
+    expect(set.code).toBe(1);
+    expect(set.said).toBe(
+      "config.env could not be changed, so HOST is as it was: the disk it is on is full (ENOSPC). Free up space on that disk, then run ./oneuptime config set again.",
+    );
+    expect(set.ran).toEqual([]);
+    expect(fs.readFileSync(path.join(work, "config.env"), "utf8")).toBe(CONFIG);
+    expect(
+      fs.readdirSync(work).filter((name) => {
+        return name.startsWith("config.env.");
+      }),
+    ).toEqual([]);
   });
 
   test("set without Docker Compose to ask still says how the change applies", () => {

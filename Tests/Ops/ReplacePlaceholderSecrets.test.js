@@ -41,6 +41,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const { execFileSync, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
@@ -112,8 +113,9 @@ function valueOf(contents, key) {
 
 /**
  * Copies the script, the module that marks its lines
- * (Scripts/Install/StartOutput.js) and the one that makes a browser push key
- * pair (Scripts/Install/VapidKeys.js), into a directory shaped like the
+ * (Scripts/Install/StartOutput.js), the one that makes a browser push key
+ * pair (Scripts/Install/VapidKeys.js) and the one that writes config.env
+ * (Scripts/Install/WriteConfig.js), into a directory shaped like the
  * repository root.
  */
 function copyScript(dir) {
@@ -122,7 +124,7 @@ function copyScript(dir) {
     SCRIPT_PATH,
     path.join(dir, "Scripts", "Install", "ReplacePlaceholderSecrets.js"),
   );
-  for (const file of ["StartOutput.js", "VapidKeys.js"]) {
+  for (const file of ["StartOutput.js", "VapidKeys.js", "WriteConfig.js"]) {
     fs.copyFileSync(
       path.join(path.dirname(SCRIPT_PATH), file),
       path.join(dir, "Scripts", "Install", file),
@@ -975,7 +977,8 @@ describe("a config.env it cannot read or write", () => {
         fileSystem.contents = newContents;
       },
     };
-    return fileSystem;
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(fileSystem);
   }
 
   function output() {
@@ -1513,7 +1516,8 @@ describe("a browser push key pair of the install's own (#12843)", () => {
         fileSystem.contents = newContents;
       },
     };
-    return fileSystem;
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(fileSystem);
   }
 
   // npm start's step on `fileSystem`, with what it returned, logged and warned.

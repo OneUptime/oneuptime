@@ -35,10 +35,12 @@ const {
 } = require("./TrustedCaCertificates");
 const { ownCertificateFindings } = require("./OwnCertificate");
 const {
+  PRIVATE_MODE,
   makePrivate,
   sharedFindingOf,
   unreadableFindingOf,
 } = require("./ConfigFileAccess");
+const { writeFileAtomically } = require("./WriteConfig");
 const {
   DATA_DISK_URL,
   LOW_FREE_SHARE,
@@ -1816,7 +1818,13 @@ const prepareConfig = (cwd) => {
     };
   }
 
-  fs.copyFileSync(templatePath, configPath);
+  /*
+   * Whole or not at all (WriteConfig.js, #13029): a copy cut short by a full
+   * disk held settings, so the next start took it for config.env.
+   */
+  writeFileAtomically(configPath, fs.readFileSync(templatePath, "utf8"), {
+    mode: PRIVATE_MODE,
+  });
   makePrivate(configPath);
 
   return {

@@ -35,6 +35,12 @@ const {
 const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE, unreadableFindingOf } = require("./ConfigFileAccess");
+const {
+  configWriter,
+  writeFileAtomically,
+  notWrittenReasonOf,
+  notWrittenFixOf,
+} = require("./WriteConfig");
 const { checkBeforeUpdate } = require("./OldImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
@@ -1242,10 +1248,20 @@ const moveCheckout = (plan, options) => {
 };
 
 /*
+ * How pinAppTag and mergeConfig write config.env: `options.writer`, the one
+ * of the update they are steps of, which keeps one copy of config.env as
+ * the update found it, or one of their own (WriteConfig.js, #13029).
+ */
+const writerOf = (options) => {
+  return options.writer || configWriter({ fileSystem: options.fileSystem });
+};
+
+/*
  * Sets APP_TAG in config.env to the release ONEUPTIME_UPDATE_TO picked, so
  * npm start runs its images. Without config.env, makes it from the release's
  * config.example.env first, as npm start would: private, mode 600, as it
- * holds every password and key (ConfigFileAccess.js).
+ * holds every password and key (ConfigFileAccess.js). Throws what a write
+ * failed with: config.env is then as it was (WriteConfig.js).
  */
 const pinAppTag = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -1258,23 +1274,27 @@ const pinAppTag = (options) => {
       return false;
     }
 
-    fileSystem.writeFileSync(
+    writeFileAtomically(
       configPath,
-      fileSystem.readFileSync(templatePath, "utf8"),
-      { mode: PRIVATE_MODE },
+      setSetting(
+        fileSystem.readFileSync(templatePath, "utf8"),
+        "APP_TAG",
+        options.tag,
+      ),
+      { fileSystem: options.fileSystem, mode: PRIVATE_MODE },
     );
     log(
       ok(
         "Created config.env from config.example.env. Your settings live there.",
       ),
     );
-  }
+  } else {
+    const before = fileSystem.readFileSync(configPath, "utf8");
+    const after = setSetting(before, "APP_TAG", options.tag);
 
-  const before = fileSystem.readFileSync(configPath, "utf8");
-  const after = setSetting(before, "APP_TAG", options.tag);
-
-  if (after !== before) {
-    fileSystem.writeFileSync(configPath, after);
+    if (after !== before) {
+      writerOf(options).write(configPath, after);
+    }
   }
 
   log(
@@ -1292,7 +1312,8 @@ const pinAppTag = (options) => {
  * the new one, or names it (ChangedDefaults.js). `release`: the release
  * being updated to, which the comment above a moved setting names; `keep`:
  * this update's ONEUPTIME_KEEP_OLD_DEFAULTS. Returns whether it wrote
- * config.env.
+ * config.env; throws what the write failed with, and config.env is then as
+ * it was (WriteConfig.js).
  */
 const mergeConfig = (options) => {
   const fileSystem = options.fileSystem || fs;
@@ -1334,7 +1355,7 @@ const mergeConfig = (options) => {
   });
 
   if (moved.contents !== before) {
-    fileSystem.writeFileSync(configPath, moved.contents);
+    writerOf(options).write(configPath, moved.contents);
   }
 
   // Each setting added, by name: it sits under the template's comment.
@@ -2331,23 +2352,68 @@ const run = async (options) => {
     return 1;
   }
 
-  if (plan.kind === "release") {
-    pinAppTag({
+  /*
+   * config.env, written whole or not at all, after one copy of it as this
+   * update found it (WriteConfig.js, #13029). A write that fails - on a full
+   * disk - leaves it whole, and the update stops before anything is pulled
+   * or restarted; run again, it finds the checkout moved and writes the rest.
+   */
+  const writer = configWriter({ fileSystem: given.fileSystem });
+
+  try {
+    if (plan.kind === "release") {
+      pinAppTag({
+        cwd: cwd,
+        log: log,
+        fileSystem: given.fileSystem,
+        writer: writer,
+        tag: `${tagPrefix}${plan.tag}`,
+      });
+    }
+
+    mergeConfig({
       cwd: cwd,
       log: log,
       fileSystem: given.fileSystem,
-      tag: `${tagPrefix}${plan.tag}`,
+      writer: writer,
+      // The checkout has moved: its package.json is the release updated to.
+      release: readPackageVersion(cwd, fileSystem) || "",
+      keep: flags.keepOldDefaults,
     });
+  } catch (error) {
+    // Only APP_TAG is written before the merge, and only for a release.
+    const config = writer.backupPath
+      ? `config.env has APP_TAG ${tagPrefix}${plan.tag} now, but could not take the rest of this update's changes, so it is otherwise as it was`
+      : "config.env could not be changed, so it is as it was";
+    const checkout =
+      plan.kind === "release"
+        ? `The checkout is at ${plan.tag} now, and nothing`
+        : plan.move
+          ? "The checkout has moved, and nothing"
+          : "Nothing";
+
+    log(
+      stop(
+        `${config}: ${notWrittenReasonOf(error)}. ${checkout} was pulled or restarted.`,
+      ),
+    );
+    log(
+      `    ${
+        restoring
+          ? `The database is the backup ${restoring} now, and OneUptime is stopped. Once config.env can be written, start ${plan.tag} on it: ${PIN_COMMAND} ${tagPrefix}${plan.tag} && npm start`
+          : notWrittenFixOf(error, given.command || UPDATE_COMMAND)
+      }`,
+    );
+    return 1;
   }
 
-  mergeConfig({
-    cwd: cwd,
-    log: log,
-    fileSystem: given.fileSystem,
-    // The checkout has moved: its package.json is the release updated to.
-    release: readPackageVersion(cwd, fileSystem) || "",
-    keep: flags.keepOldDefaults,
-  });
+  if (writer.backupPath) {
+    log(
+      ok(
+        `config.env as it was before this update: ${path.basename(writer.backupPath)}.`,
+      ),
+    );
+  }
 
   /*
    * The release that ran until now, as read from it: npm start moves it to
