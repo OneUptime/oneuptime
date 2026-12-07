@@ -865,29 +865,29 @@ flowchart TB
 
 | 篩選器類型 | 檢查什麼 | 在僅 Ping 輪詢上 |
 | --- | --- | --- |
-| SNMP Device Is Online | 裝置是否可以透過 Ping 或 SNMP 到達：與其狀態相同的判定。儘管名稱如此，回應 Ping 的裝置在其 SNMP 失敗時仍是在線的。 | 會評估 |
-| Device Is Reachable (ICMP) | 裝置在這次輪詢中是否回應了其探測器的 Ping，無論 SNMP 狀況如何。 | 會評估 |
-| ICMP Response Time (in ms) | 這次輪詢 Ping 的平均往返時間。Ping 沒有收到任何回覆的輪詢不傳回判定。 | 會評估 |
-| ICMP Packet Loss (in %) | 裝置未回覆的 Ping 回送要求所佔的比例。 | 會評估 |
-| SNMP Walk Is Succeeding | 上一次 SNMP 遍歷是否成功。「否」即「SNMP failing」狀態：可以到達，但介面和清單已停止更新。 | 不評估 |
-| SNMP Response Time (in ms) | 遍歷的回應時間（毫秒），絕不是 Ping 的時間。 | 不評估 |
-| SNMP OID Value | 一個 OID 傳回的值。 | 不評估 |
-| SNMP OID Exists | OID 是否傳回值。 | 不評估 |
-| SNMP OID Rate (per second) | 計數器 OID 自上次輪詢以來每秒增長的速度：計數器只增不減，所以應依此發出警示，而不是依它的值。讀取兩次之前不做判定。 | 不評估 |
-| SNMP Interface Is Down | 管理上已啟用的介面在運作上停擺時為 true。 | 不評估 |
-| SNMP Interface Utilization (in %) | 最繁忙介面的連結使用率。 | 不評估 |
-| SNMP Interface Errors (per second) | 最差介面的錯誤率。 | 不評估 |
-| SNMP Fibre Channel Counter (per second) | SAN 交換器連接埠的一個 Fibre Channel 計數器（CRC 錯誤、捨棄的訊框、額度遺失等）的每秒值，依範圍內最差的連接埠判斷；`*` 為每個連接埠發出一則警示。 | 不評估 |
-| SNMP Transceiver Not Detected | 曾有光模組的連接埠在仍啟用的情況下連續兩次輪詢都沒有回報光模組時為 true。 | 不評估 |
-| SNMP Transceiver Past Alarm Threshold | 光模組的讀數達到或超過裝置回報的警報臨界值，或裝置標示了訊號遺失或發射器故障時為 true。 | 不評估 |
-| SNMP Transceiver Past Warning Threshold | 在警告臨界值上的相同判斷；超過警報臨界值的光模組也算在內。 | 不評估 |
-| SNMP Transceiver RX Power Drop (in dB) | 光模組的接收光功率比過去 30 天中最佳的每日平均值低多少。 | 不評估 |
-| SNMP Transceiver Reading | 一個讀數（RX 或 TX 光功率（dBm）、溫度（°C）、供電電壓（V）或偏壓電流（mA））與你自己設定的值比較，用於不回報臨界值的裝置。範圍內任何光模組的任何通道符合即成立。 | 不評估 |
-| SNMP Table Value | [SNMP 表格](#snmp-表格)的一欄，逐列檢查。範圍內任何一列符合即成立；Row `*` 會為每一列發出一個警示。 | 不評估 |
-| SNMP Table Row Is Unhealthy | 範圍內某一列的狀態超出其欄的健康值時為 true。Row `*` 會為每一列發出一個警示。 | 不評估 |
-| SNMP Table Row Count | 表格或範圍內的列有多少列。 | 不評估 |
-| SNMP Trap Received (Trap OID) | 來自裝置、具有指定 OID 的 Trap 到達時成立。 | 由 Trap 觸發 |
-| SNMP Trap Varbind Value | Trap 攜帶的值，或其中一個 varbind。 | 由 Trap 觸發 |
+| SNMP 裝置是否在線 | 裝置是否可以透過 Ping 或 SNMP 到達：與其狀態相同的判定。儘管名稱如此，回應 Ping 的裝置在其 SNMP 失敗時仍是在線的。 | 會評估 |
+| 裝置是否可連線（ICMP） | 裝置在這次輪詢中是否回應了其探測器的 Ping，無論 SNMP 狀況如何。 | 會評估 |
+| ICMP 回應時間（毫秒） | 這次輪詢 Ping 的平均往返時間。Ping 沒有收到任何回覆的輪詢不傳回判定。 | 會評估 |
+| ICMP 封包遺失率（%） | 裝置未回覆的 Ping 回送要求所佔的比例。 | 會評估 |
+| SNMP 遍歷是否成功 | 上一次 SNMP 遍歷是否成功。「否」即「SNMP failing」狀態：可以到達，但介面和清單已停止更新。 | 不評估 |
+| SNMP 回應時間（毫秒） | 遍歷的回應時間（毫秒），絕不是 Ping 的時間。 | 不評估 |
+| SNMP OID 值 | 一個 OID 傳回的值。 | 不評估 |
+| SNMP OID 是否存在 | OID 是否傳回值。 | 不評估 |
+| SNMP OID 速率（每秒） | 計數器 OID 自上次輪詢以來每秒增長的速度：計數器只增不減，所以應依此發出警示，而不是依它的值。讀取兩次之前不做判定。 | 不評估 |
+| SNMP 介面是否停擺 | 管理上已啟用的介面在運作上停擺時為 true。 | 不評估 |
+| SNMP 介面使用率（%） | 最繁忙介面的連結使用率。 | 不評估 |
+| SNMP 介面錯誤（每秒） | 最差介面的錯誤率。 | 不評估 |
+| SNMP Fibre Channel 計數器（每秒） | SAN 交換器連接埠的一個 Fibre Channel 計數器（CRC 錯誤、捨棄的訊框、額度遺失等）的每秒值，依範圍內最差的連接埠判斷；`*` 為每個連接埠發出一則警示。 | 不評估 |
+| SNMP 收發器未偵測到 | 曾有光模組的連接埠在仍啟用的情況下連續兩次輪詢都沒有回報光模組時為 true。 | 不評估 |
+| SNMP 收發器超出警報閾值 | 光模組的讀數達到或超過裝置回報的警報臨界值，或裝置標示了訊號遺失或發射器故障時為 true。 | 不評估 |
+| SNMP 收發器超出警告閾值 | 在警告臨界值上的相同判斷；超過警報臨界值的光模組也算在內。 | 不評估 |
+| SNMP 收發器 RX 功率下降（dB） | 光模組的接收光功率比過去 30 天中最佳的每日平均值低多少。 | 不評估 |
+| SNMP 收發器讀數 | 一個讀數（RX 或 TX 光功率（dBm）、溫度（°C）、供電電壓（V）或偏壓電流（mA））與你自己設定的值比較，用於不回報臨界值的裝置。範圍內任何光模組的任何通道符合即成立。 | 不評估 |
+| SNMP 表格值 | [SNMP 表格](#snmp-表格)的一欄，逐列檢查。範圍內任何一列符合即成立；Row `*` 會為每一列發出一個警示。 | 不評估 |
+| SNMP 表格列是否不健康 | 範圍內某一列的狀態超出其欄的健康值時為 true。Row `*` 會為每一列發出一個警示。 | 不評估 |
+| SNMP 表格列數 | 表格或範圍內的列有多少列。 | 不評估 |
+| 收到的 SNMP Trap（Trap OID） | 來自裝置、具有指定 OID 的 Trap 到達時成立。 | 由 Trap 觸發 |
+| SNMP Trap Varbind 值 | Trap 攜帶的值，或其中一個 varbind。 | 由 Trap 觸發 |
 
 在沒有執行遍歷的輪詢上，標示為「不評估」的條件不會傳回判定，而不是傳回失敗。當 SNMP 回應時間過長時建立事件的條件，不可能在只被 Ping 的裝置上觸發，所以被以遍歷為基礎的條件監看的僅 Ping 裝置永遠不會產生誤報。
 
@@ -986,7 +986,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 在 Docker 之外，低於 1024 的連接埠需要提升的權限：以該權限執行探測器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 設為高於 1024 的連接埠，並把裝置的 Trap 傳送到那裡。繫結失敗會被記錄到日誌中，且絕不會影響輪詢。
 
-`probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
+`probe-1` 是自行託管的 OneUptime 以 Docker Compose 執行的探測器，它使用伺服器本身的網路，沒有使用連接埠 162 的權限。請在 `config.env` 中設定 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，執行 `npm start`，並把裝置的 Trap 傳送到連接埠 1162。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 會關閉它的 Trap 接收器。
 
 接著把裝置的 Trap 目的地指向探測器；例如在 Cisco IOS 上：
 
@@ -1064,7 +1064,7 @@ Trap 會透過裝置清單進行比對：
 
 #### 範例：在 linkDown 時建立事件
 
-- **篩選器類型**：SNMP Trap Received (Trap OID)
+- **篩選器類型**：收到的 SNMP Trap（Trap OID）
 - **篩選條件**：等於
 - **值**：`1.3.6.1.6.3.1.1.5.3`
 

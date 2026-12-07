@@ -194,6 +194,20 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "**Variables ({{count}})**",
     // The project Invoices page's actions column: French says "Actions" too.
     "Actions",
+    /*
+     * OneUptime Health and Settings > Email (#12743): the French Dashboard
+     * writes each as English too (Dashboard/i18n/Progress/fr.json; SMS in
+     * Dashboard/i18n/SameAsEnglish.json).
+     */
+    "Versions",
+    "Configuration",
+    "Ping",
+    "OK",
+    "Version {{version}}",
+    "15 minutes",
+    "Services",
+    "Webhook",
+    "SMS",
   ],
   es: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -230,6 +244,12 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Italian Dashboard writes these as English too (its same-as-English list).
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   pt: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -244,6 +264,11 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    // The Portuguese Dashboard writes these as English (i18n/Progress/pt.json).
+    "Webhook",
+    "Ping",
+    "OK",
+    "{{count}} monitor",
   ],
   nl: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -266,6 +291,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
+    /*
+     * The Dutch Dashboard writes these as English too (its same-as-English
+     * list, Dashboard/i18n/Progress/nl.json): a global probe's check kinds,
+     * the Network page's OK, an alert destination's kind, one monitor.
+     */
+    "Ping",
+    "Browser",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   da: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -289,6 +324,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    /*
+     * As the Danish Dashboard writes them (Dashboard/i18n/Progress/da.json):
+     * a Network & domains row's and a capacity plan fit's state, the alert
+     * destination kind (#12789), and a diagnostic log line's reference.
+     */
+    "OK",
+    "Webhook",
+    "Reference {{reference}}",
+    // Danish's one form, as the Dashboard writes "{{count}} monitors_one".
+    "{{count}} monitor",
   ],
   no: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
@@ -305,6 +350,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     "Shard",
     "Shard {{shard}}",
+    /*
+     * The Norwegian Dashboard says these as English too: App, OK, Webhook
+     * and {{count}} monitor in its i18n/Progress/no.json, and Global Runner
+     * in src/Locales/no.json.
+     */
+    "App",
+    "Global Runner",
+    "OK",
+    "Webhook",
+    "{{count}} monitor",
   ],
   sv: [
     "Version",
@@ -321,6 +376,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    // Swedish's Dashboard writes these as English too (Dashboard/i18n/Progress/sv.json).
+    "Webhook",
+    "OK",
+    "{{count}} monitor",
   ],
   ru: [
     "Twilio Account SID",
@@ -329,15 +388,31 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Client ID",
     "Enterprise",
   ],
-  ja: ["App ID", "Enterprise"],
-  ko: ["Enterprise"],
-  "zh-CN": ["Bot Token", "Facebook App Secret"],
+  ja: ["App ID", "Enterprise", "Webhook"],
+  ko: [
+    "Enterprise",
+    /*
+     * An alert destination's field for another OneUptime: the Korean
+     * Dashboard writes "OneUptime URL" as English in its sentences too.
+     */
+    "OneUptime URL",
+  ],
+  "zh-CN": [
+    "Bot Token",
+    "Facebook App Secret",
+    // Where outage notifications go: the zh-CN Dashboard writes Webhook too.
+    "Webhook",
+  ],
   "zh-TW": [
     "OAuth Client ID",
     "OAuth Scope",
     "Bot Token",
     "Facebook App Secret",
     "App ID",
+    // The zh-TW Dashboard writes them as English too (i18n/Progress/zh-TW.json).
+    "Webhook",
+    "OK",
+    "Ping",
   ],
   hi: [
     "Twilio Account SID",
@@ -349,7 +424,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
   ],
   fa: [],
-  ar: [],
+  ar: [
+    // A global probe's check on the Fleet card, as the Arabic Dashboard words it.
+    "Ping",
+  ],
 };
 
 /*
@@ -417,6 +495,8 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "⌘ / Ctrl + ↵",
     "Signal",
     "Parent",
+    // Background Queues (#12743): the French Dashboard says "Workers" too.
+    "Workers",
   ],
   es: ["{{count}} monitors_one", "Shards", "Worker", "Heap", "⌘ / Ctrl + ↵"],
   it: [

@@ -563,7 +563,7 @@ Sidene folk har åpne, følger postene de viser gjennom direkteoppdateringer.
 | `oneuptime.realtime.rooms.active` | Måler | `1` | — | Typer poster de følger nå |
 | `oneuptime.realtime.pending_events` | Måler | `1` | — | Endringer som venter nå på å bli sendt |
 | `oneuptime.realtime.join.count` | Teller | `1` | `oneuptime.realtime.outcome` | Forespørsler om å følge poster, etter utfall |
-| `oneuptime.realtime.connection.count` | Counter | `1` | `oneuptime.realtime.transport` | Live updates connections, by the transport they opened on (`websocket`, `polling`), and long-polling ones that moved to WebSocket (`upgraded`) |
+| `oneuptime.realtime.connection.count` | Teller | `1` | `oneuptime.realtime.transport` | Tilkoblinger for direkteoppdateringer, etter transporten de åpnet på (`websocket`, `polling`), og long-polling-tilkoblinger som gikk over til WebSocket (`upgraded`) |
 | `oneuptime.realtime.event.count` | Teller | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Endringer satt i kø, sendt eller forkastet, etter tabell, type endring og utfall |
 | `oneuptime.realtime.cluster.rpc.duration` | Histogram | `ms` | `oneuptime.realtime.outcome` | Hvor lang tid serverne brukte på å finne ut av hverandre hvem som følger en endring |
 | `oneuptime.realtime.cluster.rpc.timeout.count` | Teller | `1` | — | Av dem, de som fikk tidsavbrudd |
