@@ -1475,7 +1475,8 @@ browsers of synthetic monitors included: see
 Before that value, these lists were the way, and an install that uses them
 keeps working: an entry of the same name, or a mount at the same path, wins
 over the one `ssl.trustedCaBundle` adds. They also reach the pods that
-`ssl.trustedCaBundle` leaves out: pgbouncer, test-server and the e2e cron.
+`ssl.trustedCaBundle` leaves out, which do not run OneUptime's code:
+pgbouncer and vLLM.
 
 OneUptime's services are Node.js, so pointing `NODE_EXTRA_CA_CERTS` at a
 mounted bundle is enough for every outbound TLS call — webhooks, SMTP, custom
@@ -2023,10 +2024,11 @@ ssl:
 
 Then run `helm upgrade`. The chart mounts the certificates, read-only, in
 every pod that runs OneUptime's code: the app, worker, telemetry writer,
-ingest, nginx, home, the migrate Job, the global Runner and the probes. It
-points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your certificate
-authorities besides the public ones: for email, single sign-on, webhooks, AI
-providers, Let's Encrypt or your own ACME server (see
+ingest, nginx, home, the test server, the migrate Job, the
+`ENCRYPTION_SECRET` rotation Job, the e2e cron, the global Runner and the
+probes. It points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your
+certificate authorities besides the public ones: for email, single sign-on,
+webhooks, AI providers, Let's Encrypt or your own ACME server (see
 [Order certificates from another ACME server, or over DNS](#order-certificates-from-another-acme-server-or-over-dns)),
 and every monitor. As they start, the probes also give them to the browsers
 of synthetic monitors.
