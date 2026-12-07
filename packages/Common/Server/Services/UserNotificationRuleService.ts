@@ -4947,8 +4947,8 @@ export class Service extends ProjectReferencesService<Model> {
    * reach the most people for no money and no billing surprise, and there is
    * no reason to pick between them, so a user who has several gets all of them. Only a
    * user with none of these is worth spending on, and then just once, in
-   * escalating-intrusiveness order. Slack and Microsoft Teams count only while
-   * the project's connection to them works (#13053).
+   * escalating-intrusiveness order. Slack, Microsoft Teams and Mattermost
+   * count only while the project's connection to them works (#13053, #13055).
    *
    * Paid channels are additionally gated on the project's own enable flags.
    * SmsService and CallService enforce those at send time, but WhatsApp and
@@ -5061,33 +5061,6 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-    /*
-     * A person's Slack or Microsoft Teams method reaches nobody while the
-     * project's connection to that workspace is not working (#12939): Slack
-     * uninstalled, its token revoked. The method is kept, still verified,
-     * for when a Project Admin connects again, and skipped here, so the
-     * fallback goes on to what does reach the person - a paid channel when
-     * nothing else is left (#13053).
-     */
-    const notWorking: ReadonlySet<WorkspaceType> =
-      userSlack || userMicrosoftTeams
-        ? await this.getNotWorkingWorkspaceTypes(options.projectId)
-        : new Set<WorkspaceType>();
-
-    if (userSlack && !notWorking.has(WorkspaceType.Slack)) {
-      const rule: Model = this.buildUnsavedFallbackRule(options);
-      rule.userSlack = userSlack;
-      rule.userSlackId = userSlack.id!;
-      chosen.push({ channelName: "Slack", rule: rule });
-    }
-
-    if (userMicrosoftTeams && !notWorking.has(WorkspaceType.MicrosoftTeams)) {
-      const rule: Model = this.buildUnsavedFallbackRule(options);
-      rule.userMicrosoftTeams = userMicrosoftTeams;
-      rule.userMicrosoftTeamsId = userMicrosoftTeams.id!;
-      chosen.push({ channelName: "Microsoft Teams", rule: rule });
-    }
-
     const userMattermost: UserMattermost | null =
       await UserMattermostService.findOneBy({
         query: {
@@ -5106,7 +5079,34 @@ export class Service extends ProjectReferencesService<Model> {
         },
       });
 
-    if (userMattermost) {
+    /*
+     * A person's Slack, Microsoft Teams or Mattermost method reaches nobody
+     * while the project's connection to that workspace is not working
+     * (#12939, #13055): Slack uninstalled, a token revoked. The method is
+     * kept, still verified, for when a Project Admin connects again, and
+     * skipped here, so the fallback goes on to what does reach the person -
+     * a paid channel when nothing else is left (#13053).
+     */
+    const notWorking: ReadonlySet<WorkspaceType> =
+      userSlack || userMicrosoftTeams || userMattermost
+        ? await this.getNotWorkingWorkspaceTypes(options.projectId)
+        : new Set<WorkspaceType>();
+
+    if (userSlack && !notWorking.has(WorkspaceType.Slack)) {
+      const rule: Model = this.buildUnsavedFallbackRule(options);
+      rule.userSlack = userSlack;
+      rule.userSlackId = userSlack.id!;
+      chosen.push({ channelName: "Slack", rule: rule });
+    }
+
+    if (userMicrosoftTeams && !notWorking.has(WorkspaceType.MicrosoftTeams)) {
+      const rule: Model = this.buildUnsavedFallbackRule(options);
+      rule.userMicrosoftTeams = userMicrosoftTeams;
+      rule.userMicrosoftTeamsId = userMicrosoftTeams.id!;
+      chosen.push({ channelName: "Microsoft Teams", rule: rule });
+    }
+
+    if (userMattermost && !notWorking.has(WorkspaceType.Mattermost)) {
       const rule: Model = this.buildUnsavedFallbackRule(options);
       rule.userMattermost = userMattermost;
       rule.userMattermostId = userMattermost.id!;

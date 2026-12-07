@@ -1052,6 +1052,40 @@ describe("UserNotificationRuleService.executeFallbackNotification", () => {
       expect(projectFindSpy).not.toHaveBeenCalled();
     });
 
+    /*
+     * #13055: a Mattermost connection whose bot's token was revoked is
+     * marked not working too, and its people's Mattermost methods reach
+     * nobody through it.
+     */
+    test("a Mattermost account on a connection that is not working is skipped: SMS pages them instead", async () => {
+      mattermostFindSpy.mockResolvedValue(makeVerifiedMattermost() as never);
+      notWorkingSpy.mockResolvedValue(
+        new Set<WorkspaceType>([WorkspaceType.Mattermost]) as never,
+      );
+      giveResponderEveryPaidMethod();
+      projectFindSpy.mockResolvedValue(
+        makeProject({ [SMS_FLAG]: true }) as never,
+      );
+
+      const result: FallbackNotificationResult = await runFallback();
+
+      expect(result.channelsUsed).toEqual(["SMS"]);
+      expect(notWorkingSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test("a Mattermost account on a connection that works is used, and the connections are read once", async () => {
+      mattermostFindSpy.mockResolvedValue(makeVerifiedMattermost() as never);
+      notWorkingSpy.mockResolvedValue(
+        new Set<WorkspaceType>([WorkspaceType.Slack]) as never,
+      );
+
+      const result: FallbackNotificationResult = await runFallback();
+
+      expect(result.channelsUsed).toEqual(["Mattermost"]);
+      expect(notWorkingSpy).toHaveBeenCalledTimes(1);
+      expect(projectFindSpy).not.toHaveBeenCalled();
+    });
+
     test("connections that cannot be read leave Slack as it was, and are logged", async () => {
       slackFindSpy.mockResolvedValue(makeVerifiedSlack() as never);
       notWorkingSpy.mockRejectedValue(new Error("Postgres is away") as never);
@@ -1062,7 +1096,7 @@ describe("UserNotificationRuleService.executeFallbackNotification", () => {
       expect(logger.error).toHaveBeenCalled();
     });
 
-    test("the connections are not read for somebody with neither Slack nor Microsoft Teams", async () => {
+    test("the connections are not read for somebody with no Slack, Microsoft Teams or Mattermost account", async () => {
       emailFindSpy.mockResolvedValue(makeVerifiedEmail() as never);
 
       await runFallback();
