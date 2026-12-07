@@ -418,7 +418,7 @@ SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 
 憑證必須涵蓋 `HOST`：它的名稱，或萬用字元，例如 `*.example.com`。兩個路徑都以 `./certs/` 開頭：Docker Compose 會以唯讀方式把該資料夾掛載到 ingress 中，而不會掛載此伺服器的其他任何資料夾。在這些設定推出之前建立的 `config.env` 沒有這幾行：`npm run update` 會加上它們。
 
-#### Restart with the new settings
+#### 以新的憑證設定重新啟動
 
 ```bash
 npm start
@@ -426,7 +426,7 @@ npm start
 
 `npm start` 會先像 ingress 一樣檢查這些檔案。當檔案遺失、金鑰不屬於該憑證、憑證未涵蓋 `HOST`、已過期或排在它的憑證鏈之後，以及 `PROVISION_SSL=true` 會另外為 `HOST` 申請一張憑證時，它會停止。它會說明要變更什麼；沒有問題時，則說明 `HOST` 使用哪張憑證提供服務。`npm run doctor` 也會說明相同的內容。
 
-#### Open your instance over HTTPS
+#### 開啟你的執行個體並查看你的憑證
 
 開啟 `https://oneuptime.example.com`。你的瀏覽器會顯示你的憑證。
 :::
