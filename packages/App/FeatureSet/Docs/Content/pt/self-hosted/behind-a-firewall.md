@@ -91,6 +91,7 @@ Os botões, os menus e os comandos das mensagens deles chamam o seu servidor a p
 ## Próximos passos
 
 :::cards
+- [Integração com Telegram](/docs/self-hosted/telegram-integration): Conecte um bot do Telegram com polling sem configuração ou com um webhook.
 - [Integração do Twilio](/docs/self-hosted/twilio-integration): SMS e chamadas pela sua própria conta do Twilio.
 - [Notificações push](/docs/self-hosted/push-notifications): O relay de push, e o que o seu servidor e os celulares alcançam.
 - [Visão geral dos aplicativos](/docs/mobile-desktop-apps/index): Conecte o app OneUptime On-Call ao seu servidor.

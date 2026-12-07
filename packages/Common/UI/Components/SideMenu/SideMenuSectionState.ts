@@ -365,6 +365,7 @@ export function entriesInMenuChildren(
       entries.push({
         link: childProps.link,
         activeRoute: childProps.activeRoute,
+        activeRoutes: childProps.activeRoutes,
         subItemLink: childProps.subItemLink,
       });
     }

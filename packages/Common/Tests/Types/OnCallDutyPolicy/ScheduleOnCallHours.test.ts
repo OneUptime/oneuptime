@@ -16,6 +16,7 @@ import ScheduleOnCallHours, {
 import ScheduleResolution from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
 import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import StartAndEndTime from "../../../Types/Time/StartAndEndTime";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import {
   dailyRestriction,
   noRestriction,
@@ -1016,8 +1017,8 @@ describe("ScheduleOnCallHours - inside and outside the hours", () => {
       const pick: () => Array<OnCallHoursWindow> = () => {
         const windows: Array<OnCallHoursWindow> = [];
         for (let index: number = 0; index < 6; index++) {
-          const start: number = Math.floor(random() * 200);
-          windows.push(minutes(start, start + 1 + Math.floor(random() * 40)));
+          const start: number = random(200);
+          windows.push(minutes(start, start + 1 + random(40)));
         }
         return ScheduleOnCallHours.join(windows);
       };

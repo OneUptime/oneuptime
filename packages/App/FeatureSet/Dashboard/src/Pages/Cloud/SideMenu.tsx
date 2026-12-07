@@ -142,6 +142,11 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.CLOUD_COST_GROUPS] as Route,
             ),
           },
+          activeRoutes: [
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.CLOUD_COST_GROUP_VIEW] as Route,
+            ),
+          ],
           icon: IconProp.RectangleStack,
         },
         {

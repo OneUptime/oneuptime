@@ -38,9 +38,13 @@ import {
   AskAiRatingsSummary,
   DocsFeedbackReason,
   FeedbackQuestionDecision,
+  NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES,
   PRODUCT_FEEDBACK_DETAILS_WINDOW_MINUTES,
+  PRODUCT_FEEDBACK_HARD_SCORE,
   PRODUCT_FEEDBACK_RETENTION_IN_DAYS,
+  PRODUCT_FEEDBACK_SEARCH_MAX_LENGTH,
   PRODUCT_FEEDBACK_SUMMARY_DAYS,
+  PRODUCT_FEEDBACK_TOPIC_MAX_LENGTH,
   ProductFeedbackAdminSummary,
   ProductFeedbackKind,
   ProductFeedbackListItem,
@@ -607,13 +611,104 @@ export class Service extends DatabaseService<Model> {
     return deleted > 0;
   }
 
-  // One page of answers, newest first, of one kind or every kind.
+  // One page of answers, newest first, with optional kind, topic, comment, attention and search filters.
   public async getAdminList(data: {
     kind: ProductFeedbackKind | null;
     skip: number;
     limit: number;
+    topic?: string | null | undefined;
+    onlyWithDetails?: boolean | undefined;
+    onlyNeedsAttention?: boolean | undefined;
+    search?: string | null | undefined;
   }): Promise<ProductFeedbackListPage> {
-    const query: JSONObject = data.kind ? { kind: data.kind } : {};
+    const query: JSONObject = {};
+
+    if (data.kind) {
+      query["kind"] = data.kind;
+    }
+
+    const topic: string = (data.topic || "")
+      .trim()
+      .slice(0, PRODUCT_FEEDBACK_TOPIC_MAX_LENGTH);
+
+    if (topic) {
+      query["topic"] = topic;
+    }
+
+    if (data.onlyWithDetails) {
+      query["details"] = QueryHelper.notNull();
+    }
+
+    const compoundConditions: Array<{
+      columnName?: string | undefined;
+      condition: ReturnType<typeof QueryHelper.anyOfConditions>;
+    }> = [];
+
+    if (data.onlyNeedsAttention) {
+      compoundConditions.push({
+        condition: QueryHelper.anyOfConditions([
+          {
+            columnName: "score",
+            condition: QueryHelper.lessThanEqualTo(PRODUCT_FEEDBACK_HARD_SCORE),
+          },
+          {
+            columnName: "isPositive",
+            condition: QueryHelper.isFalse(),
+          },
+          {
+            condition: QueryHelper.allOfConditions([
+              {
+                columnName: "kind",
+                condition: QueryHelper.equalTo(ProductFeedbackKind.General),
+              },
+              {
+                columnName: "topic",
+                condition: QueryHelper.any([
+                  ...NEEDS_ATTENTION_GIVE_FEEDBACK_CATEGORIES,
+                ]),
+              },
+            ]),
+          },
+        ]),
+      });
+    }
+
+    const search: string = (data.search || "")
+      .trim()
+      .slice(0, PRODUCT_FEEDBACK_SEARCH_MAX_LENGTH);
+
+    if (search) {
+      compoundConditions.push({
+        condition: QueryHelper.anyOfConditions([
+          {
+            columnName: "details",
+            condition: QueryHelper.search(search),
+          },
+          {
+            columnName: "topic",
+            condition: QueryHelper.search(search),
+          },
+          {
+            columnName: "page",
+            condition: QueryHelper.search(search),
+          },
+          {
+            columnName: "productVersion",
+            condition: QueryHelper.search(search),
+          },
+          {
+            columnName: "reason",
+            condition: QueryHelper.search(search),
+          },
+        ]),
+      });
+    }
+
+    if (compoundConditions.length === 1) {
+      query["_id"] = compoundConditions[0]!.condition;
+    } else if (compoundConditions.length > 1) {
+      query["_id"] = QueryHelper.allOfConditions(compoundConditions);
+    }
 
     const [answers, count] = await Promise.all([
       this.findBy({

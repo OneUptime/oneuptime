@@ -36,7 +36,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.HEALTH_MIGRATIONS]: new Route(`/admin/health/migrations`),
   [PageMap.HEALTH_SUPPORT_BUNDLE]: new Route(`/admin/health/support-bundle`),
   [PageMap.LOGOUT]: new Route(`/admin/logout`),
-  [PageMap.SETTINGS]: new Route(`/admin/settings/host`),
+  /*
+   * Settings opens on Authentication, the first entry of the Settings side
+   * menu. Legacy /admin/settings and /admin/settings/host redirect here in
+   * App.tsx so existing bookmarks and links keep working (#13011).
+   */
+  [PageMap.SETTINGS]: new Route(`/admin/settings/authentication`),
 
   [PageMap.PROJECTS]: new Route(`/admin/projects`),
   // Every project's telemetry usage, heaviest first.

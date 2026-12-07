@@ -901,7 +901,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
       enableAiInsights: false,
       enableInsightFixTasks: false,
       enableAi: true,
-      enableAutomaticProfileRemediation: true,
+      enableProfileInsights: true,
+      enableAutomaticProfileRemediation: false,
       ...overrides,
     } as unknown as Project;
   }
@@ -929,7 +930,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     });
     const neither: Project = laneProject({
       id: new ObjectID("00000000-0000-4000-8000-000000000003"),
-      enableAutomaticProfileRemediation: false,
+      enableProfileInsights: false,
+      enableAutomaticProfileRemediation: true,
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
@@ -945,6 +947,7 @@ describe("InsightScanner — the telemetry AI lanes", () => {
       expect.objectContaining({
         select: expect.objectContaining({
           enableAiInsights: true,
+          enableProfileInsights: true,
           enableAutomaticProfileRemediation: true,
           enableAi: true,
         }),
@@ -976,17 +979,14 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     ]);
     expect(types(laneProject(), QUARTER_PAST)).toEqual([]);
     expect(
-      types(
-        laneProject({ enableAutomaticProfileRemediation: false }),
-        ON_THE_HOUR,
-      ),
+      types(laneProject({ enableProfileInsights: false }), ON_THE_HOUR),
     ).toEqual([]);
 
     // AI Insights' own detectors are its switch's alone.
     const watching: Array<AIInsightType> = types(
       laneProject({
         enableAiInsights: true,
-        enableAutomaticProfileRemediation: false,
+        enableProfileInsights: false,
       }),
       ON_THE_HOUR,
     );
@@ -994,7 +994,7 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     expect(watching.length).toBeGreaterThan(0);
   });
 
-  test("Traces' three detectors run on its tick while its switch is on - apart from the Profiler's", () => {
+  test("Traces' three detectors run on its tick while its insights switch is on - apart from the Profiler's", () => {
     const types: (project: Project, now: Date) => Array<AIInsightType> = (
       project: Project,
       now: Date,
@@ -1007,8 +1007,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     };
 
     const tracesOnly: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticTraceRemediation: true,
+      enableProfileInsights: false,
+      enableTraceInsights: true,
     });
 
     expect(types(tracesOnly, ON_THE_HOUR)).toEqual([
@@ -1019,10 +1019,7 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     expect(types(tracesOnly, QUARTER_PAST)).toEqual([]);
 
     expect(
-      types(
-        laneProject({ enableAutomaticTraceRemediation: true }),
-        ON_THE_HOUR,
-      ),
+      types(laneProject({ enableTraceInsights: true }), ON_THE_HOUR),
     ).toEqual([
       AIInsightType.ProfileHotspot,
       AIInsightType.TraceFailingOperation,
@@ -1031,7 +1028,7 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     ]);
   });
 
-  test("Logs' three detectors run on its tick while its switch is on - apart from the other lanes'", () => {
+  test("Logs' three detectors run on its tick while its insights switch is on - apart from the other lanes'", () => {
     const types: (project: Project, now: Date) => Array<AIInsightType> = (
       project: Project,
       now: Date,
@@ -1044,8 +1041,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     };
 
     const logsOnly: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticLogRemediation: true,
+      enableProfileInsights: false,
+      enableLogInsights: true,
     });
 
     expect(types(logsOnly, ON_THE_HOUR)).toEqual([
@@ -1058,8 +1055,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     expect(
       types(
         laneProject({
-          enableAutomaticTraceRemediation: true,
-          enableAutomaticLogRemediation: true,
+          enableTraceInsights: true,
+          enableLogInsights: true,
         }),
         ON_THE_HOUR,
       ),
@@ -1074,10 +1071,10 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     ]);
   });
 
-  test("a project with only Logs' switch on is listed, read with every lane's switch", async () => {
+  test("a project with only Logs' insights switch on is listed, read with every lane's switches", async () => {
     const logsOnly: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticLogRemediation: true,
+      enableProfileInsights: false,
+      enableLogInsights: true,
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
@@ -1090,6 +1087,9 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
+          enableProfileInsights: true,
+          enableTraceInsights: true,
+          enableLogInsights: true,
           enableAutomaticProfileRemediation: true,
           enableAutomaticTraceRemediation: true,
           enableAutomaticLogRemediation: true,
@@ -1114,8 +1114,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
         waitingForVerdict: 0,
       });
     const project: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticLogRemediation: true,
+      enableProfileInsights: false,
+      enableLogInsights: true,
     });
 
     await InsightScanner.scanProjectForInsights(project);
@@ -1128,10 +1128,10 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     });
   });
 
-  test("a project with only Traces' switch on is listed, read with every lane's switch", async () => {
+  test("a project with only Traces' insights switch on is listed, read with every lane's switches", async () => {
     const tracesOnly: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticTraceRemediation: true,
+      enableProfileInsights: false,
+      enableTraceInsights: true,
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
@@ -1144,6 +1144,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
+          enableProfileInsights: true,
+          enableTraceInsights: true,
           enableAutomaticProfileRemediation: true,
           enableAutomaticTraceRemediation: true,
         }),
@@ -1167,8 +1169,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
         waitingForVerdict: 0,
       });
     const project: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticTraceRemediation: true,
+      enableProfileInsights: false,
+      enableTraceInsights: true,
     });
 
     await InsightScanner.scanProjectForInsights(project);
@@ -1181,7 +1183,7 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     });
   });
 
-  test("Metrics' four detectors run on its tick while its switch is on - apart from the other lanes'", () => {
+  test("Metrics' four detectors run on its tick while its insights switch is on - apart from the other lanes'", () => {
     const types: (project: Project, now: Date) => Array<AIInsightType> = (
       project: Project,
       now: Date,
@@ -1194,8 +1196,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     };
 
     const metricsOnly: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticMetricRemediation: true,
+      enableProfileInsights: false,
+      enableMetricInsights: true,
     });
 
     expect(types(metricsOnly, ON_THE_HOUR)).toEqual([
@@ -1211,18 +1213,18 @@ describe("InsightScanner — the telemetry AI lanes", () => {
       types(
         laneProject({
           enableAiInsights: true,
-          enableAutomaticProfileRemediation: false,
-          enableAutomaticMetricRemediation: false,
+          enableProfileInsights: false,
+          enableMetricInsights: false,
         }),
         ON_THE_HOUR,
       ),
     ).not.toContain(AIInsightType.MetricHighCardinality);
   });
 
-  test("a project with only Metrics' switch on is listed, read with every lane's switch", async () => {
+  test("a project with only Metrics' insights switch on is listed, read with every lane's switches", async () => {
     const metricsOnly: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticMetricRemediation: true,
+      enableProfileInsights: false,
+      enableMetricInsights: true,
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
@@ -1235,6 +1237,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
+          enableTraceInsights: true,
+          enableMetricInsights: true,
           enableAutomaticTraceRemediation: true,
           enableAutomaticMetricRemediation: true,
         }),
@@ -1258,8 +1262,8 @@ describe("InsightScanner — the telemetry AI lanes", () => {
         waitingForVerdict: 0,
       });
     const project: Project = laneProject({
-      enableAutomaticProfileRemediation: false,
-      enableAutomaticMetricRemediation: true,
+      enableProfileInsights: false,
+      enableMetricInsights: true,
     });
 
     await InsightScanner.scanProjectForInsights(project);
@@ -1315,6 +1319,7 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     await InsightScanner.scanProjectForInsights(
       laneProject({
         enableAiInsights: true,
+        enableProfileInsights: false,
         enableAutomaticProfileRemediation: false,
       }),
     );
@@ -1417,6 +1422,7 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
       enableAiInsights: false,
       enableInsightFixTasks: true,
       enableAi: true,
+      enableExceptionInsights: true,
       enableAutomaticExceptionRemediation: true,
       ...overrides,
     } as unknown as Project;
@@ -1457,6 +1463,7 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
+          enableExceptionInsights: true,
           enableAutomaticExceptionRemediation: true,
           enableAiInsights: true,
         }),
@@ -1464,7 +1471,7 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
     );
   });
 
-  test("its three detectors run on every look while its switch is on", () => {
+  test("its three detectors run on every look while its insights switch is on", () => {
     for (const now of [
       new Date("2026-10-24T09:00:04.000Z"),
       QUARTER_PAST,
@@ -1479,7 +1486,7 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
 
     expect(
       detectorTypes(
-        exceptionsProject({ enableAutomaticExceptionRemediation: false }),
+        exceptionsProject({ enableExceptionInsights: false }),
         QUARTER_PAST,
       ),
     ).toEqual([]);
@@ -1498,11 +1505,11 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
     expect(types).toContain(AIInsightType.ErrorLogSpike);
   });
 
-  test("with Exceptions' switch off, AI Insights still finds new and spiking exceptions - and no missing stack traces", () => {
+  test("with Exceptions' insights switch off, AI Insights still finds new and spiking exceptions - and no missing stack traces", () => {
     const types: Array<AIInsightType> = detectorTypes(
       exceptionsProject({
         enableAiInsights: true,
-        enableAutomaticExceptionRemediation: false,
+        enableExceptionInsights: false,
       }),
       QUARTER_PAST,
     );
@@ -1583,6 +1590,7 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
     await InsightScanner.scanProjectForInsights(
       exceptionsProject({
         enableAiInsights: true,
+        enableExceptionInsights: false,
         enableAutomaticExceptionRemediation: false,
       }),
     );
@@ -1591,7 +1599,7 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
     expect(sweepLane).not.toHaveBeenCalled();
   });
 
-  test("AI Insights' re-triage and re-fix sweeps leave exceptions alone while the lane works on them, and sweep them while it does not", async () => {
+  test("AI Insights' re-triage and re-fix sweeps leave exceptions alone while the lane handles them, and sweep them while it does not", async () => {
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(QUARTER_PAST);
     jest
       .spyOn(InsightDetectors, "getAllDetectors")
@@ -1639,9 +1647,30 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
       expect(excluded).toContain(AIInsightType.ExceptionMissingStackTrace);
     }
 
+    /*
+     * With insights on and Exceptions PR fixing off, untriaged sweep excludes
+     * them (Exceptions lane triages them) while fix re-sweep leaves them for
+     * AI Insights' explicit opt-in switch.
+     */
+    const [untriagedExcluded, unroutedFixExcluded] = await sweptTypes(
+      exceptionsProject({
+        enableAiInsights: true,
+        enableExceptionInsights: true,
+        enableAutomaticExceptionRemediation: false,
+      }),
+    );
+    expect(untriagedExcluded).toContain(AIInsightType.NewException);
+    expect(unroutedFixExcluded).not.toContain(
+      `"${AIInsightType.NewException}"`,
+    );
+    expect(unroutedFixExcluded).toContain(
+      AIInsightType.ExceptionMissingStackTrace,
+    );
+
     for (const excluded of await sweptTypes(
       exceptionsProject({
         enableAiInsights: true,
+        enableExceptionInsights: false,
         enableAutomaticExceptionRemediation: false,
       }),
     )) {

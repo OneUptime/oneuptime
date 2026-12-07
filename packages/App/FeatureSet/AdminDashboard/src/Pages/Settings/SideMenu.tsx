@@ -40,6 +40,10 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_AUTHENTICATION] as Route,
             ),
           }}
+          activeRoutes={[
+            new Route("/admin/settings"),
+            new Route("/admin/settings/host"),
+          ]}
           icon={IconProp.Lock}
         />
         {/*
@@ -56,6 +60,14 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.SETTINGS_SSO] as Route,
             ),
           }}
+          activeRoutes={[
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_GLOBAL_SSO_VIEW] as Route,
+            ),
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_GLOBAL_OIDC_VIEW] as Route,
+            ),
+          ]}
           icon={IconProp.ShieldCheck}
         />
         {EnterpriseAuthSettingsItems ? <EnterpriseAuthSettingsItems /> : <></>}

@@ -331,11 +331,11 @@ export default class InsightScanner {
     );
   }
 
-  // Whether the scan has anything to do for the project: AI Insights, or a lane, on.
+  // Whether the scan has anything to do for the project: AI Insights, or a lane's insights, on.
   public static isScanned(project: Project): boolean {
     return (
       project.enableAiInsights === true ||
-      TelemetryAiRules.getLanesOn(project).length > 0
+      TelemetryAiRules.getLanesWithInsightsOn(project).length > 0
     );
   }
 
@@ -357,7 +357,8 @@ export default class InsightScanner {
     };
 
     for (const lane of TELEMETRY_AI_LANE_LIST) {
-      select[TELEMETRY_AI_LANES[lane].switchColumn] = true;
+      select[TELEMETRY_AI_LANES[lane].insightsSwitchColumn] = true;
+      select[TELEMETRY_AI_LANES[lane].fixSwitchColumn] = true;
     }
 
     return await ProjectService.findBy({
@@ -400,7 +401,7 @@ export default class InsightScanner {
         ? InsightDetectors.getAllDetectors()
         : [];
 
-    for (const lane of TelemetryAiRules.getLanesOn(project)) {
+    for (const lane of TelemetryAiRules.getLanesWithInsightsOn(project)) {
       if (isLookDue(InsightScanner.getLaneLook(lane))) {
         detectors.push(...InsightDetectors.getTelemetryAiDetectors(lane));
       }
@@ -456,7 +457,7 @@ export default class InsightScanner {
       }
     }
 
-    for (const lane of TelemetryAiRules.getLanesOn(data.project)) {
+    for (const lane of TelemetryAiRules.getLanesWithInsightsOn(data.project)) {
       addLook(InsightScanner.getLaneLook(lane));
     }
 
@@ -574,7 +575,7 @@ export default class InsightScanner {
      * findings: what OneUptime AI does with each open problem, as the
      * lane's AI rules say.
      */
-    for (const lane of TelemetryAiRules.getLanesOn(project)) {
+    for (const lane of TelemetryAiRules.getLanesWithInsightsOn(project)) {
       if (!isLookDue(InsightScanner.getLaneLook(lane))) {
         continue;
       }
@@ -778,9 +779,9 @@ export default class InsightScanner {
       const unrouted: Array<AIInsight> = await AIInsightService.findBy({
         query: {
           projectId: projectId,
-          // A telemetry lane's problems are fixed as its rules say.
+          // A telemetry lane's problems are fixed by the lane while its fix switch is on.
           insightType: QueryHelper.notIn(
-            TelemetryAiRules.getInsightTypesWorkedOn(project),
+            TelemetryAiRules.getInsightTypesFixedByLanes(project),
           ),
           status: AIInsightStatus.ActionRequired,
           classification: ExceptionAIClassification.CodeFault,

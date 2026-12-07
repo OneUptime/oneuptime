@@ -91,6 +91,7 @@ Buttons, menus and commands on their messages call your server, from addresses n
 ## Next steps
 
 :::cards
+- [Telegram Integration](/docs/self-hosted/telegram-integration): Connect a Telegram bot with zero-config polling or a webhook.
 - [Twilio Integration](/docs/self-hosted/twilio-integration): SMS and calls through your own Twilio account.
 - [Push Notifications](/docs/self-hosted/push-notifications): The push relay, and what your server and phones reach.
 - [Apps Overview](/docs/mobile-desktop-apps/index): Connect the OneUptime On-Call app to your server.

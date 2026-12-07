@@ -397,7 +397,10 @@ describe("InsightFixRouting.routeInsightFix", () => {
     const result: InsightFixRoutingResult =
       await InsightFixRouting.routeInsightFix({
         insight: makeLatencyInsight(),
-        project: makeProject({ enableAutomaticTraceRemediation: true }),
+        project: makeProject({
+          enableTraceInsights: true,
+          enableAutomaticTraceRemediation: true,
+        }),
       });
 
     expect(result).toEqual({});
@@ -406,7 +409,7 @@ describe("InsightFixRouting.routeInsightFix", () => {
     expect(budget).not.toHaveBeenCalled();
   });
 
-  test("latency: routed as before while Traces' AI section is off", async () => {
+  test("latency: routed as before while Traces' automatic PR switch is off (even with read-only trace insights on)", async () => {
     mockBudgetAllowed(true);
     const createFromFindings: jest.SpyInstance = jest
       .spyOn(FixPerformanceTaskTrigger, "createPerformanceFixTaskFromFindings")
@@ -416,7 +419,10 @@ describe("InsightFixRouting.routeInsightFix", () => {
     const result: InsightFixRoutingResult =
       await InsightFixRouting.routeInsightFix({
         insight: makeLatencyInsight(),
-        project: makeProject({ enableAutomaticTraceRemediation: false }),
+        project: makeProject({
+          enableTraceInsights: true,
+          enableAutomaticTraceRemediation: false,
+        }),
       });
 
     expect(result).toEqual({ fixAiRunId: fixRunId });
