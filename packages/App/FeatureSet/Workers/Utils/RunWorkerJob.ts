@@ -3,6 +3,7 @@ import UnknownWorkerJob from "./UnknownWorkerJob";
 import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import QueueJobContext from "Common/Server/Utils/QueueJobContext";
 import logger from "Common/Server/Utils/Logger";
 
 export default async function runWorkerJob(
@@ -19,11 +20,19 @@ export default async function runWorkerJob(
   const handler: WorkerJobFunction = JobDictionary.getJobFunction(job.name);
 
   try {
-    await QueueWorker.runJobWithTimeout(
-      JobDictionary.getTimeoutInMs(job.name),
-      // The job hears its time limit run out, and stops (JobDeadline).
-      async (deadline: JobDeadline): Promise<void> => {
-        await handler(job, deadline);
+    await QueueJobContext.runIfAbsent(
+      {
+        queueName,
+        job,
+      },
+      async (): Promise<void> => {
+        await QueueWorker.runJobWithTimeout(
+          JobDictionary.getTimeoutInMs(job.name),
+          // The job hears its time limit run out, and stops (JobDeadline).
+          async (deadline: JobDeadline): Promise<void> => {
+            await handler(job, deadline);
+          },
+        );
       },
     );
   } finally {
