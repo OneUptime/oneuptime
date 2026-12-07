@@ -11,7 +11,7 @@ services:
     # its own version; Tests/Ops/validate-collector-configs.sh validates
     # every config against it. The PowerStore syslog collector below runs
     # this same image (*collector-image).
-    image: &collector-image otel/opentelemetry-collector-contrib:0.165.0
+    image: &collector-image otel/opentelemetry-collector-contrib:0.166.0
     # One agent monitors ONE array. Two containers cannot share a name, so a
     # second array's agent on the same machine, installed into a directory
     # of its own, runs under a name of its own:

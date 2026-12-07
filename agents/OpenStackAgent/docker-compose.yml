@@ -5,7 +5,7 @@ services:
     # config reports this pin as the agent's version (oneuptime.agent.version).
     # Bump the two together; Tests/Ops/validate-collector-configs.sh validates
     # the config against this version.
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     # The container's name, from .env: a second cloud's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring

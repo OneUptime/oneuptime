@@ -27,14 +27,16 @@
  *        -> remove(remove-severity-attr)      drop the scratch attribute
  *        -> noop(severity-unspecified)        where the stderr line joins them
  *
- * Everything in here is derived from opentelemetry-collector-contrib v0.165.0,
+ * Everything in here is derived from opentelemetry-collector-contrib v0.166.0,
  * which is the collector the three agent images are built FROM (see
- * DockerAgent/Dockerfile.tpl: `FROM otel/opentelemetry-collector-contrib:0.165.0`).
+ * DockerAgent/Dockerfile.tpl: `FROM otel/opentelemetry-collector-contrib:0.166.0`).
  * It was first derived from v0.154.0; severity_builder.go is byte-identical
- * between the two tags.
+ * between that tag and v0.165.0, and v0.166.0 adds only `drop_field` to it
+ * (and to every parser), which deletes the field a parser read once it has
+ * read it, and is off unless set: no chain here sets it.
  */
 
-const OTEL_COLLECTOR_VERSION = "0.165.0";
+const OTEL_COLLECTOR_VERSION = "0.166.0";
 
 /**
  * The OTel severity numbers, from the logs data model.
