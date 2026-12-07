@@ -39,6 +39,7 @@ const {
   SETTINGS,
   OTHER_SETTINGS,
   SECRETS_READ_FROM_FILES,
+  ALIASES,
   exportHelmValues,
   toYaml,
   main,
@@ -173,6 +174,36 @@ describe("every setting of config.example.env", () => {
         inTemplate: false,
       });
     }
+  });
+});
+
+/*
+ * The export skips an older name (ALIASES) without a word, because the row of
+ * its newer name reads it (fallback). An older name no row reads was dropped
+ * unnamed: REDIS_TLS_CERT and REDIS_TLS_KEY were.
+ */
+describe("Valkey's older names", () => {
+  test("are each read by exactly one row, as its fallback, and every fallback is one of them", () => {
+    const readers = {};
+
+    for (const table of [SETTINGS, OTHER_SETTINGS]) {
+      for (const name of Object.keys(table)) {
+        for (const older of table[name].fallback || []) {
+          readers[older] = (readers[older] || []).concat(name);
+        }
+      }
+    }
+
+    expect(
+      ALIASES.filter((older) => {
+        return !readers[older] || readers[older].length !== 1;
+      }),
+    ).toEqual([]);
+    expect(
+      Object.keys(readers).filter((older) => {
+        return ALIASES.indexOf(older) === -1;
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -451,6 +482,216 @@ describe("what the export carries", () => {
 
     expect(older.values.externalValkey.tls).toEqual({ enabled: true });
     expect(reasonFor(older, "REDIS_TLS_ENABLED")).toBeUndefined();
+  });
+
+  /*
+   * config.example.env has none of these settings, so the test sets them:
+   * Docker Compose hands each to OneUptime, and the chart has a value for
+   * each. They were named as settings config.example.env does not know.
+   */
+  const CLICKHOUSE_AND_VALKEY_TLS = [
+    "CLICKHOUSE_IS_HOST_HTTPS",
+    "CLICKHOUSE_TLS_ENABLED",
+    "CLICKHOUSE_TLS_CA",
+    "CLICKHOUSE_TLS_CERT",
+    "CLICKHOUSE_TLS_KEY",
+    "VALKEY_TLS_CERT",
+    "VALKEY_TLS_KEY",
+  ];
+
+  test("HTTPS and TLS to a ClickHouse of your own, and the client certificate of a Valkey of your own, go to the chart's TLS values, which config.example.env has no settings for", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        CLICKHOUSE_HOST: "ch.example.com",
+        CLICKHOUSE_IS_HOST_HTTPS: "true",
+        CLICKHOUSE_TLS_ENABLED: "true",
+        CLICKHOUSE_TLS_CA: "clickhouse-ca",
+        CLICKHOUSE_TLS_CERT: "clickhouse-cert",
+        CLICKHOUSE_TLS_KEY: "clickhouse-key",
+        VALKEY_HOST: "cache.example.com",
+        VALKEY_TLS_CA: "valkey-ca",
+        VALKEY_TLS_CERT: "valkey-cert",
+        VALKEY_TLS_KEY: "valkey-key",
+      }),
+      TEMPLATE,
+    );
+
+    expect(result.values.externalClickhouse.isHostHttps).toBe(true);
+    expect(result.values.externalClickhouse.tls).toEqual({
+      enabled: true,
+      ca: "clickhouse-ca",
+      cert: "clickhouse-cert",
+      key: "clickhouse-key",
+    });
+    expect(result.values.externalValkey.tls).toEqual({
+      ca: "valkey-ca",
+      cert: "valkey-cert",
+      key: "valkey-key",
+      enabled: true,
+    });
+    expect(carriedKeys(result)).toEqual(
+      expect.arrayContaining(CLICKHOUSE_AND_VALKEY_TLS),
+    );
+
+    for (const key of CLICKHOUSE_AND_VALKEY_TLS) {
+      expect({ key, reason: reasonFor(result, key) }).toEqual({
+        key,
+        reason: undefined,
+      });
+    }
+
+    expect(result.values.extraEnv).toBeUndefined();
+  });
+
+  // The chart gives the pods a CA, certificate or key only while tls.enabled is on.
+  test("a ClickHouse CA, certificate or key turns the chart's ClickHouse TLS on by itself, and HTTPS alone stays HTTPS alone", () => {
+    for (const [key, at] of [
+      ["CLICKHOUSE_TLS_CA", "ca"],
+      ["CLICKHOUSE_TLS_CERT", "cert"],
+      ["CLICKHOUSE_TLS_KEY", "key"],
+    ]) {
+      const result = exportHelmValues(
+        installedConfig({ CLICKHOUSE_HOST: "ch.example.com", [key]: "pem" }),
+        TEMPLATE,
+      );
+
+      expect({ key, tls: result.values.externalClickhouse.tls }).toEqual({
+        key,
+        tls: { [at]: "pem", enabled: true },
+      });
+    }
+
+    const https = exportHelmValues(
+      installedConfig({
+        CLICKHOUSE_HOST: "ch.example.com",
+        CLICKHOUSE_IS_HOST_HTTPS: "true",
+      }),
+      TEMPLATE,
+    );
+
+    expect(https.values.externalClickhouse.isHostHttps).toBe(true);
+    expect(https.values.externalClickhouse.tls).toBeUndefined();
+  });
+
+  /*
+   * OneUptime turns a datastore's TLS on for a CA, or a certificate and its
+   * key, whatever *_TLS_ENABLED says, so a false beside one, before or after
+   * it in config.env, never turns the chart's TLS off: the chart would then
+   * give the pods neither the CA nor TLS.
+   */
+  test("*_TLS_ENABLED=false beside a CA or a client certificate leaves the chart's TLS on, wherever config.env lists it", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        DATABASE_SSL_CA: "postgres-ca",
+        DATABASE_SSL_ENABLED: "false",
+        CLICKHOUSE_HOST: "ch.example.com",
+        CLICKHOUSE_TLS_CA: "clickhouse-ca",
+        CLICKHOUSE_TLS_ENABLED: "false",
+        VALKEY_HOST: "cache.example.com",
+        VALKEY_TLS_CA: "valkey-ca",
+        VALKEY_TLS_ENABLED: "false",
+      }),
+      TEMPLATE,
+    );
+
+    expect(result.values.externalPostgres.ssl).toEqual({
+      ca: "postgres-ca",
+      enabled: true,
+    });
+    expect(result.values.externalClickhouse.tls).toEqual({
+      ca: "clickhouse-ca",
+      enabled: true,
+    });
+    expect(result.values.externalValkey.tls).toEqual({
+      ca: "valkey-ca",
+      enabled: true,
+    });
+
+    // False with nothing beside it is carried as false.
+    const off = exportHelmValues(
+      installedConfig({
+        CLICKHOUSE_HOST: "ch.example.com",
+        CLICKHOUSE_TLS_ENABLED: "false",
+        CLICKHOUSE_IS_HOST_HTTPS: "false",
+      }),
+      TEMPLATE,
+    );
+
+    expect(off.values.externalClickhouse.tls).toEqual({ enabled: false });
+    expect(off.values.externalClickhouse.isHostHttps).toBe(false);
+  });
+
+  test("Valkey's client certificate under its older names, REDIS_TLS_CERT and REDIS_TLS_KEY, goes across too, and is never named as unknown", () => {
+    const older = exportHelmValues(
+      installedConfig({
+        VALKEY_HOST: "cache.example.com",
+        REDIS_TLS_CERT: "older-cert",
+        REDIS_TLS_KEY: "older-key",
+      }),
+      TEMPLATE,
+    );
+
+    expect(older.values.externalValkey.tls).toEqual({
+      cert: "older-cert",
+      key: "older-key",
+      enabled: true,
+    });
+    expect(carriedKeys(older)).toEqual(
+      expect.arrayContaining(["VALKEY_TLS_CERT", "VALKEY_TLS_KEY"]),
+    );
+    expect(
+      older.notCarried.filter((entry) => {
+        return /^(REDIS|VALKEY)_TLS_/.test(entry.key);
+      }),
+    ).toEqual([]);
+
+    // Where both are set, the new name, as OneUptime reads them.
+    const both = exportHelmValues(
+      installedConfig({
+        VALKEY_HOST: "cache.example.com",
+        REDIS_TLS_CERT: "older-cert",
+        VALKEY_TLS_CERT: "new-cert",
+      }),
+      TEMPLATE,
+    );
+
+    expect(both.values.externalValkey.tls).toEqual({
+      cert: "new-cert",
+      enabled: true,
+    });
+    expect(
+      carriedKeys(both).filter((key) => {
+        return key === "VALKEY_TLS_CERT";
+      }),
+    ).toEqual(["VALKEY_TLS_CERT"]);
+  });
+
+  test("with the chart's own ClickHouse and Valkey, their TLS settings stay behind, each with why", () => {
+    const result = exportHelmValues(
+      installedConfig({
+        CLICKHOUSE_IS_HOST_HTTPS: "true",
+        CLICKHOUSE_TLS_ENABLED: "true",
+        CLICKHOUSE_TLS_CA: "clickhouse-ca",
+        CLICKHOUSE_TLS_CERT: "clickhouse-cert",
+        CLICKHOUSE_TLS_KEY: "clickhouse-key",
+        VALKEY_TLS_CERT: "valkey-cert",
+        REDIS_TLS_KEY: "older-key",
+      }),
+      TEMPLATE,
+    );
+
+    for (const key of CLICKHOUSE_AND_VALKEY_TLS) {
+      expect({ key, reason: reasonFor(result, key) }).toEqual({
+        key,
+        reason: key.startsWith("CLICKHOUSE_")
+          ? "the chart's ClickHouse has its own"
+          : "the chart's Valkey has its own",
+      });
+    }
+
+    expect(result.values.externalClickhouse).toBeUndefined();
+    expect(result.values.externalValkey).toBeUndefined();
   });
 
   // The size of PostgreSQL's disk, for OneUptime Health (#12766).
@@ -815,6 +1056,21 @@ const EXTERNAL_DATASTORES = {
   VALKEY_IP_FAMILY: "6",
 };
 
+/*
+ * Their settings config.example.env leaves out, which the export carries
+ * (OTHER_SETTINGS): HTTPS and TLS to the ClickHouse, a client certificate
+ * for each.
+ */
+const EXTERNAL_DATASTORES_BEYOND_TEMPLATE = {
+  CLICKHOUSE_IS_HOST_HTTPS: "true",
+  CLICKHOUSE_TLS_ENABLED: "true",
+  CLICKHOUSE_TLS_CA: "own-clickhouse-tls-ca",
+  CLICKHOUSE_TLS_CERT: "own-clickhouse-tls-cert",
+  CLICKHOUSE_TLS_KEY: "own-clickhouse-tls-key",
+  VALKEY_TLS_CERT: "own-valkey-tls-cert",
+  VALKEY_TLS_KEY: "own-valkey-tls-key",
+};
+
 function sampleConfig(external) {
   const settings = installedConfig({
     LETS_ENCRYPT_ACCOUNT_KEY: generateLetsEncryptAccountKey(),
@@ -863,6 +1119,12 @@ function sampleConfig(external) {
     }[as];
 
     settings.set(key, own || `own-${key.toLowerCase().replace(/_/g, "-")}`);
+  }
+
+  if (external) {
+    for (const key of Object.keys(EXTERNAL_DATASTORES_BEYOND_TEMPLATE)) {
+      settings.set(key, EXTERNAL_DATASTORES_BEYOND_TEMPLATE[key]);
+    }
   }
 
   return settings;
@@ -1171,18 +1433,20 @@ describeWithHelm("the chart rendered with what the export writes", () => {
     const text = render(result.values, "external");
 
     expect(carriedKeys(result)).toEqual(
-      expect.arrayContaining([
-        "DATABASE_HOST",
-        "DATABASE_PORT",
-        "DATABASE_USERNAME",
-        "DATABASE_NAME",
-        "DATABASE_SSL_CA",
-        "CLICKHOUSE_HOST",
-        "CLICKHOUSE_USER",
-        "VALKEY_HOST",
-        "VALKEY_DB",
-        "VALKEY_TLS_CA",
-      ]),
+      expect.arrayContaining(
+        [
+          "DATABASE_HOST",
+          "DATABASE_PORT",
+          "DATABASE_USERNAME",
+          "DATABASE_NAME",
+          "DATABASE_SSL_CA",
+          "CLICKHOUSE_HOST",
+          "CLICKHOUSE_USER",
+          "VALKEY_HOST",
+          "VALKEY_DB",
+          "VALKEY_TLS_CA",
+        ].concat(Object.keys(EXTERNAL_DATASTORES_BEYOND_TEMPLATE)),
+      ),
     );
     expect(unreached(settings, result, text)).toEqual([]);
   });
