@@ -69288,5 +69288,7 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "يتأخر OneUptime في تخزين القياس عن بُعد منذ {{time}}. قد تظهر السجلات والتتبعات والمقاييس الجديدة متأخرة. أُبلغ مسؤول الخادم لديك.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "يفحص OneUptime المراقبات متأخرًا منذ {{time}}. قد تتغير حالتها في وقت متأخر عمّا ينبغي. أُبلغ مسؤول الخادم لديك.",
   "Server Alert Destinations": "وجهات تنبيهات الخادم",
-  "Weekly Health Digest": "ملخص الصحة الأسبوعي"
+  "Weekly Health Digest": "ملخص الصحة الأسبوعي",
+  "Email Bounced": "ارتدّ البريد الإلكتروني",
+  "Their mail server refused their invitation email.": "رفض خادم بريدهم رسالة الدعوة."
 }

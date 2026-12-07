@@ -29,6 +29,13 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
  * they are not, whatever an earlier one said - a person invited again once
  * email works, or removed and invited again, heard of it.
  *
+ * Failed is Error - the mail service refused it - or Bounced: the mail
+ * service took it, and the person's own mail server then refused it for
+ * good (#12950), which a mistyped address does. A bounce is named as one
+ * (#13093), with that server's answer: email works, so the page tells the
+ * reader to check the address. Marked as Spam arrived, so it went, as
+ * Who Was Told reads it (WhoWasToldService's failed statuses).
+ *
  * A row written before Email Logs kept their template names none. For
  * those, an email to the pending person that names no record of the
  * project stands in for the invitation: a pending person is not a member
@@ -44,6 +51,28 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 
 // The rows read for each person asked about, newest first, at most.
 export const EMAILS_READ_PER_PERSON: number = 10;
+
+// Why a person's latest invitation email did not reach them.
+interface NotSentWhy {
+  statusMessage: string;
+  // Their own mail server refused it for good (#13093).
+  isBounced?: true;
+}
+
+/*
+ * What a latest row says of the person: why it did not reach them, or null
+ * when it went.
+ */
+function getNotSent(row: EmailLog): NotSentWhy | null {
+  if (row.status !== MailStatus.Error && row.status !== MailStatus.Bounced) {
+    return null;
+  }
+
+  return {
+    statusMessage: (row.statusMessage || "").trim(),
+    ...(row.status === MailStatus.Bounced ? { isBounced: true } : {}),
+  };
+}
 
 /*
  * The columns that name a record of the project an email was about. An
@@ -136,7 +165,8 @@ export default class InvitationEmailsNotSent {
   }
 
   /*
-   * Of rows read newest first, each person's latest: named when it failed.
+   * Of rows read newest first, each person's latest: named when it failed
+   * or bounced (getNotSent).
    * A person whose rows were all past the read's limit is not named - the
    * page then says what it always said - but anyone named has their latest
    * row among those read, which came before every older one.
@@ -156,13 +186,15 @@ export default class InvitationEmailsNotSent {
 
       seen.add(userId);
 
-      if (row.status !== MailStatus.Error) {
+      const why: NotSentWhy | null = getNotSent(row);
+
+      if (!why) {
         continue;
       }
 
       notSent.push({
         userId: userId,
-        statusMessage: (row.statusMessage || "").trim(),
+        ...why,
       });
     }
 
@@ -317,14 +349,16 @@ export default class InvitationEmailsNotSent {
 
       seen.add(key);
 
-      if (row.status !== MailStatus.Error) {
+      const why: NotSentWhy | null = getNotSent(row);
+
+      if (!why) {
         continue;
       }
 
       notSent.push({
         projectId: projectId,
         userId: userId,
-        statusMessage: (row.statusMessage || "").trim(),
+        ...why,
       });
     }
 

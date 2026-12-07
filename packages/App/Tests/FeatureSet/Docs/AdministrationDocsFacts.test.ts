@@ -235,6 +235,14 @@ const EMAIL_NOT_SENT_ANSWER: string =
   "The mail service refused their latest invitation email, so nothing reached them. Point at **Email Not Sent**, or tap it, to see why, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then, once email works, open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. On a self-hosted server, the server's admin can send them their invitation link instead: a master admin clicks **Get Invitation Link** in the same menu.";
 
 /*
+ * What the answer for a person who shows Email Bounced says (#13093): their
+ * own mail server refused the email, its answer is the reason, and - email
+ * working - what to do is check the address, as the pill says to anyone.
+ */
+const EMAIL_BOUNCED_ANSWER: string =
+  "The mail service sent their latest invitation email, and their own mail server refused it for good, as it does for an address that does not exist or a mailbox that is closed. Point at **Email Bounced**, or tap it, to see that server's answer, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. If the address is wrong, click **Remove from Project** in the same menu, and invite the right address.";
+
+/*
  * What Accept an invitation says of the sign-up page an invitation opens
  * (#7471), and of the link handed out where no email went (#7169).
  */
@@ -1413,8 +1421,8 @@ describe("Inviting People", () => {
      * Someone who has not accepted yet is Invitation Sent, or Invited on a
      * server that cannot send email, where no invitation email went out
      * (#6877), or Email Not Sent when the mail service refused their latest
-     * invitation email (#9511): one pill, PendingInvitationPill, drawn for
-     * a pending row.
+     * invitation email (#9511), or Email Bounced when their own mail server
+     * did (#13093): one pill, PendingInvitationPill, drawn for a pending row.
      */
     const pending: string = between(
       users,
@@ -1436,16 +1444,26 @@ describe("Inviting People", () => {
     );
     // Email Not Sent: one pill, which the Admin Dashboard draws too (#9518).
     expect(pill).toContain("<InvitationEmailNotSentPill");
+    // Email Bounced, in its place, for a bounce (#13093).
     expect(
-      readCommonSource(
-        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      collapsed(
+        readCommonSource(
+          "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+        ),
       ),
-    ).toContain("text={INVITATION_EMAIL_NOT_SENT_COPY.pill}");
+    ).toContain(
+      "text={ props.isBounced ? INVITATION_EMAIL_NOT_SENT_COPY.bouncedPill : INVITATION_EMAIL_NOT_SENT_COPY.pill }",
+    );
     expect(
       readCommonSource(
         "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
       ),
     ).toContain('pill: translationKey("Email Not Sent"),');
+    expect(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    ).toContain('bouncedPill: translationKey("Email Bounced"),');
     expect(readDashboardSource("Utils/ServerEmail.ts")).toContain(
       "emailNotSentPill: INVITATION_EMAIL_NOT_SENT_COPY.pill,",
     );
@@ -1471,17 +1489,18 @@ describe("Inviting People", () => {
       }),
     ).toEqual(["**User**", "**Teams**", "**Status**"]);
     /*
-     * The Status column's four pills: when a pending person is Email Not
-     * Sent, and when Invited.
+     * The Status column's five pills: when a pending person is Email Not
+     * Sent, Email Bounced, and when Invited.
      */
     expect(boldNames(columns[2]?.[1] as string)).toEqual([
       "Member",
       "Invitation Sent",
       "Email Not Sent",
+      "Email Bounced",
       "Invited",
     ]);
     expect(columns[2]?.[1]).toContain(
-      "**Invitation Sent** until then, or **Email Not Sent** when the mail service refused their latest invitation email.",
+      "**Invitation Sent** until then, **Email Not Sent** when the mail service refused their latest invitation email, or **Email Bounced** when their own mail server refused it.",
     );
     expect(columns[2]?.[1]).toContain(
       "On a self-hosted server that cannot send email yet, **Invited** instead: the invitation is created, but no email goes out.",
@@ -1550,7 +1569,10 @@ describe("Inviting People", () => {
       "templateType: QueryHelper.equalToOrNull(EmailTemplateType.InviteMember),",
     );
     expect(reader).toContain(
-      "if (row.status !== MailStatus.Error) { continue; }",
+      "if (row.status !== MailStatus.Error && row.status !== MailStatus.Bounced) { return null; }",
+    );
+    expect(reader).toContain(
+      "const why: NotSentWhy | null = getNotSent(row); if (!why) { continue; }",
     );
 
     // Pointed at or tapped, the pill says why, as the Email Logs table words it.
@@ -1567,8 +1589,11 @@ describe("Inviting People", () => {
     expect(serverEmail).toContain(
       '"Once email works, use Resend Invitation, or ask your server\'s admin for their invitation link."',
     );
+    expect(pill).toContain(
+      'checkAddress: translationKey( "Check their email address, then use Resend Invitation.", ),',
+    );
     expect(serverEmail).toContain(
-      '"Check their email address, then use Resend Invitation."',
+      "emailNotSentCheckAddress: INVITATION_EMAIL_NOT_SENT_COPY.checkAddress,",
     );
     expect(serverEmail).not.toContain("remove them and invite them again");
 
@@ -1578,6 +1603,61 @@ describe("Inviting People", () => {
     );
     expect(modal).toContain(
       "return data.isAvailable || Boolean(data.isEmailNotSent?.(item));",
+    );
+  });
+
+  /*
+   * A pending person whose latest invitation email their own mail server
+   * refused says Email Bounced (#13093). The answer for it says what that
+   * means, where the reason comes from and what to do, as the pill does.
+   */
+  it("answers Email Bounced as the pill says it: their mail server's answer, and to check the address", () => {
+    const answer: string = detailsText(page, "A person shows Email Bounced");
+    const pill: string = collapsed(
+      readCommonSource(
+        "UI/Components/InvitationLink/InvitationEmailNotSentPill.tsx",
+      ),
+    );
+    const dashboardPill: string = collapsed(
+      readDashboardSource("Components/User/PendingInvitationPill.tsx"),
+    );
+    const reader: string = collapsed(
+      readCommonSource("Server/Utils/TeamMember/InvitationEmailsNotSent.ts"),
+    );
+
+    expect(answer).toBe(EMAIL_BOUNCED_ANSWER);
+    expect(boldNames(answer)).toEqual([
+      "Email Bounced",
+      "Email",
+      "Notification Logs",
+      "Users",
+      "⋯",
+      "Resend Invitation",
+      "Invitation Sent",
+      "Remove from Project",
+    ]);
+
+    // A bounce is the Email Logs' Bounced, said as one.
+    expect(reader).toContain(
+      "...(row.status === MailStatus.Bounced ? { isBounced: true } : {}),",
+    );
+    // Their mail server refused it: the pill says so, then its answer.
+    expect(pill).toContain(
+      'bounced: translationKey("Their mail server refused their invitation email."),',
+    );
+    expect(pill).toContain("getEmailLogReason(");
+    // Check the address, then Resend Invitation, whoever reads it.
+    expect(dashboardPill).toContain(
+      "if (data.isBounced) { return SERVER_EMAIL_COPY.emailNotSentCheckAddress; }",
+    );
+    expect(
+      collapsed(
+        readPackageFile(
+          "App/FeatureSet/AdminDashboard/src/Components/User/PendingInvitationPill.tsx",
+        ),
+      ),
+    ).toContain(
+      "props.notSent.isBounced ? INVITATION_EMAIL_NOT_SENT_COPY.checkAddress : INVITATION_EMAIL_NOT_SENT_COPY.forMasterAdmin",
     );
   });
 

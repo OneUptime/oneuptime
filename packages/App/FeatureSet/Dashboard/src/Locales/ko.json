@@ -69288,5 +69288,7 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "Email Bounced": "이메일 반송됨",
+  "Their mail server refused their invitation email.": "받는 사람의 메일 서버가 초대 이메일을 거부했습니다."
 }

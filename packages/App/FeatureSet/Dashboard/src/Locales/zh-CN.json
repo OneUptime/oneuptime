@@ -69288,5 +69288,7 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "自 {{time}} 起，OneUptime 存储遥测数据出现滞后。新的日志、追踪和指标可能会延迟显示。已通知您的服务器管理员。",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "自 {{time}} 起，OneUptime 检查监视器出现延迟。它们的状态可能会比应有的时间更晚发生变化。已通知您的服务器管理员。",
   "Server Alert Destinations": "服务器警报目标",
-  "Weekly Health Digest": "每周健康摘要"
+  "Weekly Health Digest": "每周健康摘要",
+  "Email Bounced": "邮件已退信",
+  "Their mail server refused their invitation email.": "对方的邮件服务器拒收了邀请邮件。"
 }

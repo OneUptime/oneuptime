@@ -69288,5 +69288,7 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.",
   "Server Alert Destinations": "Server Alert Destinations",
-  "Weekly Health Digest": "Weekly Health Digest"
+  "Weekly Health Digest": "Weekly Health Digest",
+  "Email Bounced": "E-mail afvist",
+  "Their mail server refused their invitation email.": "Deres mailserver afviste invitationsmailen."
 }

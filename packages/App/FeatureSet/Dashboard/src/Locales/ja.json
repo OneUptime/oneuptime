@@ -69288,5 +69288,7 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "{{time}} 以降、OneUptime のテレメトリの保存が遅れています。新しいログ、トレース、メトリクスの表示が遅れる場合があります。サーバーの管理者には通知済みです。",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "{{time}} 以降、OneUptime のモニターのチェックが遅れています。モニターのステータスが本来より遅れて変わる場合があります。サーバーの管理者には通知済みです。",
   "Server Alert Destinations": "サーバーアラートの送信先",
-  "Weekly Health Digest": "週次ヘルスダイジェスト"
+  "Weekly Health Digest": "週次ヘルスダイジェスト",
+  "Email Bounced": "メールがバウンス",
+  "Their mail server refused their invitation email.": "相手のメールサーバーが招待メールを拒否しました。"
 }

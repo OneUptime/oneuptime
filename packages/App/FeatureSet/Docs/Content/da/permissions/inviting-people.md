@@ -84,7 +84,7 @@ Når personen accepterer, er den med i projektet med det samme, med teamets till
 | --- | --- |
 | **Bruger** | Navn og e-mailadresse. Indtil personen accepterer, det navn, du skrev til personen, hvis der er et. |
 | **Teams** | Hvert af projektets teams, personen er med i eller inviteret til. |
-| **Status** | **Medlem**, når personen er kommet med, med antallet af invitationer til andre teams, der ikke er accepteret endnu. **Invitation sendt** indtil da, eller **E-mail ikke sendt**, når mailtjenesten afviste den seneste invitationsmail. På en selvhostet server, der endnu ikke kan sende e-mails, **Inviteret** i stedet: invitationen oprettes, men der sendes ingen e-mail. |
+| **Status** | **Medlem**, når personen er kommet med, med antallet af invitationer til andre teams, der ikke er accepteret endnu. **Invitation sendt** indtil da, **E-mail ikke sendt**, når mailtjenesten afviste den seneste invitationsmail, eller **E-mail afvist**, når personens egen mailserver afviste den. På en selvhostet server, der endnu ikke kan sende e-mails, **Inviteret** i stedet: invitationen oprettes, men der sendes ingen e-mail. |
 
 Filtrér listen efter **Bruger**, **Status** eller **Team**. Klik på en række for at åbne personens side:
 
@@ -162,6 +162,10 @@ På en selvhostet server, der endnu ikke kan sende e-mails, kan en tilmelding he
 
 :::details En person viser E-mail ikke sendt
 Mailtjenesten afviste personens seneste invitationsmail, så intet nåede frem. Peg på **E-mail ikke sendt**, eller tryk på den, for at se hvorfor, sådan som fanen **E-mail** under projektets **Notifikationslogs** siger det. Tjek den adresse, du inviterede, og når e-mail virker, så åbn rækkemenuen for personen under **Brugere**, **⋯**, og klik på **Send invitation igen**: Personen vises som **Invitation sendt** igen, når den er sendt. På en selvhostet server kan serverens administrator i stedet sende personen sit invitationslink: En masteradministrator klikker på **Hent invitationslink** i samme menu.
+:::
+
+:::details En person viser E-mail afvist
+Mailtjenesten sendte personens seneste invitationsmail, og personens egen mailserver afviste den permanent, sådan som den gør ved en adresse, der ikke findes, eller en lukket postkasse. Peg på **E-mail afvist**, eller tryk på den, for at se serverens svar, sådan som fanen **E-mail** under projektets **Notifikationslogs** siger det. Tjek den adresse, du inviterede, og åbn så rækkemenuen for personen under **Brugere**, **⋯**, og klik på **Send invitation igen**: Personen vises som **Invitation sendt** igen, når den er sendt. Er adressen forkert, så klik på **Fjern fra projekt** i samme menu, og invitér den rigtige adresse.
 :::
 
 :::details Inviter bruger siger, at brugerne styres af SCIM Push Groups

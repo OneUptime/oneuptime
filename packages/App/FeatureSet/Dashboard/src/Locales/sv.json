@@ -69288,5 +69288,7 @@
   "OneUptime is behind on storing telemetry since {{time}}. New logs, traces and metrics may appear late. Your server's admin has been told.": "OneUptime ligger efter med att lagra telemetri sedan {{time}}. Nya loggar, spår och mätvärden kan dyka upp sent. Serverns administratör har informerats.",
   "OneUptime is checking monitors late since {{time}}. Their status may change later than it should. Your server's admin has been told.": "OneUptime kontrollerar monitorer sent sedan {{time}}. Deras status kan ändras senare än den borde. Serverns administratör har informerats.",
   "Server Alert Destinations": "Serverns larmmål",
-  "Weekly Health Digest": "Veckovis hälsosammanfattning"
+  "Weekly Health Digest": "Veckovis hälsosammanfattning",
+  "Email Bounced": "Mejl studsat",
+  "Their mail server refused their invitation email.": "Deras e-postserver avvisade inbjudningsmejlet."
 }
