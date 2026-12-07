@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 از پیش یک پراکسی معکوس دارید، مانند Caddy، Nginx یا یک متعادل‌کننده بار؟ `PROVISION_SSL=false` را نگه دارید، `HTTP_PROTOCOL=https` و `TRUSTED_PROXY_HOPS=2` را بگذارید، و [استفاده از پراکسی معکوس خودتان](/docs/installation/docker-compose#استفاده-از-پراکسی-معکوس-خودتان) را ببینید.
 
-Have a certificate already, from your own certificate authority, a wildcard or one you bought? Keep `PROVISION_SSL=false`, and see [Use your own certificate](/docs/installation/docker-compose#use-your-own-certificate).
+از پیش گواهی‌ای دارید، از مرجع صدور گواهی خودتان، یک گواهی wildcard یا گواهی‌ای که خریده‌اید؟ `PROVISION_SSL=false` را نگه دارید، و [استفاده از گواهی خودتان](/docs/installation/docker-compose#use-your-own-certificate) را ببینید.
 @tab Kubernetes
 این مقدارها را در `values.yaml` بگذارید، سپس آن‌ها را اعمال کنید:
 
@@ -97,7 +97,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 برای اینکه به‌جای آن TLS را در ingress controller خودتان خاتمه دهید، `ssl.provision` را خاموش نگه دارید، `httpProtocol: https` را تنظیم کنید، و `ingress.enabled: true` را با `ingress.className` کنترلر خود تنظیم کنید. آنگاه چارت Service دروازهٔ خود را داخلی می‌کند و `trustedProxyHops` را تنظیم می‌کند، تا OneUptime نشانی خود هر بازدیدکننده را ببیند.
 
-To serve a certificate you already have instead, keep `ssl.provision` off and name a `kubernetes.io/tls` Secret that holds it in `ssl.certificate.existingSecret`: see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate).
+برای اینکه به‌جای آن گواهی‌ای را که از پیش دارید ارائه دهید، `ssl.provision` را خاموش نگه دارید و در `ssl.certificate.existingSecret` نام یک Secret از نوع `kubernetes.io/tls` را بگذارید که گواهی را در خود دارد: [استفاده از گواهی خودتان](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) را ببینید.
 :::
 
 **درست کار کرده وقتی** `https://oneuptime.example.com` بدون هشدار گواهی باز شود. نخستین گواهی معمولاً در چند دقیقه می‌رسد. OneUptime را روی `localhost` امتحان می‌کنید؟ از این گام بگذرید: گواهی به نام دامنه نیاز دارد. از آن پس، سلامت OneUptime در داشبورد مدیریت گواهی‌ای را که مردم در این نشانی دریافت می‌کنند، هر که آن را ارائه کند، بررسی می‌کند و وقتی مرورگرها آن را رد کنند یا نزدیک به انقضا باشد، به مدیران ارشد ایمیل می‌زند. سروری که نمی‌تواند نشانی خودش را باز کند، پشت hairpin NAT یا split DNS، می‌گوید که نتوانست بررسی کند: یک مانیتور گواهی SSL روی این نشانی، در هر پروژه‌ای، به‌جای آن گواهی را از بیرون می‌پاید.

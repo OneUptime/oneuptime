@@ -40,7 +40,7 @@ sequenceDiagram
 
 **مانیتورها** > **تنظیمات** > **پراب‌ها** را باز کنید و روی **ساخت پراب** کلیک کنید. به آن یک **نام** و یک **توضیحات** بدهید: هر دو الزامی‌اند. **فیلدهای بیشتر** شامل **لوگوی پراب**، **افزودن به مانیتورهای جدید**، که هر مانیتور تازه را با این پراب انتخاب‌شده شروع می‌کند، و **برچسب‌ها** است.
 
-On a self-hosted OneUptime, a master admin can create a global probe instead, which every project can use, in the Admin Dashboard under **Settings > Global Probes**. There, **Add to new monitors**, under **More fields**, starts on: new monitors start with the probe selected, except in a project that turned off **Add global probes to new monitors** on this page. To put the probe on the monitors there are already, pick **Add to Existing Monitors** in its menu, which says how many monitors that is before it adds the probe. It adds it to every monitor a probe checks, but not in those projects, and not to a monitor made for a network device, which keeps its device's probe. A monitor someone took the probe off gets it back.
+در یک OneUptime خودمیزبان، یک مدیر ارشد می‌تواند به‌جای آن یک پراب سراسری بسازد، که هر پروژه‌ای می‌تواند از آن استفاده کند، در داشبورد مدیریت زیر **تنظیمات > پراب‌های سراسری**. آنجا، **افزودن به مانیتورهای جدید**، زیر **فیلدهای بیشتر**، روشن آغاز می‌شود: مانیتورهای تازه با این پراب انتخاب‌شده شروع می‌شوند، جز در پروژه‌ای که **افزودن پراب‌های سراسری به مانیتورهای جدید** را در همین صفحه خاموش کرده باشد. برای گذاشتن پراب روی مانیتورهایی که از پیش هستند، در منوی آن **افزودن به مانیتورهای موجود** را برگزینید، که پیش از افزودن پراب می‌گوید این چند مانیتور است. پراب را به هر مانیتوری که پرابی بررسی‌اش می‌کند می‌افزاید، اما نه در آن پروژه‌ها، و نه به مانیتوری که برای یک دستگاه شبکه ساخته شده است، که پراب دستگاهش را نگه می‌دارد. مانیتوری که کسی پراب را از آن برداشته بود آن را دوباره می‌گیرد.
 
 ### کپی کردن شناسه و کلید
 
@@ -180,7 +180,7 @@ Deployment در Kubernetes همچنین `enableServiceLinks: false` را تنظ�
 
 پراب نسخهٔ ایمیجی را اجرا می‌کند که از آن راه‌اندازی شده است. برای به‌روزرسانی آن، آن را با همان شناسه و کلید پراب از ایمیج نسخه‌ای که OneUptime اجرا می‌کند، یعنی `oneuptime/probe:{{PROBE_IMAGE_TAG}}`، دوباره راه‌اندازی کنید. ایمیج `oneuptime/probe:release` همیشه تازه‌ترین نسخه است، که ممکن است از یک OneUptime خودمیزبان تازه‌تر باشد.
 
-A probe of a server that follows the stable channel can run `oneuptime/probe:stable`, the newest stable release, instead: see [Release channels](/docs/installation/upgrading#release-channels).
+پراب سروری که کانال پایدار را دنبال می‌کند می‌تواند به‌جای آن `oneuptime/probe:stable`، تازه‌ترین نسخهٔ پایدار، را اجرا کند: [کانال‌های انتشار](/docs/installation/upgrading#release-channels) را ببینید.
 
 :::tabs
 @tab Docker
