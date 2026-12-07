@@ -129,6 +129,88 @@ const SmsAndCallsSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GLOBAL_SMS_PROVIDER",
+      type: SettingType.String,
+      overridesPage: "/admin/settings/call-and-sms",
+      helm: "smsProvider.provider",
+      template: {
+        value: "",
+        comment: [
+          "Override the server's SMS provider independently of calls (mix-and-match):",
+          "twilio, gateway, http-template, smpp, snpp, aws-end-user-messaging, aws-sns,",
+          "telnyx, vonage, plivo, azure-acs or sinch. Leave empty to configure in Admin",
+          "Dashboard > Settings > Call and SMS.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+      type: SettingType.String,
+      overridesPage: "/admin/settings/call-and-sms",
+      helm: "smsProvider.configJson",
+      template: {
+        value: "",
+        comment: [
+          "Non-secret JSON configuration object for GLOBAL_SMS_PROVIDER (for example",
+          '{"host":"smsc.internal","port":2775,"fromNumber":"+14155550100"}).',
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
+      type: SettingType.Secret,
+      overridesPage: "/admin/settings/call-and-sms",
+      helm: "smsProvider.secretsJson",
+      template: {
+        value: "",
+        comment: [
+          "Secret JSON credentials object for GLOBAL_SMS_PROVIDER (for example",
+          '{"systemId":"oneuptime","password":"..."}).',
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_CALL_PROVIDER",
+      type: SettingType.String,
+      overridesPage: "/admin/settings/call-and-sms",
+      helm: "callProvider.provider",
+      template: {
+        value: "",
+        comment: [
+          "Override the server's voice call provider independently of SMS (mix-and-match):",
+          "twilio, gateway, http-template, aws-end-user-messaging, telnyx, vonage, plivo,",
+          "azure-acs, sinch or sip-voice-gateway. Leave empty to configure in Admin",
+          "Dashboard > Settings > Call and SMS.",
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
+      type: SettingType.String,
+      overridesPage: "/admin/settings/call-and-sms",
+      helm: "callProvider.configJson",
+      template: {
+        value: "",
+        comment: [
+          "Non-secret JSON configuration object for GLOBAL_CALL_PROVIDER (for example",
+          '{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}).',
+        ],
+      },
+    },
+    {
+      name: "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
+      type: SettingType.Secret,
+      overridesPage: "/admin/settings/call-and-sms",
+      helm: "callProvider.secretsJson",
+      template: {
+        value: "",
+        comment: [
+          "Secret JSON credentials object for GLOBAL_CALL_PROVIDER (for example",
+          '{"sharedSecret":"..."}).',
+        ],
+      },
+    },
+    {
       name: "CALL_PROVIDER",
       type: SettingType.String,
       defaultValue: "twilio",
