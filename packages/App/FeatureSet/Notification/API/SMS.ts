@@ -2,6 +2,7 @@ import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/
 import SmsService from "../Services/SmsService";
 import { processAwsSmsStatusCallback } from "../Providers/Aws/AwsDeliveryCallback";
 import { processTelnyxSmsStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
+import { processVonageSmsStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import ServerDeliveryReports from "../Utils/ServerDeliveryReports";
@@ -723,6 +724,36 @@ router.post(
           body: (req.body || {}) as JSONObject,
           signatureBase64,
           timestampHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/vonage-status-callback/:smsLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const smsLogIdRaw: string = (req.params["smsLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string | undefined =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : undefined;
+      const authorizationHeader: string | undefined =
+        typeof req.headers["authorization"] === "string"
+          ? req.headers["authorization"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processVonageSmsStatusCallback({
+          smsLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          authorizationHeader,
         });
       res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {

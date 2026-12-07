@@ -1594,8 +1594,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * call policy's routes: what already runs keeps running while On-Call
          * is switched off.
          */
-        "packages/App/FeatureSet/Notification/API/Call.ts": 5,
-        "packages/App/FeatureSet/Notification/API/SMS.ts": 5,
+        "packages/App/FeatureSet/Notification/API/Call.ts": 6,
+        "packages/App/FeatureSet/Notification/API/SMS.ts": 6,
         "packages/App/FeatureSet/Notification/API/Mail.ts": 1,
         /*
          * #12950: the server's mail service posts its bounces, spam

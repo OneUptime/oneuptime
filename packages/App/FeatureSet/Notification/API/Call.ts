@@ -1,5 +1,6 @@
 import CallService from "../Services/CallService";
 import { processTelnyxCallStatusCallback } from "../Providers/Telnyx/TelnyxDeliveryCallback";
+import { processVonageCallStatusCallback } from "../Providers/Vonage/VonageDeliveryCallback";
 import {
   CallOutcome,
   getCallOutcome,
@@ -1035,6 +1036,36 @@ router.post(
           body: (req.body || {}) as JSONObject,
           signatureBase64,
           timestampHeader,
+        });
+      res.status(outcome.statusCode).send(outcome.message);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+router.post(
+  "/vonage-status-callback/:callLogId/:token",
+  async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+    try {
+      const callLogIdRaw: string = (req.params["callLogId"] || "").toString();
+      const token: string = (req.params["token"] || "").toString();
+      const rawBody: string | undefined =
+        typeof (req as unknown as { rawBody?: string }).rawBody === "string"
+          ? (req as unknown as { rawBody: string }).rawBody
+          : undefined;
+      const authorizationHeader: string | undefined =
+        typeof req.headers["authorization"] === "string"
+          ? req.headers["authorization"]
+          : undefined;
+
+      const outcome: { statusCode: number; message: string } =
+        await processVonageCallStatusCallback({
+          callLogIdRaw,
+          token,
+          rawBody,
+          body: (req.body || {}) as JSONObject,
+          authorizationHeader,
         });
       res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
