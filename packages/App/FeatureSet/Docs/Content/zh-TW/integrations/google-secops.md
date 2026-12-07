@@ -329,10 +329,10 @@ OneUptime 也可以把找到的內容傳送到 Google SecOps，讓您的團隊�
 
 Google SecOps 過去有自己的連線卡片、API 和輪詢器。現在它是 Security Event Connections 的一個提供者，升級會替你移轉現有的連線。
 
-- **連線會自動移轉。** 升級後的版本執行資料移轉時，每個 Google SecOps 連線都會以提供者 `google-secops` 複製到 Security Event Connections 中。它會保留自己的 ID、名稱、**地區**、**執行個體資源名稱**、服務帳號金鑰、**已啟用** 狀態、輪詢間隔、**要匯入的資料** 選擇、輪詢游標、Last Polled、Last Successful Poll、Last Event Imported 和 Last Error，所以輪詢會從停下的地方繼續。連接器保留了早期連接器匯入時使用的 `Google` / `Google SecOps` 身分，所以已匯入的偵測會被計為 **已匯入**，而不會被儲存兩次。
+- **連線會自動移轉。** 升級後的版本執行資料遷移時，每個 Google SecOps 連線都會以提供者 `google-secops` 複製到 Security Event Connections 中。它會保留自己的 ID、名稱、**地區**、**執行個體資源名稱**、服務帳號金鑰、**已啟用** 狀態、輪詢間隔、**要匯入的資料** 選擇、輪詢游標、Last Polled、Last Successful Poll、Last Event Imported 和 Last Error，所以輪詢會從停下的地方繼續。連接器保留了早期連接器匯入時使用的 `Google` / `Google SecOps` 身分，所以已匯入的偵測會被計為 **已匯入**，而不會被儲存兩次。
 - **最近的執行歷史也會一起移轉。** 每個連線最近的 500 次執行會被複制到 **診斷** 中它的執行歷史裡。仍在排入佇列或執行中的執行會以失敗狀態複製，並附帶 `This operation was still in progress when Google SecOps moved to Security Event Connections, so its outcome was not recorded here. Check the imported security events before running it again.`
 - **早期的資料列會被停用，而不是刪除。** 因此，在滾動部署期間仍在執行的舊工作程序無法再次輪詢同一個執行個體。還原到帶有早期連接器的版本時，需要重新啟用這些資料列。
-- **無法移轉的連線會留在原處。** 沒有儲存金鑰的連線，或者其金鑰無法用這臺伺服器的 `ENCRYPTION_SECRET` 解密的連線，會被跳過，並在工作程序日誌中列出名稱；請在 **產品 → 安全事件 → 連線** 下重新新增它。儲存的設定已無法通過當前驗證的連線仍會被移轉，但在你編輯它之前，它的輪詢會失敗，並帶有指明相應欄位的訊息。因臨時資料庫錯誤而中斷的連線，會在下一次工作程序啟動、移轉再次執行時被移轉，輪詢會從複製過來的游標處繼續。
+- **無法移轉的連線會留在原處。** 沒有儲存金鑰的連線，或者其金鑰無法用這臺伺服器的 `ENCRYPTION_SECRET` 解密的連線，會被跳過，並在工作程序日誌中列出名稱；請在 **產品 → 安全事件 → 連線** 下重新新增它。儲存的設定已無法通過當前驗證的連線仍會被移轉，但在你編輯它之前，它的輪詢會失敗，並帶有指明相應欄位的訊息。因臨時資料庫錯誤而中斷的連線，會在下一次工作程序啟動、遷移再次執行時被移轉，輪詢會從複製過來的游標處繼續。
 - **API 路由已更改。** `/google-secops-connection` 和 `/google-secops-connection-run` 路由（包括 `/google-secops-connection/test` 和 `/google-secops-connection/:connectionId/run`）被提供者為 `google-secops` 的 `/security-event-connection` 和 `/security-event-connection-run` 取代；對應的操作是 `/security-event-connection/test` 和 `/security-event-connection/:connectionId/run`。早期的頂層欄位移入 `config` 和 `secrets`：
 
   ```json

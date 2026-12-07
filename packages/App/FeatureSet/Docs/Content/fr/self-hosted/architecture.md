@@ -142,7 +142,7 @@ Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.
 
 Une exécution qui s'est terminée sans arrêt propre a été tuée : le plus souvent pour manque de mémoire, parfois pour un contrôle de santé échoué ou un nœud perdu. Quand elle a utilisé en dernier 90 % ou plus de sa mémoire, OneUptime indique qu'elle en a probablement manqué. Pour donner plus de mémoire à un processus :
 
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Docker Compose :** augmentez `APP_NODE_MAX_HEAP_MB` dans `config.env` (`WORKER_NODE_MAX_HEAP_MB` ou `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` pour ces conteneurs), puis exécutez `npm start`. Sur un petit serveur, activez plutôt le profil faible RAM : définissez `ONEUPTIME_COMPOSE_OVERLAY=low-ram` et `SERVER_PRODUCTS=monitoring-and-status-pages` dans `config.env`, puis exécutez `npm start`. Lisez ce qu'un conteneur a journalisé avant de s'arrêter avec `docker compose logs app`.
 - **Kubernetes :** augmentez `app.nodeMaxHeapMb` et `app.resources.limits.memory` dans vos valeurs (de même sous `worker`, `telemetryWriter` ou `ingest` pour ces pods), puis exécutez `helm upgrade`. Lisez ce qu'un pod a journalisé avant son dernier redémarrage avec `kubectl logs --previous <pod>`.
 
 Quand Valkey est arrêté, la page ne peut pas lister les processus, et Santé OneUptime les liste parmi les vérifications qu'il n'a pas pu exécuter.

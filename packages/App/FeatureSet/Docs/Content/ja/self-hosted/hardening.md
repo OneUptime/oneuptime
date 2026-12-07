@@ -226,7 +226,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 
 ### Turn HTTP/2 off until you can upgrade
 
-The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
+ゲートウェイがインストール自身のアドレスの HTTPS ポートで HTTP/2 を使うのは、そのアドレスの TLS を自分で終端するときだけです。証明書は Let's Encrypt のもの (Docker Compose では `PROVISION_SSL=true`、Kubernetes では `ssl.provision: true`) でも、独自のもの (`SSL_CERTIFICATE_FILE`、`ssl.certificate.existingSecret`) でもかまいません。gRPC 経由の OTLP のポート 4317 では、TLS なしで HTTP/2 を使います。独自のロードバランサーや ingress が前段で TLS を終端する場合、ゲートウェイは HTTPS ポートでは HTTP/1.1 だけを使います。
 
 そのため、nginx が HTTP/2 の脆弱性を修正したのに OneUptime をまだアップグレードできない場合は、TLS を終端するゲートウェイで HTTP/2 をオフにします。修正はアップグレードであり、この設定はアップグレードできるまで HTTP/2 を閉じるものです。たとえば nginx 1.30.7 は CVE-2026-123007 と CVE-2026-123633 を修正しました。これらは、ゲートウェイに到達できる誰もがそのワーカープロセスをクラッシュさせ、場合によってはその中でコードを実行できるものでした。古い nginx のゲートウェイには両方があり、この設定がまだないリリースのものです: アップグレードしてください。
 

@@ -3,7 +3,7 @@
 自行託管的 OneUptime 透過您自己的 Twilio 帳戶傳送簡訊和語音警示，費用由您直接支付給 Twilio。Twilio 認證資訊儲存在 OneUptime 的儀表板中，可以只用於一個專案，也可以用於整個安裝。從程式碼部署的安裝也可以改為透過環境變數設定整個安裝的帳戶，由 Helm Chart 和 Docker Compose 傳入：請參閱[透過環境變數設定整個安裝的帳戶](#透過環境變數設定整個安裝的帳戶)。
 
 > [!NOTE]
-> 一次舊的移轉曾匯入 `TWILIO_ACCOUNT_SID`、`TWILIO_AUTH_TOKEN` 和 `TWILIO_PHONE_NUMBER`；修改這些變數並無法更新現有安裝的認證資訊。下文的 `GLOBAL_TWILIO_` 變數可以。
+> 一次舊的遷移曾匯入 `TWILIO_ACCOUNT_SID`、`TWILIO_AUTH_TOKEN` 和 `TWILIO_PHONE_NUMBER`；修改這些變數並無法更新現有安裝的認證資訊。下文的 `GLOBAL_TWILIO_` 變數可以。
 
 :::cards
 - [準備 Twilio 帳戶](#1-準備-twilio-帳戶): 認證資訊、電話號碼和帳戶的限制。

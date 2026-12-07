@@ -418,7 +418,7 @@ SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 
 The certificate has to cover `HOST`: its name, or a wildcard such as `*.example.com`. Both paths start with `./certs/`: Docker Compose mounts that folder, read-only, in the ingress, and no other folder of this server. A `config.env` from before these settings does not have the lines: `npm run update` adds them.
 
-#### Restart with the new settings
+#### Restart with the new certificate settings
 
 ```bash
 npm start
@@ -426,7 +426,7 @@ npm start
 
 `npm start` checks the files first, as the ingress does. It stops when a file is missing, when the key is not the certificate's, when the certificate does not cover `HOST`, has expired or comes after its chain, and when `PROVISION_SSL=true` would order another certificate for `HOST` besides. It says what to change, and which certificate `HOST` is served with when nothing is wrong. `npm run doctor` says the same.
 
-#### Open your instance over HTTPS
+#### Open your instance and see your certificate
 
 Open `https://oneuptime.example.com`. Your browser shows your certificate.
 :::

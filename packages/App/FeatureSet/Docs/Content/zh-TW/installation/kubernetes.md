@@ -68,15 +68,15 @@ bash diagnose.sh
 
 它會自行找出發行及其命名空間；找不到時，請以 `--namespace` 和 `--release` 指定它們。OneUptime 沒有回應時，請從 `https://oneuptime.com/install/diagnose` 下載最新版本的指令碼，它也能檢查較早的版本。有需要修正的問題時，它會以 `1` 結束；無法執行某項檢查時，則以 `2` 結束。
 
-### Check it without bash
+### 不用 bash 檢查
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+在沒有 bash 的電腦上（包括 Windows），[OneUptime CLI](/docs/cli/index) 只用 `kubectl` 就能檢查發行：
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+它會像 `diagnose.sh` 一樣自行找出發行及其命名空間，也和它一樣接受 `--namespace`、`--release`、`--context`、`--logs` 和 `--json`。它會檢查最先出問題的地方，使用與 `diagnose.sh` 的發現相同的 ID 和相同的結束代碼：每個 Pod 以及某個 Pod 無法啟動的原因、節點、升級的 migrate Job、磁碟區、自動調整規模、chart 在你的 values 中發現的內容、OneUptime 認為自身出了什麼問題，以及從你的電腦開啟大家使用的位址。`diagnose.sh` 還會從資料庫的 Pod 內部檢查資料庫，並檢查資源使用量和 ingress，以及寫出支援套件。
 
 ## 備份你的資料
 
@@ -113,7 +113,7 @@ kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeede
 
 這個指令也可以用 `--size-bytes` 說明備份的大小，並用 `--finished-at` 說明它完成的時間，例如 `--finished-at 2026-12-04T03:00:00Z`。沒有 `--finished-at` 時，OneUptime 會採用指令執行的時間。
 
-隨後，Admin Dashboard 的 **伺服器設定** 頁面上的備份一項會顯示最近一次備份完成的時間。最近一次失敗時它會說明；7 天內沒有任何備份完成時，它會把你的備份顯示為已過期。
+隨後，Admin Dashboard 的 **伺服器初始設定** 頁面上的備份一項會顯示最近一次備份完成的時間。最近一次失敗時它會說明；7 天內沒有任何備份完成時，它會把你的備份顯示為已過期。
 
 開啟 CloudNativePG 的備份後，chart 會替你告訴 OneUptime：每小時，一個小型 CronJob 會回報最新一次備份的結果。要關閉它，請設定 `postgresOperator.cnpg.backup.reportToOneUptime.enabled: false`。
 
@@ -227,7 +227,7 @@ kubectl logs <pod> --previous --tail=200
 ```
 
 - **Pending：** 沒有任何節點具有 Pod 要求的 CPU 或記憶體，或其磁碟區宣告尚未繫結。`kubectl describe pod` 會說明是哪一種。
-- **Running，但未就緒：** 啟動時，app、worker、遙測寫入器和 ingest 的每個 Pod 都會等到 PostgreSQL、Valkey 和 ClickHouse 有回應，因此 Kubernetes 不會重新啟動它。它的記錄會說明它在等哪一個以及原因，例如資料庫拒絕的密碼。請在你的 Helm values 中修正該行指出的問題，然後執行 `helm upgrade`。升級之後，新的 Pod 也會等待該版本的移轉：請參閱 [migrate Job 失敗](#migrate-job-失敗)。
+- **Running，但未就緒：** 啟動時，app、worker、遙測寫入器和 ingest 的每個 Pod 都會等到 PostgreSQL、Valkey 和 ClickHouse 有回應，因此 Kubernetes 不會重新啟動它。它的記錄會說明它在等哪一個以及原因，例如資料庫拒絕的密碼。請在你的 Helm values 中修正該行指出的問題，然後執行 `helm upgrade`。升級之後，新的 Pod 也會等待該版本的遷移：請參閱 [migrate Job 失敗](#migrate-job-失敗)。
 - **CrashLoopBackOff：** 上次重新啟動之前那次執行的記錄會說明它停止的原因，`diagnose.sh` 會指出該容器、它上次執行的結束方式，以及那次執行記錄中的第一行錯誤。`kubectl describe pod` 中的 `OOMKilled` 表示它需要更多記憶體：請在你的 Helm values 中它的區段調高 `resources.limits.memory`，然後執行 `helm upgrade`。
 - **ImagePullBackOff：** 叢集無法拉取映像。請確認其節點能連到登錄庫。
 
@@ -239,14 +239,14 @@ kubectl logs deployment/my-oneuptime-app | grep "Waiting for"
 
 ### migrate Job 失敗
 
-使用 chart 的預設值 `migrate.hook: false` 時，`helm upgrade` 會立即返回：migrate Job 會在背景套用新版本的資料庫移轉，新的 Pod 會在未就緒的狀態下等待它們完成，而舊的 Pod 繼續提供服務。使用 `migrate.hook: true` 時，`helm upgrade` 會等待該 Job，並在它失敗時失敗。當 Job 失敗（附上其記錄的結尾）或已執行超過 15 分鐘時，`diagnose.sh` 會說明。請閱讀它的記錄：
+使用 chart 的預設值 `migrate.hook: false` 時，`helm upgrade` 會立即返回：migrate Job 會在背景套用新版本的資料庫遷移，新的 Pod 會在未就緒的狀態下等待它們完成，而舊的 Pod 繼續提供服務。使用 `migrate.hook: true` 時，`helm upgrade` 會等待該 Job，並在它失敗時失敗。當 Job 失敗（附上其記錄的結尾）或已執行超過 15 分鐘時，`diagnose.sh` 會說明。請閱讀它的記錄：
 
 ```bash
 kubectl get jobs -l app=my-oneuptime-migrate
 kubectl logs -l app=my-oneuptime-migrate --prefix --tail=-1
 ```
 
-修正記錄中指出的問題，然後依 [再次執行移轉](/docs/installation/upgrading#再次執行移轉) 的說明再次執行移轉。
+修正記錄中指出的問題，然後依 [再次執行遷移](/docs/installation/upgrading#再次執行遷移) 的說明再次執行遷移。
 
 ### 位址無法開啟，或其憑證不受信任
 
