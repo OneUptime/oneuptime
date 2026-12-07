@@ -253,13 +253,15 @@ function createReq(
 
 function createRes(): {
   res: ExpressResponse;
-  sendStatus: jest.Mock;
-  status: jest.Mock;
-  send: jest.Mock;
+  sendStatus: ReturnType<typeof jest.fn>;
+  status: ReturnType<typeof jest.fn>;
+  send: ReturnType<typeof jest.fn>;
 } {
-  const send: jest.Mock = jest.fn();
-  const status: jest.Mock = jest.fn().mockReturnValue({ send });
-  const sendStatus: jest.Mock = jest.fn();
+  const send: ReturnType<typeof jest.fn> = jest.fn();
+  const status: ReturnType<typeof jest.fn> = jest.fn().mockReturnValue({
+    send,
+  });
+  const sendStatus: ReturnType<typeof jest.fn> = jest.fn();
   const res: ExpressResponse = {
     sendStatus,
     status,

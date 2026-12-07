@@ -149,7 +149,9 @@ describe("WhatsAppConfigValidation", () => {
         getWhatsAppTemplateGroup(WhatsAppTemplateIds.IncidentCreated),
       ).toBe(WhatsAppTemplateGroup.OnCall);
       expect(
-        getWhatsAppTemplateGroup(WhatsAppTemplateIds.IncidentOwnerAdded),
+        getWhatsAppTemplateGroup(
+          WhatsAppTemplateIds.IncidentOwnerAddedNotification,
+        ),
       ).toBe(WhatsAppTemplateGroup.Owner);
     });
 
