@@ -6,6 +6,7 @@ import WorkspaceAppHealthUtil, {
   MICROSOFT_TEAMS_CHECK_INTERVAL_MS,
   MICROSOFT_TEAMS_RECHECK_INTERVAL_MS,
   MicrosoftTeamsAppHealthEntry,
+  MicrosoftTeamsPostOutcome,
   SLACK_REFUSALS_FAILING_AFTER_MS,
   SlackAppHealthEntry,
   WORKSPACE_APP_GUIDES,
@@ -842,6 +843,192 @@ describe("the Teams bot's sign-ins", () => {
   });
 });
 
+describe("the Bot Framework refusing the Teams bot (#13054)", () => {
+  const BOT_REFUSED: MicrosoftTeamsPostOutcome = {
+    isPosted: false,
+    refusal: "401 Unauthorized",
+  };
+
+  function signedIn(): MicrosoftTeamsAppHealthEntry {
+    return WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+      emptyTeams(),
+      { isSignedIn: true },
+      at(0),
+    );
+  }
+
+  test("fails the Teams app from the first refusal, with the Bot Framework's answer; a post that goes out clears it", () => {
+    const refusedOnce: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        signedIn(),
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+    const refusedAgain: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        refusedOnce,
+        BOT_REFUSED,
+        at(2 * HOUR),
+      );
+
+    expect(teamsStatus(refusedAgain)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.BotRefused,
+          since: iso(MINUTE),
+          code: "401 Unauthorized",
+          error: null,
+          setting: null,
+        },
+      ],
+    });
+
+    const posted: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        refusedAgain,
+        { isPosted: true },
+        at(3 * HOUR),
+      );
+
+    expect(teamsStatus(posted)).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+    });
+  });
+
+  test("Entra signing the bot in says nothing of the Bot Framework taking it", () => {
+    const refused: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        signedIn(),
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+
+    expect(
+      teamsStatus(
+        WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+          refused,
+          { isSignedIn: true },
+          at(HOUR),
+        ),
+      ).failures.map((failure: { problem: WorkspaceAppProblem }) => {
+        return failure.problem;
+      }),
+    ).toEqual([WorkspaceAppProblem.BotRefused]);
+  });
+
+  test("news: the first refusal, another answer, the same an hour later; a post only while the bot is refused", () => {
+    const fine: MicrosoftTeamsAppHealthEntry = signedIn();
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        fine,
+        { isPosted: true },
+        at(MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        fine,
+        BOT_REFUSED,
+        at(MINUTE),
+      ),
+    ).toBe(true);
+
+    const refused: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        fine,
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        BOT_REFUSED,
+        at(30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        { isPosted: false, refusal: "403 BotNotRegistered" },
+        at(30 * MINUTE),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        BOT_REFUSED,
+        at(MINUTE + HOUR),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        { isPosted: true },
+        at(30 * MINUTE),
+      ),
+    ).toBe(true);
+  });
+
+  test("OneUptime Health's finding: since when, the Bot Framework's answer, and a fix that names the Azure Bot's settings", () => {
+    const findings: Array<WorkspaceAppFinding> =
+      WorkspaceAppHealthUtil.getFindings([
+        teamsStatus(
+          WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+            signedIn(),
+            BOT_REFUSED,
+            at(MINUTE),
+          ),
+        ),
+      ]);
+
+    expect(findings).toEqual([
+      {
+        app: WorkspaceApp.MicrosoftTeams,
+        problem: WorkspaceAppProblem.BotRefused,
+        title: "Microsoft Teams",
+        words:
+          WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.BotRefused].words,
+        fix: WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.BotRefused].fix,
+        values: {
+          app: "Microsoft Teams",
+          code: "401 Unauthorized",
+          error: "401 Unauthorized",
+        },
+        times: { since: iso(MINUTE) },
+        guidePath: WORKSPACE_APP_GUIDES[WorkspaceApp.MicrosoftTeams].fix,
+      },
+    ]);
+    expect(findings[0]!.fix).toContain("MICROSOFT_TEAMS_APP_CLIENT_ID");
+    expect(findings[0]!.fix).toContain("Azure Bot");
+  });
+
+  test("is kept, read back whole, and forgotten with the settings", () => {
+    const refused: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        signedIn(),
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(
+        WorkspaceAppHealthUtil.toJSON(refused),
+      ),
+    ).toEqual(refused);
+    expect(
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(refused, "teams-2"),
+    ).toMatchObject({
+      botRefusedSince: null,
+      lastBotRefusedAt: null,
+      botRefusal: null,
+    });
+  });
+});
+
 describe("the server's own check of its Teams app", () => {
   test("due at once with settings never checked; then daily while it works, hourly while it fails", () => {
     expect(
@@ -1272,6 +1459,17 @@ describe("the guides", () => {
           found: true,
         });
       }
+    }
+  });
+
+  test("the Bot Framework refusing the bot is in the Teams guide, with its fix (#13054)", () => {
+    const markdown: string = fs.readFileSync(
+      path.join(DOCS, "self-hosted/microsoft-teams-integration.md"),
+      "utf8",
+    );
+
+    for (const words of ["`BotNotRegistered`", "**App Tenant ID**"]) {
+      expect(markdown).toContain(words);
     }
   });
 

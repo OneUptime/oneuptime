@@ -407,6 +407,8 @@ Bevor der Bot für ein Projekt postet, meldet er sich mit `MICROSOFT_TEAMS_APP_C
 
 Jeder andere Code wird mit dem ersten Satz von Entra selbst angezeigt. Der Befund verschwindet bei der nächsten Anmeldung, die funktioniert: beim nächsten Post oder bei der nächsten stündlichen Prüfung.
 
+Meldet OneUptime-Zustand, dass das Bot Framework den Microsoft-Teams-Bot ablehnt, hat Entra den Bot angemeldet, aber das Bot Framework lehnt seine Posts mit `401` oder `BotNotRegistered` ab: Der Azure Bot nimmt die App, die diese Einstellungen nennen, nicht an. Öffnen Sie den Azure Bot im Azure Portal: Seine **Configuration** muss `MICROSOFT_TEAMS_APP_CLIENT_ID` als **Microsoft App ID** und `MICROSOFT_TEAMS_APP_TENANT_ID` als **App Tenant ID** zeigen, und sein App-Typ muss **Single Tenant** sein, wie in [Schritt 4](#schritt-4-einen-bot-service-erstellen); unter **Channels** muss **Microsoft Teams** stehen, wie in [Schritt 5](#schritt-5-microsoft-teams-kanal-zum-bot-hinzufügen). Jedes Projekt postet als dieser eine Bot, daher wird dafür keine Microsoft-Teams-Karte eines Projekts markiert: Erneutes Verbinden würde nicht helfen. Der Befund verschwindet beim nächsten Post, der durchgeht.
+
 Meldet die Server-Einrichtung, dass OneUptime die Microsoft-Teams-App nicht prüfen konnte, kam keine Antwort von Entra: Der ausgehende Proxy oder das Netzwerk hat die Anfrage abgelehnt, oder Entra war nicht verfügbar. Das sagt nichts über die Zugangsdaten. Prüfen Sie, ob der Server `login.microsoftonline.com` erreichen kann (`login.microsoftonline.us` in einer US-Government-Cloud), und zwar über den ausgehenden Proxy, wenn er einen hat: Der Bot fordert seine Tokens auf dem Weg über den Proxy an.
 
 ### Das Verbinden wurde nicht abgeschlossen

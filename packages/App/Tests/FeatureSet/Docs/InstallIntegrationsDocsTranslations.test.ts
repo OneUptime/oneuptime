@@ -221,6 +221,13 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
      */
     "Overview",
     "Enabled for users to sign-in?",
+    /*
+     * What the Azure Bot's Configuration must show when the Bot Framework
+     * refuses the bot itself (#13054).
+     */
+    "Microsoft App ID",
+    "App Tenant ID",
+    "Single Tenant",
   ],
   /*
    * The switch that sends the PROXY protocol (#12980): DigitalOcean's and

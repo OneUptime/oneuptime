@@ -684,6 +684,66 @@ describe("an expired Microsoft Teams client secret", () => {
   });
 });
 
+describe("the Bot Framework refusing the Teams bot (#13054)", () => {
+  test("a post refused for the bot itself fails Teams for every project, written once an hour; a post that goes out clears it", async () => {
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "microsoft-teams-sign-in", isSignedIn: true },
+      at(0),
+    );
+
+    for (let minute: number = 1; minute <= 30; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        {
+          kind: "microsoft-teams-post",
+          outcome: { isPosted: false, refusal: "401 Unauthorized" },
+        },
+        at(minute * MINUTE),
+      );
+    }
+
+    // The sign-in, and the first refusal: the rest are no news.
+    expect(updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(2);
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ),
+    ).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.BotRefused,
+          since: at(MINUTE).toISOString(),
+          code: "401 Unauthorized",
+        },
+      ],
+    });
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "microsoft-teams-post", outcome: { isPosted: true } },
+      at(HOUR),
+    );
+
+    expect(
+      statusOf(
+        await WorkspaceAppHealthStatus.readStatuses(),
+        WorkspaceApp.MicrosoftTeams,
+      ),
+    ).toMatchObject({ state: WorkspaceAppState.Working, failures: [] });
+  });
+
+  test("posts that go out while nothing is wrong write nothing", async () => {
+    for (let minute: number = 0; minute <= 10; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        { kind: "microsoft-teams-post", outcome: { isPosted: true } },
+        at(minute * MINUTE),
+      );
+    }
+
+    expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+  });
+});
+
 describe("an app that is not fully set up", () => {
   test("learns nothing, and is never checked: its settings say what is wrong", async () => {
     mockSettings["MicrosoftTeamsAppClientSecret"] = null;

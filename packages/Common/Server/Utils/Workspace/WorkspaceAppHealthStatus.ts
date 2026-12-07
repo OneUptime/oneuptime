@@ -42,7 +42,8 @@ import WorkspaceAppHealthUtil, {
  *   - what the code that uses them tells WorkspaceAppOutcomes: Slack's
  *     requests accepted or refused for their signature - a refused one only
  *     when it names a Slack workspace a project here is connected to
- *     (#13058) - its token exchanges, the Teams bot's token requests -
+ *     (#13058) - its token exchanges, the Teams bot's token requests and
+ *     its posts the Bot Framework took or refused (#13054) -
  *     recordOutcome, registered as the process starts
  *     (startRecordingOutcomes, Notification/ProcessHooks);
  *   - the server's own check of its Teams app (checkMicrosoftTeamsApp), a
@@ -503,6 +504,35 @@ export default class WorkspaceAppHealthStatus {
             );
           },
         });
+        return;
+      }
+      case "microsoft-teams-post": {
+        if (!WorkspaceAppHealthStatus.isSetUp(WorkspaceApp.MicrosoftTeams)) {
+          return;
+        }
+
+        await WorkspaceAppHealthStatus.writeIfNews<MicrosoftTeamsAppHealthEntry>(
+          {
+            app: WorkspaceApp.MicrosoftTeams,
+            current: WorkspaceAppHealthStatus.currentMicrosoftTeamsEntry,
+            isNews: (entry: MicrosoftTeamsAppHealthEntry): boolean => {
+              return WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+                entry,
+                outcome.outcome,
+                now,
+              );
+            },
+            next: (
+              entry: MicrosoftTeamsAppHealthEntry,
+            ): MicrosoftTeamsAppHealthEntry => {
+              return WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+                entry,
+                outcome.outcome,
+                now,
+              );
+            },
+          },
+        );
         return;
       }
       default: {

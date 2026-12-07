@@ -34,7 +34,11 @@ import { translationKey } from "../Translator";
  *   - the Teams bot's token requests to Microsoft Entra ID, those every
  *     project's posts make and the server's own check (CheckMicrosoftTeamsApp,
  *     once a day, and once an hour while it fails): Entra's refusal, by its
- *     AADSTS code.
+ *     AADSTS code;
+ *   - the Teams bot's posts (WorkspaceBrokenState): the Bot Framework
+ *     refusing the bot itself, with a 401 or BotNotRegistered, until a post
+ *     goes out (#13054). Every project posts as the one bot, so that is the
+ *     server's to put right, never a project's connection.
  *
  * News is written at once, the same news at most once an hour. Each entry is
  * marked with keyed hashes of the settings it was learned with, so settings
@@ -85,6 +89,8 @@ export enum WorkspaceAppProblem {
   AppDisabled = "app-disabled",
   // or for a reason OneUptime has no words of its own for.
   SignInRefused = "sign-in-refused",
+  // The Bot Framework refuses the Teams bot's posts, every project's: 401, BotNotRegistered (#13054).
+  BotRefused = "bot-refused",
 }
 
 /*
@@ -137,6 +143,14 @@ export interface MicrosoftTeamsAppHealthEntry {
   // The server's own check: when it last asked, and why it could not.
   lastCheckedAt: string | null;
   checkProblem: string | null;
+  /*
+   * Since when the Bot Framework refuses the bot's posts, and its answer:
+   * "401 Unauthorized", "403 BotNotRegistered" (#13054). Entra signed the
+   * bot in, and the Azure Bot the posts go through does not take it.
+   */
+  botRefusedSince: string | null;
+  lastBotRefusedAt: string | null;
+  botRefusal: string | null;
 }
 
 /*
@@ -158,6 +172,14 @@ export interface EntraErrorReading {
 export type MicrosoftTeamsSignInOutcome =
   | { isSignedIn: true }
   | { isSignedIn: false; error: EntraErrorReading };
+
+/*
+ * How the Teams bot's posts of a message went, as the Bot Framework
+ * answered (#13054): one went out, or the bot itself was refused.
+ */
+export type MicrosoftTeamsPostOutcome =
+  | { isPosted: true }
+  | { isPosted: false; refusal: string };
 
 // How a Slack token exchange went.
 export type SlackExchangeOutcome =
@@ -371,6 +393,14 @@ export const WORKSPACE_APP_PROBLEM_WORDS: Readonly<
       "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID against the app's registration in Microsoft Entra ID, then restart OneUptime.",
     ),
   },
+  [WorkspaceAppProblem.BotRefused]: {
+    words: translationKey(
+      "The Bot Framework has refused the Microsoft Teams bot since {{since}} ({{code}}), so OneUptime cannot post to Microsoft Teams in any project.",
+    ),
+    fix: translationKey(
+      "Open the Azure Bot in the Azure portal: its Configuration must show MICROSOFT_TEAMS_APP_CLIENT_ID as its Microsoft App ID and MICROSOFT_TEAMS_APP_TENANT_ID as its App Tenant ID, its type of app must be Single Tenant, and Microsoft Teams must be one of its Channels. The finding clears at the next post that goes out.",
+    ),
+  },
 };
 
 // What the checklist's row says of an app that is not failing.
@@ -532,6 +562,9 @@ const EMPTY_TEAMS_ENTRY: MicrosoftTeamsAppHealthEntry = {
   errorDescription: null,
   lastCheckedAt: null,
   checkProblem: null,
+  botRefusedSince: null,
+  lastBotRefusedAt: null,
+  botRefusal: null,
 };
 
 export default class WorkspaceAppHealthUtil {
@@ -582,6 +615,9 @@ export default class WorkspaceAppHealthUtil {
       errorDescription: readText(value["errorDescription"]),
       lastCheckedAt: readDate(value["lastCheckedAt"]),
       checkProblem: readText(value["checkProblem"]),
+      botRefusedSince: readDate(value["botRefusedSince"]),
+      lastBotRefusedAt: readDate(value["lastBotRefusedAt"]),
+      botRefusal: readText(value["botRefusal"]),
     };
   }
 
@@ -1039,6 +1075,62 @@ export default class WorkspaceAppHealthUtil {
     return age === null || age >= WORKSPACE_APP_REWRITE_INTERVAL_MS;
   }
 
+  /*
+   * The Teams entry after the bot's posts of a message went as they did
+   * (#13054): one that went out ends a refusal of the bot; a refusal of the
+   * bot itself is kept with the Bot Framework's answer, since the first.
+   */
+  public static withMicrosoftTeamsPost(
+    entry: MicrosoftTeamsAppHealthEntry,
+    outcome: MicrosoftTeamsPostOutcome,
+    now: Date,
+  ): MicrosoftTeamsAppHealthEntry {
+    const at: string = now.toISOString();
+
+    if (outcome.isPosted) {
+      return {
+        ...entry,
+        botRefusedSince: null,
+        lastBotRefusedAt: null,
+        botRefusal: null,
+      };
+    }
+
+    return {
+      ...entry,
+      botRefusedSince: entry.botRefusedSince || at,
+      lastBotRefusedAt: at,
+      botRefusal: readText(outcome.refusal),
+    };
+  }
+
+  /*
+   * Whether a post is news: one that went out while the bot was refused; a
+   * refusal at first, with another answer, or an hour later. A post that
+   * goes out while nothing is wrong is never news: Entra's sign-ins say
+   * when the app last worked.
+   */
+  public static isMicrosoftTeamsPostNews(
+    entry: MicrosoftTeamsAppHealthEntry,
+    outcome: MicrosoftTeamsPostOutcome,
+    now: Date,
+  ): boolean {
+    if (outcome.isPosted) {
+      return Boolean(entry.botRefusedSince);
+    }
+
+    if (
+      !entry.botRefusedSince ||
+      entry.botRefusal !== readText(outcome.refusal)
+    ) {
+      return true;
+    }
+
+    const age: number | null = ageOf(entry.lastBotRefusedAt, now);
+
+    return age === null || age >= WORKSPACE_APP_REWRITE_INTERVAL_MS;
+  }
+
   // The Teams entry after the server's own check, and why it could not ask, if it could not.
   public static withMicrosoftTeamsCheck(
     entry: MicrosoftTeamsAppHealthEntry,
@@ -1213,9 +1305,10 @@ export default class WorkspaceAppHealthUtil {
 
   /*
    * Where the Teams app stands: not set up while none of its settings is,
-   * failing while one is not or while Entra refuses its sign-in; working
-   * once Entra signed it in with these settings - unless the server's last
-   * check, made since, could not ask, which leaves it not checked.
+   * failing while one is not, while Entra refuses its sign-in, or while the
+   * Bot Framework refuses its posts (#13054); working once Entra signed it
+   * in with these settings - unless the server's last check, made since,
+   * could not ask, which leaves it not checked.
    */
   public static getMicrosoftTeamsStatus(data: {
     settings: Array<WorkspaceAppSetting>;
@@ -1250,6 +1343,16 @@ export default class WorkspaceAppHealthUtil {
           },
         ]
       : [];
+
+    if (entry.botRefusedSince) {
+      failures.push({
+        problem: WorkspaceAppProblem.BotRefused,
+        since: entry.botRefusedSince,
+        code: entry.botRefusal,
+        error: null,
+        setting: null,
+      });
+    }
 
     const checkedSince: number | null =
       entry.checkProblem && entry.lastCheckedAt

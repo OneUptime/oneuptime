@@ -315,7 +315,7 @@ Microsoft 拒絕了發布，因為機器人不在該團隊中。將應用程式�
 :::
 
 :::details Microsoft Teams 卡片或規則顯示異常
-當 Microsoft Teams 拒絕 OneUptime 為該專案發佈的每則訊息時，專案的 Microsoft Teams 卡片會顯示 **異常**、從何時開始，以及 Microsoft Teams 的回應：Teams 管理員封鎖了應用程式（`403 BotDisabledByAdmin`），或連線失去了存取權（`401`、`403`）。OneUptime 會在 Microsoft 第一次拒絕發佈時得知。每次發生時，專案擁有者和專案管理員都會收到一封電子郵件，**設定健康狀況** 也會列出它。如果應用程式遭到封鎖，請在 Teams 系統管理中心解除封鎖，然後按下卡片上的 **重新連線**，這會再次向 Microsoft 365 管理員要求同意：通知規則會保留。
+當 Microsoft Teams 拒絕 OneUptime 為該專案發佈的每則訊息時，專案的 Microsoft Teams 卡片會顯示 **異常**、從何時開始，以及 Microsoft Teams 的回應：Teams 管理員封鎖了應用程式（`403 BotDisabledByAdmin`），或連線失去了存取權（`403`，或來自 Microsoft Graph 的 `401`）。OneUptime 會在 Microsoft 第一次拒絕發佈時得知。每次發生時，專案擁有者和專案管理員都會收到一封電子郵件，**設定健康狀況** 也會列出它。如果應用程式遭到封鎖，請在 Teams 系統管理中心解除封鎖，然後按下卡片上的 **重新連線**，這會再次向 Microsoft 365 管理員要求同意：通知規則會保留。當 Bot Framework 拒絕伺服器自己的機器人時（`401`、`BotNotRegistered`），所有專案的訊息都會失敗，重新連線也無濟於事：卡片維持原樣，Admin Dashboard 中的 OneUptime 健康狀態會說明伺服器管理員需要修正什麼。
 
 如果規則的團隊或頻道拒絕其發佈（因為應用程式不在該團隊中，或頻道已被刪除），規則的卡片上和 **通知規則** 中會顯示 **異常**，並附上 Microsoft 的回應。請將應用程式新增到該團隊，或為規則選擇另一個頻道。下一則成功發佈到那裡的訊息會清除此狀態，編輯規則也會。Microsoft 忙碌（`429`、`503`）時不會標記任何狀態。
 :::
