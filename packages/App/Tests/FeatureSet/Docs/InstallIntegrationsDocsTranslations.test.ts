@@ -224,16 +224,16 @@ const EXTERNAL_CONSOLE_LABELS: Record<string, Array<string>> = {
   ],
   /*
    * The switch that sends the PROXY protocol (#12980): DigitalOcean's and
-   * Hetzner's load balancer settings, and a Linode NodeBalancer's port.
+   * Hetzner's load balancer settings, and a Linode NodeBalancer's port. Then
+   * Cloudflare's dashboard, where the DNS-01 API token is made (#12984).
    */
-  [COMPOSE]: ["Proxy Protocol"],
-  [TWILIO]: ["Account SID", "Auth Token"],
-  // Cloudflare's dashboard, where the DNS-01 API token is made (#12984).
   [COMPOSE]: [
+    "Proxy Protocol",
     "My Profile > API Tokens",
     "Zone > Zone > Read",
     "Zone > DNS > Edit",
   ],
+  [TWILIO]: ["Account SID", "Auth Token"],
   [GITHUB]: [
     "New GitHub App",
     "GitHub App name",
