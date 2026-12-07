@@ -28,6 +28,17 @@ import ObjectID from "../Types/ObjectID";
 import Port from "../Types/Port";
 import Hostname from "../Types/API/Hostname";
 import ConfigLogLevel from "./Types/ConfigLogLevel";
+import {
+  EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
+  EXTERNAL_MCP_LIST_TIMEOUT_MS,
+  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  MAX_EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
+  MAX_EXTERNAL_MCP_LIST_TIMEOUT_MS,
+  MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  MIN_EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
+  MIN_EXTERNAL_MCP_LIST_TIMEOUT_MS,
+  MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+} from "../Types/AI/ExternalMcpServer/ExternalMcpServerLimits";
 
 export const getAllEnvVars: () => JSONObject = (): JSONObject => {
   return process.env;
@@ -2128,6 +2139,51 @@ export const DisableMcpOAuth: boolean =
  */
 export const DisableMcpOAuthClientIdMetadataDocuments: boolean =
   process.env["DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS"] === "true";
+
+/*
+ * Global default timeouts (in milliseconds) when OneUptime AI calls External
+ * MCP servers (Settings → AI → External MCP Servers, issue #13148).
+ *
+ *   - EXTERNAL_MCP_CONNECT_TIMEOUT_MS: InitializeRequest, SSE stream open, and
+ *     OAuth client-credentials token fetches (default 20 s, 1 s–5 min).
+ *   - EXTERNAL_MCP_LIST_TIMEOUT_MS: each tools/list page (default 30 s,
+ *     1 s–5 min).
+ *   - EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS: one tools/call request when the
+ *     server itself does not specify toolCallTimeoutInSeconds (default 5 min,
+ *     1 s–60 min). Raise it for slow MCP tools or external AI agents (such as
+ *     kAgent's invoke_agent).
+ *
+ * Validated once at boot here so invalid values appear in
+ * getEnvironmentConfigWarnings(); runtime callers read via
+ * Common/Server/Utils/AI/Mcp/ExternalMcpTimeouts so tests can exercise
+ * overrides without reloading modules.
+ */
+export const ExternalMcpConnectTimeoutMs: number = parseIntEnvVar(
+  "EXTERNAL_MCP_CONNECT_TIMEOUT_MS",
+  EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
+  {
+    min: MIN_EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
+    max: MAX_EXTERNAL_MCP_CONNECT_TIMEOUT_MS,
+  },
+);
+
+export const ExternalMcpListTimeoutMs: number = parseIntEnvVar(
+  "EXTERNAL_MCP_LIST_TIMEOUT_MS",
+  EXTERNAL_MCP_LIST_TIMEOUT_MS,
+  {
+    min: MIN_EXTERNAL_MCP_LIST_TIMEOUT_MS,
+    max: MAX_EXTERNAL_MCP_LIST_TIMEOUT_MS,
+  },
+);
+
+export const ExternalMcpToolCallTimeoutMs: number = parseIntEnvVar(
+  "EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS",
+  EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  {
+    min: MIN_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+    max: MAX_EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
+  },
+);
 
 /*
  * Source map ingestion and resolution limits.

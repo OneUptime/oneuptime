@@ -22,6 +22,7 @@ import ExternalMcpServerAuthType, {
 import {
   ExternalMcpServerSignIn,
   getExternalMcpServerSignInProblem,
+  getExternalMcpServerToolCallTimeoutProblem,
   getExternalMcpServerUrlProblem,
   readExternalMcpServerHeaders,
 } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
@@ -151,6 +152,50 @@ export class Service extends DatabaseService<Model> {
         data[column] = null;
       }
     }
+
+    Service.readToolCallTimeoutWrite(data);
+  }
+
+  /*
+   * Normalizes an incoming toolCallTimeoutInSeconds write: blank string clears
+   * the override (null), a numeric string is parsed to a number if it is a
+   * whole integer; invalid values are left intact for getToolCallTimeoutProblem
+   * to refuse with an actionable message.
+   */
+  public static readToolCallTimeoutWrite(data: Record<string, unknown>): void {
+    const raw: unknown = data["toolCallTimeoutInSeconds"];
+
+    if (raw === undefined || raw === null) {
+      return;
+    }
+
+    if (typeof raw === "string") {
+      const trimmed: string = raw.trim();
+
+      if (!trimmed) {
+        data["toolCallTimeoutInSeconds"] = null;
+        return;
+      }
+
+      let allDigits: boolean = true;
+
+      for (let index: number = 0; index < trimmed.length; index++) {
+        const code: number = trimmed.charCodeAt(index);
+
+        if (code < 48 || code > 57) {
+          allDigits = false;
+          break;
+        }
+      }
+
+      if (allDigits) {
+        const parsed: number = Number(trimmed);
+
+        if (Number.isSafeInteger(parsed)) {
+          data["toolCallTimeoutInSeconds"] = parsed;
+        }
+      }
+    }
   }
 
   // The checked headers, each name and value trimmed, as they are stored.
@@ -180,6 +225,15 @@ export class Service extends DatabaseService<Model> {
       !isExternalMcpServerAuthType(data.settings["authType"])
     ) {
       return "Authentication must be None, BearerToken, Headers or OAuthClientCredentials.";
+    }
+
+    const timeoutProblem: string | null =
+      getExternalMcpServerToolCallTimeoutProblem(
+        data.settings["toolCallTimeoutInSeconds"],
+      );
+
+    if (timeoutProblem) {
+      return timeoutProblem;
     }
 
     return getExternalMcpServerSignInProblem({
@@ -296,6 +350,19 @@ export class Service extends DatabaseService<Model> {
           Object.keys(value).length === 0)
       ) {
         delete data[column];
+      }
+    }
+
+    if (data["toolCallTimeoutInSeconds"] !== undefined) {
+      Service.readToolCallTimeoutWrite(data);
+
+      const timeoutProblem: string | null =
+        getExternalMcpServerToolCallTimeoutProblem(
+          data["toolCallTimeoutInSeconds"],
+        );
+
+      if (timeoutProblem) {
+        throw new BadDataException(timeoutProblem);
       }
     }
 

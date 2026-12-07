@@ -27,6 +27,10 @@ import {
   CodeTaskContextType,
 } from "../../../Types/AI/CodeTask";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import ObjectID from "../../../Types/ObjectID";
+import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import englishLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import germanLocale from "../../../../App/FeatureSet/Dashboard/src/Locales/de.json";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -114,6 +118,8 @@ import {
 import { CODE_CONTEXT_REFUSALS } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeTaskCopy";
 
 const INCIDENT_ID: string = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
+const EXCEPTION_ID: string = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f";
+const SECOND_EXCEPTION_ID: string = "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a";
 const translation: i18n = createInstance();
 const germanTranslation: i18n = createInstance();
 
@@ -141,10 +147,51 @@ beforeAll(async () => {
 beforeEach(() => {
   onSend = getJestMockFunction();
   onSend.mockResolvedValue(undefined as never);
+
+  const incident: Incident = new Incident();
+  incident._id = INCIDENT_ID;
+  incident.title = "Checkout fails for some customers";
+
+  const exceptionWithoutMessage: TelemetryException = new TelemetryException();
+  exceptionWithoutMessage._id = EXCEPTION_ID;
+  exceptionWithoutMessage.exceptionType = "NullPointerException";
+  exceptionWithoutMessage.message = "";
+  exceptionWithoutMessage.occuranceCount = 12;
+
+  const exceptionWithMessage: TelemetryException = new TelemetryException();
+  exceptionWithMessage._id = SECOND_EXCEPTION_ID;
+  exceptionWithMessage.exceptionType = "BadDataException";
+  exceptionWithMessage.message = 'Invalid ID for "_id" in the query: "ALT-335"';
+  exceptionWithMessage.occuranceCount = 4;
+
+  jest.spyOn(ModelAPI, "getList").mockImplementation((async (request: {
+    modelType: unknown;
+  }) => {
+    if (request.modelType === Incident) {
+      return {
+        data: [incident],
+        count: 1,
+        skip: 0,
+        limit: 30,
+      };
+    }
+
+    if (request.modelType === TelemetryException) {
+      return {
+        data: [exceptionWithoutMessage, exceptionWithMessage],
+        count: 2,
+        skip: 0,
+        limit: 30,
+      };
+    }
+
+    return { data: [], count: 0, skip: 0, limit: 30 };
+  }) as never);
 });
 
 afterEach(() => {
   cleanup();
+  jest.restoreAllMocks();
 });
 
 function renderComposer(
@@ -978,7 +1025,7 @@ describe("adding context", () => {
     );
   });
 
-  test("a OneUptime record is picked by name and sent by its id", async () => {
+  test("a OneUptime record is picked by name from the in-modal list and sent by its id", async () => {
     renderComposer();
     const dialog: HTMLElement = await openContextDialog(
       CodeTaskContextType.Incident,
@@ -993,9 +1040,10 @@ describe("adding context", () => {
     );
     expect(screen.getByTestId("modal-footer-submit-button")).toBeDisabled();
 
-    fireEvent.change(within(dialog).getByTestId("code-context-record"), {
-      target: { value: INCIDENT_ID },
+    const option: HTMLElement = await within(dialog).findByRole("option", {
+      name: /Checkout fails for some customers/,
     });
+    await userEvent.click(option);
     await submitDialog();
 
     expect(chips()[0]).toHaveTextContent("Checkout fails for some customers");
@@ -1006,25 +1054,58 @@ describe("adding context", () => {
     });
   });
 
+  test("exceptions show human-readable type and message (never raw UUIDs) and support multi-select", async () => {
+    renderComposer();
+    const dialog: HTMLElement = await openContextDialog(
+      CodeTaskContextType.Exception,
+    );
+
+    const options: Array<HTMLElement> =
+      await within(dialog).findAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveTextContent("NullPointerException");
+    expect(options[0]).not.toHaveTextContent(EXCEPTION_ID);
+    expect(options[1]).toHaveTextContent("BadDataException");
+    expect(options[1]).toHaveTextContent(
+      'Invalid ID for "_id" in the query: "ALT-335"',
+    );
+    expect(options[1]).not.toHaveTextContent(SECOND_EXCEPTION_ID);
+
+    await userEvent.click(options[0]!);
+    await userEvent.click(options[1]!);
+    expect(screen.getByTestId("modal-footer-submit-button")).toHaveTextContent(
+      "Add 2 exceptions",
+    );
+    await submitDialog();
+
+    expect(chips()).toHaveLength(2);
+    expect(chips()[0]).toHaveTextContent("NullPointerException");
+    expect(chips()[1]).toHaveTextContent(
+      'BadDataException: Invalid ID for "_id" in the query: "ALT-335"',
+    );
+    expect(new ObjectID(EXCEPTION_ID).toString()).toBe(EXCEPTION_ID);
+
+    await userEvent.type(input(), "Fix these exceptions{Enter}");
+    expect(onSend).toHaveBeenCalledWith({
+      message: "Fix these exceptions",
+      context: [
+        { type: "Exception", id: EXCEPTION_ID },
+        { type: "Exception", id: SECOND_EXCEPTION_ID },
+      ],
+    });
+  });
+
   /*
-   * A pick the dialog cannot add without - the record, a profile's service -
-   * offers no Clear: another is picked in its place. The logs' service is
-   * "Any service" until one is picked, and keeps its Clear to go back to
-   * any.
+   * A required dropdown pick - a profile's service - offers no Clear: another
+   * is picked in its place. The logs' service is "Any service" until one is
+   * picked, and keeps its Clear to go back to any.
    */
-  test("a required pick offers no Clear; the logs' optional service keeps it", async () => {
+  test("a required service pick offers no Clear; the logs' optional service keeps it", async () => {
     renderComposer();
 
     let dialog: HTMLElement = await openContextDialog(
-      CodeTaskContextType.Incident,
+      CodeTaskContextType.Profile,
     );
-    expect(within(dialog).getByTestId("code-context-record")).toHaveAttribute(
-      "data-clearable",
-      "false",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    dialog = await openContextDialog(CodeTaskContextType.Profile);
     expect(
       within(dialog).getByTestId("code-context-profile-service"),
     ).toHaveAttribute("data-clearable", "false");
