@@ -318,7 +318,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
   ],
   ja: ["App ID", "Enterprise"],
-  ko: ["Enterprise"],
+  ko: [
+    "Enterprise",
+    /*
+     * An alert destination's field for another OneUptime: the Korean
+     * Dashboard writes "OneUptime URL" as English in its sentences too.
+     */
+    "OneUptime URL",
+  ],
   "zh-CN": ["Bot Token", "Facebook App Secret"],
   "zh-TW": [
     "OAuth Client ID",
