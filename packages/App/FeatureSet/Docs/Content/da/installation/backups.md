@@ -166,7 +166,7 @@ For Ceph, DigitalOcean Spaces, Hetzner Object Storage og alt lager med en S3 API
 
 Efter hver sikkerhedskopi slettes de sikkerhedskopier, der startede for mere end **Behold sikkerhedskopier i (dage)** siden, på destinationen og fra listen, undtagen den nyeste sikkerhedskopi, der lykkedes, som beholdes, uanset hvor gammel den er. At slå sikkerhedskopier fra, eller en licens, der udløber, efterlader dig derfor aldrig uden en sikkerhedskopi at gendanne.
 
-With scheduled backups on, an upgrade that has database migrations to run backs PostgreSQL up first, listed as **Before an upgrade**: see [The backup taken before an upgrade](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). The newest of these is kept too, however old it is, until the next upgrade's backup succeeds.
+Med planlagte backups slået til tager en opgradering, der har databasemigreringer at køre, først en backup af PostgreSQL, vist som **Før en opgradering**: se [Den backup, der tages før en opgradering](/docs/installation/upgrading#the-backup-taken-before-an-upgrade). Den nyeste af dem gemmes også, uanset hvor gammel den er, indtil den næste opgraderings backup lykkes.
 
 **Slå planlagte sikkerhedskopier fra** i statuskortets menu stopper tidsplanen. **Sikkerhedskopiér nu** virker stadig, og ingen sikkerhedskopi slettes. **Slå til** starter tidsplanen igen.
 
