@@ -1,3 +1,4 @@
+import logger from "../../Logger";
 import { JSONArray, JSONObject } from "../../../../Types/JSON";
 import PullRequestState from "../../../../Types/CodeRepository/PullRequestState";
 import {
@@ -41,6 +42,7 @@ import {
   CodeHostPullRequestSummary,
   CodeHostRepository,
   CodeHostRepositoryPage,
+  CodeHostReviewerRequestResult,
 } from "./CodeHostTypes";
 import CodeHostText from "./CodeHostText";
 import CodeHostFilesMovedError from "./CodeHostFilesMovedError";
@@ -1451,6 +1453,157 @@ export default class GitLabApi {
             ? PullRequestState.Closed
             : PullRequestState.Open,
     };
+  }
+
+  /*
+   * Look up GitLab numeric user IDs for usernames (best-effort, exact
+   * case-insensitive match, active accounts only). Used before assigning
+   * `reviewer_ids` on a merge request.
+   */
+  public async resolveUserIdsByUsernames(
+    usernames: ReadonlyArray<string>,
+  ): Promise<Array<{ username: string; id: number }>> {
+    const cleaned: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const raw of usernames) {
+      const handle: string = (raw || "").trim().replace(/^@+/, "");
+
+      if (!handle) {
+        continue;
+      }
+
+      const key: string = handle.toLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        cleaned.push(handle);
+      }
+
+      if (cleaned.length >= 15) {
+        break;
+      }
+    }
+
+    const resolved: Array<{ username: string; id: number }> = [];
+
+    for (const username of cleaned) {
+      try {
+        const answer: CodeHostApiAnswer = await this.client.getJson("/users", {
+          username,
+        });
+
+        const entries: JSONArray = Array.isArray(answer.json)
+          ? (answer.json as JSONArray)
+          : [];
+        const wanted: string = username.toLowerCase();
+
+        for (const entry of entries) {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            continue;
+          }
+
+          const user: JSONObject = entry as JSONObject;
+          const matchedUsername: string = CodeHostText.readString(
+            user["username"],
+          );
+
+          if (matchedUsername.toLowerCase() !== wanted) {
+            continue;
+          }
+
+          const state: string = CodeHostText.readString(user["state"]);
+
+          if (state && state !== "active") {
+            continue;
+          }
+
+          const id: number = Number(user["id"]);
+
+          if (Number.isSafeInteger(id) && id > 0) {
+            resolved.push({ username: matchedUsername, id });
+            break;
+          }
+        }
+      } catch (error) {
+        logger.debug(
+          `GitLabApi: could not resolve username "${username}": ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+
+    return resolved;
+  }
+
+  /*
+   * Best-effort request for GitLab merge request reviewers via
+   * `PUT /projects/{id}/merge_requests/{iid}` with `reviewer_ids` looked up
+   * from usernames. Non-blocking: never throws on lookup or update errors.
+   */
+  public async requestPullRequestReviewers(data: {
+    project: string;
+    iid: number;
+    reviewers: ReadonlyArray<string>;
+  }): Promise<CodeHostReviewerRequestResult> {
+    const iid: number = Math.floor(data.iid);
+
+    if (
+      !Number.isSafeInteger(iid) ||
+      iid <= 0 ||
+      !data.reviewers ||
+      data.reviewers.length === 0
+    ) {
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+      };
+    }
+
+    try {
+      const users: Array<{ username: string; id: number }> =
+        await this.resolveUserIdsByUsernames(data.reviewers);
+
+      if (users.length === 0) {
+        return {
+          requestedReviewers: [],
+          requestedTeamReviewers: [],
+        };
+      }
+
+      await this.client.request({
+        method: "PUT",
+        path: `${GitLabApi.projectPath(data.project)}/merge_requests/${iid}`,
+        body: {
+          reviewer_ids: users.map((user: { username: string; id: number }) => {
+            return user.id;
+          }),
+        },
+      });
+
+      return {
+        requestedReviewers: users.map(
+          (user: { username: string; id: number }) => {
+            return user.username;
+          },
+        ),
+        requestedTeamReviewers: [],
+      };
+    } catch (error) {
+      const message: string =
+        error instanceof Error ? error.message : String(error);
+
+      logger.warn(
+        `GitLab did not assign reviewers for merge request !${iid} in ${data.project}: ${message}`,
+      );
+
+      return {
+        requestedReviewers: [],
+        requestedTeamReviewers: [],
+        error: message,
+      };
+    }
   }
 
   /*

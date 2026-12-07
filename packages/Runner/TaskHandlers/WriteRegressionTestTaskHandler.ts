@@ -34,6 +34,11 @@ export default class WriteRegressionTestTaskHandler extends ExceptionPullRequest
     exceptionDetails: ExceptionDetails,
     servicePathInRepository: string | null,
   ): string {
+    const resolvedSourceContext: string =
+      ExceptionPullRequestTaskHandler.buildResolvedSourceContextSection(
+        exceptionDetails,
+      );
+
     let prompt: string = `You are a software engineer writing a regression test for a bug in a codebase.
 
 ## Exception Information
@@ -46,7 +51,7 @@ ${exceptionDetails.exception.message}
 **Stack Trace:**
 \`\`\`
 ${exceptionDetails.exception.stackTrace}
-\`\`\`
+\`\`\`${resolvedSourceContext}
 
 ## Task
 

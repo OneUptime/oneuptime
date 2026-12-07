@@ -26,6 +26,11 @@ export default class FixExceptionTaskHandler extends ExceptionPullRequestTaskHan
     exceptionDetails: ExceptionDetails,
     servicePathInRepository: string | null,
   ): string {
+    const resolvedSourceContext: string =
+      ExceptionPullRequestTaskHandler.buildResolvedSourceContextSection(
+        exceptionDetails,
+      );
+
     let prompt: string = `You are a software engineer fixing a bug in a codebase.
 
 ## Exception Information
@@ -38,7 +43,7 @@ ${exceptionDetails.exception.message}
 **Stack Trace:**
 \`\`\`
 ${exceptionDetails.exception.stackTrace}
-\`\`\`
+\`\`\`${resolvedSourceContext}
 
 ## Task
 

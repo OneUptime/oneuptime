@@ -206,6 +206,7 @@ export abstract class BaseTaskHandler implements TaskHandler {
       summary: string;
       verification: VerificationOutcome;
       reproductionEvidence?: FixReproductionEvidence | undefined;
+      changedFiles?: Array<string> | undefined;
     },
   ): Promise<string | null> {
     if (!PullRequestOpener.hasPullRequests(data.token)) {
@@ -243,6 +244,8 @@ export abstract class BaseTaskHandler implements TaskHandler {
       ...(data.reproductionEvidence
         ? { reproductionEvidence: data.reproductionEvidence }
         : {}),
+      changedFiles: data.changedFiles,
+      repositoryPath: data.repositoryPath,
     });
 
     return prResult.htmlUrl;
@@ -273,6 +276,8 @@ export abstract class BaseTaskHandler implements TaskHandler {
       body: string;
       verification: VerificationOutcome;
       reproductionEvidence?: FixReproductionEvidence | undefined;
+      changedFiles?: Array<string> | undefined;
+      repositoryPath?: string | undefined;
     },
   ): Promise<PullRequestResult> {
     const term: string = PullRequestOpener.getPullRequestTerm(data.token);
@@ -292,6 +297,9 @@ export abstract class BaseTaskHandler implements TaskHandler {
           runnerVerificationSummary: data.verification.summary,
           ...(data.reproductionEvidence
             ? { reproductionEvidence: data.reproductionEvidence }
+            : {}),
+          ...(data.changedFiles && data.changedFiles.length > 0
+            ? { changedFiles: data.changedFiles }
             : {}),
         });
 
@@ -322,6 +330,10 @@ export abstract class BaseTaskHandler implements TaskHandler {
       headBranch: data.headBranch,
       title: data.title,
       body: data.body,
+      ...(data.changedFiles && data.changedFiles.length > 0
+        ? { changedFiles: data.changedFiles }
+        : {}),
+      ...(data.repositoryPath ? { repositoryPath: data.repositoryPath } : {}),
     });
 
     await this.log(context, `Pull request created: ${prResult.htmlUrl}`);

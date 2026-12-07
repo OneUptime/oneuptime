@@ -20,6 +20,7 @@ import { runsProjectAuthoredCommands } from "../Config";
 import ReproductionVerification from "../Utils/ReproductionVerification";
 import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import FixVerificationStatus from "Common/Types/AI/FixVerificationStatus";
+import { ResolvedStackFrame } from "Common/Types/Telemetry/SourceMap";
 import FeedMarkdown, {
   MarkdownText,
   mdText,
@@ -578,6 +579,7 @@ export default abstract class ExceptionPullRequestTaskHandler extends BaseTaskHa
       summary: agentResult.summary,
       verification,
       ...(reproductionEvidence ? { reproductionEvidence } : {}),
+      changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
     });
 
     // Cleanup agent
@@ -666,6 +668,53 @@ ${(details.startedBy.isStartedByOneUptime
     }
 
     return `${body.substring(0, headingEnd)}\n\n${why}${body.substring(restStart)}`;
+  }
+
+  /*
+   * Original source locations and snippets resolved from uploaded JS/TS source
+   * maps (#13185), formatted as an optional prompt section for the code agent.
+   * Empty when the exception had no resolved source-map context.
+   */
+  public static buildResolvedSourceContextSection(
+    exceptionDetails: ExceptionDetails,
+  ): string {
+    const parts: Array<string> = [];
+    const resolvedFrames: Array<ResolvedStackFrame> = (
+      exceptionDetails.exception.resolvedFrames || []
+    ).filter((frame: ResolvedStackFrame): boolean => {
+      return Boolean(frame.resolved && frame.originalFileName);
+    });
+
+    if (resolvedFrames.length > 0) {
+      const frameLines: Array<string> = resolvedFrames
+        .slice(0, 10)
+        .map((frame: ResolvedStackFrame): string => {
+          const line: number = frame.originalLineNumber || frame.lineNumber;
+          const col: string =
+            frame.originalColumnNumber !== undefined
+              ? `:${frame.originalColumnNumber}`
+              : "";
+          const fn: string =
+            frame.originalFunctionName || frame.functionName || "";
+          const fnSuffix: string =
+            fn && fn !== "<anonymous>" ? ` in \`${fn}\`` : "";
+
+          return `- \`${frame.originalFileName}:${line}${col}\`${fnSuffix}`;
+        });
+
+      parts.push(`**Source-Map Resolved Frames:**\n${frameLines.join("\n")}`);
+    }
+
+    const snippetBlock: string =
+      exceptionDetails.exception.sourceCodeContext?.trim() || "";
+
+    if (snippetBlock) {
+      parts.push(
+        `**Source Code Snippets (from source maps):**\n\`\`\`\n${snippetBlock}\n\`\`\``,
+      );
+    }
+
+    return parts.length > 0 ? `\n\n${parts.join("\n\n")}` : "";
   }
 
   private static isWebAddress(value: string): boolean {

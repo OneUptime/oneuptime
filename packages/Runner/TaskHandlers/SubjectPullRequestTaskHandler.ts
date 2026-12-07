@@ -623,6 +623,7 @@ ${this.privateSubjectReviewNote}
       summary: agentResult.summary,
       verification,
       ...(reproductionEvidence ? { reproductionEvidence } : {}),
+      changedFiles: [...agentResult.filesModified, ...verification.repairPaths],
     });
 
     // Cleanup agent
