@@ -404,7 +404,7 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
     );
 
     const rowStateClassName: string = isSelected
-      ? "bg-indigo-50/80"
+      ? "bg-indigo-50/70"
       : isDisabled
         ? BUTTON_DISABLED_CURSOR_CLASS_NAME
         : isActive
@@ -492,7 +492,7 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
                 className="flex min-w-0 items-start gap-2"
               >
                 {item.number ? (
-                  <span className="mt-px flex-shrink-0 tabular-nums">
+                  <span className="inline-flex flex-shrink-0 items-center tabular-nums">
                     <Pill
                       dataTestId="code-context-record-number"
                       text={item.number}
@@ -842,7 +842,7 @@ const CodeContextRecordPicker: FunctionComponent<ComponentProps> = (
 
       <div
         data-testid="code-context-record-list"
-        className="max-h-96 overflow-y-auto overscroll-contain rounded-lg border border-gray-200 bg-white"
+        className="max-h-[54vh] overflow-y-auto overscroll-contain rounded-lg border border-gray-200 bg-white sm:max-h-96"
       >
         {renderListBody()}
       </div>
