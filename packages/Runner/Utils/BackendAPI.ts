@@ -7,7 +7,10 @@ import API from "Common/Utils/API";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import AIAgentTaskStatus from "Common/Types/AI/AIAgentTaskStatus";
+import { FixReproductionEvidence } from "Common/Types/AI/FixReproductionStatus";
 import {
+  CostOptimizationFixTaskContext,
+  getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
@@ -30,6 +33,10 @@ import {
   LLMToolCall,
   LLMToolDefinition,
 } from "Common/Server/Utils/LLM/LLMService";
+import {
+  ResolvedStackFrame,
+  SourceCodeSnippet,
+} from "Common/Types/Telemetry/SourceMap";
 import logger from "Common/Server/Utils/Logger";
 
 // API Response types
@@ -42,6 +49,9 @@ interface ExceptionResponse {
   aiClassification?: string | null;
   // The exception's page in OneUptime (servers from the Exceptions AI on).
   url?: string | null;
+  // Source-map-resolved frames & source snippets when available (#13185).
+  resolvedFrames?: unknown;
+  sourceCodeContext?: string | null;
 }
 
 /*
@@ -79,6 +89,8 @@ interface CodeRepositoryResponse {
   testCommand?: string | null;
   servicePathInRepository: string | null;
   gitHubAppInstallationId: string | null;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | null;
 }
 
 interface CodeRepositoriesResponse {
@@ -105,6 +117,10 @@ interface SubjectTaskDetailsResponse {
   infrastructureFix?: unknown;
   // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
   telemetryLeakFix?: unknown;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | null;
+  // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
+  costOptimizationFix?: unknown;
 }
 
 interface RepositoryTokenResponse {
@@ -131,6 +147,8 @@ interface OpenPullRequestResponse {
   hostPullRequestId?: number | null;
   title?: string;
   isNew?: boolean;
+  requestedReviewers?: Array<string>;
+  requestedTeamReviewers?: Array<string>;
   message?: string;
 }
 
@@ -173,6 +191,13 @@ export interface ExceptionDetails {
     aiClassification?: string | null;
     // The exception's page in OneUptime, for the pull request to link.
     url?: string | null;
+    /*
+     * Source-map-resolved frames and snippets for JS/TS exceptions when
+     * uploaded maps matched the release (#13185). Absent from older servers or
+     * when no source maps matched.
+     */
+    resolvedFrames?: Array<ResolvedStackFrame> | undefined;
+    sourceCodeContext?: string | null | undefined;
   };
   service: {
     id: string;
@@ -211,6 +236,8 @@ export interface CodeRepositoryInfo {
   testCommand: string | null;
   servicePathInRepository: string | null;
   gitHubAppInstallationId: string | null;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 /*
@@ -255,6 +282,14 @@ export interface SubjectTaskDetails {
    * every other recipe.
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
+  /*
+   * FinOps-to-Code IaC / Kubernetes right-sizing pull request
+   * (FixCostOptimization, #13211) only: target sizing, safety headroom floors,
+   * and DeclaredCodeOwner hints. None for every other recipe.
+   */
+  costOptimizationFix?: CostOptimizationFixTaskContext | null | undefined;
 }
 
 export interface RepositoryToken {
@@ -291,6 +326,10 @@ export interface OpenPullRequestOptions {
   // Outcome of the pre-PR build/test verification loop (Passed/Failed/Skipped).
   runnerVerificationStatus?: string | undefined;
   runnerVerificationSummary?: string | undefined;
+  // Structured Red-to-Green reproduction verification evidence (issue #13198).
+  reproductionEvidence?: FixReproductionEvidence | undefined;
+  // Repository-relative files changed by this fix (used by server for CODEOWNERS reviewer requests).
+  changedFiles?: Array<string> | undefined;
 }
 
 // A pull request OneUptime opened for a run, or found open already.
@@ -303,6 +342,8 @@ export interface OpenedPullRequest {
   title: string;
   // False when it was open already: the answer to an earlier ask.
   isNew: boolean;
+  requestedReviewers?: Array<string> | undefined;
+  requestedTeamReviewers?: Array<string> | undefined;
 }
 
 export interface RecordPullRequestOptions {
@@ -318,6 +359,8 @@ export interface RecordPullRequestOptions {
   // Outcome of the pre-PR build/test verification loop (Passed/Failed/Skipped).
   runnerVerificationStatus?: string;
   runnerVerificationSummary?: string;
+  // Structured Red-to-Green reproduction verification evidence (issue #13198).
+  reproductionEvidence?: FixReproductionEvidence | undefined;
 }
 
 export interface RecordPullRequestResult {
@@ -505,6 +548,15 @@ export interface GitHubTaskComment {
   createdAt: string;
 }
 
+export interface GitHubTaskCiRepair {
+  attemptNumber: number;
+  maxAttempts: number;
+  triggerSource: string;
+  headSha: string | null;
+  failingCheckNames: Array<string>;
+  failureSummary: string;
+}
+
 export interface GitHubTaskDetails {
   taskType: string;
   commandType: string;
@@ -520,6 +572,13 @@ export interface GitHubTaskDetails {
   files: Array<GitHubTaskFile>;
   filesTruncated: boolean;
   comments: Array<GitHubTaskComment>;
+  /*
+   * Present when this revision run was triggered automatically by OneUptime to
+   * repair failing CI checks on an open AI-authored pull request (#13179).
+   */
+  ciRepair?: GitHubTaskCiRepair | null | undefined;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 export interface GitHubReviewCommentInput {
@@ -578,6 +637,14 @@ export default class BackendAPI {
       `Got exception details for ${exceptionId}: ${data.exception.message.substring(0, 100)}`,
     );
 
+    const resolvedFrames: Array<ResolvedStackFrame> | undefined =
+      BackendAPI.readResolvedStackFrames(data.exception.resolvedFrames);
+    const sourceCodeContext: string | undefined =
+      typeof data.exception.sourceCodeContext === "string" &&
+      data.exception.sourceCodeContext.trim().length > 0
+        ? data.exception.sourceCodeContext
+        : undefined;
+
     return {
       exception: {
         id: data.exception.id,
@@ -587,6 +654,10 @@ export default class BackendAPI {
         fingerprint: data.exception.fingerprint,
         aiClassification: data.exception.aiClassification || null,
         url: data.exception.url || null,
+        ...(resolvedFrames && resolvedFrames.length > 0
+          ? { resolvedFrames }
+          : {}),
+        ...(sourceCodeContext ? { sourceCodeContext } : {}),
       },
       service: data.service
         ? {
@@ -597,6 +668,91 @@ export default class BackendAPI {
         : null,
       startedBy: BackendAPI.readExceptionStartedBy(data.startedBy),
     };
+  }
+
+  public static readResolvedStackFrames(
+    value: unknown,
+  ): Array<ResolvedStackFrame> | undefined {
+    if (!Array.isArray(value) || value.length === 0) {
+      return undefined;
+    }
+
+    const frames: Array<ResolvedStackFrame> = [];
+
+    for (const item of value.slice(0, 50)) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        continue;
+      }
+
+      const raw: Record<string, unknown> = item as Record<string, unknown>;
+
+      if (
+        typeof raw["fileName"] !== "string" ||
+        typeof raw["lineNumber"] !== "number" ||
+        !Number.isFinite(raw["lineNumber"])
+      ) {
+        continue;
+      }
+
+      const rawSnippet: unknown = raw["sourceCodeSnippet"];
+      let snippet: SourceCodeSnippet | undefined = undefined;
+
+      if (
+        rawSnippet &&
+        typeof rawSnippet === "object" &&
+        !Array.isArray(rawSnippet)
+      ) {
+        const s: Record<string, unknown> = rawSnippet as Record<
+          string,
+          unknown
+        >;
+
+        if (
+          typeof s["startLine"] === "number" &&
+          typeof s["highlightLine"] === "number" &&
+          Array.isArray(s["lines"]) &&
+          s["lines"].every((line: unknown): boolean => {
+            return typeof line === "string";
+          })
+        ) {
+          snippet = {
+            startLine: s["startLine"],
+            highlightLine: s["highlightLine"],
+            lines: s["lines"] as Array<string>,
+          };
+        }
+      }
+
+      frames.push({
+        functionName:
+          typeof raw["functionName"] === "string" ? raw["functionName"] : "",
+        fileName: raw["fileName"],
+        lineNumber: raw["lineNumber"],
+        ...(typeof raw["columnNumber"] === "number" &&
+        Number.isFinite(raw["columnNumber"])
+          ? { columnNumber: raw["columnNumber"] }
+          : {}),
+        inApp: raw["inApp"] === true,
+        resolved: raw["resolved"] === true,
+        ...(typeof raw["originalFileName"] === "string"
+          ? { originalFileName: raw["originalFileName"] }
+          : {}),
+        ...(typeof raw["originalLineNumber"] === "number" &&
+        Number.isFinite(raw["originalLineNumber"])
+          ? { originalLineNumber: raw["originalLineNumber"] }
+          : {}),
+        ...(typeof raw["originalColumnNumber"] === "number" &&
+        Number.isFinite(raw["originalColumnNumber"])
+          ? { originalColumnNumber: raw["originalColumnNumber"] }
+          : {}),
+        ...(typeof raw["originalFunctionName"] === "string"
+          ? { originalFunctionName: raw["originalFunctionName"] }
+          : {}),
+        ...(snippet ? { sourceCodeSnippet: snippet } : {}),
+      });
+    }
+
+    return frames.length > 0 ? frames : undefined;
   }
 
   // Why the task was started, when the answer says so in full.
@@ -672,6 +828,10 @@ export default class BackendAPI {
         testCommand: repo.testCommand || null,
         servicePathInRepository: repo.servicePathInRepository,
         gitHubAppInstallationId: repo.gitHubAppInstallationId,
+        ...(typeof repo.memoryBrief === "string" &&
+        repo.memoryBrief.trim().length > 0
+          ? { memoryBrief: repo.memoryBrief }
+          : {}),
       };
     });
   }
@@ -733,6 +893,10 @@ export default class BackendAPI {
             testCommand: repo.testCommand || null,
             servicePathInRepository: repo.servicePathInRepository,
             gitHubAppInstallationId: repo.gitHubAppInstallationId,
+            ...(typeof repo.memoryBrief === "string" &&
+            repo.memoryBrief.trim().length > 0
+              ? { memoryBrief: repo.memoryBrief }
+              : {}),
           };
         },
       ),
@@ -744,6 +908,13 @@ export default class BackendAPI {
         data.infrastructureFix,
       ),
       telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
+      ...(typeof data.memoryBrief === "string" &&
+      data.memoryBrief.trim().length > 0
+        ? { memoryBrief: data.memoryBrief }
+        : {}),
+      costOptimizationFix: getCostOptimizationFixTaskContext(
+        data.costOptimizationFix,
+      ),
     };
   }
 
@@ -854,6 +1025,15 @@ export default class BackendAPI {
         ...(options.runnerVerificationSummary
           ? { runnerVerificationSummary: options.runnerVerificationSummary }
           : {}),
+        ...(options.reproductionEvidence
+          ? {
+              reproductionEvidence:
+                options.reproductionEvidence as unknown as JSONObject,
+            }
+          : {}),
+        ...(options.changedFiles && options.changedFiles.length > 0
+          ? { changedFiles: options.changedFiles }
+          : {}),
       },
       options: RunnerAPIRequest.getDefaultRequestOptions({
         retries: RECORD_PULL_REQUEST_RETRIES,
@@ -894,6 +1074,14 @@ export default class BackendAPI {
           ? data.title
           : options.title,
       isNew: data.isNew !== false,
+      ...(Array.isArray(data.requestedReviewers) &&
+      data.requestedReviewers.length > 0
+        ? { requestedReviewers: data.requestedReviewers }
+        : {}),
+      ...(Array.isArray(data.requestedTeamReviewers) &&
+      data.requestedTeamReviewers.length > 0
+        ? { requestedTeamReviewers: data.requestedTeamReviewers }
+        : {}),
     };
   }
 
@@ -961,6 +1149,12 @@ export default class BackendAPI {
         baseRefName: options.baseRefName,
         runnerVerificationStatus: options.runnerVerificationStatus,
         runnerVerificationSummary: options.runnerVerificationSummary,
+        ...(options.reproductionEvidence
+          ? {
+              reproductionEvidence:
+                options.reproductionEvidence as unknown as JSONObject,
+            }
+          : {}),
       },
       options: RunnerAPIRequest.getDefaultRequestOptions({
         retries: RECORD_PULL_REQUEST_RETRIES,
@@ -1349,6 +1543,11 @@ export default class BackendAPI {
       files: data.files || [],
       filesTruncated: Boolean(data.filesTruncated),
       comments: data.comments || [],
+      ciRepair: data.ciRepair || null,
+      ...(typeof data.memoryBrief === "string" &&
+      data.memoryBrief.trim().length > 0
+        ? { memoryBrief: data.memoryBrief }
+        : {}),
     };
   }
 
@@ -1389,7 +1588,7 @@ export default class BackendAPI {
       );
     }
 
-    return {
+    const normalized: CodeTaskAgentDetails = {
       ...data,
       workingBranch: data.workingBranch || null,
       pullRequest: data.pullRequest || null,
@@ -1400,6 +1599,15 @@ export default class BackendAPI {
         context: data.request.context || [],
       },
     };
+
+    if (
+      typeof data.memoryBrief !== "string" ||
+      data.memoryBrief.trim().length === 0
+    ) {
+      delete normalized.memoryBrief;
+    }
+
+    return normalized;
   }
 
   /*

@@ -171,6 +171,55 @@ It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is read
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
 
+:::details Run the standalone quickstart on Unraid with Compose Manager
+Install Compose Manager (or Compose Manager Plus) from Unraid's Apps tab, then create persistent folders on an SSD or cache-backed `appdata` share so PostgreSQL, ClickHouse and the generated secrets stay outside `docker.img`:
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+In Unraid, open Docker and click Add Stack. Paste `https://oneuptime.com/compose.quickstart.yml` into the Compose tab and replace the `volumes:` block at the bottom so each volume binds to those folders:
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid's WebGUI holds ports 80 and 443, so move OneUptime to other ports in the ENV tab and set `HOST` to your Unraid address and port (or put your reverse proxy in front with `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`):
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+In `compose.quickstart.yml`, `probe-1` reaches `ingress` over the internal `oneuptime` bridge network, so moving the host ports does not disconnect the bundled probe. Click Compose Up and open `http://192.168.1.50:8080`.
+:::
+
 ### Full repository install
 
 :::steps
@@ -418,7 +467,7 @@ SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 
 The certificate has to cover `HOST`: its name, or a wildcard such as `*.example.com`. Both paths start with `./certs/`: Docker Compose mounts that folder, read-only, in the ingress, and no other folder of this server. A `config.env` from before these settings does not have the lines: `npm run update` adds them.
 
-#### Restart with the new settings
+#### Restart with the new certificate settings
 
 ```bash
 npm start
@@ -426,7 +475,7 @@ npm start
 
 `npm start` checks the files first, as the ingress does. It stops when a file is missing, when the key is not the certificate's, when the certificate does not cover `HOST`, has expired or comes after its chain, and when `PROVISION_SSL=true` would order another certificate for `HOST` besides. It says what to change, and which certificate `HOST` is served with when nothing is wrong. `npm run doctor` says the same.
 
-#### Open your instance over HTTPS
+#### Open your instance and see your certificate
 
 Open `https://oneuptime.example.com`. Your browser shows your certificate.
 :::

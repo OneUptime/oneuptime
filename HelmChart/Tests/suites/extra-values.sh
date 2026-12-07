@@ -48,6 +48,13 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 #   may carry their secrets, so it takes only its own (globalRunner.extraEnv,
 #   .extraVolumes, .extraVolumeMounts); tests/global-runner_test.yaml holds that
 #   template by template, and the skipped-but-wired check below holds it here.
+#
+#   the scheduled doctor (#12820) runs kubectl against the in-cluster API
+#   server, as the cleanup CronJobs do, and talks to nothing else but the
+#   release's own app, in plain HTTP over the cluster's network: there is no
+#   endpoint for an operator's CA or proxy to apply to. It holds the cluster
+#   key and reads only what its Role allows, so the server's extras, which
+#   may carry the server's secrets, stay off it.
 SKIP_WORKLOADS=(
     oneuptime-postgresql
     oneuptime-valkey
@@ -56,6 +63,7 @@ SKIP_WORKLOADS=(
     cleanup-crashloopbackoff-pods
     cleanup-completed-pods
     oneuptime-global-runner
+    oneuptime-doctor
 )
 
 # Every workload the chart runs, switched on at once.

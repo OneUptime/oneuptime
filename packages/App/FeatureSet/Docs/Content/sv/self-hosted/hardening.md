@@ -193,6 +193,8 @@ extraEnv:
 
 `extraVolumes`, `extraVolumeMounts` och `extraEnv` på toppnivå når varje tjänst som läser de här hemligheterna, så att var och en läser samma nyckel. Diagrammet anger fortfarande `ENCRYPTION_SECRET` från sitt Secret-objekt: filen vinner, och varje podds logg nämner filen när den startar.
 
+Med `ONEUPTIME_SECRET_FILE` läser `helm test`, doctor-CronJob och CloudNativePG:s rapport om säkerhetskopior klusternyckeln från samma fil, så diagrammet monterar även volymen som innehåller den i deras poddar. De två CronJob-objekten körs som egna tjänstekonton, `<release>-doctor` och `<release>-postgresql-cnpg-backup-report`: ett lager som släpper in tjänstekonton efter namn måste släppa in dem också.
+
 Lägg nyckeln som installationen körs med i ditt lager. En ny nyckel kan inte läsa det som OneUptime har krypterat. Det här skriver ut nyckeln som diagrammet skapade:
 
 ```bash
@@ -226,7 +228,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 
 ### Turn HTTP/2 off until you can upgrade
 
-The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
+Gatewayen talar HTTP/2 på HTTPS-porten för installationens egen adress bara när den själv terminerar TLS för den adressen, med ett certifikat från Let's Encrypt (`PROVISION_SSL=true` på Docker Compose, `ssl.provision: true` på Kubernetes) eller ditt eget (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), och utan TLS på sin port för OTLP över gRPC, 4317. När en egen lastbalanserare eller ingress terminerar TLS framför den talar gatewayen bara HTTP/1.1 på HTTPS-porten.
 
 Så när nginx rättar en sårbarhet i HTTP/2 och du inte kan uppgradera OneUptime än stänger du av HTTP/2 på en gateway som terminerar TLS. Att uppgradera är lösningen, och den här inställningen stänger HTTP/2 tills du kan. Till exempel rättade nginx 1.30.7 CVE-2026-123007 och CVE-2026-123633, som lät vem som helst som kan nå gatewayen krascha dess arbetsprocesser, och möjligen köra kod i dem. En gateway med en äldre nginx har båda, och kommer från en version som inte har den här inställningen än: uppgradera den.
 

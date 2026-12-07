@@ -117,6 +117,14 @@ product's own menu suite in `packages/Common/Tests/App/Dashboard` (`IncidentsSid
 `NetworkSideMenu`, `CloudSideMenus` and the other `*SideMenu*` suites) pins its order, counts, icons
 and phone summary: change the suite in the same pull request as the menu.
 
+- **Every page with a side menu highlights where the person is.** Landing on a section from the
+  navigation bar, opening a bare product index address, or opening a nested detail page must light
+  its side-menu entry and open its section so the person never sees an unhighlighted menu: Admin
+  Dashboard > Settings used to open on `/admin/settings/host` while Authentication linked to
+  `/admin/settings/authentication`, leaving every entry unlit (#13011), and bare index routes
+  (On-Call Duty, Data Security, Data Observability, Inventory, Topology) and nested rule detail
+  pages did the same. Enforced by
+  [SideMenuCurrentPageGuard](../../packages/Common/Tests/App/SideMenuCurrentPageGuard.test.tsx).
 - **Everyday sections start open; the rest start folded.** Settings, Rules, Workspace, AI, Logs,
   Advanced and Developer start collapsed, and open by themselves on their own pages, so folding never
   hides where the person is. A new section is a decision: it holds what people open the menu for, or

@@ -22,7 +22,8 @@
  *                connect: no repository connected in Code
  *                credits: Code's gate says the project has no AI credits
  *                running: a fix is already on its way
- *   ?lane=       on (default) | off - "Improve metrics and add missing ones"
+ *   ?lane=       on (default) | off - "Find metric problems and missing metrics"
+ *   ?fix=        off (default) | on - "Improve metrics and add missing ones with pull requests"
  *   ?ai=         on (default) | off - Enable AI
  *   ?fail=       fix - the fix route refuses
  *   ?names=      short (default) | long - the names a real estate has:
@@ -54,7 +55,8 @@ const rulesMode = params.get("aiRules") || "none";
 const readinessMode = params.get("readiness") || "ready";
 const logsMode = params.get("aiLogs") || "full";
 const offerMode = params.get("offer") || "found";
-const isLaneOn = params.get("lane") !== "off";
+const isInsightsOn = params.get("lane") !== "off";
+const isFixOn = params.get("fix") === "on";
 const isAiOn = params.get("ai") !== "off";
 const isLongNames = params.get("names") === "long";
 
@@ -123,7 +125,8 @@ const RULE_IDS = {
  */
 const projectSwitches = {
   enableAi: isAiOn,
-  enableAutomaticMetricRemediation: isLaneOn,
+  enableMetricInsights: isInsightsOn,
+  enableAutomaticMetricRemediation: isFixOn,
 };
 
 export function aiProject(projectId) {
@@ -406,7 +409,8 @@ export function aiReadiness() {
   return {
     lane: "Metric",
     isAiEnabled: projectSwitches.enableAi,
-    isLaneOn: projectSwitches.enableAutomaticMetricRemediation,
+    isInsightsOn: projectSwitches.enableMetricInsights,
+    isFixOn: projectSwitches.enableAutomaticMetricRemediation,
     connectedRepositoryCount: readinessMode === "connect" ? 0 : 2,
     blocker:
       readinessMode === "credits"

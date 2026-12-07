@@ -336,7 +336,7 @@ const CodeProductionReviewTask: FunctionComponent<ComponentProps> = (
     <>
       <header
         data-testid="code-task-header"
-        className="border-b border-gray-200 pb-5"
+        className="rounded-2xl border border-gray-200 bg-white px-5 py-5 shadow-sm sm:px-6"
       >
         <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
           <div className="min-w-0 flex-1 basis-80">

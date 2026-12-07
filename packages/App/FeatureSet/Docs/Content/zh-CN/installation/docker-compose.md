@@ -165,11 +165,60 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-It checks that PostgreSQL, Valkey and ClickHouse answer and that the app is ready, asks OneUptime what it sees of itself, as `npm run doctor` does, and lists what is wrong, worst first, each with its fix, then what is worth knowing but no fault, marked •, such as which products are switched off. It exits with `1` when something marked ✗ needs fixing, and takes `--json` and `--quiet` as `npm run doctor` does. It does not see the containers themselves, and says to run `docker compose -f compose.quickstart.yml ps` for them, unless you hand it the Docker socket, read-only, for that run:
+它检查 PostgreSQL、Valkey 和 ClickHouse 是否响应、应用是否就绪，像 `npm run doctor` 一样询问 OneUptime 对自身的观察，并列出有问题的地方，最严重的排在最前，每项都附有修复方法；然后列出值得了解但并非故障的情况，标记为 •，例如哪些产品已关闭。当有标记为 ✗ 的项需要修复时，它以 `1` 退出，并像 `npm run doctor` 一样接受 `--json` 和 `--quiet`。它看不到容器本身，会提示你运行 `docker compose -f compose.quickstart.yml ps` 来查看它们，除非你在这次运行时把 Docker 套接字以只读方式交给它：
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
 ```
+
+:::details 在 Unraid 上通过 Compose Manager 运行独立快速开始
+从 Unraid 的 Apps 标签页安装 Compose Manager（或 Compose Manager Plus），然后在基于 SSD 或缓存池的 `appdata` 共享目录中创建持久化文件夹，让 PostgreSQL、ClickHouse 和生成的密钥保存在 `docker.img` 之外：
+
+```bash
+mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
+```
+
+在 Unraid 中打开 Docker 并点击 Add Stack。将 `https://oneuptime.com/compose.quickstart.yml` 粘贴到 Compose 标签页中，并替换底部的 `volumes:` 块，使每个卷都绑定到这些文件夹：
+
+```yaml title="compose.quickstart.yml"
+volumes:
+  postgres:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/postgres
+  clickhouse:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/clickhouse
+  server-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/server-secrets
+  agent-secrets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/user/appdata/oneuptime/agent-secrets
+```
+
+Unraid 的 WebGUI 占用了 80 和 443 端口，因此请在 ENV 标签页中将 OneUptime 改到其他端口，并将 `HOST` 设为你的 Unraid 地址和端口（或在反向代理后配置 `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`）：
+
+```ini title=".env"
+HOST=192.168.1.50:8080
+HTTP_PROTOCOL=http
+ONEUPTIME_HTTP_PORT=8080
+STATUS_PAGE_HTTPS_PORT=8443
+```
+
+在 `compose.quickstart.yml` 中，`probe-1` 通过内部 `oneuptime` 桥接网络访问 `ingress`，因此更改宿主机端口不会导致内置探测器断开连接。点击 Compose Up 后打开 `http://192.168.1.50:8080`。
+:::
 
 ### 完整仓库安装
 
@@ -271,14 +320,14 @@ grep -c "please-change-this" config.env
 
 ## 设置 HTTPS
 
-OneUptime serves plain HTTP until you choose one of three ways to add HTTPS:
+在你从三种添加 HTTPS 的方式中选定一种之前，OneUptime 只提供普通 HTTP：
 
-| | Let OneUptime get a certificate | Use your own certificate | Use your own reverse proxy |
+| | 让 OneUptime 获取证书 | 使用你自己的证书 | 使用你自己的反向代理 |
 | --- | --- | --- | --- |
-| **TLS ends at** | OneUptime's `ingress`, with a free Let's Encrypt certificate it renews itself | OneUptime's `ingress`, with a certificate you give it: from your own certificate authority, a wildcard, or one you bought | Your proxy: Caddy, Nginx or a load balancer |
-| **You need** | A public domain name pointing at the server, and ports 80 and 443 reachable from the internet | A certificate for your domain and its private key | A proxy, and a certificate for your domain |
-| **Settings** | `PROVISION_SSL=true`, `HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`, `SSL_CERTIFICATE_KEY_FILE`, `HTTP_PROTOCOL=https` | `PROVISION_SSL=false`, `HTTP_PROTOCOL=https`, `TRUSTED_PROXY_HOPS=2` |
-| **Status pages on custom domains** | Work with no extra setup | Free certificates with `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, or one you upload for each domain | Your proxy has to serve those domains too: see [Custom domains behind your own proxy](#custom-domains-behind-your-own-proxy) |
+| **TLS 终止于** | OneUptime 的 `ingress`，使用它自行续期的免费 Let's Encrypt 证书 | OneUptime 的 `ingress`，使用你提供给它的证书：来自你自己的证书颁发机构的证书、通配符证书或你购买的证书 | 你的代理：Caddy、Nginx 或负载均衡器 |
+| **你需要** | 一个指向该服务器的公共域名，以及可从互联网访问的端口 80 和 443 | 你的域名的证书及其私钥 | 一个代理，以及你的域名的证书 |
+| **设置** | `PROVISION_SSL=true`、`HTTP_PROTOCOL=https` | `SSL_CERTIFICATE_FILE`、`SSL_CERTIFICATE_KEY_FILE`、`HTTP_PROTOCOL=https` | `PROVISION_SSL=false`、`HTTP_PROTOCOL=https`、`TRUSTED_PROXY_HOPS=2` |
+| **自定义域名上的状态页面** | 无需额外设置即可使用 | 通过 `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt` 获取免费证书，或为每个域名上传一张证书 | 你的代理也必须为这些域名提供服务：参见[在你自己的代理后面使用自定义域名](#在你自己的代理后面使用自定义域名) |
 
 如果你把状态页面或仪表板放在自定义域名上，让 OneUptime 处理 TLS 是更简单的方案：ingress 会自己申请并提供这些域名的证书。
 
@@ -315,18 +364,18 @@ npm start
 打开 `https://oneuptime.example.com`。OneUptime 在启动时申请证书，之后每小时检查一次，并在剩余有效期少于 30 天时续期。在第一张证书到来之前（通常在几分钟内），ingress 会提供一张临时的自签名证书，浏览器会发出警告。
 :::
 
-### Order certificates from another ACME server, or over DNS
+### 从其他 ACME 服务器或通过 DNS 申请证书
 
-OneUptime orders `HOST`'s certificate and the custom domains' from Let's Encrypt, which checks each name by connecting to it on port 80 from the internet. Settings in `config.env` change that:
+OneUptime 从 Let's Encrypt 申请 `HOST` 的证书和各个自定义域名的证书，Let's Encrypt 会从互联网连接每个名称的端口 80 来检查它。`config.env` 中的设置可以改变这一点：
 
-- **Another ACME server.** `ACME_DIRECTORY_URL` orders them from a certificate authority of your own that speaks ACME, such as step-ca, HashiCorp Vault or Active Directory Certificate Services, which a server without internet access can reach; or from a public one that asks for an external account binding, such as ZeroSSL or Sectigo.
-- **`HOST`'s name over DNS (DNS-01).** `ACME_DNS_PROVIDER` proves `HOST`'s name with the TXT record `_acme-challenge.<HOST>`, which OneUptime adds through your DNS provider's API before the check and removes after it, so port 80 can stay closed to the internet. It works with Cloudflare and Amazon Route 53. Custom domains are their owners' names, in zones OneUptime cannot write to: they are still checked on port 80.
+- **其他 ACME 服务器。** `ACME_DIRECTORY_URL` 让 OneUptime 从你自己的、支持 ACME 的证书颁发机构申请证书，例如 step-ca、HashiCorp Vault 或 Active Directory Certificate Services，无法访问互联网的服务器也能访问它们；或者从要求外部账户绑定的公共证书颁发机构申请，例如 ZeroSSL 或 Sectigo。
+- **通过 DNS 验证 `HOST` 的名称（DNS-01）。** `ACME_DNS_PROVIDER` 用 TXT 记录 `_acme-challenge.<HOST>` 证明 `HOST` 的名称：OneUptime 在检查之前通过你的 DNS 服务商的 API 添加这条记录，检查之后再删除它，因此端口 80 可以对互联网保持关闭。它支持 Cloudflare 和 Amazon Route 53。自定义域名是其所有者的名称，位于 OneUptime 无法写入的区域中：它们仍然在端口 80 上检查。
 
-Set them besides the settings of [Let OneUptime get a certificate](#让-oneuptime-获取证书), and restart with `npm start`. A `config.env` from before these settings does not have their lines: `npm run update` adds them.
+除了[让 OneUptime 获取证书](#让-oneuptime-获取证书)中的设置之外，再设置它们，然后用 `npm start` 重新启动。早于这些设置的 `config.env` 中没有它们的行：`npm run update` 会添加它们。
 
-#### Your own ACME server
+#### 你自己的 ACME 服务器
 
-With step-ca, for example, on a network the internet does not reach:
+以 step-ca 为例，它位于互联网无法访问的网络中：
 
 ```ini title="config.env"
 HOST=oneuptime.example.internal
@@ -336,9 +385,9 @@ ACME_DIRECTORY_URL=https://ca.example.internal/acme/acme/directory
 TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem
 ```
 
-OneUptime connects to the ACME server over HTTPS, so it has to trust the server's certificate: put your certificate authority's root in the file `TRUSTED_CA_CERTIFICATES_FILE` names (see [Trust your own certificate authority](#信任你自己的证书颁发机构)). Without it, the order fails and says so. The ACME server then checks `HOST`'s name on port 80 of the server, or over DNS with `ACME_DNS_PROVIDER`. Browsers trust the certificate when the devices they run on trust your certificate authority, and `npm run doctor` checks it against that file too.
+OneUptime 通过 HTTPS 连接 ACME 服务器，因此它必须信任该服务器的证书：把你的证书颁发机构的根证书放入 `TRUSTED_CA_CERTIFICATES_FILE` 指定的文件（参见[信任你自己的证书颁发机构](#信任你自己的证书颁发机构)）。没有它，申请会失败并说明原因。随后 ACME 服务器会在这台服务器的端口 80 上检查 `HOST` 的名称，或在设置了 `ACME_DNS_PROVIDER` 时通过 DNS 检查。当浏览器所在的设备信任你的证书颁发机构时，浏览器就会信任该证书，`npm run doctor` 也会用该文件检查它。
 
-For an ACME server that asks for an external account binding, set the key ID and the HMAC key it shows you, here ZeroSSL's:
+对于要求外部账户绑定的 ACME 服务器，请设置它向你显示的密钥 ID 和 HMAC 密钥，这里以 ZeroSSL 为例：
 
 ```ini title="config.env"
 ACME_DIRECTORY_URL=https://acme.zerossl.com/v2/DV90
@@ -346,18 +395,18 @@ ACME_EAB_KID=your-eab-key-id
 ACME_EAB_HMAC_KEY=your-eab-hmac-key
 ```
 
-OneUptime spaces its orders to stay within Let's Encrypt's rate limits only when it orders from Let's Encrypt. A certificate that lives less than 90 days, as step-ca's do (24 hours unless you change it), is renewed, and warned about by **OneUptime Health** and `npm run doctor`, in the same share of its life as a 90-day one: `HOST`'s is renewed in its last third, 8 hours before a 24-hour certificate expires.
+只有从 Let's Encrypt 申请证书时，OneUptime 才会拉开各次申请的间隔，以保持在 Let's Encrypt 的速率限制之内。有效期不到 90 天的证书（例如 step-ca 的证书，除非你更改，否则为 24 小时）会在其有效期中与 90 天证书相同的比例处续期，**OneUptime 健康状况** 和 `npm run doctor` 也按同样的比例发出警告：`HOST` 的证书在其有效期的最后三分之一续期，对 24 小时的证书来说，就是在到期前 8 小时。
 
-#### Prove HOST's name over DNS
+#### 通过 DNS 证明 HOST 的名称
 
-With Cloudflare, create an API token in **My Profile > API Tokens** with the **Zone > Zone > Read** and **Zone > DNS > Edit** permissions for the zone that holds `HOST`:
+使用 Cloudflare 时，在 **My Profile > API Tokens** 中创建一个 API 令牌，为包含 `HOST` 的区域授予 **Zone > Zone > Read** 和 **Zone > DNS > Edit** 权限：
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=cloudflare
 ACME_DNS_CLOUDFLARE_API_TOKEN=your-api-token
 ```
 
-With Amazon Route 53, give the access key of an IAM user:
+使用 Amazon Route 53 时，提供一个 IAM 用户的访问密钥：
 
 ```ini title="config.env"
 ACME_DNS_PROVIDER=route53
@@ -367,7 +416,7 @@ ACME_DNS_ROUTE53_SECRET_ACCESS_KEY=your-secret-access-key
 ACME_DNS_ROUTE53_HOSTED_ZONE_ID=Z0123456789ABCDEFGHIJ
 ```
 
-On an EC2 instance, leave the access key empty to use the role of the instance's profile instead, and set the instance's metadata hop limit to 2, so that containers reach it. The IAM user or role needs these permissions:
+在 EC2 实例上，可以将访问密钥留空，改用实例配置文件的角色，并将实例的元数据跃点限制设置为 2，让容器能够访问它。IAM 用户或角色需要以下权限：
 
 ```json
 {
@@ -387,16 +436,16 @@ On an EC2 instance, leave the access key empty to use the role of the instance's
 }
 ```
 
-OneUptime waits until Route 53 serves the record on all of its name servers before the ACME server checks it. When an order fails, **OneUptime Health** in the Admin Dashboard says why, as the DNS provider answered: a token or key it does not take, a missing permission, or no zone that holds `HOST`. A record OneUptime cannot remove after an order does no harm: the log names it, and you can remove it by hand.
+OneUptime 会等到 Route 53 的所有名称服务器都提供这条记录之后，才让 ACME 服务器检查它。申请失败时，Admin Dashboard 中的 **OneUptime 健康状况** 会按 DNS 服务商的答复说明原因：它不接受的令牌或密钥、缺少的权限，或者没有包含 `HOST` 的区域。申请之后 OneUptime 无法删除的记录不会造成任何危害：日志会指出它，你可以手动删除。
 
-### Use your own certificate
+### 使用你自己的证书
 
-OneUptime's ingress serves `HOST` over HTTPS with a certificate you already have: one your own certificate authority issued, a wildcard certificate, or one you bought. No proxy goes in front, and nothing is ordered from Let's Encrypt.
+OneUptime 的 ingress 使用你已有的证书通过 HTTPS 提供 `HOST`：由你自己的证书颁发机构签发的证书、通配符证书或你购买的证书。前面不需要代理，也不会从 Let's Encrypt 申请任何证书。
 
 :::steps
-#### Put the certificate in the certs folder
+#### 将证书放入 certs 文件夹
 
-Copy the certificate, followed by its chain, and its private key into the `certs` folder of the OneUptime folder, and keep the key to its owner:
+把证书（后接其证书链）和私钥复制到 OneUptime 文件夹的 `certs` 文件夹中，并让私钥只有其所有者可以读取：
 
 ```bash
 cp /path/to/fullchain.pem certs/oneuptime.crt
@@ -404,9 +453,9 @@ cp /path/to/privkey.pem certs/oneuptime.key
 chmod 600 certs/oneuptime.key
 ```
 
-Both files are in PEM form. The certificate file starts with `-----BEGIN CERTIFICATE-----`: your domain's certificate first, then the certificates of the authorities that issued it, as `fullchain.pem` holds them. The key file starts with `-----BEGIN PRIVATE KEY-----`, or a line like it, and has no passphrase, which the ingress cannot type: `openssl pkey -in key.pem -out key-without-passphrase.pem` writes it without one. A `.pfx` or `.p12` file gives both with `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` and `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key`. Git leaves your files in the `certs` folder alone.
+两个文件都是 PEM 格式。证书文件以 `-----BEGIN CERTIFICATE-----` 开头：先是你的域名的证书，然后是签发它的各个证书颁发机构的证书，就像 `fullchain.pem` 中那样。密钥文件以 `-----BEGIN PRIVATE KEY-----` 或类似的一行开头，并且没有密码短语，因为 ingress 无法输入密码短语：`openssl pkey -in key.pem -out key-without-passphrase.pem` 会写出不带密码短语的密钥。`.pfx` 或 `.p12` 文件可以通过 `openssl pkcs12 -in cert.pfx -nokeys -out oneuptime.crt` 和 `openssl pkcs12 -in cert.pfx -nocerts -nodes -out oneuptime.key` 得到这两个文件。Git 不会改动你放在 `certs` 文件夹中的文件。
 
-#### Name the files in config.env
+#### 在 config.env 中指定文件
 
 ```ini title="config.env"
 HOST=oneuptime.example.com
@@ -416,26 +465,26 @@ SSL_CERTIFICATE_FILE=./certs/oneuptime.crt
 SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key
 ```
 
-The certificate has to cover `HOST`: its name, or a wildcard such as `*.example.com`. Both paths start with `./certs/`: Docker Compose mounts that folder, read-only, in the ingress, and no other folder of this server. A `config.env` from before these settings does not have the lines: `npm run update` adds them.
+证书必须涵盖 `HOST`：它的名称，或 `*.example.com` 这样的通配符。两个路径都以 `./certs/` 开头：Docker Compose 以只读方式把这个文件夹挂载到 ingress 中，而不会挂载这台服务器的其他文件夹。早于这些设置的 `config.env` 中没有这些行：`npm run update` 会添加它们。
 
-#### Restart with the new settings
+#### 使用新的证书设置重新启动
 
 ```bash
 npm start
 ```
 
-`npm start` checks the files first, as the ingress does. It stops when a file is missing, when the key is not the certificate's, when the certificate does not cover `HOST`, has expired or comes after its chain, and when `PROVISION_SSL=true` would order another certificate for `HOST` besides. It says what to change, and which certificate `HOST` is served with when nothing is wrong. `npm run doctor` says the same.
+`npm start` 会像 ingress 一样先检查这些文件。当文件缺失、密钥不属于该证书、证书未涵盖 `HOST`、已过期或排在其证书链之后，以及 `PROVISION_SSL=true` 还会为 `HOST` 另外申请一张证书时，它会停止。它会说明需要更改什么；一切正常时，它会说明 `HOST` 使用的是哪张证书。`npm run doctor` 也会给出同样的提示。
 
-#### Open your instance over HTTPS
+#### 通过 HTTPS 打开实例并查看你的证书
 
-Open `https://oneuptime.example.com`. Your browser shows your certificate.
+打开 `https://oneuptime.example.com`。浏览器会显示你的证书。
 :::
 
-To renew the certificate, copy the new files over the old ones, under the same names. The ingress reads them again every minute and serves the new certificate within a minute or two, with no restart. It serves only a pair that passes its checks: a renewed certificate with the old key, for example, is not served. The ingress then keeps the certificate it has and says why in its log, `docker compose logs ingress`.
+要续期证书，请用同样的文件名把新文件复制到旧文件上。ingress 每分钟重新读取一次这些文件，并在一两分钟内提供新证书，无需重新启动。它只提供通过其检查的一对证书和密钥：例如，续期后的证书配上旧密钥就不会被提供。此时 ingress 会继续使用它现有的证书，并在其日志 `docker compose logs ingress` 中说明原因。
 
-**OneUptime Health** in the Admin Dashboard warns 14 days before the certificate `HOST` is served with expires, and emails the server admins. It also says when the ingress serves its temporary certificate instead, which happens when it has never been able to serve yours, and where to look.
+Admin Dashboard 中的 **OneUptime 健康状况** 会在 `HOST` 所用的证书到期前 14 天发出警告，并给服务器管理员发送电子邮件。当 ingress 改为提供它的临时证书时（这发生在它从未能够提供你的证书时），它也会说明，并指出该去哪里查看。
 
-The [standalone quickstart](#独立快速开始无需克隆无需-nodejs) mounts no `certs` folder: to use your own certificate, run OneUptime with the installer.
+[独立快速开始](#独立快速开始无需克隆无需-nodejs)不挂载 `certs` 文件夹：要使用你自己的证书，请用安装程序运行 OneUptime。
 
 ### 使用你自己的反向代理
 
@@ -488,7 +537,7 @@ oneuptime.example.com {
 ```
 Caddy 会自己获取并续期证书，把 HTTP 重定向到 HTTPS，并放行 WebSocket 连接。修改文件后请重新加载 Caddy，例如使用 `sudo systemctl reload caddy`。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Caddy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Caddy 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Nginx
 ```nginx title="/etc/nginx/conf.d/oneuptime.conf"
 map $http_upgrade $oneuptime_connection_upgrade {
@@ -536,9 +585,9 @@ server {
 ```
 证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo nginx -t && sudo systemctl reload nginx` 检查文件并重新加载 Nginx。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Nginx and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Nginx 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Traefik
-Run Traefik on this server as a service, or in a container with `network_mode: host`, so it reaches `127.0.0.1:8080`. Its static configuration names the entry points, a certificate resolver and a longer read timeout, and a file of dynamic configuration sends `HOST` to OneUptime:
+在这台服务器上将 Traefik 作为服务运行，或在使用 `network_mode: host` 的容器中运行，让它能访问 `127.0.0.1:8080`。它的静态配置指定入口点、证书解析器和更长的读取超时，一个动态配置文件则把 `HOST` 发送给 OneUptime：
 
 ```yaml title="/etc/traefik/traefik.yml"
 entryPoints:
@@ -584,13 +633,13 @@ http:
         servers:
           - url: http://127.0.0.1:8080
 ```
-Traefik gets and renews the certificate itself, passes on the host name, sets `X-Forwarded-Proto` and `X-Forwarded-For` in place of any a visitor sends, and passes WebSocket connections and MCP streams through. From Traefik 3 on, it ends a request it has not read within 60 seconds, such as a long upload: `readTimeout` gives it the 300 seconds of OneUptime's own ingress. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Restart Traefik after you change its static configuration; it reads the dynamic file again by itself.
+Traefik 会自己获取并续期证书，传递主机名，用自己的值替换访问者发送的任何 `X-Forwarded-Proto` 和 `X-Forwarded-For`，并放行 WebSocket 连接和 MCP 流。从 Traefik 3 起，它会结束 60 秒内未读完的请求，例如较长的上传：`readTimeout` 给它与 OneUptime 自己的 ingress 相同的 300 秒。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。修改静态配置后请重新启动 Traefik；动态配置文件它会自行重新读取。
 
-With Cloudflare's proxy in front of Traefik too, list Cloudflare's addresses under the entry point's `forwardedHeaders.trustedIPs`, so that Traefik keeps the visitor's address Cloudflare sends, and set `TRUSTED_PROXY_HOPS=3`: Cloudflare, Traefik and the ingress.
+如果 Traefik 前面还有 Cloudflare 的代理，请在入口点的 `forwardedHeaders.trustedIPs` 下列出 Cloudflare 的地址，让 Traefik 保留 Cloudflare 发送的访问者地址，并设置 `TRUSTED_PROXY_HOPS=3`：Cloudflare、Traefik 和 ingress。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Traefik and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Traefik 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab HAProxy
-HAProxy reads the certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`. Keep the `global` section of `/etc/haproxy/haproxy.cfg`, and put these sections after it, in place of the rest:
+HAProxy 从一个文件中读取证书（后接其证书链）和密钥：`cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`。保留 `/etc/haproxy/haproxy.cfg` 的 `global` 部分，并在它后面放入以下部分，替换其余内容：
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -614,11 +663,11 @@ frontend oneuptime_https
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy passes on the host name as the browser sent it, `option forwardfor` adds the visitor's address to `X-Forwarded-For`, and `timeout tunnel` keeps WebSocket connections open while they are quiet. It limits no request body, and OneUptime's ingress refuses one over 50 MB. Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`.
+HAProxy 按浏览器发送的样子传递主机名，`option forwardfor` 把访问者的地址添加到 `X-Forwarded-For`，`timeout tunnel` 让空闲的 WebSocket 连接保持打开。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 检查文件并重新加载 HAProxy。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts HAProxy and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 HAProxy 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Apache
-On Debian and Ubuntu, turn on the modules the site needs:
+在 Debian 和 Ubuntu 上，开启该站点需要的模块：
 
 ```bash
 sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
@@ -656,11 +705,11 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache adds the visitor's address to `X-Forwarded-For` itself. The certificate paths are where Certbot puts a Let's Encrypt certificate; use your own certificate's paths if it comes from elsewhere. Turn the site on and reload Apache with `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2`.
+Apache 会自己把访问者的地址添加到 `X-Forwarded-For`。证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` 启用该站点并重新加载 Apache。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Apache and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Apache 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Cloudflare Tunnel
-Cloudflare ends TLS at its edge, and `cloudflared` on this server brings each request to the ingress, so no port of this server has to be open to the internet. Create the tunnel with `cloudflared tunnel create oneuptime`, which writes its credentials file, and point `HOST` at it with `cloudflared tunnel route dns oneuptime oneuptime.example.com`. Then move the credentials file to `/etc/cloudflared`, and send `HOST` to the ingress:
+Cloudflare 在其边缘终止 TLS，这台服务器上的 `cloudflared` 把每个请求带到 ingress，因此这台服务器不需要向互联网开放任何端口。使用 `cloudflared tunnel create oneuptime` 创建隧道，它会写出隧道的凭据文件；再使用 `cloudflared tunnel route dns oneuptime oneuptime.example.com` 把 `HOST` 指向该隧道。然后把凭据文件移到 `/etc/cloudflared`，并把 `HOST` 发送到 ingress：
 
 ```yaml title="/etc/cloudflared/config.yml"
 tunnel: <tunnel ID>
@@ -671,26 +720,26 @@ ingress:
     service: http://localhost:8080
   - service: http_status:404
 ```
-Run `cloudflared` on this server as a service, or in a container with `network_mode: host`, so it reaches `localhost:8080`, and restart it after you change the file. In a tunnel you manage from Cloudflare's dashboard instead, route `HOST` to the service `http://localhost:8080` there.
+在这台服务器上将 `cloudflared` 作为服务运行，或在使用 `network_mode: host` 的容器中运行，让它能访问 `localhost:8080`；修改文件后请重新启动它。如果你改为在 Cloudflare 的控制台中管理隧道，请在那里把 `HOST` 路由到服务 `http://localhost:8080`。
 
-Cloudflare passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It ends a request with error 524 when OneUptime takes more than 100 seconds to answer it, where OneUptime's own ingress waits 300 seconds. It takes request bodies of up to 100 MB on its Free and Pro plans, more than the 50 MB OneUptime's ingress takes.
+Cloudflare 会传递主机名，发送 `X-Forwarded-Proto`，把访问者的地址添加到 `X-Forwarded-For`，并放行 WebSocket 连接。当 OneUptime 超过 100 秒才响应请求时，它会以错误 524 结束该请求，而 OneUptime 自己的 ingress 会等待 300 秒。在其 Free 和 Pro 套餐上，它接受最大 100 MB 的请求体，多于 OneUptime 的 ingress 接受的 50 MB。
 
-Cloudflare passes on only the names it serves: status pages, dashboards and forms on their own domains reach the tunnel only as zones of your Cloudflare account, each routed to the tunnel with a rule of its own above the last one, or as custom hostnames of Cloudflare for SaaS.
+Cloudflare 只传递它所服务的名称：使用自有域名的状态页面、仪表板和表单，只有作为你的 Cloudflare 账户中的区域（每个都用一条位于最后一条规则之上的规则路由到隧道），或作为 Cloudflare for SaaS 的自定义主机名，才能到达隧道。
 
-`config.env` keeps the settings of the steps above: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts Cloudflare and the ingress, as `cloudflared` adds no address to `X-Forwarded-For`. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Cloudflare 和 ingress 都计算在内，因为 `cloudflared` 不会向 `X-Forwarded-For` 添加地址。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab AWS ALB
-An Application Load Balancer ends TLS with a certificate from AWS Certificate Manager, and forwards each request to port 80 of this server. As with any proxy on another machine, skip the first step above: the ingress stays on ports 80 and 443, and only the load balancer's security group may reach them. Set up the load balancer with:
+Application Load Balancer 使用来自 AWS Certificate Manager 的证书终止 TLS，并把每个请求转发到这台服务器的端口 80。与另一台机器上的任何代理一样，请跳过上面的第一步：ingress 继续使用端口 80 和 443，并且只有负载均衡器的安全组可以访问它们。按以下方式设置负载均衡器：
 
-- A target group with the protocol `HTTP` and the port `80`, this server as its target, and health checks on the path `/status/live`, which OneUptime answers whatever the host name.
-- A listener for `HTTPS` on port 443, with your certificate, that forwards to the target group, and one for `HTTP` on port 80 that redirects to HTTPS.
-- An idle timeout of 300 seconds in the load balancer's attributes, in place of 60, as long as OneUptime's own ingress waits for its slowest answers.
+- 一个协议为 `HTTP`、端口为 `80` 的目标组，以这台服务器为目标，并在路径 `/status/live` 上进行健康检查：无论主机名是什么，OneUptime 都会响应该路径。
+- 一个端口 443 上的 `HTTPS` 监听器，使用你的证书，转发到该目标组；以及一个端口 80 上的 `HTTP` 监听器，重定向到 HTTPS。
+- 在负载均衡器的属性中把空闲超时从 60 秒改为 300 秒，与 OneUptime 自己的 ingress 等待其最慢响应的时间一样长。
 
-The load balancer passes on the host name, sends `X-Forwarded-Proto`, adds the visitor's address to `X-Forwarded-For`, and passes WebSocket connections through. It limits no request body, and OneUptime's ingress refuses one over 50 MB.
+负载均衡器会传递主机名，发送 `X-Forwarded-Proto`，把访问者的地址添加到 `X-Forwarded-For`，并放行 WebSocket 连接。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。
 
-`config.env` keeps the settings of the step that tells OneUptime it is behind a proxy: `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` and `TRUSTED_PROXY_HOPS=2`, which counts the load balancer and the ingress. `npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
+`config.env` 保留“告诉 OneUptime 它位于代理之后”这一步的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把负载均衡器和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 :::
 
-Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor came over HTTPS. Any other proxy has to send it too, or the sign-in cookies of status pages and dashboards on your custom domains are not kept on HTTPS.
+它们都会发送 `X-Forwarded-Proto`，告诉 OneUptime 访问者是通过 HTTPS 来的。其他任何代理也必须发送它，否则你的自定义域名上的状态页面和仪表板的登录 Cookie 就不会留在 HTTPS 上。
 
 #### 通过代理打开你的实例
 
@@ -700,21 +749,21 @@ Each of them sends `X-Forwarded-Proto`, which tells OneUptime that a visitor cam
 > [!NOTE]
 > 基于 HTTP 的 OTLP（`/otlp`）会原样经由你的代理到达 OneUptime。对于基于 gRPC 的 OTLP，请让你的代理把它转发到端口 4317：请参阅[经由你自己的代理](#经由你自己的代理)。
 
-### Custom domains behind your own proxy
+### 在你自己的代理后面使用自定义域名
 
-Status pages, dashboards and forms on their own domains reach OneUptime through your proxy as well, so the proxy has to serve each of those domains over HTTPS. Two setups do that with no change to the proxy when someone adds a domain, and only for a domain whose CNAME record OneUptime has verified:
+使用自有域名的状态页面、仪表板和表单也会经由你的代理到达 OneUptime，因此代理必须通过 HTTPS 为每个这样的域名提供服务。有两种设置可以做到这一点，有人添加域名时无需更改代理，并且只为 OneUptime 已验证其 CNAME 记录的域名提供服务：
 
-| | Caddy orders the certificates | HAProxy passes the domains on to OneUptime |
+| | 由 Caddy 申请证书 | 由 HAProxy 把域名转交给 OneUptime |
 | --- | --- | --- |
-| **Who orders a domain's certificate** | Caddy, the first time someone opens the domain | OneUptime, from Let's Encrypt, once the domain is verified |
-| **HOST's certificate** | Caddy's | Your proxy's |
-| **Settings** | Those of the steps above | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`, `INGRESS_PROXY_PROTOCOL=true`, `TRUSTED_PROXY_HOPS=1` |
+| **谁申请域名的证书** | Caddy，在有人第一次打开该域名时 | OneUptime，在域名通过验证后从 Let's Encrypt 申请 |
+| **HOST 的证书** | Caddy 的 | 你的代理的 |
+| **设置** | 上面各步骤中的设置 | `CUSTOM_DOMAIN_CERTIFICATES=letsencrypt`、`INGRESS_PROXY_PROTOCOL=true`、`TRUSTED_PROXY_HOPS=1` |
 
-Nginx does neither: it orders no certificates, and while it ends TLS for `HOST` it cannot also pass other names on whole and still name each visitor to OneUptime. Behind Nginx, upload a certificate for each domain under its **More fields**, or put Caddy or HAProxy in front of OneUptime instead.
+Nginx 两者都做不到：它不申请证书，而且在为 `HOST` 终止 TLS 时，它无法再把其他名称原样转交，同时又向 OneUptime 指明每个访问者。在 Nginx 后面时，请在每个域名的 **更多字段** 下为它上传证书，或者改为在 OneUptime 前面放置 Caddy 或 HAProxy。
 
-#### Let Caddy order the certificates
+#### 让 Caddy 申请证书
 
-Before Caddy orders a certificate for a name it has none for, it asks OneUptime. `GET /status-page-api/custom-domain-allowed?domain=<name>` answers `200` for the domain of a status page, a dashboard or a form whose CNAME record OneUptime has verified, and `404` for any other name, so nobody can make Caddy order certificates for names of their own. Replace the Caddyfile of the steps above with:
+在为一个还没有证书的名称申请证书之前，Caddy 会先询问 OneUptime。对于 CNAME 记录已被 OneUptime 验证的状态页面、仪表板或表单的域名，`GET /status-page-api/custom-domain-allowed?domain=<name>` 返回 `200`，对其他任何名称返回 `404`，因此没有人能让 Caddy 为他们自己的名称申请证书。把上面各步骤中的 Caddyfile 替换为：
 
 ```text title="Caddyfile"
 {
@@ -735,21 +784,21 @@ https:// {
 }
 ```
 
-Reload Caddy, for example with `sudo systemctl reload caddy`. `config.env` keeps the settings of the steps above, `TRUSTED_PROXY_HOPS=2` included: Caddy replaces any `X-Forwarded-For` a visitor sends with the address it sees.
+重新加载 Caddy，例如使用 `sudo systemctl reload caddy`。`config.env` 保留上面各步骤的设置，包括 `TRUSTED_PROXY_HOPS=2`：Caddy 会用它看到的地址替换访问者发送的任何 `X-Forwarded-For`。
 
-The first visit to a newly verified domain waits a few seconds while Caddy orders its certificate. A domain verified in the last minute may answer `404` until the minute is over, as OneUptime keeps each answer a minute. Caddy passes each name on as the browser sent it, so OneUptime serves that domain's status page, dashboard or form.
+首次访问刚通过验证的域名时，需要等待几秒钟，让 Caddy 申请它的证书。在最近一分钟内通过验证的域名，在这一分钟结束之前可能会返回 `404`，因为 OneUptime 会把每个答复保留一分钟。Caddy 按浏览器发送的样子传递每个名称，因此 OneUptime 会提供该域名的状态页面、仪表板或表单。
 
-#### Pass the domains on to OneUptime with HAProxy
+#### 用 HAProxy 把域名转交给 OneUptime
 
-Here HAProxy ends TLS for `HOST` with its own certificate, and passes every other name on whole to OneUptime's ingress, which orders each domain's certificate from Let's Encrypt and serves it, as it does with no proxy in front. A connection passed on whole has no `X-Forwarded-For` for the proxy to add the visitor to, so HAProxy names each visitor with the PROXY protocol instead, on every connection it opens to the ingress, `HOST`'s included. The ingress then adds the only `X-Forwarded-For` entry OneUptime counts, so `TRUSTED_PROXY_HOPS` goes back to `1`.
+这里 HAProxy 用它自己的证书为 `HOST` 终止 TLS，并把其他所有名称原样转交给 OneUptime 的 ingress，由 ingress 从 Let's Encrypt 申请每个域名的证书并提供它，就像前面没有代理时一样。原样转交的连接中没有可供代理添加访问者的 `X-Forwarded-For`，因此 HAProxy 改为在它向 ingress 打开的每个连接上（包括 `HOST` 的连接）用 PROXY 协议指明每个访问者。随后 ingress 会添加 OneUptime 唯一计算的那一条 `X-Forwarded-For` 记录，因此 `TRUSTED_PROXY_HOPS` 改回 `1`。
 
-The ingress sees HAProxy's connections come from the gateway of OneUptime's Docker network. Print its address:
+在 ingress 看来，HAProxy 的连接来自 OneUptime 的 Docker 网络的网关。输出它的地址：
 
 ```bash
 docker network ls --quiet --filter name=_oneuptime | xargs docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}'
 ```
 
-Put it in `config.env`, in place of `172.18.0.1`, next to the settings of the steps above:
+把它写进 `config.env`，替换 `172.18.0.1`，放在上面各步骤的设置旁边：
 
 ```ini title="config.env"
 TRUSTED_PROXY_HOPS=1
@@ -758,7 +807,7 @@ INGRESS_PROXY_PROTOCOL=true
 INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES=172.18.0.1
 ```
 
-HAProxy reads `HOST`'s certificate, followed by its chain, and its key from one file: `cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`.
+HAProxy 从一个文件中读取 `HOST` 的证书（后接其证书链）和密钥：`cat fullchain.pem privkey.pem > /etc/haproxy/certs/oneuptime.example.com.pem`。
 
 ```text title="/etc/haproxy/haproxy.cfg"
 defaults
@@ -803,9 +852,9 @@ backend oneuptime_ingress_tls
     server ingress 127.0.0.1:8443 send-proxy-v2
 ```
 
-Check the file and reload HAProxy with `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy`, then run `npm start`. The ingress now takes only connections that open with the PROXY protocol on ports 8080 and 8443, and `npm start`, `npm run doctor` and the bundled probe reach it on `127.0.0.1:7848` instead (see [Behind a load balancer that sends the PROXY protocol](#位于发送-proxy-协议的负载均衡器之后)).
+使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 检查文件并重新加载 HAProxy，然后运行 `npm start`。现在 ingress 在端口 8080 和 8443 上只接受以 PROXY 协议开头的连接，而 `npm start`、`npm run doctor` 和自带的探测器改为通过 `127.0.0.1:7848` 访问它（参见[位于发送 PROXY 协议的负载均衡器之后](#位于发送-proxy-协议的负载均衡器之后)）。
 
-`npm run doctor -- --all` then says `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` A custom domain is served with its own Let's Encrypt certificate within 15 minutes of being verified: its Status column says when.
+之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` 自定义域名在通过验证后的 15 分钟内就会使用它自己的 Let's Encrypt 证书：它的“状态”列会显示何时完成。
 
 ## 通过 gRPC 发送 OTLP
 
@@ -821,7 +870,7 @@ exporters:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 ```
 
-Without TLS, anyone on the network between the exporter and OneUptime can read the ingestion key and the telemetry, so use port 4317 on a network you trust. Over the internet, send gRPC over TLS: to port 443 when OneUptime serves its address over HTTPS itself, with a Let's Encrypt certificate (`PROVISION_SSL=true`) or [your own](#use-your-own-certificate) (`SSL_CERTIFICATE_FILE`), or through your own proxy.
+没有 TLS 时，导出器和 OneUptime 之间网络上的任何人都能读取摄取密钥和遥测数据，因此请只在你信任的网络上使用端口 4317。经由互联网时，请通过 TLS 发送 gRPC：当 OneUptime 自己通过 HTTPS 提供其地址时，无论使用 Let's Encrypt 证书（`PROVISION_SSL=true`）还是[你自己的证书](#使用你自己的证书)（`SSL_CERTIFICATE_FILE`），都发送到端口 443；或者经由你自己的代理发送。
 
 ### 经由你自己的代理
 
@@ -1049,7 +1098,7 @@ npm start
 `npm start` 会先检查该文件。文件缺失或其中没有证书时，它会停止；否则它会说明 OneUptime 信任多少个证书颁发机构。
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt or [your own ACME server](#order-certificates-from-another-acme-server-or-over-dns), and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#独立快速开始无需克隆无需-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose 以只读方式把该文件挂载到应用、ingress、探测器和全局 Runner 中，以及扩展覆盖配置的 worker、critical worker 和遥测写入器中。它们每一个除了信任公共证书颁发机构，也信任该文件中的机构：用于邮件、单点登录、Webhook、LLM 提供商、Let's Encrypt 或[你自己的 ACME 服务器](#从其他-acme-服务器或通过-dns-申请证书)，以及每个监视器。探测器启动时，还会把它交给合成监视器的浏览器。[独立快速开始](#独立快速开始无需克隆无需-nodejs)不会挂载这样的文件：要信任你自己的证书颁发机构，请用安装程序运行 OneUptime。
 
 每个容器在启动时读取该文件。更改文件内容后，请重新启动 OneUptime：
 

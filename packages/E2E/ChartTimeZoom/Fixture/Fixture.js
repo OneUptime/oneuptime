@@ -906,7 +906,7 @@ insert(Host, {
   otelCollectorStatus: "connected",
   /*
    * The collector release its config stamps: older than the release the
-   * host guide pins (HOST_COLLECTOR_VERSION, 0.165.0), so its Agent Version
+   * host guide pins (HOST_COLLECTOR_VERSION, 0.166.0), so its Agent Version
    * carries the sign (AgentVersionSign.spec.ts). `?hostAgentVersion=`
    * reports another one for one page load.
    */

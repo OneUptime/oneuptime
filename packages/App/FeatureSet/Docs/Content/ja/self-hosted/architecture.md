@@ -142,7 +142,7 @@ OneUptime のすべてのサーバープロセス (アプリと、分けて実�
 
 正常にシャットダウンせずに終了した実行は、強制終了されたものです。最も多いのはメモリー不足で、ヘルスチェックの失敗やノードの喪失のこともあります。最後にメモリーの 90% 以上を使っていた場合、OneUptime はおそらくメモリーが足りなくなったと伝えます。プロセスにより多くのメモリーを与えるには:
 
-- **Docker Compose:** raise `APP_NODE_MAX_HEAP_MB` in `config.env` (`WORKER_NODE_MAX_HEAP_MB` or `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` for those containers), then run `npm start`. On a small server, turn on the low-RAM profile instead: set `ONEUPTIME_COMPOSE_OVERLAY=low-ram` and `SERVER_PRODUCTS=monitoring-and-status-pages` in `config.env`, then run `npm start`. Read what a container logged before it stopped with `docker compose logs app`.
+- **Docker Compose:** `config.env` の `APP_NODE_MAX_HEAP_MB` (それらのコンテナでは `WORKER_NODE_MAX_HEAP_MB` または `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`) を上げてから、`npm start` を実行します。小さなサーバーでは、代わりに低 RAM プロファイルをオンにします: `config.env` で `ONEUPTIME_COMPOSE_OVERLAY=low-ram` と `SERVER_PRODUCTS=monitoring-and-status-pages` を設定してから、`npm start` を実行します。コンテナが停止する前に記録したものは `docker compose logs app` で読めます。
 - **Kubernetes:** values の `app.nodeMaxHeapMb` と `app.resources.limits.memory` (それらの Pod では `worker`、`telemetryWriter`、`ingest` の下の同じ値) を上げてから、`helm upgrade` を実行します。Pod が最後の再起動の前に記録したものは `kubectl logs --previous <pod>` で読めます。
 
 Valkey が停止していると、ページはプロセスを一覧表示できず、OneUptime のヘルスはそれを実行できなかったチェックとして一覧表示します。

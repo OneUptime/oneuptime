@@ -381,3 +381,86 @@ tests:
           path: spec.jobTemplate.spec.template.spec.imagePullSecrets
           value:
             - name: registry-credentials
+
+  # #13114: OneUptime's pods read the cluster key from the file
+  # ONEUPTIME_SECRET_FILE names when the top-level extraEnv sets it (#12881):
+  # the report presents the same key, read from the same file: here a mount
+  # of the file alone, at its path, and not the disk beside it.
+  - it: reads the cluster key from the file ONEUPTIME_SECRET_FILE names, mounting only what holds it
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      extraVolumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: shared-data
+        - name: oneuptime-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: oneuptime-secrets
+      extraVolumeMounts:
+        - name: data
+          mountPath: /data
+        - name: oneuptime-secrets
+          mountPath: /mnt/secrets/oneuptime-secret
+          subPath: oneuptime-secret
+          readOnly: true
+      extraEnv:
+        - name: ONEUPTIME_SECRET_FILE
+          value: /mnt/secrets/oneuptime-secret
+        - name: HTTPS_PROXY
+          value: http://proxy.internal:3128
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRET_FILE
+            value: /mnt/secrets/oneuptime-secret
+      - notContains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: oneuptime-secrets
+              mountPath: /mnt/secrets/oneuptime-secret
+              subPath: oneuptime-secret
+              readOnly: true
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          value:
+            - name: oneuptime-secrets
+              csi:
+                driver: secrets-store.csi.k8s.io
+                readOnly: true
+                volumeAttributes:
+                  secretProviderClass: oneuptime-secrets
+
+  - it: mounts none of extraVolumes while the key is not in a file
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      extraVolumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: shared-data
+      extraVolumeMounts:
+        - name: data
+          mountPath: /data
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.volumes
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts

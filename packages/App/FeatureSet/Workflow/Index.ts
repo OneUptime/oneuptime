@@ -12,7 +12,11 @@ import WorkflowScheduleReconciler from "./Services/WorkflowScheduleReconciler";
 import { getRunPropsFromJobData } from "./Utils/WorkflowRunJob";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowService from "Common/Server/Services/WorkflowService";
+import UnifiedApprovalService from "Common/Server/Utils/Approval/UnifiedApprovalService";
+import WorkflowApprovalAdapter from "Common/Server/Utils/Approval/WorkflowApprovalAdapter";
+import WorkflowApprovalStore from "Common/Server/Utils/Approval/WorkflowApprovalStore";
 import FormWorkflowTrigger from "Common/Server/Utils/Form/FormWorkflowTrigger";
+import { UnifiedApprovalStatus } from "Common/Types/Approval/UnifiedApproval";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
@@ -66,6 +70,28 @@ const WorkflowFeatureSet: FeatureSet = {
       componentCodeAPI.init();
 
       app.use(`/${APP_NAME}`, componentCodeAPI.router);
+
+      /*
+       * Wire human-in-the-loop workflow approvals into UnifiedApprovalService
+       * and wake suspended workflow runs immediately when a decision is made.
+       */
+      UnifiedApprovalService.registerAdapter(new WorkflowApprovalAdapter());
+      WorkflowApprovalStore.registerResumer(
+        async (data: {
+          projectId: ObjectID;
+          workflowId: ObjectID;
+          workflowLogId: ObjectID;
+          approvalId: string;
+          status: UnifiedApprovalStatus;
+        }): Promise<void> => {
+          await QueueWorkflow.addResumeJobToQueue({
+            workflowId: data.workflowId,
+            workflowLogId: data.workflowLogId,
+            delayInMs: 0,
+            jobIdDiscriminator: `approval-${data.status.toLowerCase()}-${Date.now()}`,
+          });
+        },
+      );
 
       /*
        * Allows Forms (FormService.submitPublicForm) to trigger a project

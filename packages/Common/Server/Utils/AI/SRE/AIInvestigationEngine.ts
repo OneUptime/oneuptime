@@ -899,6 +899,7 @@ export default class AIInvestigationEngine {
      * steps in among the next attempt's.
      */
     let isAttemptSuperseded: boolean = false;
+    const attemptAbort: AbortController = new AbortController();
 
     const keepAlive: () => Promise<void> = async (): Promise<void> => {
       if (isAttemptSuperseded) {
@@ -912,6 +913,7 @@ export default class AIInvestigationEngine {
 
       if (isOwned === false) {
         isAttemptSuperseded = true;
+        attemptAbort.abort();
         logger.warn(
           `AI: attempt ${data.attemptCount} of run ${aiRunId.toString()} no longer owns the run; it stops at its next step.`,
         );
@@ -1073,6 +1075,7 @@ export default class AIInvestigationEngine {
             contextText: seed.text,
           }),
           currentTime: promptTime,
+          signal: attemptAbort.signal,
           runLimits,
           maxOutputTokens,
           onStep,

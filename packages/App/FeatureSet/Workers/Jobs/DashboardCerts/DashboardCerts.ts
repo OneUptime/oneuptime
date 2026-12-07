@@ -2,6 +2,7 @@ import RunCron from "../../Utils/Cron";
 import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
 import { DashboardCNameRecord } from "Common/Server/EnvironmentConfig";
 import DashboardDomainService from "Common/Server/Services/DashboardDomainService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 
@@ -41,7 +42,7 @@ const DASHBOARD_CERTS_JOB_NAMES: {
   RenewCerts: "DashboardCerts:RenewCerts",
 };
 
-type DashboardCertsJobFunction = () => Promise<void>;
+type DashboardCertsJobFunction = (deadline?: JobDeadline) => Promise<void>;
 
 type RunWhenCustomDomainsAreOnFunction = (
   jobName: string,
@@ -52,7 +53,7 @@ const runWhenCustomDomainsAreOn: RunWhenCustomDomainsAreOnFunction = (
   jobName: string,
   job: DashboardCertsJobFunction,
 ): DashboardCertsJobFunction => {
-  return async (): Promise<void> => {
+  return async (deadline?: JobDeadline): Promise<void> => {
     if (!DashboardCNameRecord) {
       logger.debug(
         `${jobName}: DASHBOARD_CNAME_RECORD is not set, so dashboard custom domains are off on this installation. Skipping.`,
@@ -61,7 +62,7 @@ const runWhenCustomDomainsAreOn: RunWhenCustomDomainsAreOnFunction = (
       return;
     }
 
-    await job();
+    await job(deadline);
   };
 };
 
@@ -83,8 +84,10 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     DASHBOARD_CERTS_JOB_NAMES.VerifyCname,
-    async (): Promise<void> => {
-      await DashboardDomainService.verifyCnameWhoseCnameisNotVerified();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await DashboardDomainService.verifyCnameWhoseCnameisNotVerified({
+        deadline,
+      });
     },
   ),
 );
@@ -104,8 +107,10 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     DASHBOARD_CERTS_JOB_NAMES.OrderSsl,
-    async (): Promise<void> => {
-      await DashboardDomainService.orderSSLForDomainsWhichAreNotOrderedYet();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await DashboardDomainService.orderSSLForDomainsWhichAreNotOrderedYet({
+        deadline,
+      });
     },
   ),
 );
@@ -125,8 +130,8 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     DASHBOARD_CERTS_JOB_NAMES.CheckOrderStatus,
-    async (): Promise<void> => {
-      await DashboardDomainService.checkOrderStatus();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await DashboardDomainService.checkOrderStatus({ deadline });
     },
   ),
 );
@@ -142,8 +147,10 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     DASHBOARD_CERTS_JOB_NAMES.CheckSslProvisioningStatus,
-    async (): Promise<void> => {
-      await DashboardDomainService.updateSslProvisioningStatusForAllDomains();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await DashboardDomainService.updateSslProvisioningStatusForAllDomains({
+        deadline,
+      });
     },
   ),
 );
@@ -162,8 +169,8 @@ RunCron(
   },
   runWhenCustomDomainsAreOn(
     DASHBOARD_CERTS_JOB_NAMES.RenewCerts,
-    async (): Promise<void> => {
-      await DashboardDomainService.renewCertsWhichAreExpiringSoon();
+    async (deadline?: JobDeadline): Promise<void> => {
+      await DashboardDomainService.renewCertsWhichAreExpiringSoon({ deadline });
     },
   ),
 );

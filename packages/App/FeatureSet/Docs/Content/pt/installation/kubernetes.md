@@ -68,15 +68,15 @@ bash diagnose.sh
 
 Ele mesmo encontra o release e o namespace dele; informe-os com `--namespace` e `--release` quando ele não conseguir. Enquanto o OneUptime não responde, baixe o script de `https://oneuptime.com/install/diagnose`, o da versão mais recente, que também verifica as versões anteriores. Ele sai com `1` quando algo precisa ser corrigido, e com `2` quando não conseguiu executar uma verificação.
 
-### Check it without bash
+### Verificar sem bash
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+Em um computador sem bash, inclusive no Windows, a [CLI do OneUptime](/docs/cli/index) verifica o release só com o `kubectl`:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+Ela encontra o release e o namespace dele como o `diagnose.sh` faz, e aceita `--namespace`, `--release`, `--context`, `--logs` e `--json` como ele. Ela verifica o que dá errado primeiro, com os ids que o `diagnose.sh` dá às descobertas dele e os mesmos códigos de saída: cada pod e por que um deles não inicia, os nós, o Job de migração de uma atualização, os volumes, o escalonamento automático, o que o chart encontrou nos seus values, o que o OneUptime diz que está errado com ele mesmo e o endereço que as pessoas abrem, a partir do seu computador. O `diagnose.sh` também verifica os bancos de dados de dentro dos pods deles, o uso de recursos e o ingress, e gera o pacote de suporte.
 
 ## Fazer backup dos seus dados
 

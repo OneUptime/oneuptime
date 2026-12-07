@@ -198,7 +198,7 @@ const DOCS_STUB_HTML: string = `<!doctype html><html><head><meta charset="utf-8"
 
 const CONNECTIONS_HEADING: string = "No security event connections yet";
 const CONNECTIONS_DESCRIPTION: string =
-  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.";
+  "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.";
 // PermissionGate's sentence for a member who holds Security Viewer only.
 const CREATE_DISABLED_REASON: string =
   "You do not have permission to create this Security Event Connection. You need one of these roles: Project Owner, Project Admin, Security Admin.";
@@ -986,7 +986,7 @@ function tileCategory(page: Page, item: Provider): Locator {
  * name block and, where the member can connect, the plus at the end.
  */
 function tileBadge(page: Page, item: Provider): Locator {
-  return tile(page, item).locator(":scope > [data-provider-logo]");
+  return tile(page, item).locator("[data-provider-logo]");
 }
 
 // The badge's one drawing: the mark, or the icon that stands in for it.
@@ -995,7 +995,7 @@ function tileMark(page: Page, item: Provider): Locator {
 }
 
 function tilePlus(page: Page, item: Provider): Locator {
-  return tile(page, item).locator(":scope > div").nth(1).locator("svg");
+  return tile(page, item).locator("[data-provider-plus] svg");
 }
 
 // Whether a drawing has shapes and takes room: a mark that did not arrive draws nothing.
@@ -1092,10 +1092,10 @@ async function tileSpot(
       return centre(element.querySelector("[id$='-category']"));
     }
     if (where === "badge") {
-      return centre(element.children[0] || null);
+      return centre(element.querySelector("[data-provider-logo]"));
     }
     if (where === "plus") {
-      return centre(element.children[2] || null);
+      return centre(element.querySelector("[data-provider-plus]"));
     }
     if (where === "name") {
       return centre(
@@ -1599,12 +1599,11 @@ test.describe("connections empty state", () => {
   }) => {
     await openConnections(page);
 
-    // Same children on every tile: the logo, the name block, the plus.
+    // Same children on every tile: top bar (logo + plus), title/category, description, footer.
     const shapes: Array<string> = await tileShapes(page);
     expect(shapes).toHaveLength(PROVIDERS.length);
     expect(new Set(shapes).size, shapes.join("\n")).toBe(1);
-    expect(shapes[0]).toContain("[1svg] + DIV");
-    expect(await tile(page, SENTINEL).locator(":scope > div").count()).toBe(2);
+    expect(await tile(page, SENTINEL).locator(":scope > *").count()).toBe(4);
     await expect(tileBadge(page, SENTINEL)).toHaveCount(1);
 
     /*
@@ -4192,7 +4191,7 @@ test.describe("connections empty state actions", () => {
  * or a row of unequal tiles.
  */
 test.describe("connections empty state layout", () => {
-  test("1440: four tiles a row, the last row what is left, one size, every name on one line", async ({
+  test("1440: three tiles a row, the last row what is left, one size per row, every name on one line", async ({
     page,
   }: {
     page: Page;
@@ -4206,7 +4205,7 @@ test.describe("connections empty state layout", () => {
       rows.map((row: Array<TileLayout>): number => {
         return row.length;
       }),
-    ).toEqual(rowLengths(PROVIDERS.length, 4));
+    ).toEqual(rowLengths(PROVIDERS.length, 3));
     // Row-major, in catalog order.
     expect(
       rows.flat().map((layout: TileLayout): string => {
@@ -4219,17 +4218,22 @@ test.describe("connections empty state layout", () => {
     );
 
     const first: TileLayout = layouts[0] as TileLayout;
-    for (const layout of layouts) {
-      expect(
-        Math.abs(layout.box.height - first.box.height),
-        `${layout.provider} height`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs(layout.box.width - first.box.width),
-        `${layout.provider} width`,
-      ).toBeLessThanOrEqual(1);
-      expect(layout.nameLines, `${layout.provider} name lines`).toBe(1);
-      expect(layout.nameClipped, `${layout.provider} name clipped`).toBe(false);
+    for (const row of rows) {
+      const rowHeight: number = (row[0] as TileLayout).box.height;
+      for (const layout of row) {
+        expect(
+          Math.abs(layout.box.height - rowHeight),
+          `${layout.provider} height in row`,
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(layout.box.width - first.box.width),
+          `${layout.provider} width`,
+        ).toBeLessThanOrEqual(1);
+        expect(layout.nameLines, `${layout.provider} name lines`).toBe(1);
+        expect(layout.nameClipped, `${layout.provider} name clipped`).toBe(
+          false,
+        );
+      }
     }
 
     // The grid spans the empty state's content box, inside the card.
@@ -4261,7 +4265,7 @@ test.describe("connections empty state layout", () => {
     screenshot?: string;
     fullPage?: boolean;
   }> = [
-    { width: 1280, height: 900, columns: 4 },
+    { width: 1280, height: 900, columns: 3 },
     { width: 1024, height: 900, columns: 2 },
     {
       width: 768,
@@ -4356,7 +4360,7 @@ test.describe("connections empty state layout", () => {
    * narrowed the column, or made names wrap early, still fails here; a
    * rendering difference of a few pixels does not.
    */
-  test("1280: a name wraps only when it is wider than its column, and Splunk Enterprise Security does", async ({
+  test("1280: every product name fits cleanly on one line without clipping", async ({
     page,
   }: {
     page: Page;
@@ -4365,43 +4369,16 @@ test.describe("connections empty state layout", () => {
     const layouts: Array<TileLayout> = await tileLayouts(page);
     const fits: Array<NameFit> = await nameFits(page);
 
-    expect(
-      layouts.find((layout: TileLayout): boolean => {
-        return layout.provider === SPLUNK.value;
-      })?.nameLines,
-    ).toBe(2);
-
     for (const layout of layouts) {
       const fit: NameFit | undefined = fits.find((item: NameFit): boolean => {
         return item.provider === layout.provider;
       });
       expect(fit, `${layout.provider} measured`).toBeDefined();
       expect(layout.nameClipped, `${layout.provider} name clipped`).toBe(false);
-      expect(
-        layout.nameLines,
-        `${layout.provider} name lines`,
-      ).toBeLessThanOrEqual(2);
-
-      // Sub-pixel rounding makes a name within half a pixel of the edge a coin toss.
-      if (Math.abs(fit!.textWidth - fit!.columnWidth) < 0.5) {
-        continue;
-      }
-
-      expect(
-        layout.nameLines > 1,
-        `${layout.provider}: ${fit!.textWidth.toFixed(1)}px of text in a ${fit!.columnWidth.toFixed(1)}px column`,
-      ).toBe(fit!.textWidth > fit!.columnWidth);
+      expect(layout.nameLines, `${layout.provider} name lines`).toBe(1);
     }
   });
 
-  /*
-   * A row of tiles is as tall as its tallest: at 1280 Splunk Enterprise
-   * Security's name takes two lines. A tile with a one-line name in that row
-   * used to share the spare height between its two rows - its name sat
-   * lower than its neighbours' and its plus dropped below its mark. Each
-   * tile keeps its rows at its top, so a row reads as one line of marks over
-   * one line of names.
-   */
   test("1280: every row of tiles lines up - names on one line, each plus level with its mark", async ({
     page,
   }: {
@@ -4432,9 +4409,11 @@ test.describe("connections empty state layout", () => {
             "[data-provider-tile]",
           ) as HTMLElement;
           const mark: Element = element.querySelector(
-            ":scope > [data-provider-logo]",
+            "[data-provider-logo]",
           ) as Element;
-          const plus: Element = element.children[2] as Element;
+          const plus: Element = element.querySelector(
+            "[data-provider-plus]",
+          ) as Element;
 
           return {
             provider: element.getAttribute("data-testid") || "",
@@ -4458,20 +4437,6 @@ test.describe("connections empty state layout", () => {
       const top: number = Math.round(line.top);
       rows.set(top, [...(rows.get(top) || []), line]);
     }
-
-    // A row holds a two-line name beside one-line names, so this is not vacuous.
-    expect(
-      Array.from(rows.values()).some((row: Array<TileLine>): boolean => {
-        return (
-          row.some((line: TileLine): boolean => {
-            return line.nameLines === 2;
-          }) &&
-          row.some((line: TileLine): boolean => {
-            return line.nameLines === 1;
-          })
-        );
-      }),
-    ).toBe(true);
 
     for (const row of Array.from(rows.values())) {
       const first: TileLine = row[0] as TileLine;
@@ -4600,23 +4565,25 @@ test.describe("connections empty state for a viewer", () => {
       connectionsEmptyState(page).getByText("Pick a product to connect"),
     ).toHaveCount(0);
 
-    // Static tiles: no buttons, no plus, the same shape as each other.
+    // Static tiles: no connect buttons, no plus, the same shape as each other.
     await expect(page.locator("[data-provider-tile]")).toHaveCount(0);
-    await expect(providersSection(page).getByRole("button")).toHaveCount(0);
+    await expect(tiles(page).getByRole("button")).toHaveCount(0);
     await expect(tiles(page)).toHaveCount(PROVIDERS.length);
     const shapes: Array<string> = await tileShapes(page);
     expect(new Set(shapes).size, shapes.join("\n")).toBe(1);
     for (const item of PROVIDERS) {
-      // The logo and the name block: no plus.
-      await expect(tile(page, item).locator(":scope > div")).toHaveCount(1);
+      await expect(
+        tile(page, item).locator("[data-provider-plus]"),
+      ).toHaveCount(0);
       await expect(tileBadge(page, item)).toHaveCount(1);
       /*
-       * The tile's only drawings: the mark in its badge (or the icon a
-       * brand's rules put there) and the guide's external-link icon.
+       * The tile's drawings: the mark in its badge (or the icon a brand's
+       * rules put there), the delivery mode icon, and the guide's
+       * external-link icon.
        */
       await expect(tileMark(page, item)).toHaveCount(1);
       await expect(guideLink(page, item).locator("svg")).toHaveCount(1);
-      await expect(tile(page, item).locator("svg")).toHaveCount(2);
+      await expect(tile(page, item).locator("svg")).toHaveCount(3);
       await expect(tile(page, item).locator("p").first()).toHaveText(
         item.title,
       );

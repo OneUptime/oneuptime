@@ -11,7 +11,7 @@ services:
     # its own version; Tests/Ops/validate-collector-configs.sh validates
     # every config against it. The PowerStore syslog collector below runs
     # this same image (*collector-image).
-    image: &collector-image otel/opentelemetry-collector-contrib:0.165.0
+    image: &collector-image otel/opentelemetry-collector-contrib:0.166.0
     # One agent monitors ONE array. Two containers cannot share a name, so a
     # second array's agent on the same machine, installed into a directory
     # of its own, runs under a name of its own:
@@ -125,8 +125,9 @@ services:
   # cluster. Started only with COMPOSE_PROFILES=powerstore, and scraped by
   # otel-collector-config.powerstore.yaml. Dell publishes the exporter as a
   # release binary, not an image, so Compose builds Dell's documented image
-  # from powerstore-exporter.Dockerfile the first time it starts it (that once
-  # needs quay.io and github.com), and again only when the tag below moves.
+  # from powerstore-exporter.Dockerfile the first time it starts it (that
+  # once needs public.ecr.aws and github.com), and again only when the tag
+  # below moves.
   # Dell releases it for x86-64 only. Unlike Pure's exporters it logs in to
   # the cluster itself, with the user and password below, the only values of
   # .env it is given. It reads them from a config file, which this service
@@ -137,9 +138,9 @@ services:
     build:
       context: .
       dockerfile: powerstore-exporter.Dockerfile
-    # Dell's release, and this image's own revision (-3): Compose builds the
+    # Dell's release, and this image's own revision (-4): Compose builds the
     # image only when no image has this tag, so the tag moves with either.
-    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-3
+    image: oneuptime-storage-array-agent/powerstore-exporter:1.0.3-4
     # Built here, never pulled, so `docker compose pull` passes it over.
     pull_policy: never
     profiles: ["powerstore"]

@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { SpyInstance } from "jest-mock";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import ExceptionCrashPoint, {
@@ -13,6 +20,7 @@ import {
   MinifiedStackFrame,
   ResolvedStackFrame,
 } from "../../../Types/Telemetry/SourceMap";
+import Clipboard from "../../../UI/Utils/Clipboard";
 import { findNestedControls } from "../../Helpers/NestedControls";
 
 /*
@@ -479,8 +487,11 @@ describe("Where it happened, in a Python traceback", () => {
 
     expect(
       callers().map((caller: HTMLElement): string => {
-        // Its function, before its location.
-        return caller.firstElementChild?.textContent || "";
+        return (
+          within(caller).getByTestId(
+            EXCEPTION_CRASH_POINT_TEST_IDS.callerFunction,
+          ).textContent || ""
+        );
       }),
     ).toEqual(["handle", "run", "<module>"]);
   });
@@ -653,5 +664,237 @@ describe("Where it happened, for an exception without a stack trace", () => {
     });
 
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("Where it happened: badges, call chain, copy actions, RTL isolation, and inline expansion", () => {
+  test("displays Crash point and In app pills on an in-app crash frame and Source mapped when resolved", () => {
+    renderCard({ resolvedFrames: RESOLVED });
+
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.crashBadge),
+    ).toHaveTextContent("Crash point");
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.originBadge),
+    ).toHaveTextContent("In app");
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.mappedBadge),
+    ).toHaveTextContent("Source mapped");
+  });
+
+  test("omits Source mapped badge when frames are not source-mapped", () => {
+    renderCard();
+
+    expect(
+      screen.queryByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.mappedBadge),
+    ).toBeNull();
+  });
+
+  test("shows Innermost frame, Library/package badges, and hides copy location for <anonymous>", () => {
+    const vendorFrames: Array<MinifiedStackFrame> = [
+      minified("JSON.parse", "<anonymous>", false, 0, 0),
+      minified(
+        "readBody",
+        "/app/node_modules/body-parser/lib/read.js",
+        false,
+        130,
+        18,
+      ),
+      minified(
+        "next",
+        "/app/node_modules/express/lib/router/index.js",
+        false,
+        280,
+        10,
+      ),
+    ];
+
+    renderCard({ parsedFrames: JSON.stringify(vendorFrames) });
+
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.crashBadge),
+    ).toHaveTextContent("Innermost frame");
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.originBadge),
+    ).toHaveTextContent("Library");
+    expect(
+      screen.queryByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.copyLocation),
+    ).toBeNull();
+
+    // Vendor callers display their third-party package name.
+    expect(callers()[0]).toHaveTextContent("body-parser");
+    expect(callers()[1]).toHaveTextContent("express");
+  });
+
+  test("shows the package name badge when the innermost vendor frame comes from a known package", () => {
+    const vendorFrames: Array<MinifiedStackFrame> = [
+      minified(
+        "readBody",
+        "/app/node_modules/body-parser/lib/read.js",
+        false,
+        130,
+        18,
+      ),
+    ];
+
+    renderCard({ parsedFrames: JSON.stringify(vendorFrames) });
+
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.originBadge),
+    ).toHaveTextContent("body-parser");
+  });
+
+  test("wraps function names and file locations in <bdi dir='ltr'> for RTL safety", () => {
+    renderCard();
+
+    const fnEl: HTMLElement = screen.getByTestId(
+      EXCEPTION_CRASH_POINT_TEST_IDS.function,
+    );
+    const locEl: HTMLElement = screen.getByTestId(
+      EXCEPTION_CRASH_POINT_TEST_IDS.location,
+    );
+    const callerFnEl: HTMLElement = screen.getByTestId(
+      EXCEPTION_CRASH_POINT_TEST_IDS.callerFunction,
+    );
+    const callerLocEl: HTMLElement = screen.getByTestId(
+      EXCEPTION_CRASH_POINT_TEST_IDS.callerLocation,
+    );
+
+    for (const el of [fnEl, locEl, callerFnEl, callerLocEl]) {
+      expect(el.tagName.toLowerCase()).toBe("bdi");
+      expect(el).toHaveAttribute("dir", "ltr");
+    }
+  });
+
+  test("copies the full unshortened file location from the crash point and from callers", () => {
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    try {
+      renderCard();
+
+      const crashCopyButton: HTMLElement = screen.getByTestId(
+        EXCEPTION_CRASH_POINT_TEST_IDS.copyLocation,
+      );
+      fireEvent.click(crashCopyButton);
+      expect(copySpy).toHaveBeenCalledWith(
+        "/app/dist/services/inventory.js:212:17",
+      );
+
+      const callerCopyButton: HTMLElement = within(callers()[0]!).getByRole(
+        "button",
+        { name: "Copy file location" },
+      );
+      fireEvent.click(callerCopyButton);
+      expect(copySpy).toHaveBeenCalledWith("/app/dist/services/order.js:88:24");
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
+
+  test("Copy stack trace copies raw trace by default and resolved trace when source maps resolved frames", () => {
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    try {
+      const { unmount } = renderCard();
+
+      fireEvent.click(
+        screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.copyStackTrace),
+      );
+      expect(copySpy).toHaveBeenCalledWith(STACK_TRACE);
+
+      unmount();
+      copySpy.mockClear();
+
+      renderCard({ resolvedFrames: RESOLVED });
+      fireEvent.click(
+        screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.copyStackTrace),
+      );
+      const copiedResolved: string = String(copySpy.mock.calls[0]![0]);
+      expect(copiedResolved).toContain(
+        "InventoryReservationError: Could not reserve 3 units of SKU-4821",
+      );
+      expect(copiedResolved).toContain(
+        "at InventoryService.reserveInventory (src/services/inventory.ts:187:13)",
+      );
+      expect(copiedResolved).not.toContain("/app/dist/services/inventory.js");
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
+
+  test("expands and collapses remaining callers inline with accurate aria-expanded", () => {
+    const deep: Array<MinifiedStackFrame> = [
+      "validate",
+      "parse",
+      "load",
+      "handle",
+      "serve",
+      "listen",
+    ].map((name: string, index: number): MinifiedStackFrame => {
+      return minified(name, `/app/src/${name}.js`, true, index + 1, 1);
+    });
+
+    const { container } = renderCard({ parsedFrames: JSON.stringify(deep) });
+
+    expect(callers()).toHaveLength(CRASH_POINT_MAX_CALLERS);
+
+    const toggle: HTMLElement = screen.getByTestId(
+      EXCEPTION_CRASH_POINT_TEST_IDS.toggleCallers,
+    );
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveTextContent("Show more (2 left)");
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveTextContent("Show less");
+    expect(callers()).toHaveLength(5);
+    expect(
+      callers().map((caller: HTMLElement): string | null => {
+        return caller.getAttribute("data-frame-index");
+      }),
+    ).toEqual(["1", "2", "3", "4", "5"]);
+    expect(findNestedControls(container)).toEqual([]);
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(callers()).toHaveLength(CRASH_POINT_MAX_CALLERS);
+  });
+
+  test("shows original frame numbers in the call-chain gutter even when library frames sit between app callers", () => {
+    renderCard();
+
+    expect(callers()[0]).toHaveTextContent("#2");
+    expect(callers()[0]).toHaveTextContent("submitOrder");
+  });
+
+  test("has no nested controls in raw fallback or vendor-only modes", () => {
+    const rawRender: { container: HTMLElement } = renderCard({
+      parsedFrames: undefined,
+    });
+    expect(findNestedControls(rawRender.container)).toEqual([]);
+    expect(
+      screen.getByTestId(EXCEPTION_CRASH_POINT_TEST_IDS.copyStackTrace),
+    ).toBeInTheDocument();
+    cleanup();
+
+    const vendorRender: { container: HTMLElement } = renderCard({
+      parsedFrames: JSON.stringify([
+        minified("JSON.parse", "<anonymous>", false, 0, 0),
+        minified(
+          "readBody",
+          "/app/node_modules/body-parser/read.js",
+          false,
+          12,
+          3,
+        ),
+      ]),
+    });
+    expect(findNestedControls(vendorRender.container)).toEqual([]);
   });
 });

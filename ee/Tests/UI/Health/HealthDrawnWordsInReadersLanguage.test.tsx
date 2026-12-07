@@ -1,6 +1,9 @@
 import PostgresCluster from "../../../AdminDashboard/Health/PostgresCluster";
 import HealthOverview from "../../../AdminDashboard/Health/Overview";
-import BackgroundQueues from "../../../AdminDashboard/Health/BackgroundQueues";
+import BackgroundQueues, {
+  DELAYED_METRIC_INFO,
+  SCHEDULED_METRIC_INFO,
+} from "../../../AdminDashboard/Health/BackgroundQueues";
 import { metricTooltipContent } from "../../../AdminDashboard/Health/HealthMetricTooltip";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -299,6 +302,8 @@ const OVERVIEW: JSONObject = {
       failingQueues: 1,
       unavailableQueues: 0,
       failedJobs: 12,
+      delayedJobs: 3,
+      scheduledJobs: 140,
     },
   },
 };
@@ -427,6 +432,11 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
         count: digits(language, 12),
       }),
     );
+    expect(pageText()).toContain(
+      sentenceIn(language, "{{count}} delayed jobs", {
+        count: digits(language, 3),
+      }),
+    );
 
     // Each tile's title too (#12803).
     expect(pageText()).toContain(wordIn(language, "Background queues"));
@@ -435,6 +445,7 @@ describe.each(LANGUAGES)("Health > Overview, in %s", (language: string) => {
       expect(pageText()).not.toContain("Not reachable from this instance");
       expect(pageText()).not.toContain("queues healthy");
       expect(pageText()).not.toContain("Background queues");
+      expect(pageText()).not.toContain("delayed jobs");
     }
   });
 });
@@ -466,45 +477,45 @@ describe.each(LANGUAGES)(
   },
 );
 
-const DELAYED_EXPLAINED: string =
-  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.";
-
 const DelayedTooltip: () => ReactElement = (): ReactElement => {
-  return metricTooltipContent(
-    { title: "Delayed", body: DELAYED_EXPLAINED },
-    useTranslator(),
-  );
+  return metricTooltipContent(DELAYED_METRIC_INFO, useTranslator());
+};
+
+const ScheduledTooltip: () => ReactElement = (): ReactElement => {
+  return metricTooltipContent(SCHEDULED_METRIC_INFO, useTranslator());
 };
 
 describe.each(LANGUAGES)(
   "Health > Background queues, in %s",
   (language: string) => {
-    test("clarifies Delayed counts with scheduled repeatable job counts in the reader's language (#11924, #12024)", async () => {
+    test("draws separated Delayed and Scheduled counts, subtitles, and tooltips in the reader's language (#11924, #12024, #13006)", async () => {
       await drawIn(
         language,
         <div>
           <BackgroundQueues
             queues={[
               {
-                name: "Worker",
+                name: "Workflow",
                 waiting: 0,
                 active: 1,
                 completed: 42,
                 failed: 0,
-                delayed: 127,
-                repeatable: 127,
-                total: 170,
+                delayed: 11,
+                scheduled: 1,
+                repeatable: 1,
+                total: 55,
                 error: false,
               },
               {
-                name: "WorkerCritical",
+                name: "Worker",
                 waiting: 0,
-                active: 0,
-                completed: 5,
+                active: 1,
+                completed: 100,
                 failed: 0,
-                delayed: 1,
-                repeatable: 1,
-                total: 6,
+                delayed: 0,
+                scheduled: 127,
+                repeatable: 127,
+                total: 228,
                 error: false,
               },
               {
@@ -514,6 +525,7 @@ describe.each(LANGUAGES)(
                 completed: 100,
                 failed: 0,
                 delayed: 0,
+                scheduled: 0,
                 repeatable: 0,
                 total: 105,
                 error: false,
@@ -525,31 +537,42 @@ describe.each(LANGUAGES)(
             }}
           />
           <DelayedTooltip />
+          <ScheduledTooltip />
         </div>,
       );
 
-      // Summary tile total (127 + 1 = 128) and per-queue singular/plural counts.
+      // Separated Delayed and Scheduled labels, KPI counts, filter pill, and subtitles.
+      expect(pageText()).toContain(wordIn(language, "Delayed"));
+      expect(pageText()).toContain(wordIn(language, "Scheduled"));
+      expect(pageText()).toContain(digits(language, 11));
+      expect(pageText()).toContain(digits(language, 128));
       expect(pageText()).toContain(
-        sentenceIn(language, "{{count}} scheduled repeatable jobs", {
-          count: digits(language, 128),
-        }),
-      );
-      expect(pageText()).toContain(
-        sentenceIn(language, "{{count}} scheduled repeatable jobs", {
-          count: digits(language, 127),
-        }),
-      );
-      expect(pageText()).toContain(
-        sentenceIn(language, "{{count}} scheduled repeatable jobs_one", {
+        sentenceIn(language, "Retries & deferred in {{count}} queues_one", {
           count: digits(language, 1),
         }),
       );
-      expect(pageText()).toContain(wordIn(language, DELAYED_EXPLAINED));
+      expect(pageText()).toContain(
+        sentenceIn(language, "Cron schedules in {{count}} queues", {
+          count: digits(language, 2),
+        }),
+      );
+      expect(pageText()).toContain(
+        sentenceIn(language, "Delayed ({{count}})", {
+          count: digits(language, 1),
+        }),
+      );
+      expect(pageText()).toContain(wordIn(language, DELAYED_METRIC_INFO.body));
+      expect(pageText()).toContain(
+        wordIn(language, SCHEDULED_METRIC_INFO.body),
+      );
 
       if (language !== "en") {
-        expect(pageText()).not.toContain("scheduled repeatable jobs");
-        expect(pageText()).not.toContain("scheduled repeatable job");
+        expect(pageText()).not.toContain("Retries & deferred in");
+        expect(pageText()).not.toContain("Cron schedules in");
         expect(pageText()).not.toContain("Jobs waiting for a future run time");
+        expect(pageText()).not.toContain(
+          "Recurring cron and repeatable job schedules",
+        );
       }
     });
   },

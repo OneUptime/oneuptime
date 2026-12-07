@@ -476,6 +476,7 @@ describe("the CodeRequest recipe", () => {
       CodeFixTaskType.CodeRequest,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixCostOptimization,
     ];
 
     for (const type of added) {

@@ -375,6 +375,8 @@
     "Notification Delivery Metrics": "Metrics voor de bezorging van meldingen",
     "Monitor OneUptime": "OneUptime bewaken",
     "SMS and Call Gateway": "Sms- en belgateway",
+    "Telegram Integration": "Telegram-integratie",
+    "WhatsApp Integration": "WhatsApp-integratie",
     "SendGrid Inbound Email": "SendGrid inkomende e-mail",
     "Private Network Access": "Toegang tot privénetwerk",
     "Behind a VPN or Firewall": "Achter een VPN of firewall",

@@ -709,7 +709,10 @@ describe("the Admin Dashboard's own pages, from the shipped locales", () => {
     "%s: the Feedback page reads the same from the shipped copies",
     async (code: string) => {
       const ready: () => void = (): void => {
-        expect(screen.getByTestId("admin-feedback-average")).toBeVisible();
+        expect(
+          screen.getByTestId("admin-feedback-average"),
+        ).toBeInTheDocument();
+        expect(screen.getByTestId("admin-feedback-overview")).toBeVisible();
       };
       const fromFiles: string = await textOf(
         await createAdminInstance(code, fullResources(code)),

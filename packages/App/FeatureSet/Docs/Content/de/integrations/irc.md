@@ -107,7 +107,7 @@ Um zu testen, ohne einen Vorfall zu eröffnen, klicken Sie auf **Arbeitsablauf a
 - **Die Grenze von 15 Zeilen beachten.** Jede Zeile von **Nachrichtentext** ist eine eigene IRC-Nachricht, eine lange Zeile wird passend geteilt, und leere Zeilen fallen weg. Eine Nachricht wird als höchstens 15 IRC-Zeilen gesendet: Eine längere wird gekürzt, und ihre letzte Zeile sagt das. Die ersten vier Zeilen gehen sofort hinaus und der Rest eine pro Sekunde, im Takt von IRC-Clients, also dauern 15 Zeilen etwa 11 Sekunden.
 - **Viele Läufe zu einer Nachricht bündeln.** Jeder Lauf ist eine eigene Verbindung, und IRC-Netzwerke begrenzen, wie oft sich eine Adresse verbinden darf. Viele Läufe kurz hintereinander können mit einem Grund wie `Reconnecting too fast` abgelehnt werden und nehmen wie jede Ablehnung **Fehler**. Bei einem Workflow, der viele Male pro Minute auslösen kann, fassen Sie zusammen, was er mitzuteilen hat, in einer Nachricht, oder senden Sie über einen eigenen Server.
 - **Mit den Codes von IRC formatieren.** IRC kennt kein Markdown, der Text wird also gesendet, wie er geschrieben ist. Die Formatierungscodes von IRC, etwa Fett und Farben, funktionieren.
-- **A server without TLS.** Turn on **Disable TLS** only for a server that doesn't offer TLS: the step then connects on port `6667`, and any password is sent unencrypted. To trust a server's certificate from your own certificate authority, a self-hosted installation sets `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes, instead. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime.
+- **Ein Server ohne TLS.** Schalten Sie **TLS deaktivieren** nur für einen Server ein, der kein TLS anbietet: Der Schritt verbindet sich dann auf Port `6667`, und ein Passwort wird unverschlüsselt gesendet. Um dem Zertifikat eines Servers von Ihrer eigenen Zertifizierungsstelle zu vertrauen, setzt eine selbst gehostete Installation stattdessen `TRUSTED_CA_CERTIFICATES_FILE` mit Docker Compose oder `ssl.trustedCaBundle` auf Kubernetes. Beides setzt `NODE_EXTRA_CA_CERTS` für OneUptime.
 - **Ein anderer Nickname.** Nachrichten kommen von `OneUptime`, sofern Sie keinen **Spitzname** setzen. Ist der Nickname vergeben, hängt der Schritt einen Unterstrich oder eine Zahl an.
 
 ## Fehlerbehebung
@@ -131,7 +131,7 @@ Der Server hat die Nachricht abgelehnt, aus dem Grund, den die Meldung nennt. Is
 :::
 
 :::details "The TLS certificate of the IRC server … is not trusted"
-The server's certificate is not one OneUptime trusts. A self-hosted installation can trust its own certificate authority with `TRUSTED_CA_CERTIFICATES_FILE` on Docker Compose, or `ssl.trustedCaBundle` on Kubernetes. Either one sets `NODE_EXTRA_CA_CERTS` for OneUptime. Turn on **Disable TLS** only for a server that doesn't offer TLS.
+Das Zertifikat des Servers ist keines, dem OneUptime vertraut. Eine selbst gehostete Installation kann ihrer eigenen Zertifizierungsstelle mit `TRUSTED_CA_CERTIFICATES_FILE` mit Docker Compose oder `ssl.trustedCaBundle` auf Kubernetes vertrauen. Beides setzt `NODE_EXTRA_CA_CERTS` für OneUptime. Schalten Sie **TLS deaktivieren** nur für einen Server ein, der kein TLS anbietet.
 :::
 
 ## Nächste Schritte

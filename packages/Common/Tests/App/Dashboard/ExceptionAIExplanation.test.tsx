@@ -14,7 +14,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { Mock } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 import * as React from "react";
 import ExceptionAIExplanation, {
   EXPLAIN_ROUTE_PREFIX,
@@ -31,6 +31,12 @@ import {
   ExceptionExplanationCategory,
   ExceptionExplanationConfidence,
 } from "../../../Types/Telemetry/ExceptionAIExplanation";
+import {
+  TELEMETRY_AI_STREAM_CONTENT_TYPE,
+  TelemetryAiStepId,
+  TelemetryAiStepStatus,
+} from "../../../Types/Telemetry/TelemetryAiProgress";
+import Clipboard from "../../../UI/Utils/Clipboard";
 
 /*
  * The Overview's What happened card: OneUptime AI's explanation of the
@@ -165,6 +171,8 @@ const EXPLANATION: ExplanationValue = {
   nextSteps: ["Add a test for an empty cart."],
 };
 
+const originalFetch: typeof globalThis.fetch | undefined = globalThis.fetch;
+
 function answer(explanation: unknown): HTTPResponse<JSONObject> {
   return new HTTPResponse<JSONObject>(
     200,
@@ -186,6 +194,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  globalThis.fetch = originalFetch as typeof globalThis.fetch;
+  jest.restoreAllMocks();
 });
 
 describe("the What happened card", () => {
@@ -383,5 +393,195 @@ describe("the What happened card", () => {
       formatSuspectFrame({ file: "src/a.ts", line: 3, function: "run" }),
     ).toBe("src/a.ts:3 in run");
     expect(formatSuspectFrame({ file: "src/a.ts" })).toBe("src/a.ts");
+  });
+
+  test("streams real-time AI progress steps, allows canceling, and records what AI checked", async () => {
+    const encoder: TextEncoder = new TextEncoder();
+    let releaseFinalChunk!: () => void;
+    const waitForFinal: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        releaseFinalChunk = resolve;
+      },
+    );
+
+    let readCount: number = 0;
+    const streamBody: ReadableStream<Uint8Array> = {
+      getReader: () => {
+        return {
+          read: async () => {
+            if (readCount === 0) {
+              readCount += 1;
+              return {
+                done: false,
+                value: encoder.encode(
+                  `${JSON.stringify({
+                    type: "step",
+                    step: {
+                      id: TelemetryAiStepId.ReadException,
+                      status: TelemetryAiStepStatus.Done,
+                    },
+                  })}\n${JSON.stringify({
+                    type: "step",
+                    step: {
+                      id: TelemetryAiStepId.ReadTrace,
+                      status: TelemetryAiStepStatus.Done,
+                      detail: { count: 12, errorSpanCount: 2 },
+                    },
+                  })}\n${JSON.stringify({
+                    type: "step",
+                    step: {
+                      id: TelemetryAiStepId.WriteExplanation,
+                      status: TelemetryAiStepStatus.Running,
+                    },
+                  })}\n`,
+                ),
+              };
+            }
+
+            if (readCount === 1) {
+              readCount += 1;
+              await waitForFinal;
+              return {
+                done: false,
+                value: encoder.encode(
+                  `${JSON.stringify({
+                    type: "result",
+                    data: {
+                      explanation: EXPLANATION,
+                      generatedAt: new Date().toISOString(),
+                      steps: [
+                        {
+                          id: TelemetryAiStepId.ReadException,
+                          status: TelemetryAiStepStatus.Done,
+                        },
+                        {
+                          id: TelemetryAiStepId.ReadTrace,
+                          status: TelemetryAiStepStatus.Done,
+                          detail: { count: 12, errorSpanCount: 2 },
+                        },
+                        {
+                          id: TelemetryAiStepId.WriteExplanation,
+                          status: TelemetryAiStepStatus.Done,
+                        },
+                      ],
+                    },
+                  })}\n`,
+                ),
+              };
+            }
+
+            return { done: true, value: undefined };
+          },
+          releaseLock: () => {},
+        };
+      },
+    } as unknown as ReadableStream<Uint8Array>;
+
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) => {
+          return name.toLowerCase() === "content-type"
+            ? `${TELEMETRY_AI_STREAM_CONTENT_TYPE}; charset=utf-8`
+            : null;
+        },
+      },
+      body: streamBody,
+    }) as unknown as typeof globalThis.fetch;
+
+    render(<ExceptionAIExplanation telemetryExceptionId={EXCEPTION_ID} />);
+    fireEvent.click(screen.getByTestId("exception-ai-explain"));
+
+    expect(
+      await screen.findByTestId("exception-ai-explanation-progress"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("telemetry-ai-step-detail-read_trace"),
+    ).toHaveTextContent("12 spans (2 with errors)");
+    expect(
+      screen.getByTestId("telemetry-ai-activity-headline"),
+    ).toHaveTextContent("Writing explanation and suggested fix");
+
+    releaseFinalChunk();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("exception-ai-explanation-summary"),
+      ).toHaveTextContent("Checkout fails when the cart is empty.");
+    });
+
+    const trailToggle: HTMLElement = screen.getByTestId(
+      "telemetry-ai-checked-toggle",
+    );
+    expect(trailToggle).toHaveTextContent("Show what AI checked (3 steps)");
+    fireEvent.click(trailToggle);
+    expect(screen.getByTestId("telemetry-ai-checked-list")).toHaveTextContent(
+      "12 spans (2 with errors)",
+    );
+  });
+
+  test("canceling an in-progress explanation returns cleanly to idle without an error", async () => {
+    let signalPassed: AbortSignal | undefined;
+    globalThis.fetch = jest
+      .fn()
+      .mockImplementation((_url: unknown, init: unknown) => {
+        signalPassed = (init as RequestInit)?.signal ?? undefined;
+
+        return new Promise(
+          (
+            _resolve: (value: unknown) => void,
+            reject: (reason?: unknown) => void,
+          ) => {
+            signalPassed?.addEventListener("abort", () => {
+              const abortErr: Error = new Error("Aborted");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            });
+          },
+        );
+      }) as unknown as typeof globalThis.fetch;
+
+    render(<ExceptionAIExplanation telemetryExceptionId={EXCEPTION_ID} />);
+    fireEvent.click(screen.getByTestId("exception-ai-explain"));
+
+    expect(
+      await screen.findByTestId("telemetry-ai-activity-cancel"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("telemetry-ai-activity-cancel"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("exception-ai-explain")).toBeInTheDocument();
+    });
+    expect(signalPassed?.aborted).toBe(true);
+    expect(screen.queryByTestId("exception-ai-explanation-error")).toBeNull();
+  });
+
+  test("Copy summary writes through Clipboard and shows Copied only when it succeeds", async () => {
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    render(
+      <ExceptionAIExplanation
+        telemetryExceptionId={EXCEPTION_ID}
+        aiExplanation={EXPLANATION}
+      />,
+    );
+
+    const copyButton: HTMLElement = screen.getByTestId(
+      "exception-ai-explanation-copy",
+    );
+    expect(copyButton).toHaveTextContent("Copy summary");
+
+    fireEvent.click(copyButton);
+
+    await waitFor(() => {
+      expect(copyButton).toHaveTextContent("Copied");
+    });
+    expect(copySpy).toHaveBeenCalledWith(
+      expect.stringContaining("Checkout fails when the cart is empty."),
+    );
   });
 });

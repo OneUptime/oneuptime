@@ -280,3 +280,98 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  # #13114: OneUptime's pods read the cluster key from the file
+  # ONEUPTIME_SECRET_FILE names when the top-level extraEnv sets it (#12881):
+  # the test presents the same key, read from the same file.
+  - it: reads the cluster key from the file ONEUPTIME_SECRET_FILE names, mounted as in OneUptime's pods
+    template: templates/tests/test.yaml
+    set:
+      extraVolumes:
+        - name: oneuptime-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: oneuptime-secrets
+      extraVolumeMounts:
+        - name: oneuptime-secrets
+          mountPath: /mnt/secrets
+          readOnly: true
+      extraEnv:
+        - name: ONEUPTIME_SECRET_FILE
+          value: /mnt/secrets/oneuptime-secret
+        - name: HTTPS_PROXY
+          value: http://proxy.internal:3128
+    asserts:
+      - contains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRET_FILE
+            value: /mnt/secrets/oneuptime-secret
+      # Only the key's file of extraEnv: the test asks inside the cluster.
+      - notContains:
+          path: spec.containers[0].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+      - equal:
+          path: spec.containers[0].volumeMounts
+          value:
+            - name: oneuptime-secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+      - equal:
+          path: spec.volumes
+          value:
+            - name: oneuptime-secrets
+              csi:
+                driver: secrets-store.csi.k8s.io
+                readOnly: true
+                volumeAttributes:
+                  secretProviderClass: oneuptime-secrets
+
+  - it: mounts none of extraVolumes while the key is not in a file
+    template: templates/tests/test.yaml
+    set:
+      extraVolumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: shared-data
+      extraVolumeMounts:
+        - name: data
+          mountPath: /data
+    asserts:
+      - notExists:
+          path: spec.volumes
+      - notExists:
+          path: spec.containers[0].volumeMounts
+      - notContains:
+          path: spec.containers[0].env
+          content:
+            name: ONEUPTIME_SECRET_FILE
+          any: true
+
+  # OneUptime ignores a blank ONEUPTIME_SECRET_FILE, and reads ONEUPTIME_SECRET.
+  - it: mounts none of extraVolumes for a blank ONEUPTIME_SECRET_FILE
+    template: templates/tests/test.yaml
+    set:
+      extraVolumes:
+        - name: oneuptime-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: oneuptime-secrets
+      extraVolumeMounts:
+        - name: oneuptime-secrets
+          mountPath: /mnt/secrets
+          readOnly: true
+      extraEnv:
+        - name: ONEUPTIME_SECRET_FILE
+          value: " "
+    asserts:
+      - notExists:
+          path: spec.volumes
+      - notExists:
+          path: spec.containers[0].volumeMounts

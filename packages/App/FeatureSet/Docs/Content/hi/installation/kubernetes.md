@@ -68,15 +68,15 @@ bash diagnose.sh
 
 यह रिलीज़ और उसका नेमस्पेस खुद ढूँढ लेता है; जब न ढूँढ सके, तो उन्हें `--namespace` और `--release` से बताएँ। जब तक OneUptime जवाब नहीं देता, स्क्रिप्ट `https://oneuptime.com/install/diagnose` से डाउनलोड करें: वह नवीनतम रिलीज़ की है, और पिछली रिलीज़ की भी जाँच करती है। जब कुछ ठीक करना हो, तो यह `1` के साथ बाहर निकलता है, और जब कोई जाँच नहीं चला सका, तो `2` के साथ।
 
-### Check it without bash
+### bash के बिना जाँचें
 
-On a computer without bash, Windows included, the [OneUptime CLI](/docs/cli/index) checks the release with `kubectl` alone:
+bash के बिना किसी कंप्यूटर पर, Windows सहित, [OneUptime CLI](/docs/cli/index) केवल `kubectl` से रिलीज़ की जाँच करता है:
 
 ```bash
 oneuptime doctor --kubernetes
 ```
 
-It finds the release and its namespace as `diagnose.sh` does, and takes `--namespace`, `--release`, `--context`, `--logs` and `--json` as it does. It checks what goes wrong first, with the ids `diagnose.sh` gives its findings and the same exit codes: each pod and why one does not start, the nodes, the migrate Job of an upgrade, the volumes, autoscaling, what the chart found in your values, what OneUptime says is wrong with itself, and the address people open, from your computer. `diagnose.sh` also checks the databases from inside their pods, resource use and the ingress, and writes the support bundle.
+यह रिलीज़ और उसका नेमस्पेस वैसे ही ढूँढता है जैसे `diagnose.sh` ढूँढता है, और `--namespace`, `--release`, `--context`, `--logs` और `--json` भी वैसे ही लेता है। यह पहले उन चीज़ों की जाँच करता है जो सबसे पहले गड़बड़ होती हैं, उन्हीं id के साथ जो `diagnose.sh` अपने निष्कर्षों को देता है, और उन्हीं exit code के साथ: हर पॉड और कोई पॉड शुरू क्यों नहीं होता, नोड, अपग्रेड का migrate Job, वॉल्यूम, ऑटोस्केलिंग, चार्ट को आपकी values में क्या मिला, OneUptime अपने बारे में क्या गलत बताता है, और वह पता जिसे लोग खोलते हैं, आपके कंप्यूटर से। `diagnose.sh` डेटाबेस की जाँच उनके पॉड के अंदर से, संसाधन उपयोग और इनग्रेस की जाँच भी करता है, और सपोर्ट बंडल लिखता है।
 
 ## अपने डेटा का बैकअप लें
 

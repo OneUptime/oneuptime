@@ -11,6 +11,7 @@ import {
   getEveryWordingOf,
   getRecordWordsTranslator,
   getServerTranslator,
+  isolateValueForReader,
   POP_DIRECTIONAL_ISOLATE,
   SERVER_LOCALES,
   writeInLanguage,
@@ -370,5 +371,23 @@ describe("writeInLanguage", () => {
 
     expect(persian).toMatch(/[۰-۹]/u);
     expect(persian).not.toMatch(/[0-9]/u);
+  });
+
+  test("RTL server translator and helpers tolerate undefined templates, values, and composed results", () => {
+    const persian: Translator = getServerTranslator("fa");
+
+    expect(persian.translateTemplate(undefined as unknown as string)).toBe("");
+    expect(persian.translatePlural(undefined as never, 1)).toBe("");
+    expect(
+      persian.translateTemplate("[Incident] {{title}}", {
+        title: composedValue((): string => {
+          return undefined as unknown as string;
+        }),
+      }),
+    ).toContain("[");
+    expect(isolateValueForReader("fa", undefined as unknown as string)).toBe(
+      "",
+    );
+    expect(getEveryWordingOf(undefined as unknown as string)).toEqual([]);
   });
 });

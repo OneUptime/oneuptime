@@ -2,6 +2,7 @@ import RunCron from "../../Utils/Cron";
 import { EVERY_DAY } from "Common/Utils/CronTime";
 import GreenlockUtil from "Common/Server/Utils/Greenlock/Greenlock";
 import CertificateOwners from "Common/Server/Utils/Greenlock/CertificateOwners";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 
@@ -24,10 +25,11 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(15),
   },
-  async () => {
+  async (deadline?: JobDeadline) => {
     const removedCount: number =
       await GreenlockUtil.removeExpiredCertificatesNobodyOwns({
         owners: CertificateOwners.getAll(),
+        deadline,
       });
 
     logger.debug(

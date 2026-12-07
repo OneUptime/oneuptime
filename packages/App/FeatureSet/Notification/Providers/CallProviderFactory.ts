@@ -1,14 +1,54 @@
 import { ICallProvider } from "Common/Types/Call/CallProvider";
 import CallProviderType from "Common/Types/Call/CallProviderType";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioCallProvider from "./TwilioCallProvider";
 import { getTwilioConfig, CallProvider } from "../Config";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 
+export type IncomingCallProviderBuilder = (
+  config: ResolvedCallAndSmsProviderConfig,
+) => ICallProvider;
+
 export default class CallProviderFactory {
   private static instance: ICallProvider | null = null;
   private static currentProviderType: CallProviderType | null = null;
+  private static readonly customBuilders: Map<
+    CallAndSmsProviderType,
+    IncomingCallProviderBuilder
+  > = new Map();
+
+  public static registerIncomingProvider(
+    providerType: CallAndSmsProviderType,
+    builder: IncomingCallProviderBuilder,
+  ): void {
+    this.customBuilders.set(providerType, builder);
+  }
+
+  public static getProviderForResolvedConfig(
+    resolvedConfig: ResolvedCallAndSmsProviderConfig,
+  ): ICallProvider {
+    if (resolvedConfig.providerType === CallAndSmsProviderType.Twilio) {
+      if (!resolvedConfig.twilioConfig) {
+        throw new BadDataException("Twilio configuration not found.");
+      }
+
+      return new TwilioCallProvider(resolvedConfig.twilioConfig);
+    }
+
+    const builder: IncomingCallProviderBuilder | undefined =
+      this.customBuilders.get(resolvedConfig.providerType);
+
+    if (!builder) {
+      throw new BadDataException(
+        `Incoming call provider "${resolvedConfig.providerType}" is not registered.`,
+      );
+    }
+
+    return builder(resolvedConfig);
+  }
 
   // Get a provider with the global configuration (cached)
   public static async getProvider(): Promise<ICallProvider> {
@@ -88,5 +128,9 @@ export default class CallProviderFactory {
   public static resetProvider(): void {
     this.instance = null;
     this.currentProviderType = null;
+  }
+
+  public static clearRegisteredIncomingProviders(): void {
+    this.customBuilders.clear();
   }
 }

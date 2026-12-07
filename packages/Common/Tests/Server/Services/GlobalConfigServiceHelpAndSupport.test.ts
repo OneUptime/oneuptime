@@ -4,7 +4,12 @@ import GlobalConfigService, {
   ROOT_ONLY_HELP_AND_SUPPORT_COLUMNS,
 } from "../../../Server/Services/GlobalConfigService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
+import FindBy from "../../../Server/Types/Database/FindBy";
+import {
+  OnCreate,
+  OnFind,
+  OnUpdate,
+} from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
@@ -30,6 +35,7 @@ import {
  */
 
 type GlobalConfigServiceWithHooks = {
+  onBeforeFind(findBy: FindBy<GlobalConfig>): Promise<OnFind<GlobalConfig>>;
   onBeforeCreate(
     createBy: CreateBy<GlobalConfig>,
   ): Promise<OnCreate<GlobalConfig>>;
@@ -152,6 +158,29 @@ describe("who may write where the server sends people for help", () => {
         ),
       ),
     ).resolves.toBeDefined();
+  });
+
+  test("generic CRUD reads drop helpAndSupport for master admins, while root reads keep it", async () => {
+    const adminRead: OnFind<GlobalConfig> = await hooks.onBeforeFind({
+      query: { helpAndSupport: { gitHub: { choice: "hidden" } } },
+      select: { _id: true, helpAndSupport: true },
+      limit: 1,
+      skip: 0,
+      props: MASTER_ADMIN_PROPS,
+    } as unknown as FindBy<GlobalConfig>);
+
+    expect(adminRead.findBy.select).toEqual({ _id: true });
+    expect(adminRead.findBy.query).toEqual({});
+
+    const rootRead: OnFind<GlobalConfig> = await hooks.onBeforeFind({
+      query: {},
+      select: { _id: true, helpAndSupport: true },
+      limit: 1,
+      skip: 0,
+      props: ROOT_PROPS,
+    } as unknown as FindBy<GlobalConfig>);
+
+    expect(rootRead.findBy.select).toEqual({ _id: true, helpAndSupport: true });
   });
 });
 

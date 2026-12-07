@@ -599,26 +599,55 @@ export const withDashboardWordings: (data: {
 /*
  * Writes en.json from the sources and every other language aligned to it,
  * the sentences shared with the Dashboard worded as the Dashboard words
- * them. Returns the files that changed.
+ * them. When dryRun is true, nothing is written; the returned list names
+ * every file that would change.
  */
-export const syncServerLocales: () => Array<string> = (): Array<string> => {
+export interface SyncServerLocalesOptions {
+  dryRun?: boolean | undefined;
+  localesDirectory?: string | undefined;
+}
+
+export const syncServerLocales: (
+  options?: SyncServerLocalesOptions,
+) => Array<string> = (options?: SyncServerLocalesOptions): Array<string> => {
+  const dryRun: boolean = Boolean(options?.dryRun);
+  const localesDirectory: string =
+    options?.localesDirectory || SERVER_LOCALES_DIRECTORY;
   const keys: Array<ServerTextKey> = findServerTextKeys();
   const english: LocaleDictionary = buildEnglishLocale(keys);
   const sharedKeys: Set<string> = getDashboardSharedKeys(keys);
   const changed: Array<string> = [];
 
+  const fileFor: (language: string) => string = (language: string): string => {
+    return path.join(localesDirectory, `${language}.json`);
+  };
+
+  const readExisting: (language: string) => LocaleDictionary = (
+    language: string,
+  ): LocaleDictionary => {
+    const file: string = fileFor(language);
+
+    if (!fs.existsSync(file)) {
+      return {};
+    }
+
+    return JSON.parse(fs.readFileSync(file, "utf8")) as LocaleDictionary;
+  };
+
   const write: (language: string, dictionary: LocaleDictionary) => void = (
     language: string,
     dictionary: LocaleDictionary,
   ): void => {
-    const file: string = getLocalePath(language);
+    const file: string = fileFor(language);
     const text: string = toLocaleText(dictionary);
     const before: string | null = fs.existsSync(file)
       ? fs.readFileSync(file, "utf8")
       : null;
 
     if (before !== text) {
-      fs.writeFileSync(file, text);
+      if (!dryRun) {
+        fs.writeFileSync(file, text);
+      }
       changed.push(path.relative(REPOSITORY_ROOT, file));
     }
   };
@@ -632,7 +661,7 @@ export const syncServerLocales: () => Array<string> = (): Array<string> => {
         english: english,
         locale: withDashboardWordings({
           english: english,
-          locale: readLocale(language),
+          locale: readExisting(language),
           dashboard: readDashboardLocale(language),
           sharedKeys: sharedKeys,
         }),

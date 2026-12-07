@@ -26,8 +26,10 @@ import WorkspaceUserNotificationService, {
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import { EmailEnvelope } from "../../Types/Email/EmailMessage";
+import Dictionary from "../../Types/Dictionary";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
+import { getNotificationSettingsTabQueryForEventType } from "../../Types/NotificationSetting/NotificationSettingsTab";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
 import SecurityCasePriorities from "../../Utils/SecurityCase/SecurityCasePriorities";
@@ -393,17 +395,24 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         if (userEmails.length > 0) {
           try {
             const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+            const preferencesUrl: URL = URL.fromString(
+              dashboardUrl.toString(),
+            ).addRoute(
+              `/${data.projectId.toString()}/user-settings/notification-settings`,
+            );
+            const tabQuery: Dictionary<string> =
+              getNotificationSettingsTabQueryForEventType(data.eventType);
+
+            if (Object.keys(tabQuery).length > 0) {
+              preferencesUrl.addQueryParams(tabQuery);
+            }
+
             /*
              * Keep this out of the producer's envelope and the other channels.
              * A *Link variable would be mistaken for a resource by the rollup writer.
              */
-            emailEnvelope.vars["notificationPreferencesUrl"] = URL.fromString(
-              dashboardUrl.toString(),
-            )
-              .addRoute(
-                `/${data.projectId.toString()}/user-settings/notification-settings`,
-              )
-              .toString();
+            emailEnvelope.vars["notificationPreferencesUrl"] =
+              preferencesUrl.toString();
           } catch (err) {
             // The footer retains navigation instructions if a URL is unavailable.
             logger.error(err);

@@ -27,6 +27,11 @@ import {
   ResolveReadToolCallResult,
   resolveReadToolCall,
 } from "../Tools/CallReadTool";
+import ClosedLoopTools, {
+  generateClosedLoopTools,
+  isClosedLoopTool,
+  isReadOnlyClosedLoopTool,
+} from "../Tools/ClosedLoopTools";
 import { isDocsTool, handleDocsTool } from "../Tools/DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
@@ -38,6 +43,9 @@ import {
   isPublicStatusPageTool,
   handlePublicStatusPageTool,
 } from "../Tools/PublicStatusPageTools";
+import SreIntelligenceTools, {
+  isSreIntelligenceTool,
+} from "../Tools/SreIntelligenceTools";
 import {
   generateWorkflowTools,
   isReadOnlyWorkflowTool,
@@ -565,12 +573,13 @@ function resolveUnavailableTool(data: {
   const { name, tools, fullCatalog, credential } = data;
   const policy: WritePolicy = getServerWritePolicy();
 
-  // 1. Check whether the tool exists as a workflow tool disabled by server write policy
-  const wfTool: McpToolInfo | undefined = generateWorkflowTools().find(
-    (candidate: McpToolInfo): boolean => {
-      return candidate.name === name;
-    },
-  );
+  // 1. Check whether the tool exists as a workflow or closed-loop tool disabled by server write policy
+  const wfTool: McpToolInfo | undefined = [
+    ...generateWorkflowTools(),
+    ...generateClosedLoopTools(),
+  ].find((candidate: McpToolInfo): boolean => {
+    return candidate.name === name;
+  });
   if (wfTool && applyWritePolicy([wfTool], policy).length === 0) {
     return buildErrorResult(
       name,
@@ -650,6 +659,8 @@ async function handleCallTool(
     isPublicStatusPageTool(name) ||
     isDocsTool(name) ||
     isWorkflowTool(name) ||
+    isSreIntelligenceTool(name) ||
+    isClosedLoopTool(name) ||
     tools.some((t: McpToolInfo): boolean => {
       return t.name === name;
     });
@@ -762,14 +773,18 @@ async function executeCallTool(
             !isHelperTool(t.name) &&
             !isPublicStatusPageTool(t.name) &&
             !isDocsTool(t.name) &&
-            !isWorkflowTool(t.name)
+            !isWorkflowTool(t.name) &&
+            !isSreIntelligenceTool(t.name) &&
+            !isClosedLoopTool(t.name)
           );
         }),
         tools.filter((t: McpToolInfo) => {
           return (
-            isWorkflowTool(t.name) &&
-            isReadOnlyWorkflowTool(t.name) &&
-            t.name !== CALL_READ_TOOL_NAME
+            (isWorkflowTool(t.name) &&
+              isReadOnlyWorkflowTool(t.name) &&
+              t.name !== CALL_READ_TOOL_NAME) ||
+            isSreIntelligenceTool(t.name) ||
+            (isClosedLoopTool(t.name) && isReadOnlyClosedLoopTool(t.name))
           );
         }),
       );
@@ -837,7 +852,9 @@ async function executeCallTool(
           },
           isMutatingWorkflowTool: (toolName: string): boolean => {
             return (
-              isWorkflowTool(toolName) && !isReadOnlyWorkflowTool(toolName)
+              (isWorkflowTool(toolName) && !isReadOnlyWorkflowTool(toolName)) ||
+              (isClosedLoopTool(toolName) &&
+                !isReadOnlyClosedLoopTool(toolName))
             );
           },
           getDomainToolsets: (candidate: McpToolInfo): Array<string> => {
@@ -874,6 +891,72 @@ async function executeCallTool(
       }
 
       const envelope: JSONObject = await handleWorkflowTool(
+        name,
+        args,
+        credential,
+      );
+      return toToolResult(envelope);
+    }
+
+    // Curated read-only SRE & Analytics intelligence tools backed by AIToolbox
+    if (isSreIntelligenceTool(name)) {
+      if (
+        !tools.some((offered: McpToolInfo): boolean => {
+          return offered.name === name;
+        })
+      ) {
+        return resolveUnavailableTool({
+          name,
+          tools,
+          fullCatalog,
+          credential,
+        });
+      }
+
+      logger.debug(`Executing SRE intelligence tool: ${name}`);
+      if (!McpCredentialUtil.isPresent(credential)) {
+        return buildErrorResult(
+          name,
+          new Error(
+            "API key is required. Please provide the x-api-key header in your MCP server configuration.",
+          ),
+        );
+      }
+
+      const envelope: JSONObject = await SreIntelligenceTools.executeTool(
+        name,
+        args,
+        credential,
+      );
+      return toToolResult(envelope);
+    }
+
+    // Curated Closed-Loop AI SRE & Automation tools
+    if (isClosedLoopTool(name)) {
+      if (
+        !tools.some((offered: McpToolInfo): boolean => {
+          return offered.name === name;
+        })
+      ) {
+        return resolveUnavailableTool({
+          name,
+          tools,
+          fullCatalog,
+          credential,
+        });
+      }
+
+      logger.debug(`Executing closed-loop MCP tool: ${name}`);
+      if (!McpCredentialUtil.isPresent(credential)) {
+        return buildErrorResult(
+          name,
+          new Error(
+            "API key is required. Please provide the x-api-key header in your MCP server configuration.",
+          ),
+        );
+      }
+
+      const envelope: JSONObject = await ClosedLoopTools.executeTool(
         name,
         args,
         credential,

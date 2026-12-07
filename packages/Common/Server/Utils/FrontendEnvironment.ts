@@ -4,6 +4,7 @@ import {
 } from "../EnvironmentConfig";
 import { parseBooleanEnvVar } from "./EnvParse";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
+import EnterpriseFeature from "../Enterprise/EnterpriseFeature";
 import { ExpressRequest, ExpressResponse } from "./Express";
 import Response from "./Response";
 import { JSONObject } from "../../Types/JSON";
@@ -129,12 +130,15 @@ export const getFrontendEnvironmentVariables: (
    * Where the server sends its people for help: every place's choice, and
    * only the values a page anybody can open shows - never a chat link or
    * the mobile app's page, which signed-in people read from the server.
-   * Left out while every place is on OneUptime's default, and on every
-   * frontend but the Dashboard and the sign-in pages.
+   * Only emitted while EnterpriseFeature.HelpAndSupport is active (never on
+   * the Community Edition or a lapsed Enterprise license), left out while
+   * every place is on OneUptime's default, and on every frontend but the
+   * Dashboard and the sign-in pages.
    */
   const helpAndSupportValue: string | null =
     options?.frontend &&
     options.helpAndSupport &&
+    EnterpriseEdition.isFeatureActive(EnterpriseFeature.HelpAndSupport) &&
     shouldCarryHelpAndSupport(options.frontend)
       ? toHelpAndSupportEnvironmentValue(options.helpAndSupport)
       : null;

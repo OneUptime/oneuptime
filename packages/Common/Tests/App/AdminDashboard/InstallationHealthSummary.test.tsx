@@ -103,8 +103,6 @@ import URL from "../../../Types/API/URL";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_CHECK_TITLES,
   INSTALLATION_HEALTH_SECONDS,
-  INSTALLATION_HEALTH_CUSTOM_DOMAINS,
-  INSTALLATION_HEALTH_UPLOADED_CERTIFICATES,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
@@ -1074,40 +1072,42 @@ describe("the card", () => {
     expect(guide).toHaveAttribute("target", "_blank");
   });
 
-  test("the custom domains a TLS finding groups each link their project (#12969)", async () => {
+  test("a project's custom domain is not on the card, whatever its certificate says, and HOST's is (#13012)", async () => {
     respond(
       answerOf({
         ...busyFacts(),
-        tlsCertificateIssues: [1, 2].map((index: number) => {
-          return {
-            domain: `status${index}.acme.com`,
-            status: "expiring_soon" as const,
-            daysUntilExpiry: 10,
+        tlsCertificateIssues: [
+          ...[1, 2].map((index: number) => {
+            return {
+              domain: `status${index}.acme.com`,
+              status: "expiring_soon" as const,
+              daysUntilExpiry: 10,
+              recentOrderFailures: 3,
+              lastOrderError: `We could not renew the certificate of status${index}.acme.com because its CNAME record could not be verified.`,
+              isPrimaryHost: false,
+              lastOrderCause: "cname-removed",
+            };
+          }),
+          {
+            domain: "oneuptime.example.com",
+            status: "expired" as const,
+            daysUntilExpiry: 0,
             recentOrderFailures: 3,
-            lastOrderError: `We could not renew the certificate of status${index}.acme.com because its CNAME record could not be verified.`,
-            isPrimaryHost: false,
-            lastOrderCause: "cname-removed",
-            projectIds: [`project-${index}`],
-          };
-        }),
+            isPrimaryHost: true,
+          },
+        ],
       }),
     );
 
     await renderIn("en");
 
-    const row: HTMLElement = screen.getByTestId(
-      `installation-health-${InstallationHealthFindingId.TlsCustomDomainCertificates}`,
-    );
-
-    expect(row).toHaveTextContent(
-      "Certificates of 2 custom domains are failing to renew",
-    );
     expect(
-      within(row).getByRole("link", { name: "status2.acme.com" }),
-    ).toHaveAttribute("href", "/admin/projects/project-2");
-    expect(
-      within(row).getByRole("link", { name: "status1.acme.com" }),
-    ).toHaveAttribute("href", "/admin/projects/project-1");
+      screen.getByTestId(
+        `installation-health-${InstallationHealthFindingId.TlsCertificateExpiry}-oneuptime.example.com`,
+      ),
+    ).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("status1.acme.com");
+    expect(document.body).not.toHaveTextContent("status2.acme.com");
   });
 
   /*
@@ -1988,8 +1988,6 @@ const CARD_WORDS: Array<string> = [
   INSTALLATION_HEALTH_TLS_EXPIRED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_RENEWAL_FAILING_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_EXPIRING_REASON_WORDS,
-  INSTALLATION_HEALTH_CUSTOM_DOMAINS.other,
-  INSTALLATION_HEALTH_UPLOADED_CERTIFICATES.other,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_REASON_WORDS,
   INSTALLATION_HEALTH_TLS_NOT_ISSUED_WORDS,
   ...Object.values(INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS).flatMap(

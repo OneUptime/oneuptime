@@ -316,21 +316,23 @@ const CodeTaskDetails: FunctionComponent<ComponentProps> = (
       aria-labelledby="code-task-details-title"
       className={CODE_TASK_DETAILS_CLASS_NAME}
     >
-      <div className="sticky top-6 rounded-2xl border border-gray-200 bg-white px-5 py-4">
-        <h2
-          id="code-task-details-title"
-          className="text-sm font-semibold text-gray-900"
-        >
-          {translator.translateText("Details")}
-        </h2>
-        <dl className="mt-3 space-y-4 text-sm">
+      <div className="sticky top-6 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+        <div className="border-b border-gray-100 bg-gray-50 px-5 py-3.5">
+          <h2
+            id="code-task-details-title"
+            className="text-xs font-semibold uppercase tracking-wide text-gray-600"
+          >
+            {translator.translateText("Details")}
+          </h2>
+        </div>
+        <dl className="divide-y divide-gray-100 px-5 text-sm">
           {getCodeTaskDetailFacts(data).map(
             (fact: CodeTaskDetailFact): ReactElement => {
               return (
                 <div
                   key={fact.key}
                   data-testid={`code-task-detail-${fact.key}`}
-                  className="min-w-0"
+                  className="min-w-0 py-3"
                 >
                   <dt className="text-xs font-medium text-gray-500">
                     {translator.translateText(fact.title)}

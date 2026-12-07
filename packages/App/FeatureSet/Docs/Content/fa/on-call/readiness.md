@@ -15,14 +15,14 @@
 ```mermaid title="وضعیت یک پاسخ‌دهنده چگونه تعیین می‌شود"
 flowchart TB
     who["کسی که یک سیاست<br/>می‌تواند فرا بخواند"] --> member{"عضو<br/>پروژه است؟"}
-    member -->|"خیر"| unreachable["Unreachable"]
+    member -->|"خیر"| unreachable["در دسترس نیست"]
     member -->|"بله"| usable{"روشی تأییدشده روی<br/>کانالی روشن دارد؟"}
     usable -->|"خیر"| unreachable
-    usable -->|Yes| delivered{"Were their last pages<br/>delivered?"}
-    delivered -->|"Not on any method"| unreachable
-    delivered -->|"Not on one method"| setup
-    delivered -->|Yes| rules{"A rule for every<br/>severity?"}
-    rules -->|"خیر"| setup["Needs setup"]
+    usable -->|"بله"| delivered{"آخرین فراخوانی‌هایش<br/>تحویل داده شدند؟"}
+    delivered -->|"روی هیچ روشی نه"| unreachable
+    delivered -->|"روی یک روش نه"| setup
+    delivered -->|"بله"| rules{"برای هر شدت<br/>قاعده‌ای هست؟"}
+    rules -->|"خیر"| setup["نیاز به راه‌اندازی"]
     rules -->|"بله"| ready["آماده"]
 ```
 
@@ -31,12 +31,12 @@ flowchart TB
 | وضعیت | معنای آن |
 | --- | --- |
 | **آماده** | روشی تأییدشده روی کانالی دارد که پروژه روشن کرده، و برای هر شدت، در هر زبانهٔ قواعد آنکالش، یک قاعده دارد. |
-| **Needs setup** | They can be reached, but some severities have no rule, or the last pages sent to one of their methods were not delivered. The row counts the gaps, or says **Not delivered**. |
-| **Unreachable** | Nothing reaches them: no verified method, each verified method is on a channel the project has turned off or its last pages were not delivered, or they are not a member of the project. |
+| **نیاز به راه‌اندازی** | می‌توان به او رسید، اما برخی شدت‌ها قاعده ندارند، یا آخرین فراخوانی‌هایی که به یکی از روش‌هایش فرستاده شدند تحویل داده نشدند. ردیف کمبودها را می‌شمارد، یا می‌گوید **تحویل‌نشده**. |
+| **در دسترس نیست** | هیچ چیز به او نمی‌رسد: روش تأییدشده‌ای ندارد، هر روش تأییدشده‌اش روی کانالی است که پروژه خاموش کرده است یا آخرین فراخوانی‌هایش تحویل داده نشدند، یا عضو پروژه نیست. |
 
 کمبود یعنی شدتی بدون قاعده، در زبانهٔ حوادث، اپیزودهای حادثه، هشدارها یا اپیزودهای هشدار. قاعده‌ای که عمداً یک شدت را خاموش می‌کند کمبود نیست. فراخوانی‌ای که به کمبود می‌خورد باز هم از راه روش‌های تأییدشدهٔ فرد به او می‌رسد، مگر اینکه پروژه این پشتیبان را خاموش کرده باشد: [وقتی هیچ قاعده‌ای مطابقت ندارد](/docs/notifications/index#وقتی-هیچ-قاعدهای-مطابقت-ندارد) را ببینید.
 
-Readiness also looks at what became of the last pages sent to each SMS and WhatsApp number. When the last 3 in the past 30 days all failed for a reason that is the number's, such as Twilio error 30003 (the phone is off or out of reach), 30005 (the number is unknown) or 21610 (they replied STOP), that number no longer counts as reaching them. **Coverage** on their row marks it **Not delivered**, and says why, with the error code. Pages are still sent to it, and the next one that is delivered makes it count again. A failure that is not the number's, such as one of your Twilio account's, does not count. Calls, emails and push notifications are not judged this way.
+آمادگی همچنین بررسی می‌کند که بر سر آخرین فراخوانی‌هایی که به هر شمارهٔ پیامک و WhatsApp فرستاده شدند چه آمد. وقتی ۳ فراخوانی آخر در ۳۰ روز گذشته همه به دلیلی ناموفق ماندند که از خود شماره است، مانند خطای Twilio با کد 30003 (تلفن خاموش یا خارج از دسترس است)، 30005 (شماره ناشناخته است) یا 21610 (او STOP پاسخ داده است)، آن شماره دیگر راهی برای رسیدن به او به شمار نمی‌آید. **پوشش** در ردیف او آن را **تحویل‌نشده** علامت می‌زند، و با کد خطا می‌گوید چرا. فراخوانی‌ها همچنان به آن فرستاده می‌شوند، و فراخوانی بعدی که تحویل داده شود آن را دوباره به شمار می‌آورد. شکستی که از شماره نیست، مانند شکستی از حساب Twilio شما، به شمار نمی‌آید. تماس‌ها، ایمیل‌ها و اعلان‌های پوش این‌گونه سنجیده نمی‌شوند.
 
 وقتی پروژه در **تلفن برای افراد آنکال** از همهٔ افراد آنکال روش تلفنی می‌خواهد، پاسخ‌دهنده‌ای که شمارهٔ تأییدشده‌ای برای پیامک، تماس تلفنی یا WhatsApp ندارد، هر وضعیتی که داشته باشد، با **بدون روش تلفنی** هم علامت می‌خورد، و سلامت پیکربندی نام او را می‌آورد. هیچ‌کس قفل نمی‌شود: فراخوانی همچنان از راه روش‌هایی که دارد به او می‌رسد.
 
@@ -51,7 +51,7 @@ Readiness also looks at what became of the last pages sent to each SMS and Whats
 | ستون | چه چیزی نشان می‌دهد |
 | --- | --- |
 | **پاسخ‌دهنده** | فرد، همراه با نشانی ایمیلش. |
-| **Status** | **Ready**, **Unreachable**, how many gaps they have, or **Not delivered**. |
+| **وضعیت** | **آماده**، **در دسترس نیست**، شمار کمبودهایش، یا **تحویل‌نشده**. |
 | **کانال‌ها** | یک بخش برای هر کانال: پر برای روشی تأییدشده، توخالی برای روشی که هنوز تأیید نشده است. |
 | **پوشش** | چند شدت، در هر زبانه، از میان همهٔ شدت‌ها قاعده دارند. |
 | **از طریق** | سیاست‌ها چگونه به او می‌رسند: هر تیمی که از راه یک قاعدهٔ تشدید او را فرا می‌خواند، با نامش، یا **مستقیم**، **زمان‌بندی** یا **جایگزینی**. |
@@ -92,7 +92,7 @@ Readiness also looks at what became of the last pages sent to each SMS and Whats
 
 ## ایمیل هفتگی آمادگی
 
-Once a week, OneUptime checks every project that has an on-call policy. When anyone in it is **Unreachable** or **Needs setup**, the Project Owners get one email that lists them in groups, who cannot be paged at all, who can be reached with gaps, and who can be reached but whose last pages to one method were not delivered, up to 20 names each, with a link to the Readiness page.
+هفته‌ای یک بار، OneUptime هر پروژه‌ای را که یک سیاست آنکال دارد بررسی می‌کند. وقتی کسی در آن **در دسترس نیست** یا **نیاز به راه‌اندازی** دارد، مالکان پروژه یک ایمیل می‌گیرند که آن‌ها را در گروه‌هایی فهرست می‌کند، کسانی که اصلاً نمی‌توان خبرشان کرد، کسانی که با کمبودهایی می‌توان به آن‌ها رسید، و کسانی که می‌توان به آن‌ها رسید اما آخرین فراخوانی‌هایشان به یک روش تحویل داده نشدند، تا ۲۰ نام در هر گروه، با پیوندی به صفحهٔ آمادگی.
 
 هفته‌ای که همه آماده باشند چیزی فرستاده نمی‌شود، پس این ایمیل همیشه یعنی چیزی باید درست شود. وقتی کسی اصلاً قابل فراخواندن نباشد، موضوع آن با `[Action Required]` شروع می‌شود.
 
@@ -117,7 +117,7 @@ Once a week, OneUptime checks every project that has an on-call policy. When any
 :::details به کسی نمی‌توان رسید، اما شماره تلفن تأییدشده دارد
 شاید همهٔ روش‌هایش روی کانال‌هایی باشند که پروژه خاموش کرده است: در یک پروژهٔ تازه، پیامک، تماس، WhatsApp و Telegram خاموش شروع می‌شوند. [روشن کردن کانال برای پروژه](/docs/notifications/notification-methods#روشن-کردن-کانال-برای-پروژه) را ببینید.
 
-Or the last pages sent to the number were not delivered: **Coverage** on their row then says so, with the error code. The number may have changed hands, the phone may be off, or they may have replied STOP. Ask them to check it under **User Settings → Notification Methods**, or to add another method. The next page delivered to it makes it count again.
+یا آخرین فراخوانی‌هایی که به شماره فرستاده شدند تحویل داده نشدند: آن‌گاه **پوشش** در ردیف او همین را می‌گوید، با کد خطا. شاید شماره به دست کس دیگری افتاده باشد، تلفن خاموش باشد، یا او STOP پاسخ داده باشد. از او بخواهید آن را زیر **تنظیمات کاربر** > **روش‌های اعلان** بررسی کند، یا روش دیگری بیفزاید. فراخوانی بعدی که به آن تحویل داده شود آن را دوباره به شمار می‌آورد.
 :::
 
 :::details کسی در فهرست نیست

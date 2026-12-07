@@ -28,7 +28,7 @@
 - **डिक्रिप्ट हो जाता है**: कहने को कुछ नहीं।
 - **नहीं होता**: OneUptime शुरू नहीं होता, इसलिए गलत कुंजी से कुछ नहीं लिखा जाता। उसका लॉग एक पंक्ति में कारण बताता है, `OFF` को छोड़कर किसी भी `LOG_LEVEL` पर, और `npm run doctor` और `diagnose.sh` भी।
 
-An installation that ran a release before this check has no known text yet. Its first start reads a sample of the credentials it stores instead, and writes the known text only when every one of them decrypts with `ENCRYPTION_SECRET`. When they do not, the **OneUptime Health** page of the Admin Dashboard and the log say that `ENCRYPTION_SECRET` is not the key, and OneUptime starts anyway.
+जिस इंस्टॉलेशन ने इस जाँच से पहले की कोई रिलीज़ चलाई थी, उसके पास अभी कोई ज्ञात टेक्स्ट नहीं होता। उसकी पहली शुरुआत इसके बजाय उसके सहेजे क्रेडेंशियल का एक नमूना पढ़ती है, और ज्ञात टेक्स्ट तभी लिखती है जब उनमें से हर एक `ENCRYPTION_SECRET` से डिक्रिप्ट हो जाए। जब ऐसा नहीं होता, तो Admin Dashboard का **OneUptime स्वास्थ्य** पेज और लॉग बताते हैं कि `ENCRYPTION_SECRET` सही कुंजी नहीं है, और OneUptime फिर भी शुरू हो जाता है।
 
 `npm run restore` कुछ भी बदलने से पहले बैकअप को इसी तरह जाँचता है, और Enterprise Edition का रीस्टोर किसी दूसरे `ENCRYPTION_SECRET` से बने बैकअप को रीस्टोर करने से पहले आपसे एक बॉक्स चुनने को कहता है।
 
@@ -36,7 +36,7 @@ An installation that ran a release before this check has no known text yet. Its 
 
 OneUptime कहता है:
 
-> ENCRYPTION_SECRET is not the key this database was encrypted with: stored credentials read as empty, password sign-ins fail, and API, probe and ingestion keys do not match.
+> ENCRYPTION_SECRET वह कुंजी नहीं है जिससे यह डेटाबेस एन्क्रिप्ट किया गया था: सहेजे गए क्रेडेंशियल खाली पढ़े जाते हैं, पासवर्ड से साइन-इन विफल होते हैं, और API, प्रोब और इंजेशन कुंजियाँ मेल नहीं खातीं।
 
 ऐसा तब होता है जब डेटा लिखे जाने के बाद `ENCRYPTION_SECRET` बदल गया हो: नए `config.env` के साथ नए सर्वर पर स्थानांतरण, किसी दूसरे इंस्टॉलेशन पर रीस्टोर किया गया बैकअप, Helm का ऐसा रीइंस्टॉल जिसने नया `<release>-secrets` Secret बनाया, या टाइपिंग की कोई गलती।
 
@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET को वापस उस पर सेट करें
 
-Docker Compose के साथ, इसे `config.env` में रखें और `npm start` चलाएँ। Kubernetes के साथ, `encryptionSecret` (या चार्ट को दिया गया आपका Secret) इस पर सेट करें और `helm upgrade` चलाएँ।
+Docker Compose के साथ, इसे `config.env` में रखें और `npm start` चलाएँ। Kubernetes के साथ, `encryptionSecret` (या चार्ट को दिया गया आपका Secret) इस पर सेट करें और `helm upgrade` चलाएँ। जब `ENCRYPTION_SECRET_FILE` किसी फ़ाइल का नाम देता है, तो OneUptime कुंजी उसकी जगह उस फ़ाइल से पढ़ता है, और केवल शुरू होते समय: मान उस फ़ाइल में रखें, या उस सीक्रेट स्टोर में जिससे वह फ़ाइल आती है, फिर OneUptime को रीस्टार्ट करें (`npm start`, या `kubectl rollout restart deployment -n <namespace>`)।
 :::
 
 उस मान के बिना, सहेजे गए क्रेडेंशियल वापस पढ़े नहीं जा सकते। फिर भी OneUptime को उसकी मौजूदा कुंजी से शुरू करने के लिए, `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` सेट करें: Docker Compose के साथ `config.env` में, या Kubernetes के साथ चार्ट के `extraEnv` में:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+अगर कुंजी उस फ़ाइल में है जिसका नाम `ENCRYPTION_SECRET_FILE` देता है, तो मान उसकी जगह उस फ़ाइल के सीक्रेट स्टोर से लें।
+
 ### पॉड को दोनों कुंजियों के साथ चलाएँ
 
 नई कुंजी सेट करें (`encryptionSecret`, या वह Secret जिसका नाम `externalSecrets.encryptionSecret` बताता है), पुरानी कुंजी वाले Secret का नाम दें, और अपग्रेड करें:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 हर पॉड के नई रिलीज़ चलाने तक प्रतीक्षा करें: जो पॉड अब भी केवल पुरानी कुंजी के साथ चलता है, वह ऐसे मान लिखता है जिन्हें रोटेशन को फिर से ढूँढना पड़ता है।
+
+अगर कुंजी किसी फ़ाइल में है, जिसे `encryptionSecret` पर प्राथमिकता मिलती है, तो `encryptionSecret` को जैसा है वैसा ही रहने दें: पुरानी कुंजी वाले Secret का नाम दें, अपग्रेड करें, और हर पॉड के नई रिलीज़ चलाने तक प्रतीक्षा करें। फिर नई कुंजी फ़ाइल के सीक्रेट स्टोर में रखें, और पॉड को रीस्टार्ट करें, क्योंकि वे फ़ाइल केवल शुरू होते समय पढ़ते हैं: `kubectl rollout restart deployment -n <namespace>`। रोटेशन Job भी वही फ़ाइल पढ़ता है।
 
 ### रोटेशन Job चलाएँ
 

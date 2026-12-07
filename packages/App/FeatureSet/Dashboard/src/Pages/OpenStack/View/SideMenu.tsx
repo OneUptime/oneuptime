@@ -416,7 +416,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Globe}
+            icon={IconProp.Scale}
             badge={counts.loadBalancers}
           />
         ) : (
@@ -431,7 +431,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Globe}
+            icon={IconProp.TableCells}
             badge={counts.dnsZones}
           />
         ) : (
@@ -626,7 +626,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Workflow}
+          icon={IconProp.Waterfall}
         />
         <SideMenuItem
           link={{
@@ -762,7 +762,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.Newspaper}
         />
         <SideMenuItem
           link={{

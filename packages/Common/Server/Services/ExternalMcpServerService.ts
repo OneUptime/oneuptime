@@ -22,9 +22,15 @@ import ExternalMcpServerAuthType, {
 import {
   ExternalMcpServerSignIn,
   getExternalMcpServerSignInProblem,
+  getExternalMcpServerToolCallTimeoutProblem,
   getExternalMcpServerUrlProblem,
   readExternalMcpServerHeaders,
 } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerSettingsCheck";
+import {
+  ExtractedMcpRunnerProxyConfig,
+  MCP_RUNNER_PROXY_METADATA_KEY,
+  extractMcpRunnerProxyConfig,
+} from "../../Types/AI/ExternalMcpServer/McpRunnerProxy";
 import { MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerLimits";
 import {
   ExternalMcpServerAllowance,
@@ -151,14 +157,69 @@ export class Service extends DatabaseService<Model> {
         data[column] = null;
       }
     }
+
+    Service.readToolCallTimeoutWrite(data);
+  }
+
+  /*
+   * Normalizes an incoming toolCallTimeoutInSeconds write: blank string clears
+   * the override (null), a numeric string is parsed to a number if it is a
+   * whole integer; invalid values are left intact for getToolCallTimeoutProblem
+   * to refuse with an actionable message.
+   */
+  public static readToolCallTimeoutWrite(data: Record<string, unknown>): void {
+    const raw: unknown = data["toolCallTimeoutInSeconds"];
+
+    if (raw === undefined || raw === null) {
+      return;
+    }
+
+    if (typeof raw === "string") {
+      const trimmed: string = raw.trim();
+
+      if (!trimmed) {
+        data["toolCallTimeoutInSeconds"] = null;
+        return;
+      }
+
+      let allDigits: boolean = true;
+
+      for (let index: number = 0; index < trimmed.length; index++) {
+        const code: number = trimmed.charCodeAt(index);
+
+        if (code < 48 || code > 57) {
+          allDigits = false;
+          break;
+        }
+      }
+
+      if (allDigits) {
+        const parsed: number = Number(trimmed);
+
+        if (Number.isSafeInteger(parsed)) {
+          data["toolCallTimeoutInSeconds"] = parsed;
+        }
+      }
+    }
   }
 
   // The checked headers, each name and value trimmed, as they are stored.
   public static storeHeadersTrimmed(data: Record<string, unknown>): void {
     if (data["headers"] !== undefined && data["headers"] !== null) {
-      data["headers"] = readExternalMcpServerHeaders(
+      const extractedProxy: ExtractedMcpRunnerProxyConfig =
+        extractMcpRunnerProxyConfig({
+          server: { headers: data["headers"] },
+        });
+      const trimmedHeaders: JSONObject = readExternalMcpServerHeaders(
         data["headers"],
       ) as JSONObject;
+
+      if (extractedProxy.kind === "valid") {
+        trimmedHeaders[MCP_RUNNER_PROXY_METADATA_KEY] =
+          extractedProxy.config as unknown as JSONObject;
+      }
+
+      data["headers"] = trimmedHeaders;
     }
   }
 
@@ -182,6 +243,24 @@ export class Service extends DatabaseService<Model> {
       return "Authentication must be None, BearerToken, Headers or OAuthClientCredentials.";
     }
 
+    const proxyCheck: ExtractedMcpRunnerProxyConfig =
+      extractMcpRunnerProxyConfig({
+        server: { headers: data.settings["headers"] },
+      });
+
+    if (proxyCheck.kind === "invalid") {
+      return proxyCheck.error;
+    }
+
+    const timeoutProblem: string | null =
+      getExternalMcpServerToolCallTimeoutProblem(
+        data.settings["toolCallTimeoutInSeconds"],
+      );
+
+    if (timeoutProblem) {
+      return timeoutProblem;
+    }
+
     return getExternalMcpServerSignInProblem({
       signIn: data.settings as ExternalMcpServerSignIn,
       isEdit: false,
@@ -200,9 +279,21 @@ export class Service extends DatabaseService<Model> {
     }
 
     const kept: Array<string> = COLUMNS_OF_AUTH_TYPE[authType];
+    const preservedProxy: ExtractedMcpRunnerProxyConfig =
+      extractMcpRunnerProxyConfig({
+        server: { headers: data["headers"] },
+      });
 
     for (const column of ALL_AUTH_COLUMNS) {
       if (!kept.includes(column)) {
+        if (column === "headers" && preservedProxy.kind === "valid") {
+          data["headers"] = {
+            [MCP_RUNNER_PROXY_METADATA_KEY]:
+              preservedProxy.config as unknown as JSONObject,
+          };
+          continue;
+        }
+
         data[column] = null;
       }
     }
@@ -299,6 +390,19 @@ export class Service extends DatabaseService<Model> {
       }
     }
 
+    if (data["toolCallTimeoutInSeconds"] !== undefined) {
+      Service.readToolCallTimeoutWrite(data);
+
+      const timeoutProblem: string | null =
+        getExternalMcpServerToolCallTimeoutProblem(
+          data["toolCallTimeoutInSeconds"],
+        );
+
+      if (timeoutProblem) {
+        throw new BadDataException(timeoutProblem);
+      }
+    }
+
     const touchesConnection: boolean = CONNECTION_COLUMNS.some(
       (column: string): boolean => {
         return data[column] !== undefined;
@@ -363,6 +467,7 @@ export class Service extends DatabaseService<Model> {
   public async findServersForRun(data: {
     projectId: ObjectID;
     allowance: ExternalMcpServerAllowance;
+    includeTools?: boolean | undefined;
   }): Promise<Array<Model>> {
     if (
       !data.allowance.isEveryServer &&
@@ -385,7 +490,9 @@ export class Service extends DatabaseService<Model> {
               ),
             }),
       },
-      select: EXTERNAL_MCP_SERVER_CONNECTION_SELECT,
+      select: data.includeTools
+        ? { ...EXTERNAL_MCP_SERVER_CONNECTION_SELECT, tools: true }
+        : EXTERNAL_MCP_SERVER_CONNECTION_SELECT,
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },
