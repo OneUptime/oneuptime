@@ -407,6 +407,8 @@ Voordat de bot voor een project een bericht plaatst, meldt hij zich aan bij Micr
 
 Elke andere code wordt getoond met de eerste zin die Entra zelf geeft. De bevinding verdwijnt bij de volgende aanmelding die lukt: het volgende bericht, of de volgende controle van elk uur.
 
+Zegt OneUptime-gezondheid dat het Bot Framework de Microsoft Teams-bot weigert, dan heeft Entra de bot aangemeld, maar weigert het Bot Framework zijn berichten met `401` of `BotNotRegistered`: de Azure Bot neemt de app die deze instellingen noemen niet aan. Open de Azure Bot in de Azure Portal: de **Configuration** moet `MICROSOFT_TEAMS_APP_CLIENT_ID` tonen als **Microsoft App ID** en `MICROSOFT_TEAMS_APP_TENANT_ID` als **App Tenant ID**, en het app-type moet **Single Tenant** zijn, zoals in [Stap 4](#stap-4-maak-een-bot-service); onder **Channels** moet **Microsoft Teams** staan, zoals in [Stap 5](#stap-5-voeg-het-microsoft-teams-kanaal-toe-aan-de-bot). Elk project plaatst berichten als deze ene bot, dus de Microsoft Teams-kaart van geen enkel project wordt hiervoor gemarkeerd: opnieuw verbinden zou niet helpen. De bevinding verdwijnt bij het volgende bericht dat wordt geplaatst.
+
 Zegt Serverinstelling dat OneUptime de Microsoft Teams-app niet kon controleren, dan kwam er geen antwoord van Entra: de uitgaande proxy of het netwerk weigerde het verzoek, of Entra was niet bereikbaar. Dat zegt niets over de inloggegevens. Controleer of de server `login.microsoftonline.com` kan bereiken (`login.microsoftonline.us` in een cloud van de Amerikaanse overheid), via de uitgaande proxy als die er is: de bot vraagt zijn tokens aan via de route van de proxy.
 
 ### Het verbinden is niet afgerond

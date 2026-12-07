@@ -193,14 +193,16 @@ export function parseUnifiedApprovalDecisionBody(
     typeof sourceRecordIdRaw === "string" ? sourceRecordIdRaw.trim() : "";
 
   if (!sourceRecordId) {
-    throw new BadDataException("sourceRecordId is required.");
+    throw new BadDataException(
+      "Send the ID of the record to approve or dismiss, as sourceRecordId.",
+    );
   }
 
   const actionRaw: unknown = body["action"];
 
   if (!isUnifiedApprovalDecisionAction(actionRaw)) {
     throw new BadDataException(
-      `action must be "${UnifiedApprovalDecisionAction.Approve}" or "${UnifiedApprovalDecisionAction.Dismiss}".`,
+      `Send action as "${UnifiedApprovalDecisionAction.Approve}" or "${UnifiedApprovalDecisionAction.Dismiss}".`,
     );
   }
 
@@ -213,7 +215,7 @@ export function parseUnifiedApprovalDecisionBody(
     body["planFingerprint"] !== null
   ) {
     if (typeof body["planFingerprint"] !== "string") {
-      throw new BadDataException("planFingerprint must be a string.");
+      throw new BadDataException("Send planFingerprint as a string.");
     }
 
     request.planFingerprint = body["planFingerprint"].trim();
@@ -221,7 +223,7 @@ export function parseUnifiedApprovalDecisionBody(
 
   if (body["reason"] !== undefined && body["reason"] !== null) {
     if (typeof body["reason"] !== "string") {
-      throw new BadDataException("reason must be a string.");
+      throw new BadDataException("Send reason as a string.");
     }
 
     request.reason = body["reason"];
@@ -232,7 +234,7 @@ export function parseUnifiedApprovalDecisionBody(
     body["expectedApprovalStep"] !== null
   ) {
     if (typeof body["expectedApprovalStep"] !== "string") {
-      throw new BadDataException("expectedApprovalStep must be a string.");
+      throw new BadDataException("Send expectedApprovalStep as a string.");
     }
 
     request.expectedApprovalStep = body["expectedApprovalStep"];
@@ -247,7 +249,7 @@ export function parseUnifiedApprovalDecisionBody(
         return typeof item !== "string";
       })
     ) {
-      throw new BadDataException("targets must be an array of strings.");
+      throw new BadDataException("Send targets as an array of strings.");
     }
 
     request.targets = rawTargets as Array<string>;
@@ -258,7 +260,7 @@ export function parseUnifiedApprovalDecisionBody(
 
     if (!Array.isArray(rawToolDecisions)) {
       throw new BadDataException(
-        "toolDecisions must be an array of { toolCallId, approved } objects.",
+        "Send toolDecisions as an array of { toolCallId, approved } objects.",
       );
     }
 

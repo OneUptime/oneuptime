@@ -5,7 +5,10 @@ import Service from "../../../../Models/DatabaseModels/Service";
 import { TraceInsightEvidence } from "../../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
 import { PerformanceFinding } from "../../../../Types/AI/CodeFixTaskContext";
-import { PerformanceFixBaseline } from "../../../../Types/AI/FixProductionBaseline";
+import {
+  ExternalPullRequestWatchMetadata,
+  PerformanceFixBaseline,
+} from "../../../../Types/AI/FixProductionBaseline";
 import FixProductionStatus from "../../../../Types/AI/FixProductionStatus";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
@@ -255,6 +258,94 @@ export default class PerformanceFixWatch {
     fix: AIAgentTaskPullRequest,
   ): Promise<PerformanceTarget | FixProductionVerdict> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
+
+    if (!aiRun && externalWatch) {
+      if (
+        externalWatch.targetServiceId &&
+        ObjectID.isValidUUID(externalWatch.targetServiceId)
+      ) {
+        const serviceId: ObjectID = new ObjectID(externalWatch.targetServiceId);
+        const service: Service | null = await ServiceService.findOneBy({
+          query: { _id: serviceId.toString(), projectId: fix.projectId! },
+          select: { _id: true, name: true },
+          props: { isRoot: true },
+        });
+
+        return {
+          serviceId,
+          serviceName: service?.name || undefined,
+          ...(externalWatch.targetSpanName
+            ? { spanName: externalWatch.targetSpanName }
+            : {}),
+          ...(externalWatch.targetInsightId &&
+          ObjectID.isValidUUID(externalWatch.targetInsightId)
+            ? { insightId: new ObjectID(externalWatch.targetInsightId) }
+            : {}),
+        };
+      }
+
+      if (
+        externalWatch.targetInsightId &&
+        ObjectID.isValidUUID(externalWatch.targetInsightId)
+      ) {
+        const insight: AIInsight | null = await AIInsightService.findOneBy({
+          query: {
+            _id: externalWatch.targetInsightId,
+            projectId: fix.projectId!,
+          },
+          select: {
+            _id: true,
+            insightType: true,
+            telemetryServiceId: true,
+            serviceName: true,
+            evidence: true,
+          },
+          props: { isRoot: true },
+        });
+
+        if (
+          insight?.insightType === AIInsightType.TraceLatencyRegression &&
+          insight.telemetryServiceId
+        ) {
+          return {
+            serviceId: insight.telemetryServiceId,
+            serviceName: insight.serviceName || undefined,
+            spanName: insight.evidence?.latency?.operationName || undefined,
+            insightId: insight.id!,
+          };
+        }
+
+        if (insight?.insightType === AIInsightType.TraceSlowOperation) {
+          const trace: TraceInsightEvidence | undefined =
+            insight.evidence?.trace;
+          const insightServiceId: ObjectID | undefined =
+            insight.telemetryServiceId ||
+            (trace?.serviceId && ObjectID.isValidUUID(trace.serviceId)
+              ? new ObjectID(trace.serviceId)
+              : undefined);
+
+          if (insightServiceId) {
+            return {
+              serviceId: insightServiceId,
+              serviceName: insight.serviceName || undefined,
+              spanName:
+                trace?.operationName ||
+                operationOfFinding(trace?.performanceFindings?.[0]) ||
+                undefined,
+              insightId: insight.id!,
+            };
+          }
+        }
+      }
+
+      return {
+        status: FixProductionStatus.Unverifiable,
+        summary:
+          "This watched pull request names no service to measure for performance in production.",
+      };
+    }
 
     if (!aiRun) {
       return {

@@ -48,7 +48,7 @@ OneUptime توکن را با Telegram بررسی می‌کند، نام کارب
 
 هر پیامی به [@userinfobot](https://t.me/userinfobot) در Telegram بفرستید تا شناسهٔ عددی چت خود را ببینید.
 
-### ارسال پیام آزمایشی
+### ارسال آزمایش
 
 این شناسهٔ چت را زیر **Send Test Message** وارد کنید و روی **Send Test Message** کلیک کنید. بررسی کنید پیام آزمایشی در Telegram برسد.
 :::

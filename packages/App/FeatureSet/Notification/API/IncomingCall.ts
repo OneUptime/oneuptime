@@ -1,5 +1,9 @@
 import CallProviderFactory from "../Providers/CallProviderFactory";
-import { getProjectTwilioConfig } from "../Utils/TwilioConfigHelper";
+import {
+  getProjectResolvedCallProviderConfig,
+  getProjectTwilioConfig,
+} from "../Utils/TwilioConfigHelper";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import {
   DialStatusData,
   ICallProvider,
@@ -64,13 +68,89 @@ import { Host, HttpProtocol } from "Common/Server/EnvironmentConfig";
 
 const router: ExpressRouter = Express.getRouter();
 
+async function resolveProjectIncomingCallProvider(
+  projectCallSMSConfigId: ObjectID,
+): Promise<ICallProvider | null> {
+  if (typeof getProjectResolvedCallProviderConfig === "function") {
+    const resolved: ResolvedCallAndSmsProviderConfig | null =
+      await getProjectResolvedCallProviderConfig(projectCallSMSConfigId);
+
+    if (!resolved) {
+      return null;
+    }
+
+    return CallProviderFactory.getProviderForResolvedConfig(resolved);
+  }
+
+  const customTwilioConfig: TwilioConfig | null = await getProjectTwilioConfig(
+    projectCallSMSConfigId,
+  );
+
+  if (!customTwilioConfig) {
+    return null;
+  }
+
+  return CallProviderFactory.getProviderWithConfig(customTwilioConfig);
+}
+
+function getIncomingCallResponseContentType(provider: ICallProvider): string {
+  return provider.getResponseContentType
+    ? provider.getResponseContentType()
+    : "text/xml";
+}
+
+function extractWebhookSignature(req: ExpressRequest): string {
+  return (
+    (req.headers["x-twilio-signature"] as string) ||
+    (req.headers["telnyx-signature-ed25519"] as string) ||
+    (req.headers["x-plivo-signature-v3"] as string) ||
+    (req.headers["x-plivo-signature-v2"] as string) ||
+    (req.headers["authorization"] as string) ||
+    ""
+  );
+}
+
+function extractCalledPhoneNumber(req: ExpressRequest): string {
+  const body: Record<string, unknown> = (req.body || {}) as Record<
+    string,
+    unknown
+  >;
+
+  if (typeof body["To"] === "string" && body["To"]) {
+    return body["To"];
+  }
+
+  if (typeof body["Called"] === "string" && body["Called"]) {
+    return body["Called"];
+  }
+
+  if (typeof body["to"] === "string" && body["to"]) {
+    return body["to"];
+  }
+
+  const data: Record<string, unknown> | undefined =
+    body["data"] && typeof body["data"] === "object"
+      ? (body["data"] as Record<string, unknown>)
+      : undefined;
+  const payload: Record<string, unknown> | undefined =
+    data?.["payload"] && typeof data["payload"] === "object"
+      ? (data["payload"] as Record<string, unknown>)
+      : undefined;
+
+  if (typeof payload?.["to"] === "string" && payload["to"]) {
+    return payload["to"];
+  }
+
+  return "";
+}
+
 // Handle incoming voice call - single endpoint for all phone numbers
 router.post(
   "/voice",
   async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
     try {
-      // Parse the called phone number from the request body (Twilio sends this)
-      const calledPhoneNumber: string = req.body["To"] || req.body["Called"];
+      // Parse the called phone number from the request body
+      const calledPhoneNumber: string = extractCalledPhoneNumber(req);
 
       if (!calledPhoneNumber) {
         logger.error(
@@ -171,26 +251,21 @@ router.post(
         return;
       }
 
-      // Get project Twilio config
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(projectCallSMSConfigId);
+      // Resolve call provider from project config
+      const provider: ICallProvider | null =
+        await resolveProjectIncomingCallProvider(projectCallSMSConfigId);
 
-      if (!customTwilioConfig) {
+      if (!provider) {
         logger.error(
-          `Project Twilio config not found for policy ${policy.id?.toString()}`,
+          `Project Call/SMS config not found for policy ${policy.id?.toString()}`,
           getLogAttributesFromRequest(req as RequestLike),
         );
         res.status(400).send("Twilio configuration not found");
         return;
       }
 
-      // Get provider with project config
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
-
       // Validate webhook signature to ensure request is from the call provider
-      const signature: string =
-        (req.headers["x-twilio-signature"] as string) || "";
+      const signature: string = extractWebhookSignature(req);
 
       // Debug logging
       logger.debug(
@@ -309,7 +384,7 @@ router.post(
           }),
           policy.greetingLanguage,
         );
-        res.type("text/xml");
+        res.type(getIncomingCallResponseContentType(provider));
         return res.send(twiml);
       }
 
@@ -343,7 +418,7 @@ router.post(
           }),
           policy.greetingLanguage,
         );
-        res.type("text/xml");
+        res.type(getIncomingCallResponseContentType(provider));
         return res.send(twiml);
       }
 
@@ -410,7 +485,7 @@ router.post(
         policy.greetingLanguage,
       );
 
-      res.type("text/xml");
+      res.type(getIncomingCallResponseContentType(provider));
       return res.send(twiml);
     } catch (err) {
       logger.error(err, getLogAttributesFromRequest(req as RequestLike));
@@ -516,26 +591,21 @@ router.post(
         return;
       }
 
-      // Get the config that provisioned the exact called number.
-      const customTwilioConfig: TwilioConfig | null =
-        await getProjectTwilioConfig(projectCallSMSConfigId);
+      // Resolve call provider from the config that provisioned the exact called number.
+      const provider: ICallProvider | null =
+        await resolveProjectIncomingCallProvider(projectCallSMSConfigId);
 
-      if (!customTwilioConfig) {
+      if (!provider) {
         logger.error(
-          "Twilio config not found for policy",
+          "Call/SMS config not found for policy",
           getLogAttributesFromRequest(req as RequestLike),
         );
         res.status(400).send("Configuration error");
         return;
       }
 
-      // Get provider with project config
-      const provider: ICallProvider =
-        CallProviderFactory.getProviderWithConfig(customTwilioConfig);
-
       // Validate webhook signature to ensure request is from the call provider
-      const signature: string =
-        (req.headers["x-twilio-signature"] as string) || "";
+      const signature: string = extractWebhookSignature(req);
       if (
         !provider.validateWebhookSignature(
           req as unknown as WebhookRequest,
@@ -576,7 +646,7 @@ router.post(
           getLogAttributesFromRequest(req as RequestLike),
         );
         const twiml: string = provider.generateHangupResponse();
-        res.type("text/xml");
+        res.type(getIncomingCallResponseContentType(provider));
         return res.send(twiml);
       }
 
@@ -604,7 +674,7 @@ router.post(
           getLogAttributesFromRequest(req as RequestLike),
         );
         const twiml: string = provider.generateHangupResponse();
-        res.type("text/xml");
+        res.type(getIncomingCallResponseContentType(provider));
         return res.send(twiml);
       }
 
@@ -660,7 +730,7 @@ router.post(
 
         // Hang up - the call is complete
         const twiml: string = provider.generateHangupResponse();
-        res.type("text/xml");
+        res.type(getIncomingCallResponseContentType(provider));
         return res.send(twiml);
       }
 
@@ -673,7 +743,7 @@ router.post(
 
         // The call is already over; the provider ignores this response.
         const twiml: string = provider.generateHangupResponse();
-        res.type("text/xml");
+        res.type(getIncomingCallResponseContentType(provider));
         return res.send(twiml);
       }
 
@@ -779,7 +849,7 @@ router.post(
         }),
         policy.greetingLanguage,
       );
-      res.type("text/xml");
+      res.type(getIncomingCallResponseContentType(provider));
       return res.send(twiml);
     } catch (err) {
       logger.error(err, getLogAttributesFromRequest(req as RequestLike));
@@ -1125,7 +1195,7 @@ async function dialNextUser(
     policy.greetingLanguage,
   );
 
-  res.type("text/xml");
+  res.type(getIncomingCallResponseContentType(provider));
   return res.send(twiml);
 }
 

@@ -85,6 +85,8 @@ export const FEATURE_FLAG_REGRESSION_WINDOW_MINUTES: number = 60;
 export const LOG_FINDING_WINDOW_MINUTES: number = 60;
 // Utils/Metrics/MetricInsight: each look reads one whole hour.
 export const METRIC_INSIGHT_WINDOW_MINUTES: number = 60;
+// LLM quality/loop/cost detectors: recent 1-hour detection window.
+export const LLM_INSIGHT_WINDOW_MINUTES: number = 60;
 // RUM UX detectors: 1h for frustration/vitals, 6h for product funnels.
 export const RUM_FRUSTRATION_WINDOW_MINUTES: number = 60;
 export const RUM_WEB_VITALS_WINDOW_MINUTES: number = 60;
@@ -331,6 +333,11 @@ export const getInsightDetectionWindow: GetInsightDetectionWindowFunction =
         break;
       case AIInsightType.DeployRegression:
         windowMinutes = DEPLOY_REGRESSION_WINDOW_MINUTES;
+        break;
+      case AIInsightType.LlmBadAnswerSpike:
+      case AIInsightType.LlmToolLoop:
+      case AIInsightType.LlmCostRegression:
+        windowMinutes = LLM_INSIGHT_WINDOW_MINUTES;
         break;
       case AIInsightType.FeatureFlagRegression:
         windowMinutes = FEATURE_FLAG_REGRESSION_WINDOW_MINUTES;
@@ -931,10 +938,13 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
         };
       }
 
-      // A deploy or feature-flag regression is proven or disproven in its service's spans too.
+      // A deploy, feature-flag, or LLM span insight is investigated in its service's spans.
       case AIInsightType.TraceLatencyRegression:
       case AIInsightType.DeployRegression:
-      case AIInsightType.FeatureFlagRegression: {
+      case AIInsightType.FeatureFlagRegression:
+      case AIInsightType.LlmBadAnswerSpike:
+      case AIInsightType.LlmToolLoop:
+      case AIInsightType.LlmCostRegression: {
         const window: InsightDetectionWindow | null = getInsightDetectionWindow(
           {
             insightType: input.insightType,

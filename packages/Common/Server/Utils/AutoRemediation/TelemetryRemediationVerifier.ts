@@ -45,7 +45,9 @@ import {
   Results,
 } from "../../Services/AnalyticsDatabaseService";
 import AutoRemediationSuggestionService from "../../Services/AutoRemediationSuggestionService";
-import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../Services/ExceptionInstanceService";
 import IncidentService from "../../Services/IncidentService";
 import ServiceLevelObjectiveBurnRateRuleService from "../../Services/ServiceLevelObjectiveBurnRateRuleService";
 import ServiceLevelObjectiveService from "../../Services/ServiceLevelObjectiveService";
@@ -1182,6 +1184,8 @@ export default class TelemetryRemediationVerifier {
       type: TableColumnType.Date,
       value: data.to,
     }} AND retentionDate >= now()`;
+
+    statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
 
     TelemetryReadScopeUtil.appendServiceFilter(statement, {
       serviceIds: data.serviceIds,

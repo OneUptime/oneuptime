@@ -2,6 +2,7 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
 import CallAndSmsGatewayCard from "./CallAndSmsGatewayCard";
+import ChannelProvidersCard from "./ChannelProvidersCard";
 import CallVoiceCard from "./CallVoiceCard";
 import ProjectCallVoicesCard from "./ProjectCallVoicesCard";
 import UnverifiedAdminPhonePolicyCard, {
@@ -426,6 +427,9 @@ const Settings: FunctionComponent = (): ReactElement => {
 
       {/* What carries the server's SMS and calls: Twilio, or a gateway. */}
       <CallAndSmsGatewayCard onSaveSuccess={onSettingsSaved} />
+
+      {/* Independent SMS and Voice Call provider configuration (mix and match). */}
+      <ChannelProvidersCard onSaveSuccess={onSettingsSaved} />
 
       {twilioEnvironment.isLoading ? (
         <ServerTwilioEnvironmentLoadingCard />

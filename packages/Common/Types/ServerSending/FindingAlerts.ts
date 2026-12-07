@@ -37,6 +37,8 @@ import { ServerSendingStatusAnswer } from "./ServerSendingStatus";
  *     from the first period told of: one that cleared and came back before
  *     that was told is one finding, told once;
  *   - at most one message about a finding an hour (ServerAlertsUtil.isDue),
+ *     but that it cleared, which goes out on the next look after the
+ *     message that it needs fixing (ServerAlertsUtil.isMessageDue, #13065),
  *     through the channels master admins chose that can send now
  *     (getChannels), and when none takes it, tried again an hour later.
  *
@@ -412,7 +414,14 @@ export default class FindingAlertsUtil {
         continue;
       }
 
-      if (!ServerAlertsUtil.isDue(told, data.now)) {
+      // On the next look after it was told, so its alerts close (#13065).
+      if (
+        !ServerAlertsUtil.isMessageDue(
+          told,
+          ServerAlertCondition.Working,
+          data.now,
+        )
+      ) {
         continue;
       }
 

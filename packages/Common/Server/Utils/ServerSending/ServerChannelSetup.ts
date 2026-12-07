@@ -4,6 +4,8 @@ import {
   toServerTwilioConfig,
 } from "../ServerTwilioConfig";
 import { ServerTwilioEnvironmentReading } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
+import { getServerChannelEnvironmentReading } from "../ServerCallAndSmsSettings";
+import { ServerChannelProviderEnvReading } from "../../../Types/CallAndSMS/ServerCallAndSmsEnvironment";
 import {
   getServerEmailEnvironment,
   getServerEmailEnvironmentProblem,
@@ -607,6 +609,22 @@ export default class ServerChannelSetup {
           : SERVER_SET_UP_PROBLEMS.callNotSetUp,
       ),
     );
+
+    const envChannelReading: ServerChannelProviderEnvReading =
+      getServerChannelEnvironmentReading(kind);
+
+    if (envChannelReading.isSet) {
+      if (envChannelReading.problems.length > 0) {
+        return asWritten(envChannelReading.problems[0]!);
+      }
+
+      if (
+        envChannelReading.providerType &&
+        envChannelReading.providerType !== CallAndSmsProviderType.Twilio
+      ) {
+        return envChannelReading.resolved ? null : notSetUp;
+      }
+    }
 
     if (!config) {
       return notSetUp;

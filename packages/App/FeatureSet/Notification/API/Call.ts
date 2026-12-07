@@ -54,6 +54,11 @@ import { Translator } from "Common/Types/Translator";
 import { getProjectTestCallData } from "Common/Utils/Call/TestCall";
 import TwilioConfig from "Common/Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "Common/Types/CallAndSMS/TwilioConfigJSON";
+import CallAndSmsConfigJSON from "Common/Types/CallAndSMS/CallAndSmsConfigJSON";
+import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsProviderTypes, {
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import TwilioPhoneNumbers, {
   TEST_SEND_FROM_PHONE_NUMBER_FIELD,
 } from "Common/Types/CallAndSMS/TwilioPhoneNumbers";
@@ -166,6 +171,9 @@ export const makeCallOfRequestBody: (
       (body["userOnCallLogTimelineId"] as ObjectID) || undefined,
     // Read back with its numbers as lists (TwilioConfigJSON).
     customTwilioConfig: TwilioConfigJSON.fromJSON(body["customTwilioConfig"]),
+    customProviderConfig: CallAndSmsConfigJSON.fromJSON(
+      body["customProviderConfig"],
+    ),
     incidentId: (body["incidentId"] as ObjectID) || undefined,
     alertId: (body["alertId"] as ObjectID) || undefined,
     scheduledMaintenanceId:
@@ -819,6 +827,57 @@ router.post(
           res,
           new BadDataException("toPhone is required"),
         );
+      }
+
+      const providerType: CallAndSmsProviderType =
+        CallAndSmsProviderTypes.toProviderType(config.providerType);
+
+      if (providerType !== CallAndSmsProviderType.Twilio) {
+        const resolvedProvider: ResolvedCallAndSmsProviderConfig | undefined =
+          ProjectCallSMSConfigService.toResolvedProviderConfig(
+            config,
+            TwilioMessageKind.Call,
+          );
+
+        if (!resolvedProvider) {
+          return Response.sendErrorResponse(
+            req,
+            res,
+            new BadDataException(
+              `This ${CallAndSmsProviderTypes.getCapabilities(providerType).label} configuration cannot place voice calls.`,
+            ),
+          );
+        }
+
+        const testCallRequest: CallRequest = {
+          data: getProjectTestCallData(),
+          to: toPhone,
+        };
+
+        const inLanguage: CallInLanguage | undefined = getCallInLanguage(
+          await UserLanguage.getLanguage(caller.userId),
+          (t: Translator) => {
+            return getProjectTestCallData(t);
+          },
+        );
+
+        if (inLanguage) {
+          testCallRequest.inLanguage = inLanguage;
+        }
+
+        await CallService.makeCall(testCallRequest, {
+          projectId: config.projectId,
+          customTwilioConfig: undefined,
+          customProviderConfig: resolvedProvider,
+          failIfNotSent: true,
+        });
+
+        return Response.sendJsonObjectResponse(req, res, {
+          [TEST_SEND_FROM_PHONE_NUMBER_FIELD]:
+            typeof resolvedProvider.providerConfig?.["fromNumber"] === "string"
+              ? resolvedProvider.providerConfig["fromNumber"]
+              : null,
+        });
       }
 
       // if any of the twilio config is missing, we will not send make the call

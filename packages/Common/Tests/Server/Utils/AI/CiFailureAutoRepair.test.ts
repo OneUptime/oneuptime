@@ -51,6 +51,7 @@ import GitHubWebhookHandler, {
   GitHubWebhookHandlingResult,
 } from "../../../../Server/Utils/CodeRepository/GitHub/GitHubWebhookHandler";
 import logger from "../../../../Server/Utils/Logger";
+import McpEventBroadcaster from "../../../../Server/Utils/Mcp/McpEventBroadcaster";
 import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../../Types/AI/AIRunType";
 import {
@@ -926,6 +927,10 @@ describe("CiFailureAutoRepair orchestration (webhooks & polling)", () => {
     jest
       .spyOn(AIAgentTaskPullRequestService, "findBy")
       .mockResolvedValue([makePr()]);
+    // The pull request's record, read again for what it carries.
+    jest
+      .spyOn(AIAgentTaskPullRequestService, "findOneById")
+      .mockResolvedValue(makePr());
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue(makeProject());
     jest
       .spyOn(AIRunService, "findOneById")
@@ -970,6 +975,10 @@ describe("CiFailureAutoRepair orchestration (webhooks & polling)", () => {
   });
 
   test("onGitHubCheckRunEvent enqueues attempt 1 with redacted failure summary and pins PR head branch", async () => {
+    const publishCiFailureSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      McpEventBroadcaster,
+      "publishCiFailure",
+    );
     const incidentId: ObjectID = ObjectID.generate();
     jest
       .spyOn(AIRunService, "findOneById")
@@ -1023,6 +1032,110 @@ describe("CiFailureAutoRepair orchestration (webhooks & polling)", () => {
       failingCheckNames: ["Unit Tests"],
     });
     expect(AIRunEventService.appendEventToRun).toHaveBeenCalledTimes(1);
+    expect(publishCiFailureSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestNumber: 42,
+        repositoryFullName: `${ORG}/${REPO}`,
+        failingCheckNames: ["Unit Tests"],
+        attemptNumber: 1,
+      }),
+    );
+  });
+
+  test("a repair carries every record the pull request it revises is read by: its record's, its run's, and the task that run replied in (#9186)", async () => {
+    const taskId: ObjectID = ObjectID.generate();
+    const replyIncidentId: ObjectID = ObjectID.generate();
+    const taskIncidentId: ObjectID = ObjectID.generate();
+    const fixIncidentId: ObjectID = ObjectID.generate();
+    const recordAlertId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(AIAgentTaskPullRequestService, "findOneById")
+      .mockResolvedValue(
+        makePr({ carriedAlertIds: [recordAlertId.toString()] }),
+      );
+    // Opened by a reply, in a task that is a fix of an incident.
+    jest
+      .spyOn(AIRunService, "findOneById")
+      .mockImplementation(
+        async (args: Parameters<typeof AIRunService.findOneById>[0]) => {
+          if (args.id.toString() === taskId.toString()) {
+            const task: AIRun = new AIRun();
+            task.id = taskId;
+            task.triggeredByIncidentId = fixIncidentId;
+            task.carriedIncidentIds = [taskIncidentId.toString()];
+            return task;
+          }
+
+          return makeOriginatingRun({
+            codeTaskId: taskId,
+            carriedIncidentIds: [replyIncidentId.toString()],
+          });
+        },
+      );
+
+    const result: CiFailureAutoRepairResult =
+      await CiFailureAutoRepair.onGitHubCheckRunEvent({
+        payload: {
+          action: "completed",
+          repository: { full_name: `${ORG}/${REPO}` },
+          installation: { id: Number(INSTALLATION_ID) },
+          check_run: {
+            id: 300,
+            name: "Unit Tests",
+            status: "completed",
+            conclusion: "failure",
+            head_sha: HEAD_SHA_1,
+            app: { slug: "github-actions" },
+            pull_requests: [{ number: 42, head: { sha: HEAD_SHA_1 } }],
+          },
+        },
+      });
+
+    expect(result.enqueued).toBe(true);
+    expect(createdRuns).toHaveLength(1);
+
+    const run: AIRun = createdRuns[0]!;
+    // A reply names no record by a fix's key: the repair carries its task's.
+    expect(run.triggeredByIncidentId).toBeUndefined();
+    expect(run.carriedIncidentIds).toEqual([
+      replyIncidentId.toString().toLowerCase(),
+      taskIncidentId.toString().toLowerCase(),
+      fixIncidentId.toString().toLowerCase(),
+    ]);
+    expect(run.carriedAlertIds).toEqual([
+      recordAlertId.toString().toLowerCase(),
+    ]);
+  });
+
+  test("a repair of a pull request a chat opened carries what its record carries, though the sweep read none of it", async () => {
+    const incidentId: ObjectID = ObjectID.generate();
+
+    // A pull request a chat opened names no run (CodeWriteTools).
+    const swept: AIAgentTaskPullRequest = makePr();
+    delete swept.aiRunId;
+
+    const record: AIAgentTaskPullRequest = makePr({
+      carriedIncidentIds: [incidentId.toString()],
+    });
+    delete record.aiRunId;
+
+    jest
+      .spyOn(AIAgentTaskPullRequestService, "findOneById")
+      .mockResolvedValue(record);
+
+    const result: CiFailureAutoRepairResult =
+      await CiFailureAutoRepair.tryEnqueueFromPolling({
+        pullRequest: swept,
+      });
+
+    expect(result.enqueued).toBe(true);
+    expect(AIRunService.findOneById).not.toHaveBeenCalled();
+    expect(createdRuns).toHaveLength(1);
+    expect(createdRuns[0]!.carriedIncidentIds).toEqual([
+      incidentId.toString().toLowerCase(),
+    ]);
+    expect(createdRuns[0]!.carriedAlertIds).toBeUndefined();
   });
 
   test("onGitHubCheckRunEvent ignores OneUptime's own check run to prevent self-triggering loops", async () => {

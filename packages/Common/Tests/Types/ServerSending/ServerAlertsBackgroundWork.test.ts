@@ -25,8 +25,8 @@ import { describe, expect, test } from "@jest/globals";
  * the scheduled jobs - or their scheduled jobs are more than five minutes
  * late - on-call paging and every alert stop with them. Master admins are
  * told, by the same rules as everything else they are told of: only a
- * change, at most once an hour, the first look only noting where it
- * stands. A queue whose workers Valkey would not count is never said to
+ * change, at most once an hour but for the all-clear, on the next look
+ * (#13065), the first look only noting where it stands. A queue whose workers Valkey would not count is never said to
  * have none; with nothing read, nothing is said.
  */
 
@@ -213,21 +213,37 @@ describe("background work, as master admins are told of it", () => {
     expect(planFor(state, stopped).messages).toEqual([]);
   });
 
-  test("working again is told once more, once the hour of the last message is over", () => {
+  test("working again is told once more, on the next look after the message that it stopped (#13065)", () => {
     const working: ServerAlertBackgroundWorkSignal | null =
       ServerAlertsUtil.evaluateBackgroundWork(WORKED);
     const withinTheHour: number = SERVER_ALERT_MIN_INTERVAL_MS / 60000 - 10;
 
+    for (const toldMinutesAgo of [5, withinTheHour, 61]) {
+      expect(
+        planFor(told(ServerAlertCondition.Failing, toldMinutesAgo), working)
+          .messages,
+      ).toEqual([
+        expect.objectContaining({
+          subject: ServerAlertSubject.BackgroundWork,
+          condition: ServerAlertCondition.Working,
+        }),
+      ]);
+    }
+  });
+
+  test("stopped again within the hour of the message that it works waits for the hour", () => {
+    const stopped: ServerAlertBackgroundWorkSignal | null =
+      ServerAlertsUtil.evaluateBackgroundWork(STOPPED);
+
     expect(
-      planFor(told(ServerAlertCondition.Failing, withinTheHour), working)
-        .messages,
+      planFor(told(ServerAlertCondition.Working, 10), stopped).messages,
     ).toEqual([]);
     expect(
-      planFor(told(ServerAlertCondition.Failing, 61), working).messages,
+      planFor(told(ServerAlertCondition.Working, 61), stopped).messages,
     ).toEqual([
       expect.objectContaining({
         subject: ServerAlertSubject.BackgroundWork,
-        condition: ServerAlertCondition.Working,
+        condition: ServerAlertCondition.Failing,
       }),
     ]);
   });

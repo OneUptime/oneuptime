@@ -10,6 +10,8 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import MailService from "Common/Server/Services/MailService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
+import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
+import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import ProjectSMTPConfigService from "Common/Server/Services/ProjectSmtpConfigService";
 import SmsService from "Common/Server/Services/SmsService";
 import StatusPageAnnouncementService from "Common/Server/Services/StatusPageAnnouncementService";
@@ -575,6 +577,10 @@ ${SubscriberMessageText.chatLinks(translator, { statusPageUrl: statusPageURL, un
                       ProjectCallSMSConfigService.toTwilioConfig(
                         statuspage.callSmsConfig,
                       ),
+                    ...CallAndSmsProviderResolver.toCustomProviderOption(
+                      statuspage.callSmsConfig,
+                      TwilioMessageKind.SMS,
+                    ),
                     statusPageId: statuspage.id!,
                     statusPageAnnouncementId: announcement.id!,
                   }).catch((err: Error) => {

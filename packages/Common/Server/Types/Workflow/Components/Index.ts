@@ -7,6 +7,7 @@ import ApiGetById from "./API/GetById";
 import ApiPost from "./API/Post";
 import ApiPut from "./API/Put";
 import GenerateText from "./AI/GenerateText";
+import RequestApproval from "./Approval/RequestApproval";
 import CreateManyBaseModel from "./BaseModel/CreateManyBaseModel";
 import CreateOneBaseModel from "./BaseModel/CreateOneBaseModel";
 import DeleteManyBaseModel from "./BaseModel/DeleteManyBaseModel";
@@ -54,6 +55,7 @@ import MattermostSendMessageToChannel from "./Mattermost/SendMessageToChannel";
 import ManualTrigger from "./Manual";
 import MicrosoftTeamsSendMessageToChannel from "./MicrosoftTeams/SendMessageToChannel";
 import Page from "./OnCall/Page";
+import VerifyProductionHealth from "./ProductionVerify/VerifyProductionHealth";
 import RunRunbook from "./Runbook/RunRunbook";
 import Schedule from "./Schedule";
 import SlackSendMessageToChannel from "./Slack/SendMessageToChannel";
@@ -114,6 +116,8 @@ const Components: Dictionary<ComponentCode> = {
   [ComponentID.RunbookRun]: new RunRunbook(),
   [ComponentID.ZabbixUpdateProblem]: new ZabbixUpdateProblem(),
   [ComponentID.Sleep]: new Sleep(),
+  [ComponentID.RequestApproval]: new RequestApproval(),
+  [ComponentID.VerifyProductionHealth]: new VerifyProductionHealth(),
   // Reads the record as the workflow: only the record types a workflow reads.
   [ComponentID.GetFilesFromMarkdown]: new GetFilesFromMarkdown(Services),
   // The same: the record read as the workflow, its files as it holds them.

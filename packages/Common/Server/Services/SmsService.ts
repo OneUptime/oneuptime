@@ -8,6 +8,10 @@ import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
 import TwilioConfig from "../../Types/CallAndSMS/TwilioConfig";
 import TwilioConfigJSON from "../../Types/CallAndSMS/TwilioConfigJSON";
+import { ResolvedCallAndSmsProviderConfig } from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import CallAndSmsConfigJSON from "../../Types/CallAndSMS/CallAndSmsConfigJSON";
+import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
+import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
@@ -37,6 +41,7 @@ export class SmsService extends BaseService {
       isSensitive?: boolean; // if true, message will not be logged
       userOnCallLogTimelineId?: ObjectID;
       customTwilioConfig?: TwilioConfig | undefined;
+      customProviderConfig?: ResolvedCallAndSmsProviderConfig | undefined;
       incidentId?: ObjectID | undefined;
       alertId?: ObjectID | undefined;
       alertEpisodeId?: ObjectID | undefined;
@@ -76,6 +81,19 @@ export class SmsService extends BaseService {
       return blockedProjectRefusal;
     }
 
+    const customProviderConfig: ResolvedCallAndSmsProviderConfig | undefined =
+      options.customProviderConfig ||
+      (options.projectId &&
+      !options.statusPageId &&
+      !options.customTwilioConfig &&
+      typeof ProjectCallSMSConfigService.getProjectDefaultNonTwilioProviderConfig ===
+        "function"
+        ? await ProjectCallSMSConfigService.getProjectDefaultNonTwilioProviderConfig(
+            options.projectId,
+            TwilioMessageKind.SMS,
+          )
+        : undefined);
+
     const body: JSONObject = {
       to: sms.to.toString(),
       message: sms.message,
@@ -85,6 +103,9 @@ export class SmsService extends BaseService {
       // Its numbers as arrays, which the Notification service reads back.
       customTwilioConfig: options.customTwilioConfig
         ? TwilioConfigJSON.toJSON(options.customTwilioConfig)
+        : undefined,
+      customProviderConfig: customProviderConfig
+        ? CallAndSmsConfigJSON.toJSON(customProviderConfig)
         : undefined,
       incidentId: options.incidentId?.toString(),
       alertId: options.alertId?.toString(),

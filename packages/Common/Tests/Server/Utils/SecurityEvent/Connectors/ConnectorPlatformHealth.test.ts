@@ -7,6 +7,7 @@ import ConnectorPlatformHealth, {
 } from "../../../../../Server/Utils/SecurityEvent/Connectors/ConnectorPlatformHealth";
 import {
   ConnectorPlatformStatus,
+  ConnectorWorkerCountUnknownReason,
   SecurityConnectorCheck,
 } from "../../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import { JSONObject } from "../../../../../Types/JSON";
@@ -18,7 +19,7 @@ import type { Mock } from "jest-mock";
 /*
  * The platform checks are the half of "Test connection" that looks at
  * OneUptime instead of the source. Their whole value is being right when
- * Redis or the workers are broken, so the probes are exercised with a
+ * Valkey or the workers are broken, so the probes are exercised with a
  * hand-built queue that can answer, be missing a method, or throw - and
  * every one of those must land as a value or a null, never as a rejected
  * test. The check text is pinned because the docs quote it.
@@ -551,7 +552,7 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
 
   test("a leftover Google SecOps cron alone does not mark the scheduler registered", async () => {
     /*
-     * The retired cron's repeatable can survive an upgrade in Redis. It
+     * The retired cron's repeatable can survive an upgrade in Valkey. It
      * enqueues nothing any more, so on its own it must read as a missing
      * scheduler (a failed check), never as a healthy one.
      */
@@ -686,6 +687,77 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
     ).toBe("warn");
   });
 
+  /*
+   * #13043: why the count is unknown, and where Valkey does not list its
+   * connections, the Worker queue's overdue scheduled jobs read instead -
+   * they need no CLIENT LIST.
+   */
+  test("a Valkey that does not list its clients says so, and the Worker queue's overdue scheduled jobs are read instead", async () => {
+    const readOverdue: Mock<() => Promise<number | null>> = jest.fn(
+      (): Promise<number | null> => {
+        return Promise.resolve(0);
+      },
+    );
+    const status: ConnectorPlatformStatus =
+      await ConnectorPlatformHealth.getPlatformStatus({
+        queueOverride: makeQueue({
+          getWorkers: (): Promise<Array<unknown>> => {
+            return Promise.resolve([
+              { name: "GCP does not support client list" },
+            ]);
+          },
+        }),
+        storageProbeOverride: storageUp,
+        overdueProbeOverride: readOverdue,
+      });
+
+    expect(status.workerConsumers).toBeNull();
+    expect(status.workerConsumersUnknownReason).toBe(
+      ConnectorWorkerCountUnknownReason.ClientListRefused,
+    );
+    expect(status.workerQueueOverdueJobs).toBe(0);
+    expect(readOverdue).toHaveBeenCalledTimes(1);
+    expect(
+      findCheck(
+        ConnectorPlatformHealth.toPlatformChecks(status),
+        "worker-consumers",
+      ).status,
+    ).toBe("pass");
+  });
+
+  test("workers that are counted, or a queue that could not be read, read no overdue jobs", async () => {
+    const readOverdue: Mock<() => Promise<number | null>> = jest.fn(
+      (): Promise<number | null> => {
+        return Promise.resolve(0);
+      },
+    );
+    const counted: ConnectorPlatformStatus =
+      await ConnectorPlatformHealth.getPlatformStatus({
+        queueOverride: makeQueue(),
+        storageProbeOverride: storageUp,
+        overdueProbeOverride: readOverdue,
+      });
+    const unreadable: ConnectorPlatformStatus =
+      await ConnectorPlatformHealth.getPlatformStatus({
+        queueOverride: makeQueue({
+          getWorkersCount: (): Promise<number> => {
+            return Promise.reject(new Error("Connection is closed."));
+          },
+        }),
+        storageProbeOverride: storageUp,
+        overdueProbeOverride: readOverdue,
+      });
+
+    expect(counted.workerConsumersUnknownReason).toBeUndefined();
+    expect(counted.workerQueueOverdueJobs).toBeUndefined();
+    expect(unreadable.workerConsumers).toBeNull();
+    expect(unreadable.workerConsumersUnknownReason).toBe(
+      ConnectorWorkerCountUnknownReason.QueueUnreadable,
+    );
+    expect(unreadable.workerQueueOverdueJobs).toBeUndefined();
+    expect(readOverdue).not.toHaveBeenCalled();
+  });
+
   test("the workers BullMQ lists are counted, read before getWorkersCount", async () => {
     const status: ConnectorPlatformStatus =
       await ConnectorPlatformHealth.getPlatformStatus({
@@ -747,6 +819,8 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
 
     expect(status).toEqual({
       workerConsumers: null,
+      workerConsumersUnknownReason:
+        ConnectorWorkerCountUnknownReason.QueueUnreadable,
       schedulerRegistered: null,
       queueWaiting: null,
       queueFailed: null,
@@ -774,7 +848,7 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
   test("a storage probe that throws reads as unreachable, never as unknown or healthy", async () => {
     /*
      * The other probes answer "unknown" on a throw because the thing being
-     * probed (Redis) is not the thing being reported on. Here the probe IS
+     * probed (Valkey) is not the thing being reported on. Here the probe IS
      * the database that has to accept the imported rows, so an exception
      * from it is the failure itself.
      */
@@ -803,7 +877,7 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
 
   test("a Worker queue that cannot even be opened leaves every queue value unknown", async () => {
     getJestSpyOn(Queue, "getQueue").mockImplementation((): never => {
-      throw new Error("Redis is not configured");
+      throw new Error("Valkey is not configured");
     });
 
     const status: ConnectorPlatformStatus =
@@ -813,6 +887,8 @@ describe("ConnectorPlatformHealth.getPlatformStatus", () => {
 
     expect(status).toEqual({
       workerConsumers: null,
+      workerConsumersUnknownReason:
+        ConnectorWorkerCountUnknownReason.QueueUnreadable,
       schedulerRegistered: null,
       queueWaiting: null,
       queueFailed: null,
@@ -880,7 +956,89 @@ describe("ConnectorPlatformHealth.toPlatformChecks", () => {
 
     expect(check.status).toBe("warn");
     expect(check.message).toContain("Could not determine");
-    expect(check.remediation).toContain("Redis");
+    expect(check.message).toContain("the queue could not be read");
+    // OneUptime runs Valkey (#13043).
+    expect(check.remediation).toBe(
+      "Check that Valkey is reachable from the API and worker processes.",
+    );
+  });
+
+  /*
+   * #13043: a Valkey that does not list its connections answered, so its
+   * reachability is no fix, and a warning that never clears would teach
+   * people to skip the checklist. Its Worker queue's overdue scheduled
+   * jobs say instead whether a process takes them.
+   */
+  describe("where Valkey does not list its connections (#13043)", () => {
+    const refused: (
+      overrides: Partial<ConnectorPlatformStatus>,
+    ) => SecurityConnectorCheck = (
+      overrides: Partial<ConnectorPlatformStatus>,
+    ): SecurityConnectorCheck => {
+      return findCheck(
+        ConnectorPlatformHealth.toPlatformChecks({
+          ...healthyStatus(),
+          workerConsumers: null,
+          workerConsumersUnknownReason:
+            ConnectorWorkerCountUnknownReason.ClientListRefused,
+          ...overrides,
+        }),
+        "worker-consumers",
+      );
+    };
+
+    test("no overdue scheduled job, with the poll scheduler registered, passes", () => {
+      const check: SecurityConnectorCheck = refused({
+        workerQueueOverdueJobs: 0,
+      });
+
+      expect(check.status).toBe("pass");
+      expect(check.message).toBe(
+        "No scheduled job of the Worker queue is more than 5 minutes overdue, so a process takes its jobs. This Valkey does not list its connections, so the processes cannot be counted.",
+      );
+      expect(check.remediation).toBeUndefined();
+      expect(check.details).toEqual({
+        workerQueueOverdueJobs: 0,
+        queueWaiting: 0,
+        queueFailed: 0,
+      });
+    });
+
+    test("an overdue scheduled job fails, with the workers' fix", () => {
+      const one: SecurityConnectorCheck = refused({
+        workerQueueOverdueJobs: 1,
+      });
+      const three: SecurityConnectorCheck = refused({
+        workerQueueOverdueJobs: 3,
+      });
+
+      expect(one.status).toBe("fail");
+      expect(one.message).toContain(
+        "1 scheduled job of the Worker queue is more than 5 minutes overdue",
+      );
+      expect(three.message).toContain(
+        "3 scheduled jobs of the Worker queue are more than 5 minutes overdue",
+      );
+      expect(three.remediation).toContain("DISABLE_QUEUE_WORKERS=false");
+      expect(three.remediation).toContain("worker.enabled: true");
+      expect(three.details).toEqual({ workerQueueOverdueJobs: 3 });
+    });
+
+    test("overdue jobs that could not be read, or no poll scheduler to be late, warn - and never send anyone to check that Valkey is reachable", () => {
+      for (const check of [
+        refused({ workerQueueOverdueJobs: null }),
+        refused({ workerQueueOverdueJobs: undefined }),
+        refused({ workerQueueOverdueJobs: 0, schedulerRegistered: false }),
+        refused({ workerQueueOverdueJobs: 0, schedulerRegistered: null }),
+      ]) {
+        expect(check.status).toBe("warn");
+        expect(check.message).toBe(
+          "This Valkey does not list its connections (CLIENT LIST), as some managed Valkey and Redis services do not, so the processes consuming the Worker queue cannot be counted.",
+        );
+        expect(check.remediation).toContain("Valkey is reachable");
+        expect(check.remediation).not.toContain("Check that");
+      }
+    });
   });
 
   test("a healthy worker count passes and carries the queue depths as details", () => {
@@ -943,7 +1101,64 @@ describe("ConnectorPlatformHealth.toPlatformChecks", () => {
     );
 
     expect(check.status).toBe("warn");
-    expect(check.remediation).toContain("Redis");
+    // OneUptime runs Valkey (#13333), as the Background workers check says (#13043).
+    expect(check.remediation).toBe(
+      "Check that Valkey is reachable and that the Workers feature set started without errors.",
+    );
+  });
+
+  test("no check's fix names Redis, and a message names it only among the managed services that do not list their connections (#13333)", () => {
+    const statuses: Array<ConnectorPlatformStatus> = [
+      healthyStatus(),
+      { ...healthyStatus(), workerConsumers: 0 },
+      { ...healthyStatus(), workerConsumers: null },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.QueueUnreadable,
+      },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.ClientListRefused,
+      },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.ClientListRefused,
+        workerQueueOverdueJobs: 0,
+      },
+      {
+        ...healthyStatus(),
+        workerConsumers: null,
+        workerConsumersUnknownReason:
+          ConnectorWorkerCountUnknownReason.ClientListRefused,
+        workerQueueOverdueJobs: 4,
+      },
+      { ...healthyStatus(), schedulerRegistered: null },
+      { ...healthyStatus(), schedulerRegistered: false },
+      { ...healthyStatus(), queueWaiting: null, queueFailed: null },
+      { ...healthyStatus(), queueWaiting: 5000, queueFailed: 300 },
+      { ...healthyStatus(), storageReachable: null },
+      { ...healthyStatus(), storageReachable: false },
+    ];
+    const checks: Array<SecurityConnectorCheck> = statuses.flatMap(
+      (status: ConnectorPlatformStatus): Array<SecurityConnectorCheck> => {
+        return ConnectorPlatformHealth.toPlatformChecks(status);
+      },
+    );
+    const MANAGED_SERVICES: string = "managed Valkey and Redis services";
+
+    expect(checks.length).toBeGreaterThan(statuses.length);
+    for (const check of checks) {
+      expect(check.remediation || "").not.toMatch(/redis/i);
+      expect(check.message.split(MANAGED_SERVICES).join("")).not.toMatch(
+        /redis/i,
+      );
+    }
   });
 
   test("a registered scheduler passes and shows its next tick when known", () => {

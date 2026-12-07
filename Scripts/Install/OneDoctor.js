@@ -17,10 +17,10 @@
  * support bundle it could not write, an error of its own): it lists a check
  * of OneUptime's own that could not run, and that leaves its code alone.
  * KubernetesDoctor.js, as diagnose.sh, exits 2 when nothing could be
- * checked, and when nothing is to fix but one of its own checks could not
- * run. A run refused here, for an option of the other target or a folder
- * with no OneUptime in it, ends as theirs do: its finding, or with --json
- * the report of it, and exit 2.
+ * checked, and when nothing is to fix but a check could not run: one of
+ * its own, or one of OneUptime's own (#13101). A run refused here, for an
+ * option of the other target or a folder with no OneUptime in it, ends as
+ * theirs do: its finding, or with --json the report of it, and exit 2.
  *
  * CommonJS with no dependencies but its neighbours, as the other install
  * scripts.

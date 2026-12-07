@@ -169,6 +169,43 @@ export class Service extends DatabaseService<Model> {
     });
   }
 
+  /*
+   * The workspaces the project's connection to is not working (#12939):
+   * Slack uninstalled or its token revoked, Microsoft Teams refusing its
+   * posts. People's own Slack and Microsoft Teams methods reach nobody
+   * through such a connection until a Project Admin connects again
+   * (#13053); they are kept, still verified, for then.
+   */
+  @CaptureSpan()
+  public async getNotWorkingWorkspaceTypes(
+    projectId: ObjectID,
+  ): Promise<Set<WorkspaceType>> {
+    const connections: Array<Model> = await this.findBy({
+      query: {
+        projectId: projectId,
+      },
+      select: {
+        workspaceType: true,
+        brokenSince: true,
+      },
+      skip: 0,
+      limit: LIMIT_PER_PROJECT,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const notWorking: Set<WorkspaceType> = new Set<WorkspaceType>();
+
+    for (const connection of connections) {
+      if (connection.workspaceType && connection.brokenSince) {
+        notWorking.add(connection.workspaceType);
+      }
+    }
+
+    return notWorking;
+  }
+
   @CaptureSpan()
   public async getProjectAuths(data: {
     projectId: ObjectID;

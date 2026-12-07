@@ -89,6 +89,8 @@ const SENDERS: Record<string, string> = {
     "the SMS and call gateway's and a custom channel's requests",
   "packages/App/FeatureSet/Notification/Services/CallAndSmsGatewayService.ts":
     "the SMS and call gateway",
+  "packages/App/FeatureSet/Notification/Utils/ProviderHttpClient.ts":
+    "the SMS and voice providers' private-network HTTP client",
   "packages/Common/Server/Types/Workflow/Components/API/Utils.ts":
     "the workflow API steps",
   "packages/Common/Server/Types/Workflow/Components/API/Get.ts": "API Get",
@@ -105,6 +107,8 @@ const SENDERS: Record<string, string> = {
     "an OpenStack project notice's webhook",
   "packages/Common/Server/Utils/Workspace/Mattermost/Mattermost.ts":
     "every call to a Mattermost server, and its incoming webhooks",
+  "packages/Common/Server/Utils/Mcp/McpEventBroadcaster.ts":
+    "outbound MCP closed-loop agent event webhooks",
 };
 
 // The Enterprise Edition's, held where ee/ is checked out (EE_PRESENT).

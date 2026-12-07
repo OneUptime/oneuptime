@@ -534,8 +534,9 @@ describe("the chart's troubleshooting guide", () => {
     expect(GUIDE).toContain(
       "./diagnose.sh --context staging   # check the cluster of another kubectl context",
     );
+    // ... or one of OneUptime's own checks could not run (#13101).
     expect(GUIDE).toContain(
-      "| `2` | It could not run its checks, or some of them: there is no `kubectl`, the cluster cannot be reached, or Kubernetes did not give a permission a check needs",
+      "| `2` | It could not run its checks, or some of them: there is no `kubectl`, the cluster cannot be reached, Kubernetes did not give a permission a check needs (see [What it needs from Kubernetes](#what-it-needs-from-kubernetes)), or one of OneUptime's own checks could not run.",
     );
     expect(SOURCE).toContain(
       "#   ./diagnose.sh --context staging              # a kubectl context, not the current one",

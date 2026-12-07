@@ -150,6 +150,7 @@ import SecurityPlaybookRunDecision from "../SecurityPlaybook/SecurityPlaybookRun
 import ServerProducts from "../ServerProducts/ServerProducts";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import WorkspacePublicNoteApproval from "../Workspace/WorkspacePublicNoteApproval";
+import WorkflowApprovalAdapter from "./WorkflowApprovalAdapter";
 
 /*
  * UNIFIED APPROVAL INBOX SERVICE (Issue #13219).
@@ -1054,7 +1055,9 @@ export class RunbookStepApprovalAdapter
       });
 
     if (!execution) {
-      throw new NotFoundException("Step or execution not found");
+      throw new NotFoundException(
+        "OneUptime could not find this runbook run. It may have been deleted.",
+      );
     }
 
     CommonAPI.assertResourceBelongsToProject({
@@ -1085,7 +1088,9 @@ export class RunbookStepApprovalAdapter
     );
 
     if (!stepExec) {
-      throw new NotFoundException("Step or execution not found");
+      throw new NotFoundException(
+        "OneUptime could not find this step in its runbook run. Refresh the run to see the steps waiting for approval.",
+      );
     }
 
     const version: number | undefined =
@@ -2487,6 +2492,7 @@ export class UnifiedApprovalServiceClass {
         new SecurityPlaybookApprovalAdapter(),
         new PublicNoteApprovalAdapter(),
         new AskAiApprovalAdapter(),
+        new WorkflowApprovalAdapter(),
       ];
 
     for (const adapter of defaults) {
@@ -2707,7 +2713,9 @@ export class UnifiedApprovalServiceClass {
       typeof data.sourceRecordId === "string" ? data.sourceRecordId.trim() : "";
 
     if (!sourceRecordId) {
-      throw new BadDataException("sourceRecordId is required.");
+      throw new BadDataException(
+        "Send the ID of the record to approve or dismiss, as sourceRecordId.",
+      );
     }
 
     if (
@@ -2715,7 +2723,7 @@ export class UnifiedApprovalServiceClass {
       !isUnifiedApprovalDecisionAction(data.request.action)
     ) {
       throw new BadDataException(
-        `action must be "${UnifiedApprovalDecisionAction.Approve}" or "${UnifiedApprovalDecisionAction.Dismiss}".`,
+        `Send action as "${UnifiedApprovalDecisionAction.Approve}" or "${UnifiedApprovalDecisionAction.Dismiss}".`,
       );
     }
 

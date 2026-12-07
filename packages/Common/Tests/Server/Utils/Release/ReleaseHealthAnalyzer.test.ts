@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import ChangeEventService from "../../../../Server/Services/ChangeEventService";
-import ExceptionInstanceService from "../../../../Server/Services/ExceptionInstanceService";
+import ExceptionInstanceService, {
+  EXCEPTION_ORIGINALS_SQL,
+} from "../../../../Server/Services/ExceptionInstanceService";
 import RumSessionService from "../../../../Server/Services/RumSessionService";
 import SpanService from "../../../../Server/Services/SpanService";
 import TelemetryExceptionService from "../../../../Server/Services/TelemetryExceptionService";
@@ -598,7 +600,7 @@ describe("ReleaseHealthAnalyzer ClickHouse SQL builders", () => {
       ReleaseHealthAnalyzer.buildUnhandledExceptionsStatement(params).query;
 
     expect(query).toContain("countIf(escaped = 1)");
-    expect(query).toContain("duplicateOf = ''");
+    expect(query).toContain(EXCEPTION_ORIGINALS_SQL);
     expect(query).toContain("primaryEntityId = ");
     expect(query).toContain("environment = ");
   });

@@ -263,7 +263,7 @@ Les paramètres de l'application Slack sont ceux du serveur : quand ils cessent 
 | Slack refuse l'ID client ou le secret de l'application Slack | Slack a répondu à une connexion par `invalid_client_id` ou `bad_client_secret` : aucun projet ne peut donc connecter Slack, et personne ne peut se connecter avec. Copiez de nouveau le **Client ID** et le **Client Secret** (le nouveau, si vous l'avez régénéré), définissez `SLACK_APP_CLIENT_ID` et `SLACK_APP_CLIENT_SECRET`, et appliquez la configuration. Le constat disparaît à la prochaine connexion qui aboutit. |
 | L'application Slack n'est que partiellement configurée | Certains des trois paramètres sont définis et d'autres non. Définissez les trois, comme dans [Variables d'environnement](#variables-denvironnement). |
 
-Tant que Slack n'a envoyé aucune requête au serveur, comme un appui sur un bouton, Configuration du serveur indique que l'application n'est pas encore vérifiée, et modifier ses paramètres relance la vérification. Une requête dont la signature est absente, mal formée ou périmée est refusée comme avant et n'est jamais comptée.
+Tant que Slack n'a envoyé aucune requête au serveur, comme un appui sur un bouton, Configuration du serveur indique que l'application n'est pas encore vérifiée, et modifier ses paramètres relance la vérification. Une requête dont la signature est absente, mal formée ou périmée est refusée comme avant et n'est jamais comptée. Une requête dont la signature ne correspond pas n'est comptée que si elle concerne un espace de travail ou une organisation Slack auquel un projet de ce serveur est connecté : n'importe qui peut envoyer une telle requête au serveur.
 
 ### Autres problèmes
 

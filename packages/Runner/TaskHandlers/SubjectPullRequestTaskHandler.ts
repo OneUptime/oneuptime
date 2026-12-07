@@ -454,10 +454,17 @@ ${this.privateSubjectReviewNote}
     // Execute the code agent
     await this.log(context, "Running code agent...");
     // The agent keeps to the run's time limit, which the server gives it.
+    const memoryBrief: string | undefined =
+      details.memoryBrief || repo.memoryBrief || undefined;
     const codeAgentTask: CodeAgentTask = {
       workingDirectory: cloneResult.repositoryPath,
       prompt,
+      ...(memoryBrief ? { memoryBrief } : {}),
     };
+
+    if (details.memoryBrief && details.memoryBrief.trim()) {
+      codeAgentTask.context = `## Repository Memory Brief (Verified Past Lessons)\n\n<repository-memory-brief>\n${details.memoryBrief.trim()}\n</repository-memory-brief>`;
+    }
 
     if (repo.servicePathInRepository) {
       codeAgentTask.servicePath = repo.servicePathInRepository;

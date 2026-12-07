@@ -90,8 +90,19 @@ spec:
         - name: ONEUPTIME_TEST_EXTERNAL
           value: {{ ternary "true" "false" (eq (toString $testHook.external) "true") | quote }}
         {{- include "oneuptime.env.oneuptimeSecret" $ | nindent 8 }}
+        {{- with include "oneuptime.keyFile.env" $ }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with include "oneuptime.keyFile.volumeMounts" $ }}
+      volumeMounts:
+        {{- . | nindent 8 }}
+      {{- end }}
       command: ["node", "-e"]
       args:
         - |
           {{- $.Files.Get "files/helm-test.js" | nindent 10 }}
+  {{- with include "oneuptime.keyFile.volumes" $ }}
+  volumes:
+    {{- . | nindent 4 }}
+  {{- end }}
 {{- end }}

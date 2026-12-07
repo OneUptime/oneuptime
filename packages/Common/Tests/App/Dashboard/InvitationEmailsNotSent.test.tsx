@@ -186,8 +186,10 @@ import {
   ServerEmail,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail";
 import {
+  getInvitationLinkDescription,
   INVITATION_LINK_COPY,
   INVITATION_LINK_ROUTE,
+  InvitationLink,
 } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import {
   InvitationEmailsNotSent,
@@ -462,6 +464,12 @@ const ADVICE_FOR_OTHERS: string =
   "Once email works, use Resend Invitation, or ask your server's admin for their invitation link.";
 const ADVICE_FOR_MASTER_ADMIN: string =
   "They can still join: send them their invitation link yourself.";
+// Where email works: a bounce, for everyone (#13093), and Cloud's readers.
+const ADVICE_TO_CHECK_THE_ADDRESS: string =
+  "Check their email address, then use Resend Invitation.";
+// What the person's own mail server answered, as the mail service tells it.
+const BOUNCE: string =
+  "550 5.1.1 The email account that you tried to reach does not exist";
 
 describe("the words", () => {
   test("the pill, and what it says in OneUptime's words", () => {
@@ -536,6 +544,107 @@ describe("the words", () => {
     expect(explanation.reason).toEqual(
       getEmailLogReason(legacy, getGlobalTranslator()),
     );
+  });
+
+  /*
+   * #13093: the mail service took it, and their own mail server refused it
+   * for good - a mistyped address, a closed mailbox. Email works, so every
+   * reader, master admins too, is told to check the address and resend.
+   */
+  test("a bounce says their mail server refused it, with its answer, and to check the address - whoever reads it", () => {
+    expect(SERVER_EMAIL_COPY.emailBouncedPill).toBe("Email Bounced");
+    expect(SERVER_EMAIL_COPY.emailBounced).toBe(
+      "Their mail server refused their invitation email.",
+    );
+
+    for (const isMasterAdmin of [false, true]) {
+      for (const isCloud of [false, true]) {
+        expect(
+          getInvitationEmailNotSentAdvice({
+            isMasterAdmin: isMasterAdmin,
+            isCloud: isCloud,
+            isBounced: true,
+          }),
+        ).toBe(ADVICE_TO_CHECK_THE_ADDRESS);
+        expect(
+          getInvitationEmailNotSentExplanation({
+            notSent: {
+              userId: GRACE,
+              statusMessage: BOUNCE,
+              isBounced: true,
+            },
+            isMasterAdmin: isMasterAdmin,
+            isCloud: isCloud,
+            translator: getGlobalTranslator(),
+          }),
+        ).toEqual({
+          notSent: "Their mail server refused their invitation email.",
+          reason: { text: BOUNCE, isAsSaid: true },
+          advice: ADVICE_TO_CHECK_THE_ADDRESS,
+        });
+      }
+    }
+  });
+
+  /*
+   * The invitation link's dialog, opened from that row, says the same: the
+   * email was sent, so never "was not sent" (#13093). An email that was not
+   * sent still says so.
+   */
+  test("the invitation link's dialog says a bounce as the row does - their mail server refused it, and to check the address", () => {
+    const invitation: (
+      isRegistered: boolean,
+      isAccepted: boolean,
+    ) => InvitationLink = (
+      isRegistered: boolean,
+      isAccepted: boolean,
+    ): InvitationLink => {
+      return {
+        link: LINK,
+        isRegistered: isRegistered,
+        isAccepted: isAccepted,
+        email: "grace@example.com",
+      };
+    };
+
+    for (const [isRegistered, isAccepted, bounced, notSent] of [
+      [
+        false,
+        false,
+        INVITATION_LINK_COPY.bouncedDescription,
+        INVITATION_LINK_COPY.notSentDescription,
+      ],
+      [
+        true,
+        false,
+        INVITATION_LINK_COPY.bouncedRegisteredDescription,
+        INVITATION_LINK_COPY.notSentRegisteredDescription,
+      ],
+      [
+        true,
+        true,
+        INVITATION_LINK_COPY.bouncedMemberDescription,
+        INVITATION_LINK_COPY.notSentMemberDescription,
+      ],
+    ] as Array<[boolean, boolean, string, string]>) {
+      expect(
+        getInvitationLinkDescription(invitation(isRegistered, isAccepted), {
+          isEmailNotSent: true,
+          isEmailBounced: true,
+        }),
+      ).toBe(bounced);
+      expect(
+        getInvitationLinkDescription(invitation(isRegistered, isAccepted), {
+          isEmailNotSent: true,
+        }),
+      ).toBe(notSent);
+
+      expect(bounced).toMatch(
+        /^Their mail server refused the invitation email to \{\{email\}\}\. Check their email address\. /,
+      );
+      expect(bounced).not.toContain("was not sent");
+      expect(notSent).toContain("was not sent");
+    }
   });
 
   test("a row that says nothing gives no reason, only what to do", () => {
@@ -632,6 +741,31 @@ describe("the pill", () => {
     ).toHaveAccessibleDescription(
       `Their invitation email was not sent. ${REFUSAL} ${ADVICE_FOR_MASTER_ADMIN}`,
     );
+  });
+
+  // #13093: never Invitation Sent, and never "once email works": it does.
+  test("Email Bounced, when their mail server refused it: its answer, and to check the address", () => {
+    for (const isMasterAdmin of [false, true]) {
+      cleanup();
+      render(
+        <PendingInvitationPill
+          serverEmail={{ canSendEmail: true, isMasterAdmin: isMasterAdmin }}
+          notSent={{ userId: GRACE, statusMessage: BOUNCE, isBounced: true }}
+        />,
+      );
+
+      const pill: HTMLElement = screen.getByTestId(EMAIL_NOT_SENT_PILL_TEST_ID);
+
+      expect(pill).toHaveTextContent("Email Bounced");
+      expect(pill).not.toHaveTextContent("Invitation Sent");
+      expect(pill).not.toHaveTextContent("Email Not Sent");
+      expect(pill).toHaveAccessibleDescription(
+        `Their mail server refused their invitation email. ${BOUNCE} ${ADVICE_TO_CHECK_THE_ADDRESS}`,
+      );
+      expect(
+        pill.querySelector('[data-testid="pill"]')?.getAttribute("data-tone"),
+      ).toBe(PillTone.Danger);
+    }
   });
 });
 
@@ -945,6 +1079,34 @@ describe.each(PAGES)(
       expect(statusText(GRACE_ROW)).not.toContain("Invitation Sent");
     });
 
+    // The regression: #13093.
+    test("a pending person whose latest invitation email bounced says Email Bounced, never Invitation Sent, and to check the address", async () => {
+      notSentAnswer = async (): Promise<unknown> => {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            people: [{ userId: GRACE, statusMessage: BOUNCE, isBounced: true }],
+          },
+          {},
+        );
+      };
+
+      await renderPage(Page);
+      await rowsFetched();
+
+      await answerDrawn();
+      expect(statusText(GRACE_ROW)).toBe("Email Bounced");
+      expect(statusText(ALAN_ROW)).toBe("Invitation Sent");
+
+      render(<>{statusElement(GRACE_ROW)}</>);
+
+      expect(
+        screen.getByTestId(EMAIL_NOT_SENT_PILL_TEST_ID),
+      ).toHaveAccessibleDescription(
+        `Their mail server refused their invitation email. ${BOUNCE} ${ADVICE_TO_CHECK_THE_ADDRESS}`,
+      );
+    });
+
     test("a pending person whose invitation email went still says Invitation Sent", async () => {
       await renderPage(Page);
       await rowsFetched();
@@ -1033,6 +1195,45 @@ describe.each(PAGES)(
       expect(linkRequests[0]!.data).toEqual({
         teamMemberId: GRACE_ROW.id!.toString(),
       });
+    });
+
+    // The regression: #13093, in the dialog.
+    test("the link a master admin gets for an invitation email that bounced is in a dialog that says their mail server refused it, and to check the address", async () => {
+      mockIsMasterAdmin = true;
+      notSentAnswer = async (): Promise<unknown> => {
+        return new HTTPResponse<JSONObject>(
+          200,
+          {
+            people: [{ userId: GRACE, statusMessage: BOUNCE, isBounced: true }],
+          },
+          {},
+        );
+      };
+
+      await renderPage(Page);
+      await rowsFetched();
+      await waitFor(() => {
+        expect(isOffered(GRACE_ROW)).toBe(true);
+      });
+
+      await act(async (): Promise<void> => {
+        linkAction().onClick(
+          GRACE_ROW,
+          () => {},
+          () => {},
+        );
+      });
+
+      expect(
+        await screen.findByTestId("invitation-link-value"),
+      ).toHaveTextContent(LINK);
+      expect(
+        screen.getByText(
+          "Their mail server refused the invitation email to grace@example.com. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.",
+        ),
+      ).toBeInTheDocument();
+      // It was sent.
+      expect(screen.queryByText(/was not sent/)).toBeNull();
     });
 
     test("a reader who may not read the project's Email Logs is never asked about, and sees what they always saw", async () => {
