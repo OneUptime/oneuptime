@@ -6129,7 +6129,7 @@
   "OneUptime URL": "OneUptime 地址",
   "The address of the other OneUptime, such as https://oneuptime.com.": "另一个 OneUptime 的地址，例如 https://oneuptime.com。",
   "Project API Key": "项目 API 密钥",
-  "An API key of the project to open alerts in, from its Settings > API Keys.": "要在其中创建警报的项目的 API 密钥，在该项目的“设置 > API 密钥”中获取。",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "要在其中创建警报的项目的 API 密钥，在该项目的“项目设置 > 高级 > API 密钥”中获取。",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "要在其中创建警报的项目。它的警报值班规则可以按 oneuptime-server 标签呼叫。",
   "On-Call Policy ID": "值班策略 ID",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "除项目的警报值班规则外，每个警报还会呼叫的值班策略。留空则只按规则呼叫。",

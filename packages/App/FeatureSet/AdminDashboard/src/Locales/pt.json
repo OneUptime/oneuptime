@@ -6129,7 +6129,7 @@
   "OneUptime URL": "URL do OneUptime",
   "The address of the other OneUptime, such as https://oneuptime.com.": "O endereço do outro OneUptime, como https://oneuptime.com.",
   "Project API Key": "Chave de API do projeto",
-  "An API key of the project to open alerts in, from its Settings > API Keys.": "Uma chave de API do projeto em que os alertas são abertos, de Configurações > Chaves de API dele.",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "Uma chave de API do projeto em que os alertas são abertos, de Configurações do projeto > Avançado > Chaves de API dele.",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "O projeto em que os alertas são abertos. As regras de plantão de alerta dele podem acionar pelo rótulo oneuptime-server.",
   "On-Call Policy ID": "ID da política de plantão",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "Uma política de plantão que cada alerta aciona, além das regras de plantão de alerta do projeto. Deixe vazio para acionar só pelas regras.",

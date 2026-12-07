@@ -6129,7 +6129,7 @@
   "OneUptime URL": "OneUptime 的 URL",
   "The address of the other OneUptime, such as https://oneuptime.com.": "另一個 OneUptime 的位址，例如 https://oneuptime.com。",
   "Project API Key": "專案 API 金鑰",
-  "An API key of the project to open alerts in, from its Settings > API Keys.": "要在其中開立警示的專案的 API 金鑰，可在該專案的「設定 > API 金鑰」中取得。",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "要在其中開立警示的專案的 API 金鑰，可在該專案的「專案設定 > 進階 > API 金鑰」中取得。",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "要在其中開立警示的專案。該專案的警示待命規則可以依 oneuptime-server 標籤呼叫。",
   "On-Call Policy ID": "待命策略 ID",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "除了專案的警示待命規則之外，每個警示也會呼叫的待命策略。留空則只依規則呼叫。",

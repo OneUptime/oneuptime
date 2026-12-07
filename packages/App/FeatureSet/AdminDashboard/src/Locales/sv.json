@@ -6129,7 +6129,7 @@
   "OneUptime URL": "OneUptime-URL",
   "The address of the other OneUptime, such as https://oneuptime.com.": "Adressen till den andra OneUptime, till exempel https://oneuptime.com.",
   "Project API Key": "Projektets API-nyckel",
-  "An API key of the project to open alerts in, from its Settings > API Keys.": "En API-nyckel för det projekt som larm ska öppnas i, från dess Inställningar > API-nycklar.",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "En API-nyckel för det projekt som larm ska öppnas i, från dess Projektinställningar > Avancerad > API-nycklar.",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "Projektet som larm ska öppnas i. Dess jourregler för larm kan larma efter etiketten oneuptime-server.",
   "On-Call Policy ID": "Jourpolicyns ID",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "En jourpolicy som varje larm larmar, utöver projektets jourregler för larm. Lämna fältet tomt för att larma enbart efter reglerna.",

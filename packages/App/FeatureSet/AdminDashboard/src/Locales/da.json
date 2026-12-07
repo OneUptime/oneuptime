@@ -6129,7 +6129,7 @@
   "OneUptime URL": "OneUptime-URL",
   "The address of the other OneUptime, such as https://oneuptime.com.": "Adressen på den anden OneUptime, f.eks. https://oneuptime.com.",
   "Project API Key": "Projekt-API-nøgle",
-  "An API key of the project to open alerts in, from its Settings > API Keys.": "En API-nøgle til det projekt, advarslerne skal åbnes i, fra dets Indstillinger > API-nøgler.",
+  "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.": "En API-nøgle til det projekt, advarslerne skal åbnes i, fra dets Projektindstillinger > Avanceret > API-nøgler.",
   "The project to open alerts in. Its alert on-call rules can page by the oneuptime-server label.": "Det projekt, advarslerne skal åbnes i. Dets vagtregler for advarsler kan tilkalde efter etiketten oneuptime-server.",
   "On-Call Policy ID": "ID for vagtpolitik",
   "An on-call policy each alert pages, beside the project's alert on-call rules. Leave it empty to page by the rules alone.": "En vagtpolitik, som hver advarsel tilkalder ud over projektets vagtregler for advarsler. Lad feltet stå tomt for kun at tilkalde efter reglerne.",
