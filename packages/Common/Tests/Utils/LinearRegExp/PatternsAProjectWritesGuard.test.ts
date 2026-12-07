@@ -492,6 +492,8 @@ const RUNS_PATTERNS_A_PROJECT_WRITES: ReadonlyArray<string> = [
   "packages/Common/Server/Utils/SecurityEvent/DetectionRuleExceptions.ts",
   // The pattern of a Runbook's or a Workflow's AI step's output schema (#13296).
   "packages/Common/Utils/AI/StructuredOutput.ts",
+  // The pattern an HTTP SMS or call gateway's answer reads as sent by (#13358).
+  "packages/App/FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateRenderer.ts",
 ];
 
 // The string methods that read their argument as a pattern.
