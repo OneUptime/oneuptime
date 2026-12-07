@@ -69033,5 +69033,9 @@
   "off hours": "非待命時段",
   "{{count}} in off hours": "非待命時段 {{count}} 個",
   "{{count}} in off hours_one": "非待命時段 {{count}} 個",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "未來 {{window}} 的待命時段涵蓋率 {{percent}}%"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "未來 {{window}} 的待命時段涵蓋率 {{percent}}%",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 授權：無法變更說明與支援設定，將顯示 OneUptime 的預設值。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 授權不包含說明與支援設定：無法變更這些設定，將顯示 OneUptime 的預設值。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "沒有有效的 Enterprise 授權：試用期或寬限期結束後，說明與支援連結將恢復為 OneUptime 的預設值。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "每個位置都會顯示 OneUptime 的預設連結與訊息。你儲存的設定會被保留，啟用授權後會立即重新生效。"
 }

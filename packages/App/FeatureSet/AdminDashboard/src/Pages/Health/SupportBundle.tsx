@@ -100,8 +100,11 @@ const SupportBundle: FunctionComponent = (): ReactElement => {
 
         <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 md:p-5">
           <div className="flex items-start gap-4">
-            <div className="max-sm:hidden h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 sm:flex">
-              <Icon icon={IconProp.Archive} size={SizeProp.Regular} />
+            <div
+              className="max-sm:hidden h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 sm:flex"
+              aria-hidden="true"
+            >
+              <Icon icon={IconProp.Archive} size={SizeProp.Five} />
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
@@ -132,11 +135,11 @@ const SupportBundle: FunctionComponent = (): ReactElement => {
           </div>
 
           <div className="mt-5 flex flex-col gap-3 border-t border-gray-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2 text-xs text-gray-500">
+            <div className="flex min-w-0 items-start gap-2 text-xs text-gray-500">
               <Icon
                 icon={IconProp.ShieldCheck}
-                size={SizeProp.Small}
-                className="h-4 w-4 flex-shrink-0 text-gray-400"
+                size={SizeProp.Regular}
+                className="mt-0.5 h-4 w-4 flex-shrink-0 text-gray-400"
               />
               <span>
                 {translator.translateText(
@@ -144,17 +147,19 @@ const SupportBundle: FunctionComponent = (): ReactElement => {
                 )}
               </span>
             </div>
-            <Button
-              title="Download support bundle"
-              icon={IconProp.Download}
-              buttonStyle={ButtonStyleType.PRIMARY}
-              isLoading={isDownloading}
-              onClick={() => {
-                downloadBundle().catch(() => {
-                  // handled via setError
-                });
-              }}
-            />
+            <div className="flex-shrink-0">
+              <Button
+                title="Download support bundle"
+                icon={IconProp.Download}
+                buttonStyle={ButtonStyleType.PRIMARY}
+                isLoading={isDownloading}
+                onClick={() => {
+                  downloadBundle().catch(() => {
+                    // handled via setError
+                  });
+                }}
+              />
+            </div>
           </div>
         </div>
       </div>

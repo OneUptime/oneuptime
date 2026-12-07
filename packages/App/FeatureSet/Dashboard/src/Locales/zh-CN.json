@@ -69033,5 +69033,9 @@
   "off hours": "非值班时段",
   "{{count}} in off hours": "非值班时段 {{count}} 个",
   "{{count}} in off hours_one": "非值班时段 {{count}} 个",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "未来 {{window}} 的值班时段覆盖率 {{percent}}%"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "未来 {{window}} 的值班时段覆盖率 {{percent}}%",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 许可证：无法更改帮助和支持设置，将显示 OneUptime 的默认设置。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 许可证不包含帮助和支持设置：无法更改这些设置，将显示 OneUptime 的默认设置。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "没有有效的 Enterprise 许可证：试用期或宽限期结束后，帮助和支持链接将恢复为 OneUptime 的默认设置。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "所有位置都会显示 OneUptime 的默认链接和消息。你保存的设置会被保留，激活许可证后会立即重新生效。"
 }

@@ -5058,5 +5058,12 @@
   "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "이 서버가 각 모니터의 상태 변경과 피드를 보관하는 기간입니다. 가동 시간과 SLO는 이를 바탕으로 계산됩니다. 오래된 항목은 매일 삭제되며 복구할 수 없습니다.",
   "Edit Monitor Status History Retention": "모니터 상태 기록 보존 편집",
   "Status Changes": "상태 변경",
-  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "모니터의 현재 상태와 최근 90일의 변경은 항상 남습니다. 어느 기간이든 SLO가 측정하는 범위는 보관되며, 그보다 이전의 가동 시간은 보관된 것만으로 계산됩니다."
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "모니터의 현재 상태와 최근 90일의 변경은 항상 남습니다. 어느 기간이든 SLO가 측정하는 범위는 보관되며, 그보다 이전의 가동 시간은 보관된 것만으로 계산됩니다.",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "다시 변경하려면 관리 대시보드에서 Enterprise 라이선스를 활성화하거나 갱신하세요.",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "다시 변경하려면 관리 대시보드에서 이 기능이 포함된 라이선스를 활성화하세요.",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "라이선스가 없는 설치의 {{trialDays}}일 평가판 기간이나 라이선스 만료 후 {{graceDays}}일 유예 기간 동안에는 여기 있는 모든 것을 변경할 수 있습니다. 기간이 끝나면: {{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "Enterprise 라이선스 필요: 도움말 및 지원 설정을 변경할 수 없으며 OneUptime 기본값이 표시됩니다.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "Enterprise 라이선스에 도움말 및 지원 설정이 포함되어 있지 않습니다. 변경할 수 없으며 OneUptime 기본값이 표시됩니다.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "유효한 Enterprise 라이선스 없음: 평가판 또는 유예 기간이 끝나면 도움말 및 지원 링크가 OneUptime 기본값으로 돌아갑니다.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "모든 위치에 OneUptime 기본 링크와 메시지가 표시됩니다. 저장된 설정은 유지되며 라이선스가 활성화되면 즉시 다시 적용됩니다."
 }

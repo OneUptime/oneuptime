@@ -28,7 +28,7 @@ import path from "path";
 
 const FEATURE_SET: string = path.join(__dirname, "..", "..", "FeatureSet");
 
-// The frontends known to have locale files; the listing below must find them.
+// The frontends known to have locale files under src/Locales; the listing below must find them.
 const KNOWN_FRONTENDS: ReadonlyArray<string> = [
   "Accounts",
   "AdminDashboard",
@@ -37,12 +37,21 @@ const KNOWN_FRONTENDS: ReadonlyArray<string> = [
   "StatusPage",
 ];
 
+// The server-rendered documentation feature sets with locale files under Locales/ (no Arabic).
+const KNOWN_DOCS_FEATURE_SETS: ReadonlyArray<string> = ["APIReference", "Docs"];
+
 type LocaleTree = { [key: string]: LocaleTree | string };
 
 const localesDirectoryOf: (frontend: string) => string = (
   frontend: string,
 ): string => {
   return path.join(FEATURE_SET, frontend, "src", "Locales");
+};
+
+const docsLocalesDirectoryOf: (featureSet: string) => string = (
+  featureSet: string,
+): string => {
+  return path.join(FEATURE_SET, featureSet, "Locales");
 };
 
 const frontendsWithLocales: () => Array<string> = (): Array<string> => {
@@ -54,11 +63,20 @@ const frontendsWithLocales: () => Array<string> = (): Array<string> => {
     .sort();
 };
 
-const localeCodesOf: (frontend: string) => Array<string> = (
-  frontend: string,
+const docsFeatureSetsWithLocales: () => Array<string> = (): Array<string> => {
+  return fs
+    .readdirSync(FEATURE_SET)
+    .filter((name: string): boolean => {
+      return fs.existsSync(path.join(docsLocalesDirectoryOf(name), "en.json"));
+    })
+    .sort();
+};
+
+const localeCodesIn: (directory: string) => Array<string> = (
+  directory: string,
 ): Array<string> => {
   return fs
-    .readdirSync(localesDirectoryOf(frontend))
+    .readdirSync(directory)
     .filter((name: string): boolean => {
       return name.endsWith(".json") && name !== "en.json";
     })
@@ -68,14 +86,24 @@ const localeCodesOf: (frontend: string) => Array<string> = (
     .sort();
 };
 
+const localeCodesOf: (frontend: string) => Array<string> = (
+  frontend: string,
+): Array<string> => {
+  return localeCodesIn(localesDirectoryOf(frontend));
+};
+
+const readTextIn: (directory: string, code: string) => string = (
+  directory: string,
+  code: string,
+): string => {
+  return fs.readFileSync(path.join(directory, `${code}.json`), "utf8");
+};
+
 const readText: (frontend: string, code: string) => string = (
   frontend: string,
   code: string,
 ): string => {
-  return fs.readFileSync(
-    path.join(localesDirectoryOf(frontend), `${code}.json`),
-    "utf8",
-  );
+  return readTextIn(localesDirectoryOf(frontend), code);
 };
 
 /*
@@ -273,3 +301,51 @@ describe.each(KNOWN_FRONTENDS)("%s's locale files", (frontend: string) => {
     },
   );
 });
+
+describe("the docs and API reference feature sets with locale files", () => {
+  test("are found by the listing, so none is skipped", () => {
+    expect(docsFeatureSetsWithLocales()).toEqual(
+      [...KNOWN_DOCS_FEATURE_SETS].sort(),
+    );
+  });
+
+  test.each(KNOWN_DOCS_FEATURE_SETS)(
+    "%s has its sixteen translations",
+    (featureSet: string) => {
+      expect(localeCodesIn(docsLocalesDirectoryOf(featureSet)).length).toBe(16);
+    },
+  );
+});
+
+describe.each(KNOWN_DOCS_FEATURE_SETS)(
+  "%s's locale files",
+  (featureSet: string) => {
+    const directory: string = docsLocalesDirectoryOf(featureSet);
+    const englishText: string = readTextIn(directory, "en");
+    const english: LocaleTree = JSON.parse(englishText) as LocaleTree;
+
+    test("en.json is written the canonical way", () => {
+      expect(JSON.stringify(english, null, 2) + "\n").toBe(englishText);
+    });
+
+    test.each(localeCodesIn(directory))(
+      "%s lists en.json's keys in en.json's order, nested keys included",
+      (code: string) => {
+        const locale: LocaleTree = JSON.parse(
+          readTextIn(directory, code),
+        ) as LocaleTree;
+
+        expect(firstOrderDifference(locale, english)).toBeNull();
+      },
+    );
+
+    test.each(localeCodesIn(directory))(
+      "%s is written the canonical way",
+      (code: string) => {
+        const text: string = readTextIn(directory, code);
+
+        expect(JSON.stringify(JSON.parse(text), null, 2) + "\n").toBe(text);
+      },
+    );
+  },
+);

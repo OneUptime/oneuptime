@@ -1,39 +1,36 @@
 import {
   HELP_ITEM_COPY,
   HelpAndSupportCopy,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/HelpAndSupport/HelpAndSupportCopy";
+} from "../../../AdminDashboard/HelpAndSupport/HelpAndSupportCopy";
+import { getEnterpriseSettingNoticeCopy } from "../../../Dashboard/EnterpriseSettings/EnterpriseSettingLicenseNotice";
+import {
+  EnterpriseLicenseMode,
+  LicensedFeature,
+} from "../../../Dashboard/Identity/License/EnterpriseLicenseMode";
 import {
   HELP_ITEMS,
   HelpAndSupportProblems,
   HelpItem,
-} from "../../../Types/HelpAndSupport/HelpAndSupport";
-import { HelpAndSupportSeedProblems } from "../../../Types/HelpAndSupport/HelpAndSupportSeed";
+} from "Common/Types/HelpAndSupport/HelpAndSupport";
+import { HelpAndSupportSeedProblems } from "Common/Types/HelpAndSupport/HelpAndSupportSeed";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 
 /*
  * ADMIN DASHBOARD > SETTINGS > HELP AND SUPPORT IN EVERY LANGUAGE
- * (#10864, #10865, #10866).
+ * (#10864, #10865, #10866, #13014).
  *
  * Every sentence the page draws - its cards, each place's name and where it
  * appears, the pills, the dialog's choices, hints and placeholders, the
- * previews and every refusal the server or the page can say - is a key of
- * each of the Admin Dashboard's locales, translated (not left in English,
- * but for addresses and names a language writes as English does), with its
- * {{placeholders}} kept. The side menu entry and the trail's word are the
- * Dashboard footer's own "Help and Support", in every language.
+ * previews, every refusal the server or the page can say, and its Enterprise
+ * license notices - is a key of each of the Admin Dashboard's locales (and
+ * the license notices are in Dashboard's locales too), translated, with its
+ * {{placeholders}} kept.
  */
 
-const APP_SRC: string = path.join(
-  __dirname,
-  "..",
-  "..",
-  "..",
-  "..",
-  "App",
-  "FeatureSet",
-);
+const REPO_ROOT: string = path.join(__dirname, "..", "..", "..", "..");
+const APP_SRC: string = path.join(REPO_ROOT, "packages", "App", "FeatureSet");
 
 const ADMIN_LOCALES: string = path.join(
   APP_SRC,
@@ -84,6 +81,18 @@ const nested: (locale: Record<string, unknown>, key: string) => unknown = (
   return cursor;
 };
 
+const LICENSE_NOTICE_STRINGS: Array<string> = [
+  ...[
+    EnterpriseLicenseMode.ReadOnly,
+    EnterpriseLicenseMode.NotIncluded,
+    EnterpriseLicenseMode.Grace,
+  ].map((mode: EnterpriseLicenseMode): string => {
+    return getEnterpriseSettingNoticeCopy(mode, LicensedFeature.HelpAndSupport)!
+      .title;
+  }),
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.",
+];
+
 // Each key the page looks up, which is the English it stands for.
 const SENTENCES: Array<string> = Array.from(
   new Set<string>([
@@ -99,6 +108,8 @@ const SENTENCES: Array<string> = Array.from(
     "Keyboard shortcuts",
     // A read the page could not make sense of.
     "The server did not answer with its help and support settings.",
+    // Enterprise license notices shown when the license lapses or leaves Help and Support out.
+    ...LICENSE_NOTICE_STRINGS,
   ]),
 );
 
@@ -147,6 +158,30 @@ describe("Settings > Help and Support in every language", () => {
 
         if (language === "en") {
           expect(value).toBe(sentence);
+        }
+      }
+    },
+  );
+
+  test.each(LANGUAGES)(
+    "%s has the Enterprise license notice sentences in Dashboard locales too",
+    (language: string) => {
+      const dashboard: Record<string, unknown> = read(
+        DASHBOARD_LOCALES,
+        language,
+      );
+
+      for (const sentence of LICENSE_NOTICE_STRINGS) {
+        expect({
+          language,
+          sentence,
+          isText: typeof dashboard[sentence] === "string",
+        }).toEqual({ language, sentence, isText: true });
+
+        if (language === "en") {
+          expect(dashboard[sentence]).toBe(sentence);
+        } else {
+          expect(dashboard[sentence]).not.toBe(sentence);
         }
       }
     },

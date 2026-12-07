@@ -5058,5 +5058,12 @@
   "How long this server keeps each monitor's status changes and feed. Uptime and SLOs are worked out from them. Older ones are deleted every day and can't be brought back.": "此服务器保留每个监视器的状态变更和动态的时长。运行时间和 SLO 都是据此计算的。更早的记录每天都会删除，且无法恢复。",
   "Edit Monitor Status History Retention": "编辑监视器状态历史保留",
   "Status Changes": "状态变化",
-  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "监视器的当前状态和最近 90 天的变更始终保留。任何时长都会保留 SLO 所衡量的数据；更早的运行时间只按保留的记录计算。"
+  "A monitor's current status and last 90 days of changes always stay. Every length keeps what SLOs measure; uptime further back counts what's kept.": "监视器的当前状态和最近 90 天的变更始终保留。任何时长都会保留 SLO 所衡量的数据；更早的运行时间只按保留的记录计算。",
+  "Activate or renew the Enterprise license in the Admin Dashboard to change this again.": "在管理仪表板中激活或续订 Enterprise 许可证，即可再次更改。",
+  "Activate a license that includes it in the Admin Dashboard to change this again.": "在管理仪表板中激活包含此功能的许可证，即可再次更改。",
+  "Everything here can be changed during the {{trialDays}}-day trial of an installation with no license, or the {{graceDays}}-day grace period after a license expires. When it ends: {{afterTheLapse}}": "在无许可证安装的 {{trialDays}} 天试用期内，或许可证到期后的 {{graceDays}} 天宽限期内，这里的一切都可以更改。期限结束后：{{afterTheLapse}}",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "需要 Enterprise 许可证：无法更改帮助和支持设置，将显示 OneUptime 的默认设置。",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "你的 Enterprise 许可证不包含帮助和支持设置：无法更改这些设置，将显示 OneUptime 的默认设置。",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "没有有效的 Enterprise 许可证：试用期或宽限期结束后，帮助和支持链接将恢复为 OneUptime 的默认设置。",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "所有位置都会显示 OneUptime 的默认链接和消息。你保存的设置会被保留，激活许可证后会立即重新生效。"
 }

@@ -47,6 +47,11 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
   return mocked;
 });
 
+import {
+  createLicenseSnapshotWithStatus,
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "../Enterprise/FakeEnterpriseModule";
 import ProductFeedbackService from "../../../Server/Services/ProductFeedbackService";
 import AIConversationMessageService from "../../../Server/Services/AIConversationMessageService";
 import AlertService from "../../../Server/Services/AlertService";
@@ -174,6 +179,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  uninstallEnterpriseModule();
   jest.restoreAllMocks();
 });
 
@@ -300,6 +306,38 @@ describe("where Give feedback goes, chosen on Help and Support (#10865)", () => 
       .spyOn(ServerSendingStatus, "canSendEmailPubliclyFrom")
       .mockReturnValue(answer);
   };
+
+  beforeEach(() => {
+    installFakeEnterpriseModule();
+  });
+
+  test("on Community Edition or with a lapsed Enterprise license, stored Help and Support feedback settings revert to OneUptime's default", async () => {
+    canSendEmail(true);
+    config!.adminNotificationEmail = new Email("ops@acme.test");
+    config!.helpAndSupport = {
+      giveFeedback: { choice: "email", value: "support-team@acme.test" },
+    };
+
+    // Community Edition (no enterprise module loaded)
+    uninstallEnterpriseModule();
+    expect(await ProductFeedbackService.getSettings(USER_ID)).toEqual({
+      isOn: true,
+      isAskingMe: true,
+      giveFeedbackGoesTo: GiveFeedbackDestination.ServerAdminsByEmail,
+      isGiveFeedbackOffered: true,
+    });
+
+    // Enterprise Edition with an expired license (past grace period)
+    installFakeEnterpriseModule({
+      snapshot: createLicenseSnapshotWithStatus("expired"),
+    });
+    expect(await ProductFeedbackService.getSettings(USER_ID)).toEqual({
+      isOn: true,
+      isAskingMe: true,
+      giveFeedbackGoesTo: GiveFeedbackDestination.ServerAdminsByEmail,
+      isGiveFeedbackOffered: true,
+    });
+  });
 
   test("to an address of the server's own while it can send email: offered, and named", async () => {
     canSendEmail(true);

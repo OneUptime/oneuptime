@@ -1,4 +1,5 @@
 import LicenseDetails from "./LicenseDetails";
+import { isLicenseSettingsAvailable } from "./LicenseSettingsAPI";
 import LicenseSideMenuItem from "./LicenseSideMenuItem";
 import { AdminDashboardEnterprisePlugins } from "@oneuptime/admin-dashboard/Enterprise/EnterprisePlugins";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -32,6 +33,7 @@ const LicensePlugins: Pick<AdminDashboardEnterprisePlugins, LicensePluginKeys> =
         section: "Basic",
         icon: IconProp.Key,
         keywords: ["enterprise license", "seats", "activation", "license key"],
+        isAvailable: isLicenseSettingsAvailable,
         component: lazy(() => {
           return import("./LicenseSettingsPage");
         }),

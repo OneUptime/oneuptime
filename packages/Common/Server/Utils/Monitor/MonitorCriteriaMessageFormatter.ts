@@ -86,6 +86,10 @@ export default class MonitorCriteriaMessageFormatter {
   }
 
   public static formatSnippet(text: string, maxLength: number = 120): string {
+    if (typeof text !== "string") {
+      return "";
+    }
+
     const sanitized: string = text.replace(/\s+/g, " ").trim();
 
     if (sanitized.length <= maxLength) {

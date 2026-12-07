@@ -53,6 +53,7 @@ This page covers what each edition includes, how to run the Enterprise Edition, 
 | [Backups](/docs/installation/backups) of PostgreSQL and ClickHouse to storage you own, on a schedule, with restore | No | Yes | Not applicable |
 | [Custom notification channels](/docs/self-hosted/custom-notification-channels): page people through your own service, such as your company's app | No | Yes | Not applicable |
 | [Session length](/docs/self-hosted/session-length): how long people stay signed in, and how long without using OneUptime | No | Yes | Not applicable |
+| [Help and Support](/docs/self-hosted/help-and-support): point support email, chat, help links, feedback, mobile app prompts and sign-in messages at your own team | No | Yes | Not applicable |
 | ClickHouse capacity view, capacity alerts and automatic disk pruning | Yes | Yes | Not applicable |
 | Migration status, support bundle and global probes in the Admin Dashboard | Yes | Yes | Not applicable |
 | Enterprise license, seat and instance management | No | Yes | Not applicable |
@@ -197,6 +198,7 @@ What stops when a license lapses:
 - **Status pages show Powered by OneUptime again.** A page that hides the line shows it until a license is activated. The setting is kept.
 - **Scheduled backups stop.** No new backup is made. Backups already made stay at their destination, and you can still restore and delete them.
 - **Custom channels stop.** No page or notification is sent to a custom channel, and none is offered in on-call rules. The channels and the rules that use them are kept, and you can still delete a channel.
+- **Help and Support returns to OneUptime's defaults.** Every link and message shows OneUptime's default until a license is activated. Your saved settings are kept.
 
 What does **not** stop:
 
@@ -223,6 +225,7 @@ Your configuration stays in the database. Switching back to the Enterprise image
 - **Status pages show Powered by OneUptime again.** The setting stays in the database and hides the line again when you switch back.
 - **Custom roles, IP allowlists and status page access controls keep applying.** Their settings show an upgrade prompt, with what is still set and a button to remove it.
 - **Session lengths stop.** Every sign-in lasts as it does on the Community Edition. The lengths stay in the database and apply again when you switch back.
+- **Help and Support returns to OneUptime's defaults.** Your saved settings stay in the database and apply again when you switch back.
 - **Enterprise settings pages show an upgrade prompt.** Through the API you can still read and delete enterprise configuration and reset a SCIM bearer token, but not create or change anything else. Audit logging cannot be turned on.
 - **The enterprise Health dashboards, the Query Console, and the PostgreSQL and Valkey health alerts stop.** ClickHouse capacity monitoring and pruning, migration status and the support bundle keep working.
 

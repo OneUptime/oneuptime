@@ -71,8 +71,8 @@ import React, {
 } from "react";
 
 /*
- * ADMIN DASHBOARD > SETTINGS > HELP AND SUPPORT (#10864, #10865, #10866):
- * where this server sends its people for help.
+ * ADMIN DASHBOARD > SETTINGS > HELP AND SUPPORT (Enterprise Edition,
+ * #10864-#10866): where this server sends its people for help.
  *
  * It reads like a short checklist of what people see. Each card is a place
  * - the Help menu, the footer and products menu, the mobile app prompts,
@@ -85,11 +85,15 @@ import React, {
  * choice needs. The Help menu and the sign-in screen draw a preview beside
  * their rows, from what is saved, so the page shows what people will see.
  *
- * Nothing is changed until an admin changes it, and the default of every
- * row is what OneUptime always did. Every value is checked here and again
- * on the server: links take https, http and mailto only, and the message
- * is plain text.
+ * When the Enterprise license has lapsed or leaves HelpAndSupport out
+ * (isReadOnly), every switch and Change button is disabled while saved
+ * settings stay visible. Every touchpoint reverts to OneUptime's defaults
+ * until a license is activated.
  */
+
+export interface HelpAndSupportSettingsProps {
+  isReadOnly?: boolean | undefined;
+}
 
 type DialogValues = Record<HelpChoice, string>;
 
@@ -668,7 +672,10 @@ const HelpItemDialog: FunctionComponent<{
   );
 };
 
-const HelpAndSupportSettings: FunctionComponent = (): ReactElement => {
+const HelpAndSupportSettings: FunctionComponent<HelpAndSupportSettingsProps> = (
+  props: HelpAndSupportSettingsProps,
+): ReactElement => {
+  const isReadOnly: boolean = props.isReadOnly === true;
   const translator: Translator = useTranslator();
   const [answer, setAnswer] = useState<HelpAndSupportAnswer | null>(null);
   const [loadError, setLoadError] = useState<string>("");
@@ -724,6 +731,10 @@ const HelpAndSupportSettings: FunctionComponent = (): ReactElement => {
     item: HelpItem,
     isShown: boolean,
   ): Promise<void> => {
+    if (isReadOnly) {
+      return;
+    }
+
     setSwitching(item);
 
     try {
@@ -861,7 +872,7 @@ const HelpAndSupportSettings: FunctionComponent = (): ReactElement => {
               ariaLabel={say(copy.title)}
               isAriaLabelTranslated={true}
               title={HelpAndSupportCopy.toggleShown}
-              disabled={switching !== null}
+              disabled={isReadOnly || switching !== null}
               dataTestId={`${getHelpItemTestId(item)}-switch`}
               onChange={(value: boolean) => {
                 void flip(item, value);
@@ -872,9 +883,12 @@ const HelpAndSupportSettings: FunctionComponent = (): ReactElement => {
               title={HelpAndSupportCopy.change}
               buttonStyle={ButtonStyleType.NORMAL}
               icon={IconProp.Edit}
+              disabled={isReadOnly}
               dataTestId={`${getHelpItemTestId(item)}-change`}
               onClick={() => {
-                setEditing(item);
+                if (!isReadOnly) {
+                  setEditing(item);
+                }
               }}
             />
           )}
@@ -929,7 +943,7 @@ const HelpAndSupportSettings: FunctionComponent = (): ReactElement => {
     <div data-testid={HELP_AND_SUPPORT_PAGE_TEST_ID}>
       <FromConfigurationNotice answer={answer} />
       {HELP_CARDS.map(renderCard)}
-      {editing ? (
+      {!isReadOnly && editing ? (
         <HelpItemDialog
           item={editing}
           answer={answer}

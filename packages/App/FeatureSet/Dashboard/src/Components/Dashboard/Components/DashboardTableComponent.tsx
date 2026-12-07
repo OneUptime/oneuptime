@@ -711,7 +711,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
       <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
         <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center flex-none">
           <div className="h-5 w-5 text-indigo-300">
-            <Icon icon={IconProp.TableCells} />
+            <Icon icon={IconProp.TableCells} className="h-5 w-5" />
           </div>
         </div>
         <DashboardWidgetLine
@@ -836,13 +836,13 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
               }`}
             >
               <span
-                className={`absolute left-2.5 inline-flex h-3.5 w-3.5 pointer-events-none ${
+                className={`absolute left-2.5 inline-flex h-3.5 w-3.5 items-center justify-center pointer-events-none ${
                   searchFocused || searchText
                     ? "text-indigo-400"
                     : "text-gray-300"
                 }`}
               >
-                <Icon icon={IconProp.MagnifyingGlass} />
+                <Icon icon={IconProp.MagnifyingGlass} className="h-3.5 w-3.5" />
               </span>
               <input
                 data-unsaved-changes-ignore
@@ -872,7 +872,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
                   className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-gray-300 hover:text-gray-600 hover:bg-gray-100"
                 >
                   <span className="h-3 w-3">
-                    <Icon icon={IconProp.XMark} />
+                    <Icon icon={IconProp.XMark} className="h-3 w-3" />
                   </span>
                 </button>
               )}

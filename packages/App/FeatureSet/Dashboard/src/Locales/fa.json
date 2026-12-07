@@ -59722,7 +59722,7 @@
   "You can turn investigation on or off, lower fixes and remove allowlist patterns.": "می‌توانید بررسی را روشن یا خاموش کنید، سطح اصلاح‌ها را پایین بیاورید و الگوها را از فهرست مجاز حذف کنید.",
   "You can use emoji reactions in {{workspace}} to save messages as notes on the {{resourceName}}.": "می‌توانید با واکنش‌های ایموجی در {{workspace}}، پیام‌ها را به‌عنوان یادداشت در این مورد ({{resourceName}}) ذخیره کنید.",
   "You can use secrets here.": "اینجا می‌توانید از اسرار استفاده کنید.",
-  "You can use this ID to interact with {{itemName}} via the OneUptime API. Click the button below to go to API Reference.": "می‌توانید با این شناسه از طریق API وان‌آپ‌تایم با {{itemName}} کار کنید. برای رفتن به مرجع API روی دکمهٔ زیر کلیک کنید.",
+  "You can use this ID to interact with {{itemName}} via the OneUptime API. Click the button below to go to API Reference.": "می‌توانید با این شناسه از طریق API OneUptime با {{itemName}} کار کنید. برای رفتن به مرجع API روی دکمهٔ زیر کلیک کنید.",
   "You can't add people to {{teams}} through this provider: they give more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save this provider.": "نمی‌توانید از طریق این ارائه‌دهنده افراد را به {{teams}} اضافه کنید: این تیم‌ها دسترسی بیشتری از دسترسی شما می‌دهند. تیم‌هایی را انتخاب کنید که می‌توانید کسی را به آن‌ها دعوت کنید، یا از مالک پروژه بخواهید این ارائه‌دهنده را ذخیره کند.",
   "You can't add people to {{teams}} through this provider: they give more access than you have. Choose teams you could invite someone to, or ask a Project Owner to save this provider._one": "نمی‌توانید از طریق این ارائه‌دهنده افراد را به {{teams}} اضافه کنید: این تیم دسترسی بیشتری از دسترسی شما می‌دهد. تیم‌هایی را انتخاب کنید که می‌توانید کسی را به آن‌ها دعوت کنید، یا از مالک پروژه بخواهید این ارائه‌دهنده را ذخیره کند.",
   "You can't change what these workflows run as, so you can't delete this role yet. Someone who can edit them can choose what they run as in each workflow's Settings, or delete the role.": "نمی‌توانید تغییر دهید که این گردش‌های کاری به‌عنوان چه اجرا شوند، پس هنوز نمی‌توانید این نقش را حذف کنید. کسی که می‌تواند آن‌ها را ویرایش کند می‌تواند در تنظیمات هر گردش کاری انتخاب کند که به‌عنوان چه اجرا شود، یا نقش را حذف کند.",
@@ -69033,5 +69033,9 @@
   "off hours": "خارج از ساعات آنکال",
   "{{count}} in off hours": "{{count}} خارج از ساعات آنکال",
   "{{count}} in off hours_one": "{{count}} خارج از ساعات آنکال",
-  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% از ساعات آنکال در {{window}} آینده پوشش داده شده"
+  "{{percent}}% of on-call hours covered over the next {{window}}": "{{percent}}% از ساعات آنکال در {{window}} آینده پوشش داده شده",
+  "Enterprise license required: help and support settings cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise لازم است: تنظیمات راهنما و پشتیبانی را نمی‌توان تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
+  "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise شما شامل تنظیمات راهنما و پشتیبانی نمی‌شود: نمی‌توان آن‌ها را تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
+  "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "پروانهٔ Enterprise معتبری نیست: با پایان دورهٔ آزمایشی یا مهلت، پیوندهای راهنما و پشتیبانی به پیش‌فرض‌های OneUptime برمی‌گردند.",
+  "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "هر بخش پیوندها و پیام‌های پیش‌فرض OneUptime را نشان می‌دهد. تنظیمات ذخیره‌شدهٔ شما نگه داشته می‌شوند و به‌محض فعال شدن پروانه دوباره اعمال می‌شوند."
 }
