@@ -55,6 +55,15 @@ describe("Admin Dashboard Cmd+K Command Palette", () => {
 
     const commands: Array<PaletteCommand> = buildAdminPageCommands({
       navigate,
+      // Every name in English, as written.
+      words: {
+        text: (english: string): string => {
+          return english;
+        },
+        key: (_key: string, english: string): string => {
+          return english;
+        },
+      },
       enterpriseSettingsPages: [
         {
           path: "custom-plugin",
