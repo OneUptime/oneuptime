@@ -1169,13 +1169,22 @@ function toValkeyDoctorSnapshot(
   };
 }
 
-async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
+/*
+ * Per-replica diagnostics for the installation's connected global probes.
+ * Customer custom probes (`isGlobalProbe: false`) belong to their projects
+ * and are never listed on Admin Health > Global Probes (`/admin/health/probes`),
+ * so filtering by `isGlobalProbe: true` prevents tenant probe noise from
+ * flooding the master admin dashboard or crowding global probes out of the
+ * 200-probe query cap (#13012).
+ */
+export async function readProbeFleetDiagnostics(): Promise<ProbeFleetDiagnosticsSummary | null> {
   if (!PostgresAppInstance.getDataSource() || !Redis.isConnected()) {
     return null;
   }
 
   const probes: Array<Probe> = await ProbeService.findBy({
     query: {
+      isGlobalProbe: true,
       connectionStatus: ProbeConnectionStatus.Connected,
     },
     select: {
@@ -1218,6 +1227,49 @@ async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySu
   }
 
   return await GreenlockUtil.getTlsCertificateExpirySummary();
+}
+
+/*
+ * Only the installation's own primary HOST TLS certificate belongs on the
+ * master admin health dashboard (`What needs attention` / `/admin/settings/host`).
+ * Customer custom domain certificates (status pages, dashboards, forms) and
+ * orphaned certificates from deleted resources belong to their projects and
+ * resources, never to master admin server health (#13012).
+ */
+export async function readPrimaryHostTlsCertificateIssues(): Promise<Array<InstallationHealthTlsCertificateIssue> | null> {
+  if (!PostgresAppInstance.getDataSource()) {
+    return null;
+  }
+
+  const primaryHostCert: TlsCertificateDiagnosticItem | null =
+    await GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic();
+
+  if (!primaryHostCert) {
+    return [];
+  }
+
+  const hasIssue: boolean =
+    primaryHostCert.status === "expired" ||
+    primaryHostCert.status === "expiring_soon" ||
+    primaryHostCert.recentOrderFailures >=
+      GreenlockUtil.DEFAULT_REPEATED_FAILURE_THRESHOLD;
+
+  if (!hasIssue) {
+    return [];
+  }
+
+  return [
+    {
+      domain: primaryHostCert.domain,
+      isPrimaryHost: true,
+      status: primaryHostCert.status,
+      daysUntilExpiry: primaryHostCert.daysUntilExpiry,
+      recentOrderFailures: primaryHostCert.recentOrderFailures,
+      lastOrderError: primaryHostCert.lastOrderError
+        ? scrubSecretsFromText(primaryHostCert.lastOrderError)
+        : null,
+    },
+  ];
 }
 
 function serializeTlsDiagnosticItem(
@@ -1577,37 +1629,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   },
   tlsCertificateIssues:
     async (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
-      const summary: TlsCertificateExpirySummary | null =
-        await readTlsCertificateExpirySummary();
-
-      if (!summary) {
-        return null;
-      }
-
-      const byDomain: Map<string, InstallationHealthTlsCertificateIssue> =
-        new Map<string, InstallationHealthTlsCertificateIssue>();
-
-      for (const item of [
-        ...summary.expired,
-        ...summary.repeatedFailures,
-        ...summary.expiringSoon,
-      ]) {
-        if (byDomain.has(item.domain)) {
-          continue;
-        }
-
-        byDomain.set(item.domain, {
-          domain: item.domain,
-          status: item.status,
-          daysUntilExpiry: item.daysUntilExpiry,
-          recentOrderFailures: item.recentOrderFailures,
-          lastOrderError: item.lastOrderError
-            ? scrubSecretsFromText(item.lastOrderError)
-            : null,
-        });
-      }
-
-      return Array.from(byDomain.values());
+      return await readPrimaryHostTlsCertificateIssues();
     },
   enterpriseLicense:
     async (): Promise<InstallationHealthEnterpriseLicense | null> => {

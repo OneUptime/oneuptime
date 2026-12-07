@@ -249,6 +249,8 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   [SetupHealthFix.ServerSettings]: translationKey("Open Server Setup"),
   [SetupHealthFix.StatusPageResources]: translationKey("Add Monitors"),
   [SetupHealthFix.StatusPageDomains]: translationKey("Open Custom Domains"),
+  [SetupHealthFix.DashboardDomains]: translationKey("Open Custom Domains"),
+  [SetupHealthFix.FormDomains]: translationKey("Open Custom Domains"),
   [SetupHealthFix.ProjectOwners]: translationKey("Open Teams"),
   [SetupHealthFix.WorkspaceNotificationRules]: translationKey(
     "Add Notification Rule",
@@ -300,6 +302,8 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
   [SetupHealthFix.ProjectBilling]: PageMap.SETTINGS_BILLING,
   [SetupHealthFix.StatusPageResources]: PageMap.STATUS_PAGE_VIEW_RESOURCES,
   [SetupHealthFix.StatusPageDomains]: PageMap.STATUS_PAGE_VIEW_DOMAINS,
+  [SetupHealthFix.DashboardDomains]: PageMap.DASHBOARD_VIEW_CUSTOM_DOMAINS,
+  [SetupHealthFix.FormDomains]: PageMap.FORM_VIEW_CUSTOM_DOMAINS,
   [SetupHealthFix.ProjectOwners]: PageMap.TEAMS,
   [SetupHealthFix.TelemetryIngestionKey]:
     PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
@@ -379,6 +383,8 @@ const RECORD_PAGES: Readonly<Partial<Record<SetupHealthRecordKind, PageMap>>> =
     [SetupHealthRecordKind.OnCallDutyPolicySchedule]:
       PageMap.ON_CALL_DUTY_SCHEDULE_VIEW,
     [SetupHealthRecordKind.StatusPage]: PageMap.STATUS_PAGE_VIEW,
+    [SetupHealthRecordKind.Dashboard]: PageMap.DASHBOARD_VIEW,
+    [SetupHealthRecordKind.Form]: PageMap.FORM_VIEW,
     [SetupHealthRecordKind.TelemetryIngestionKey]:
       PageMap.SETTINGS_TELEMETRY_INGESTION_KEY_VIEW,
     [SetupHealthRecordKind.Team]: PageMap.TEAM_VIEW,

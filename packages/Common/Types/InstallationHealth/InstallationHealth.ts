@@ -892,9 +892,15 @@ export interface InstallationHealthRuntimeConfig {
   invalidEnvVars?: Array<string> | undefined;
 }
 
-// An ACME TLS certificate that is expired, expiring soon, or failing renewal.
+/*
+ * An ACME TLS certificate for the server's primary HOST that is expired,
+ * expiring soon, or failing renewal. Tenant custom domains (status pages,
+ * dashboards, forms) belong to their projects and resources, not the master
+ * admin installation health dashboard (#13012).
+ */
 export interface InstallationHealthTlsCertificateIssue {
   domain: string;
+  isPrimaryHost?: boolean | undefined;
   status: "expired" | "expiring_soon" | "healthy";
   daysUntilExpiry: number;
   recentOrderFailures: number;
@@ -1908,6 +1914,15 @@ export default class InstallationHealthUtil {
       ];
 
     for (const cert of facts.tlsCertificateIssues) {
+      /*
+       * Tenant custom domains (status pages, public dashboards, forms) belong
+       * to their projects and resources, never to the server's master admin
+       * health dashboard or /admin/settings/host (#13012).
+       */
+      if (cert.isPrimaryHost === false) {
+        continue;
+      }
+
       const domain: string = (cert.domain || "").trim();
 
       if (!domain) {

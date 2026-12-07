@@ -355,13 +355,144 @@ export default class GreenlockUtil {
     return acmeAccountKeyInBase64;
   }
 
+  private static buildTlsCertificateDiagnosticItem(data: {
+    domain: string;
+    expiresAt: Date;
+    now: Date;
+    warningWindowMs: number;
+    primaryHostDomain: string | null;
+    failure?: CertificateOrderFailure | undefined;
+  }): TlsCertificateDiagnosticItem {
+    const msUntilExpiry: number = data.expiresAt.getTime() - data.now.getTime();
+    const daysUntilExpiry: number = Math.floor(msUntilExpiry / MS_PER_DAY);
+    const status: TlsCertificateHealthStatus =
+      msUntilExpiry <= 0
+        ? "expired"
+        : msUntilExpiry <= data.warningWindowMs
+          ? "expiring_soon"
+          : "healthy";
+
+    return {
+      domain: data.domain,
+      isPrimaryHost: Boolean(
+        data.primaryHostDomain && data.domain === data.primaryHostDomain,
+      ),
+      expiresAt: data.expiresAt,
+      daysUntilExpiry: daysUntilExpiry,
+      status: status,
+      recentOrderFailures: data.failure?.failures ?? 0,
+      ...(data.failure?.error ? { lastOrderError: data.failure.error } : {}),
+      ...(data.failure?.failedAt
+        ? { lastOrderFailedAt: data.failure.failedAt }
+        : {}),
+    };
+  }
+
+  /*
+   * Read-only diagnostic for ONLY the installation's own primary HOST TLS
+   * certificate stored in AcmeCertificate (and any recent ACME order/renewal
+   * failures recorded for it in Valkey).
+   *
+   * Used by Admin Health Doctor (`/api/admin/health/doctor`): tenant custom
+   * domains (status pages, public dashboards, forms) and orphaned certificates
+   * belong to their respective projects and resources, never to the server's
+   * master admin health dashboard (#13012). Querying only the primary host
+   * also avoids scanning the full AcmeCertificate table on every health check.
+   */
+  @CaptureSpan()
+  public static async getPrimaryHostTlsCertificateDiagnostic(options?: {
+    warningThresholdDays?: number | undefined;
+    now?: Date | undefined;
+    primaryHost?: string | undefined;
+  }): Promise<TlsCertificateDiagnosticItem | null> {
+    const now: Date = options?.now || OneUptimeDate.getCurrentDate();
+    const warningThresholdDays: number = Math.max(
+      0,
+      Math.floor(
+        options?.warningThresholdDays ??
+          GreenlockUtil.DEFAULT_EXPIRY_WARNING_DAYS,
+      ),
+    );
+    const rawPrimaryHost: string =
+      options?.primaryHost !== undefined ? options.primaryHost : Host;
+    const primaryHostDomain: string | null =
+      HostAddressUtil.stripPort(rawPrimaryHost.trim().toLowerCase()).trim() ||
+      null;
+
+    if (
+      !primaryHostDomain ||
+      AcmeCertificate.isInternalRecordDomain(primaryHostDomain)
+    ) {
+      return null;
+    }
+
+    const rows: Array<AcmeCertificate> = await AcmeCertificateService.findBy({
+      query: {
+        domain: QueryHelper.findWithSameText(primaryHostDomain),
+      },
+      select: {
+        domain: true,
+        expiresAt: true,
+        issuedAt: true,
+      },
+      sort: {
+        expiresAt: SortOrder.Descending,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    let latestExpiresAt: Date | null = null;
+
+    for (const row of rows) {
+      const normalizedDomain: string = (row.domain || "").trim().toLowerCase();
+
+      if (
+        normalizedDomain !== primaryHostDomain ||
+        !row.expiresAt ||
+        AcmeCertificate.isInternalRecordDomain(normalizedDomain)
+      ) {
+        continue;
+      }
+
+      const expiresAt: Date =
+        row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt);
+
+      if (Number.isNaN(expiresAt.getTime())) {
+        continue;
+      }
+
+      if (!latestExpiresAt || expiresAt.getTime() > latestExpiresAt.getTime()) {
+        latestExpiresAt = expiresAt;
+      }
+    }
+
+    if (!latestExpiresAt) {
+      return null;
+    }
+
+    const failuresByDomain: Map<string, CertificateOrderFailure> =
+      await CertificateOrderFailures.get([primaryHostDomain]);
+
+    return GreenlockUtil.buildTlsCertificateDiagnosticItem({
+      domain: primaryHostDomain,
+      expiresAt: latestExpiresAt,
+      now: now,
+      warningWindowMs: warningThresholdDays * MS_PER_DAY,
+      primaryHostDomain: primaryHostDomain,
+      failure: failuresByDomain.get(primaryHostDomain),
+    });
+  }
+
   /*
    * Read-only diagnostic summary of every ACME TLS certificate stored in
    * Postgres (excluding internal sentinel rows) and any recent certificate
-   * order/renewal failures recorded in Valkey. Designed for Admin Health Doctor
-   * and Day 2 operations to warn when any primary or custom-domain TLS
-   * certificate is expiring within `warningThresholdDays` (default 14 days),
-   * has already expired, or has repeated renewal failures.
+   * order/renewal failures recorded in Valkey. Designed for the Admin Health
+   * support bundle to summarize primary and custom-domain TLS certificate
+   * health, expiry counts, and renewal failures.
    */
   @CaptureSpan()
   public static async getTlsCertificateExpirySummary(options?: {
@@ -446,31 +577,14 @@ export default class GreenlockUtil {
     const warningWindowMs: number = warningThresholdDays * MS_PER_DAY;
     const items: Array<TlsCertificateDiagnosticItem> = domains
       .map((domain: string): TlsCertificateDiagnosticItem => {
-        const expiresAt: Date = latestByDomain.get(domain)!;
-        const msUntilExpiry: number = expiresAt.getTime() - now.getTime();
-        const daysUntilExpiry: number = Math.floor(msUntilExpiry / MS_PER_DAY);
-        const status: TlsCertificateHealthStatus =
-          msUntilExpiry <= 0
-            ? "expired"
-            : msUntilExpiry <= warningWindowMs
-              ? "expiring_soon"
-              : "healthy";
-
-        const failure: CertificateOrderFailure | undefined =
-          failuresByDomain.get(domain);
-
-        return {
+        return GreenlockUtil.buildTlsCertificateDiagnosticItem({
           domain: domain,
-          isPrimaryHost: Boolean(
-            primaryHostDomain && domain === primaryHostDomain,
-          ),
-          expiresAt: expiresAt,
-          daysUntilExpiry: daysUntilExpiry,
-          status: status,
-          recentOrderFailures: failure?.failures ?? 0,
-          ...(failure?.error ? { lastOrderError: failure.error } : {}),
-          ...(failure?.failedAt ? { lastOrderFailedAt: failure.failedAt } : {}),
-        };
+          expiresAt: latestByDomain.get(domain)!,
+          now: now,
+          warningWindowMs: warningWindowMs,
+          primaryHostDomain: primaryHostDomain,
+          failure: failuresByDomain.get(domain),
+        });
       })
       .sort(
         (
