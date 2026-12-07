@@ -169,6 +169,20 @@ const WRITERS: Record<string, Classification> = {
     kind: "namesItsRun",
     mustContain: ["pullRequest.aiRunId = data.aiRunId;"],
   },
+  "packages/Common/Server/Utils/AI/CodeFix/GitRevertPullRequest.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "GitRevertPullRequest.collectCarriedRecords({",
+      "...(!CarriedRecords.isNone(carries) ? { carries } : {}),",
+    ],
+  },
+  "packages/Common/Server/Utils/AI/CodeFix/FixRegressionFollowUp.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "GitRevertPullRequest.collectCarriedRecords({",
+      "...(!CarriedRecords.isNone(assembled.carries) ? { carries: assembled.carries } : {}),",
+    ],
+  },
   "packages/Common/Server/Utils/AI/Toolbox/CodeWriteTools.ts": {
     kind: "carriesWhatItsChatRead",
     mustContain: [
@@ -180,7 +194,7 @@ const WRITERS: Record<string, Classification> = {
 
 // A write of a Code task's turn, or of a pull request record.
 const WRITES_CODE_WORK: RegExp =
-  /\.runType\s*=\s*AIRunType\.CodeFix\b|\bCodeTaskRuns\.(?:start|startForOneUptime|startForDeclaredCodeChange|reply|retry)\(|new AIAgentTaskPullRequest\(\)|\bAIAgentTaskPullRequestService\.(?:create|createMany|insert)\(/;
+  /\.runType\s*=\s*AIRunType\.CodeFix\b|\bCodeTaskRuns\.(?:start|startForOneUptime|startForDeclaredCodeChange|startForRegressionFollowUp|reply|retry)\(|new AIAgentTaskPullRequest\(\)|\bAIAgentTaskPullRequestService\.(?:create|createMany|insert)\(/;
 
 // A row of either table written with SQL of a file's own.
 const INSERTS_CODE_WORK: RegExp =
