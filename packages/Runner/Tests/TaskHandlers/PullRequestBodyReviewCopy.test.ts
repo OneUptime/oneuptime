@@ -24,6 +24,7 @@ import FixCostOptimizationTaskHandler from "../../TaskHandlers/FixCostOptimizati
 import FixExceptionTaskHandler from "../../TaskHandlers/FixExceptionTaskHandler";
 import FixFromIncidentTaskHandler from "../../TaskHandlers/FixFromIncidentTaskHandler";
 import FixInfrastructureCodeTaskHandler from "../../TaskHandlers/FixInfrastructureCodeTaskHandler";
+import FixLlmQualityTaskHandler from "../../TaskHandlers/FixLlmQualityTaskHandler";
 import FixPerformanceTaskHandler from "../../TaskHandlers/FixPerformanceTaskHandler";
 import FixSensitiveDataInTelemetryTaskHandler from "../../TaskHandlers/FixSensitiveDataInTelemetryTaskHandler";
 import ImproveExceptionHandlingTaskHandler from "../../TaskHandlers/ImproveExceptionHandlingTaskHandler";
@@ -34,7 +35,11 @@ import SubjectPullRequestTaskHandler from "../../TaskHandlers/SubjectPullRequest
 import WriteRegressionTestTaskHandler from "../../TaskHandlers/WriteRegressionTestTaskHandler";
 import PullRequestCreator from "../../Utils/PullRequestCreator";
 import { ExceptionDetails, SubjectTaskDetails } from "../../Utils/BackendAPI";
-import { CostOptimizationTargetKind } from "Common/Types/AI/CodeFixTaskContext";
+import {
+  CostOptimizationTargetKind,
+  LlmQualityFailureMode,
+  LlmQualityFixCategory,
+} from "Common/Types/AI/CodeFixTaskContext";
 import {
   TelemetryLeakFixStrategy,
   TelemetryLeakHandling,
@@ -210,6 +215,52 @@ const costOptimizationFixDetails: SubjectTaskDetails = {
   },
 };
 
+const llmQualityFixDetails: SubjectTaskDetails = {
+  ...subjectDetails,
+  subjectType: "service",
+  subjectTitle: "Fix LLM bad-answer spike (CutOff) for chat on gpt-4o",
+  analysisMarkdown:
+    "Synthesize a deterministic golden eval regression test and raise max_tokens for chat on gpt-4o.",
+  serviceName: "support-copilot",
+  llmQualityFix: {
+    title: "Fix LLM bad-answer spike (CutOff) for chat on gpt-4o",
+    request:
+      "Synthesize a deterministic golden eval regression test and raise max_tokens for chat on gpt-4o.",
+    primaryFailureMode: LlmQualityFailureMode.BadAnswerSpike,
+    serviceId: "33333333-3333-4333-8333-333333333333",
+    serviceName: "support-copilot",
+    model: "gpt-4o",
+    operationName: "chat",
+    provider: "openai",
+    clusters: [
+      {
+        clusterId: "llm-cluster:bad-answer:123456789abc",
+        failureMode: LlmQualityFailureMode.BadAnswerSpike,
+        insightType: "LlmBadAnswerSpike",
+        model: "gpt-4o",
+        operationName: "chat",
+        callCount: 120,
+        badAnswerCount: 30,
+        badAnswerRatePercent: 25,
+        baselineBadAnswerRatePercent: 3,
+        topIssue: "CutOff",
+        finishReasons: [{ reason: "length", count: 25 }],
+        recommendedFixCategories: [
+          LlmQualityFixCategory.MaxTokensAdjustment,
+          LlmQualityFixCategory.PromptRefinement,
+        ],
+      },
+    ],
+    recommendedFixCategories: [
+      LlmQualityFixCategory.MaxTokensAdjustment,
+      LlmQualityFixCategory.PromptRefinement,
+    ],
+    insightUrl:
+      "https://oneuptime.example/dashboard/p/ai/insights/55555555-5555-4555-8555-555555555551",
+    privacyRedacted: true,
+  },
+};
+
 /*
  * buildPullRequestBody is `protected` — it is an extension point for the
  * recipes, not part of the public handler surface. These are the typed seams
@@ -300,6 +351,10 @@ const BODIES: Array<{ recipe: string; body: string }> = [
       new FixCostOptimizationTaskHandler(),
       costOptimizationFixDetails,
     ),
+  },
+  {
+    recipe: "FixLlmQuality",
+    body: subjectBody(new FixLlmQualityTaskHandler(), llmQualityFixDetails),
   },
   {
     recipe: "PullRequestCreator.generatePRBody",

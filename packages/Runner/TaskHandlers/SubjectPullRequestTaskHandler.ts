@@ -459,6 +459,10 @@ ${this.privateSubjectReviewNote}
       prompt,
     };
 
+    if (details.memoryBrief && details.memoryBrief.trim()) {
+      codeAgentTask.context = `## Repository Memory Brief (Verified Past Lessons)\n\n<repository-memory-brief>\n${details.memoryBrief.trim()}\n</repository-memory-brief>`;
+    }
+
     if (repo.servicePathInRepository) {
       codeAgentTask.servicePath = repo.servicePathInRepository;
     }
