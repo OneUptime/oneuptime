@@ -20,6 +20,7 @@ import IncidentService from "../../../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../../../Server/Services/IncidentStateService";
 import ServiceService from "../../../../../Server/Services/ServiceService";
 import CostOptimizationFixWatch from "../../../../../Server/Utils/AI/CodeFix/CostOptimizationFixWatch";
+import LlmQualityFixWatch from "../../../../../Server/Utils/AI/CodeFix/LlmQualityFixWatch";
 import FixProductionTelemetry, {
   FixTelemetryWindow,
 } from "../../../../../Server/Utils/AI/CodeFix/FixProductionTelemetry";
@@ -302,6 +303,7 @@ describe("which check a merged fix is watched with", () => {
     [FixProductionCheck.Recurrence, RecurrenceFixWatch],
     [FixProductionCheck.Telemetry, TelemetryFixWatch],
     [FixProductionCheck.CostOptimization, CostOptimizationFixWatch],
+    [FixProductionCheck.LlmQuality, LlmQualityFixWatch],
   ] as Array<[FixProductionCheck, Watch]>)(
     "%s",
     async (check: FixProductionCheck, watch: Watch) => {

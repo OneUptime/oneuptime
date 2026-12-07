@@ -754,6 +754,12 @@ clamav:
     memory: 1536Mi
   limits:
     memory: 4Gi
+sipVoiceGateway:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
 testServer:
   requests:
     cpu: 50m
@@ -2179,6 +2185,9 @@ notes and OneUptime Health say so where it hides the level these values give
   value: {{ include "oneuptime.envValue" (include "oneuptime.httpProtocol" $) }}
 - name: NODE_ENV
   value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
+{{- /* The server runs as development or test from ENVIRONMENT, not NODE_ENV (IsDevelopment and IsTest, Common/Server/EnvironmentConfig.ts), as Docker Compose sets both from config.env's ENVIRONMENT (#13036). */}}
+- name: ENVIRONMENT
+  value: {{ include "oneuptime.envValue" $.Values.nodeEnvironment }}
 {{- if $.Values.ssl.skipVerification }}
 - name: NODE_TLS_REJECT_UNAUTHORIZED
   value: "0"
@@ -2755,6 +2764,77 @@ refused at install rather than read by the server as no.
 {{- end }}
 
 {{/*
+Independent global SMS and Voice Call provider overrides (mix-and-match).
+Rendered only when smsProvider.provider or callProvider.provider is set, so
+existing releases without them render identically. Secrets come from
+existingSecret or <release>-integrations Secret (never inline in pod specs).
+*/}}
+{{- define "oneuptime.env.smsAndCallProviders" }}
+{{- $sms := .Values.smsProvider | default dict }}
+{{- $smsProvider := trim (toString (default "" $sms.provider)) }}
+{{- if $smsProvider }}
+{{- $smsExisting := $sms.existingSecret | default dict }}
+{{- $smsSecretName := trim (toString (default "" $smsExisting.name)) }}
+{{- $smsSecretKey := trim (toString (default "" $smsExisting.secretsKey)) | default "secretsJson" }}
+
+- name: GLOBAL_SMS_PROVIDER
+  value: {{ include "oneuptime.envValue" $sms.provider }}
+{{- if trim (toString (default "" $sms.configJson)) }}
+
+- name: GLOBAL_SMS_PROVIDER_CONFIG_JSON
+  value: {{ include "oneuptime.envValue" $sms.configJson }}
+{{- end }}
+{{- if or $smsSecretName (trim (toString (default "" $sms.secretsJson))) }}
+
+- name: GLOBAL_SMS_PROVIDER_SECRETS_JSON
+  {{- if $smsSecretName }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $smsSecretName | quote }}
+      key: {{ $smsSecretKey | quote }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" .Values "Release" .Release "Name" "GLOBAL_SMS_PROVIDER_SECRETS_JSON" "Optional" .IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $sms.secretsJson }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- $call := .Values.callProvider | default dict }}
+{{- $callProvider := trim (toString (default "" $call.provider)) }}
+{{- if $callProvider }}
+{{- $callExisting := $call.existingSecret | default dict }}
+{{- $callSecretName := trim (toString (default "" $callExisting.name)) }}
+{{- $callSecretKey := trim (toString (default "" $callExisting.secretsKey)) | default "secretsJson" }}
+
+- name: GLOBAL_CALL_PROVIDER
+  value: {{ include "oneuptime.envValue" $call.provider }}
+{{- if trim (toString (default "" $call.configJson)) }}
+
+- name: GLOBAL_CALL_PROVIDER_CONFIG_JSON
+  value: {{ include "oneuptime.envValue" $call.configJson }}
+{{- end }}
+{{- if or $callSecretName (trim (toString (default "" $call.secretsJson))) }}
+
+- name: GLOBAL_CALL_PROVIDER_SECRETS_JSON
+  {{- if $callSecretName }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $callSecretName | quote }}
+      key: {{ $callSecretKey | quote }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Values" .Values "Release" .Release "Name" "GLOBAL_CALL_PROVIDER_SECRETS_JSON" "Optional" .IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: {{ include "oneuptime.envValue" $call.secretsJson }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 The server's own email settings, set by email in the values (#7738): handed
 to every workload that runs the server's env helper as the GLOBAL_EMAIL_
 variables, which packages/Common/Types/Email/ServerEmailEnvironment.ts reads.
@@ -3126,6 +3206,7 @@ to `default`, and would render as unset - a relay again where billing is on.
 */}}
 {{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.twilio" $ }}
+{{- include "oneuptime.env.smsAndCallProviders" $ }}
 {{- include "oneuptime.env.email" $ }}
 
 {{- /*

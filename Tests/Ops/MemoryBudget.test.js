@@ -34,6 +34,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const {
   MEBIBYTE,
   SIZED_BELOW_BYTES,
@@ -137,7 +138,8 @@ function memoryFileSystem(contents, failures) {
   const given = failures || {};
   const state = { contents: contents, writes: 0 };
 
-  return {
+  // Written as WriteConfig.js writes config.env (#13029).
+  return writtenWhole({
     state: state,
     readFileSync: () => {
       if (given.read) {
@@ -152,7 +154,7 @@ function memoryFileSystem(contents, failures) {
       state.writes += 1;
       state.contents = text;
     },
-  };
+  });
 }
 
 describe("which servers get limits", () => {

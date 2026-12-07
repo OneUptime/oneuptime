@@ -51,7 +51,9 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixContextKind.IncidentOrAlertSubject,
       ],
       [CodeFixTaskType.FixPerformance, CodeFixContextKind.TaskContext],
+      [CodeFixTaskType.FixRumUx, CodeFixContextKind.TaskContext],
       [CodeFixTaskType.FixCostOptimization, CodeFixContextKind.TaskContext],
+      [CodeFixTaskType.FixLlmQuality, CodeFixContextKind.TaskContext],
     ])(
       "maps %s to %s",
       (taskType: CodeFixTaskType, expected: CodeFixContextKind) => {
@@ -284,8 +286,12 @@ describe("CodeFixTaskTypeHelper", () => {
         CodeFixTaskType.FixInfrastructureCode,
         // A service's telemetry leaks, fixed in its code in one pull request (#10367).
         CodeFixTaskType.FixSensitiveDataInTelemetry,
+        // A frontend RUM UX regression fix (#13208).
+        CodeFixTaskType.FixRumUx,
         // FinOps-to-Code IaC / Kubernetes right-sizing pull request (#13211).
         CodeFixTaskType.FixCostOptimization,
+        // Self-improving AI app golden-eval & prompt/tool/routing fix (#13210).
+        CodeFixTaskType.FixLlmQuality,
       ]);
     });
 

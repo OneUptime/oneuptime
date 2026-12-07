@@ -155,6 +155,8 @@ const Users: FunctionComponent<PageComponentProps> = (
     viewPageRoute: Route | null;
     // Their latest invitation email was not sent, on a server that sends email.
     isEmailNotSent: boolean;
+    // Sent, and their own mail server refused it (#13093).
+    isEmailBounced: boolean;
   } | null>(null);
 
   /*
@@ -535,6 +537,9 @@ const Users: FunctionComponent<PageComponentProps> = (
                 isEmailNotSent:
                   !cannotSendEmail(serverEmail) &&
                   Boolean(invitationEmailsNotSent.getNotSent(item)),
+                isEmailBounced:
+                  !cannotSendEmail(serverEmail) &&
+                  invitationEmailsNotSent.getNotSent(item)?.isBounced === true,
               });
             },
           }),
@@ -930,6 +935,7 @@ const Users: FunctionComponent<PageComponentProps> = (
                     teamMemberId: teamMember.id,
                     viewPageRoute: null,
                     isEmailNotSent: false,
+                    isEmailBounced: false,
                   });
                 } else if (emails.length > 1) {
                   Toast.success(
@@ -1087,6 +1093,7 @@ const Users: FunctionComponent<PageComponentProps> = (
         <InvitationLinkModal
           teamMemberId={invitationLinkFor.teamMemberId}
           isEmailNotSent={invitationLinkFor.isEmailNotSent}
+          isEmailBounced={invitationLinkFor.isEmailBounced}
           onClose={() => {
             const viewPageRoute: Route | null = invitationLinkFor.viewPageRoute;
             setInvitationLinkFor(null);

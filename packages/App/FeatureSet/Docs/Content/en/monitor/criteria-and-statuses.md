@@ -202,7 +202,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | An on-call policy reaches nobody right now. | **Open On-Call Policy** |
 | An on-call policy reaches nobody in a later escalation level right now. | **Open On-Call Policy** |
 | An on-call policy has repeat turned on with 0 repeats, so it stops after one pass. | **Open On-Call Policy** |
-| Someone a policy pages can't be reached: they opted out, have no verified method, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
+| Someone a policy pages can't be reached: they opted out, have no verified method, are paged only on numbers whose last pages were not delivered, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
 | SMS, calls, WhatsApp or Telegram are off in the project. | **Open Notification Channels** |
 | The project has no balance left for SMS and calls (OneUptime Cloud). | **Open Billing** |
 | The server can't send email, SMS or calls yet. | **Open Admin Dashboard**, for the server's admins |

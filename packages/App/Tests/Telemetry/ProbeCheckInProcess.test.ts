@@ -9,9 +9,9 @@ import {
 import ProbeCheckInProcess, {
   probeStartedAt,
 } from "../../FeatureSet/Telemetry/Utils/ProbeCheckInProcess";
-import ProbeRaisedLogLevel from "../../FeatureSet/Telemetry/Utils/ProbeRaisedLogLevel";
 import FleetProcessRegistry from "Common/Server/Utils/Fleet/FleetProcessRegistry";
 import logger from "Common/Server/Utils/Logger";
+import GlobalProbeReader from "Common/Server/Utils/Probe/GlobalProbeReader";
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -39,7 +39,7 @@ const DIAGNOSTICS: JSONObject = {
   uptimeSeconds: 3600,
 };
 
-let isGlobalProbe: SpyInstance<typeof ProbeRaisedLogLevel.isGlobalProbe>;
+let isGlobalProbe: SpyInstance<typeof GlobalProbeReader.isGlobalProbe>;
 let record: SpyInstance<typeof FleetProcessRegistry.record>;
 
 // Let what was scheduled and not awaited run.
@@ -51,7 +51,7 @@ const settle: () => Promise<void> = async (): Promise<void> => {
 
 beforeEach(() => {
   isGlobalProbe = jest
-    .spyOn(ProbeRaisedLogLevel, "isGlobalProbe")
+    .spyOn(GlobalProbeReader, "isGlobalProbe")
     .mockResolvedValue(true);
   record = jest
     .spyOn(FleetProcessRegistry, "record")

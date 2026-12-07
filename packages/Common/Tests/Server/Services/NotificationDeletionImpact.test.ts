@@ -324,11 +324,12 @@ function alertSeverity(id: ObjectID, name: string): AlertSeverity {
  * `methodId` is the id of the method ROW this entry describes, and every entry
  * gets its own by default because readiness emits one entry per row - a
  * responder with two verified SMS numbers is two entries, not one. The
- * deletion-impact code below still identifies the row being deleted by its
- * CHANNEL rather than by this id (see the comment on remainingVerifiedMethods),
- * so the value is never compared against anything here; giving each entry a
- * distinct one keeps the fixture honest rather than implying two rows share an
- * id. Callers that need a specific id can pass one.
+ * deletion-impact code below identifies the row being deleted by this id,
+ * and by its CHANNEL only when readiness lists no entry with it (see the
+ * comment on remainingVerifiedMethods) - which is what the tests that pass
+ * none rely on. Giving each entry a distinct one keeps the fixture honest
+ * rather than implying two rows share an id. A test that tells two rows of
+ * one channel apart (#13085) passes the deleted row's.
  */
 function method(
   methodType: ReadinessMethodType,
@@ -1709,6 +1710,132 @@ describe("reachability after the deletion", () => {
 
     expect(impact.verifiedMethodCountAfterDeletion).toBe(0);
     expect(impact.reachability).toBe(PostDeletionReachability.NotReachable);
+  });
+
+  /*
+   * #13085: a number whose last pages were not delivered reaches nobody, as
+   * readiness marks it (isUndelivered, #12946). Counted as a way to reach
+   * them, deleting their email while their only other method was such a
+   * number said they were still reachable, and warned of nothing.
+   */
+  describe("a number whose last pages were not delivered reaches nobody (#13085)", () => {
+    function undelivered(
+      methodType: ReadinessMethodType,
+      methodId?: ObjectID,
+    ): ReadinessMethod {
+      return { ...method(methodType, true, methodId), isUndelivered: true };
+    }
+
+    test("deleting the email when only such a number is left: NotReachable, and says why", async () => {
+      readinessRows = [
+        readiness({
+          status: ReadinessStatus.PartiallyReady,
+          methods: [
+            method(ReadinessMethodType.Email, true, EMAIL_METHOD_ID),
+            undelivered(ReadinessMethodType.SMS),
+          ],
+        }),
+      ];
+
+      const impact: NotificationDeletionImpact = await methodDeletionImpact(
+        ReadinessMethodType.Email,
+        EMAIL_METHOD_ID,
+      );
+
+      expect(impact.reachability).toBe(PostDeletionReachability.NotReachable);
+      // The number is still verified, and still paged.
+      expect(impact.verifiedMethodCountAfterDeletion).toBe(1);
+      expect(
+        warningsMatching(impact, "numbers whose last pages were not delivered"),
+      ).toEqual([
+        "After this, the only verified methods left on this account are numbers whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those numbers.",
+      ]);
+      expect(
+        warningsMatching(impact, "last verified notification method"),
+      ).toHaveLength(0);
+    });
+
+    test("of two numbers, deleting the one still delivered leaves the one that is not: NotReachable", async () => {
+      readinessRows = [
+        readiness({
+          status: ReadinessStatus.PartiallyReady,
+          // Listed first: the row deleted is told apart by its id, not its channel.
+          methods: [
+            undelivered(ReadinessMethodType.SMS),
+            method(ReadinessMethodType.SMS, true, SMS_METHOD_ID),
+          ],
+        }),
+      ];
+
+      const impact: NotificationDeletionImpact = await methodDeletionImpact(
+        ReadinessMethodType.SMS,
+        SMS_METHOD_ID,
+      );
+
+      expect(impact.reachability).toBe(PostDeletionReachability.NotReachable);
+      expect(impact.verifiedMethodCountAfterDeletion).toBe(1);
+    });
+
+    test("of two numbers, deleting the one not delivered leaves the one that is: as before", async () => {
+      readinessRows = [
+        readiness({
+          status: ReadinessStatus.PartiallyReady,
+          methods: [
+            method(ReadinessMethodType.SMS),
+            undelivered(ReadinessMethodType.SMS, SMS_METHOD_ID),
+          ],
+        }),
+      ];
+
+      const impact: NotificationDeletionImpact = await methodDeletionImpact(
+        ReadinessMethodType.SMS,
+        SMS_METHOD_ID,
+      );
+
+      expect(impact.reachability).toBe(
+        PostDeletionReachability.DependsOnProjectSettings,
+      );
+      expect(
+        warningsMatching(impact, "numbers whose last pages were not delivered"),
+      ).toHaveLength(0);
+    });
+
+    test("a verified email left beside such a number: still a certain yes", async () => {
+      readinessRows = [
+        readiness({
+          status: ReadinessStatus.PartiallyReady,
+          methods: [
+            method(ReadinessMethodType.SMS, true, SMS_METHOD_ID),
+            undelivered(ReadinessMethodType.WhatsApp),
+            method(ReadinessMethodType.Email),
+          ],
+        }),
+      ];
+
+      const impact: NotificationDeletionImpact = await methodDeletionImpact(
+        ReadinessMethodType.SMS,
+        SMS_METHOD_ID,
+      );
+
+      expect(impact.reachability).toBe(PostDeletionReachability.Reachable);
+    });
+
+    test("deleting a rule of somebody nothing reaches any more is not what breaks it", async () => {
+      readinessRows = [
+        readiness({
+          status: ReadinessStatus.NotReachable,
+          methods: [undelivered(ReadinessMethodType.SMS)],
+        }),
+      ];
+      ruleRows = [incidentRule(RULE_1_ID, SEV1_ID)];
+
+      const impact: NotificationDeletionImpact =
+        await ruleDeletionImpact(RULE_1_ID);
+
+      expect(impact.reachability).toBe(
+        PostDeletionReachability.AlreadyNotReachable,
+      );
+    });
   });
 });
 

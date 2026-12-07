@@ -41,6 +41,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { writtenWhole } = require("./Utils/ConfigFileSystems");
 const { execFileSync, spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 
@@ -112,8 +113,9 @@ function valueOf(contents, key) {
 
 /**
  * Copies the script, the module that marks its lines
- * (Scripts/Install/StartOutput.js) and the one that makes a browser push key
- * pair (Scripts/Install/VapidKeys.js), into a directory shaped like the
+ * (Scripts/Install/StartOutput.js), the one that makes a browser push key
+ * pair (Scripts/Install/VapidKeys.js) and the one that writes config.env
+ * (Scripts/Install/WriteConfig.js), into a directory shaped like the
  * repository root.
  */
 function copyScript(dir) {
@@ -122,7 +124,7 @@ function copyScript(dir) {
     SCRIPT_PATH,
     path.join(dir, "Scripts", "Install", "ReplacePlaceholderSecrets.js"),
   );
-  for (const file of ["StartOutput.js", "VapidKeys.js"]) {
+  for (const file of ["StartOutput.js", "VapidKeys.js", "WriteConfig.js"]) {
     fs.copyFileSync(
       path.join(path.dirname(SCRIPT_PATH), file),
       path.join(dir, "Scripts", "Install", file),
@@ -975,7 +977,8 @@ describe("a config.env it cannot read or write", () => {
         fileSystem.contents = newContents;
       },
     };
-    return fileSystem;
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(fileSystem);
   }
 
   function output() {
@@ -1262,6 +1265,55 @@ describe("auto-generating LETS_ENCRYPT_ACCOUNT_KEY when PROVISION_SSL=true", () 
     expect(result.contents).toContain(`LETS_ENCRYPT_ACCOUNT_KEY=${fakeKey}\n`);
   });
 
+  /*
+   * The line it adds ends as the file's other lines do, and the file keeps
+   * its final newline, or its lack of one (#13236): a config.env saved on
+   * Windows with no final newline was left with an LF among its CRLFs, and
+   * a lone CR at its end.
+   */
+  test.each([
+    [
+      "saved on Windows, with a final newline",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\n",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<key>\r\n",
+    ],
+    [
+      "saved on Windows, with no final newline",
+      "HOST=example.com\r\nPROVISION_SSL=true",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<key>",
+    ],
+    [
+      "saved on Windows, its last line ending in half of CRLF",
+      "HOST=example.com\r\nPROVISION_SSL=true\r",
+      "HOST=example.com\r\nPROVISION_SSL=true\r\nLETS_ENCRYPT_ACCOUNT_KEY=<key>",
+    ],
+    [
+      "with LF line endings, with no final newline",
+      "HOST=example.com\nPROVISION_SSL=true",
+      "HOST=example.com\nPROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY=<key>",
+    ],
+  ])(
+    "a config.env %s gets LETS_ENCRYPT_ACCOUNT_KEY with its own line endings",
+    (_how, input, expected) => {
+      const fakeKey = Buffer.from(
+        "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n",
+      ).toString("base64");
+      const result = replacePlaceholderSecrets(input, fakeSecret, () => {
+        return fakeKey;
+      });
+
+      expect(result.replaced).toEqual(["LETS_ENCRYPT_ACCOUNT_KEY"]);
+      expect(result.contents).toBe(expected.replace("<key>", fakeKey));
+
+      // A second run changes nothing.
+      expect(
+        replacePlaceholderSecrets(result.contents, fakeSecret, () => {
+          return "SHOULD_NOT_BE_CALLED";
+        }).contents,
+      ).toBe(result.contents);
+    },
+  );
+
   test("leaves LETS_ENCRYPT_ACCOUNT_KEY untouched when PROVISION_SSL=false", () => {
     const input = "PROVISION_SSL=false\nLETS_ENCRYPT_ACCOUNT_KEY=\n";
     const result = replacePlaceholderSecrets(input, fakeSecret, () => {
@@ -1513,7 +1565,8 @@ describe("a browser push key pair of the install's own (#12843)", () => {
         fileSystem.contents = newContents;
       },
     };
-    return fileSystem;
+    // Written as WriteConfig.js writes config.env (#13029).
+    return writtenWhole(fileSystem);
   }
 
   // npm start's step on `fileSystem`, with what it returned, logged and warned.

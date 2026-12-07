@@ -150,7 +150,7 @@ O servidor DNS da sonda não conhece o nome de host. Confira o nome, ou informe 
 :::details A perda de pacotes e o jitter estão vazios
 A sonda que executou a verificação não consegue enviar pings, então verificou a porta TCP `80`, que não mede nenhum dos dois. Execute o monitor em uma sonda com permissão para enviar ICMP.
 
-O resultado da verificação diz isso em **Verificado com**, com o motivo da sonda. Para devolver os pings a uma [sonda personalizada](/docs/probe/custom-probe), conceda ao contêiner dela `CAP_NET_RAW` ou defina `net.ipv4.ping_group_range` e depois reinicie-a; onde a rede dela bloqueia ICMP, libere o ICMP de saída a partir dela. A página da sonda mostra em **Autoverificações** se ela consegue enviar pings.
+O resultado da verificação diz isso em **Verificado com**, com o motivo da sonda. Para devolver os pings a uma [sonda personalizada](/docs/probe/custom-probe), conceda ao contêiner dela `CAP_NET_RAW` ou defina `net.ipv4.ping_group_range` e depois reinicie-a; onde a rede dela bloqueia ICMP, libere o ICMP de saída a partir dela. A página da sonda mostra em **Autoverificações** se ela consegue enviar pings. Uma sonda global é executada por quem opera o seu servidor OneUptime, não pelo seu projeto, então o resultado dela não traz o motivo: escolha outra sonda em **Configuração → Sondas e intervalo**, como uma sonda personalizada que consiga enviar pings.
 :::
 
 ## Próximos passos

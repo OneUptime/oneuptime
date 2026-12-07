@@ -1,5 +1,6 @@
 import RunCron from "../../Utils/Cron";
 import { forEachWithConcurrency } from "../../Utils/BatchedWork";
+import CronRunReport from "../../Utils/CronRunReport";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
@@ -7,6 +8,7 @@ import ObjectID from "Common/Types/ObjectID";
 import AIAgentService from "Common/Server/Services/AIAgentService";
 import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import AIAgent, {
@@ -82,7 +84,10 @@ type FlipCandidate = {
 RunCron(
   "AIAgent:UpdateConnectionStatus",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     logger.debug("Checking AIAgent:UpdateConnectionStatus", {
       service: "workers",
     });
@@ -170,6 +175,9 @@ RunCron(
     await forEachWithConcurrency<FlipCandidate>({
       items: flips,
       concurrency: AI_AGENT_STATUS_FLIP_CONCURRENCY,
+      // An agent left with the wrong status fails the run (#13052).
+      report: report,
+      what: "AI agent status changes",
       work: async (flip: FlipCandidate): Promise<void> => {
         if (!flip.aiAgent.id) {
           return;
@@ -192,6 +200,13 @@ RunCron(
         });
       },
       onError: (flip: FlipCandidate, error: unknown): void => {
+        logger.error(
+          `AIAgent:UpdateConnectionStatus: could not mark AI agent ${flip.aiAgent.id?.toString()} ${flip.newStatus}; the next run tries again.`,
+          {
+            service: "workers",
+            projectId: flip.aiAgent.projectId?.toString(),
+          },
+        );
         logger.error(error, {
           service: "workers",
           projectId: flip.aiAgent.projectId?.toString(),

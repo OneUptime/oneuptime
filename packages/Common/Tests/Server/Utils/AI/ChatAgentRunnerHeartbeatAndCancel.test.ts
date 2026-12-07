@@ -371,7 +371,11 @@ describe("ChatAgentRunner periodic heartbeat and cancellation (#13148)", () => {
 
     const { executeWithLogging, runUpdateOneBy } = installBaseSpies(pausedRun);
 
-    let capturedCall: ExtraToolCall | undefined = undefined;
+    /*
+     * The tool's callback sets it, so it is read through an object: tsc would
+     * narrow a `let` to the undefined it starts with.
+     */
+    const captured: { call?: ExtraToolCall | undefined } = {};
     let finishApprovedTool: (() => void) | undefined = undefined;
 
     const approvedTool: ChatExtraTool = {
@@ -386,7 +390,7 @@ describe("ChatAgentRunner periodic heartbeat and cancellation (#13148)", () => {
         _args: JSONObject,
         call?: ExtraToolCall | undefined,
       ): Promise<ToolCallOutcome> => {
-        capturedCall = call;
+        captured.call = call;
 
         await new Promise<void>((resolve: () => void) => {
           finishApprovedTool = resolve;
@@ -424,9 +428,9 @@ describe("ChatAgentRunner periodic heartbeat and cancellation (#13148)", () => {
     }
 
     expect(finishApprovedTool).toBeDefined();
-    expect(capturedCall?.isApprovedByPerson).toBe(true);
-    expect(capturedCall?.runDeadlineAtMs).toBeGreaterThan(Date.now());
-    expect(capturedCall?.signal).toBeDefined();
+    expect(captured.call?.isApprovedByPerson).toBe(true);
+    expect(captured.call?.runDeadlineAtMs).toBeGreaterThan(Date.now());
+    expect(captured.call?.signal).toBeDefined();
 
     jest.advanceTimersByTime(13 * CHAT_RUN_HEARTBEAT_INTERVAL_IN_MS);
     await flushMicrotasks();

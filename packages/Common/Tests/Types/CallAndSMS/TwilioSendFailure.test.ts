@@ -224,3 +224,17 @@ describe("whose an SMS not delivered is, by Twilio's code", () => {
     },
   );
 });
+
+describe("an SMS the carriers where it was going refused (#13031)", () => {
+  test("30034, 30032 and 30007 are the carriers' where it was going", () => {
+    for (const code of [30034, "30032", "30007", "030034"]) {
+      expect(TwilioSendFailure.isBoundToDestination(code)).toBe(true);
+    }
+  });
+
+  test("the number's or the account's, one recipient's, or none, are not", () => {
+    for (const code of [30001, "30002", 30003, 30008, 20003, null, undefined]) {
+      expect(TwilioSendFailure.isBoundToDestination(code)).toBe(false);
+    }
+  });
+});

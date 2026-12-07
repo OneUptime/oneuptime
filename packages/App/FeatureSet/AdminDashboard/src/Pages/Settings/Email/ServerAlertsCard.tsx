@@ -54,11 +54,12 @@ import React, {
  * The banner says "Email is failing" to whoever opens the product; this is
  * for when nobody does. A worker job tells master admins when one of the
  * things listed under the choices stops working, once a day while it
- * stays so, and once more when it is right again - by a push to their own
- * devices, by an SMS to the number given here, by the Admin Notification
- * Email above and, when none of those took it, by each master admin's own
- * email. Never through the channel that stopped, never to a project
- * member, at most once an hour. Push is on until turned off on a
+ * stays so, and once more as soon as it is right again (#13065) - by a
+ * push to their own devices, by an SMS to the number given here, by the
+ * Admin Notification Email above and, when none of those took it, by each
+ * master admin's own email. Never through the channel that stopped, never
+ * to a project member, and a stop within an hour of the last message about
+ * the thing waits for that hour. Push is on until turned off on a
  * self-hosted server; OneUptime Cloud sends nothing until its operator
  * chooses.
  *
@@ -120,7 +121,7 @@ export const SERVER_ALERTS_COPY: {
   title: translationKey("Outage Notifications"),
   // Every subject has a sentence in the list below (#12804): this names none.
   description: translationKey(
-    "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and once it works again: never through the channel that stopped, at most once an hour.",
+    "Master admins are told when anything listed below stops working on this server, once a day while it lasts, and as soon as it works again: never through the channel that stopped.",
   ),
   editButton: translationKey("Edit Outage Notifications"),
   phoneTitle: translationKey("Text This Number"),
@@ -229,8 +230,9 @@ export const SERVER_ALERTS_COPY: {
     [ServerAlertSubject.ClickhouseDisk]: translationKey(
       "ClickHouse's disk is almost full, and has room again.",
     ),
+    // Scheduled backups that stop are told too, with why (#13089).
     [ServerAlertSubject.Backups]: translationKey(
-      "A backup fails, or none is made for a week, and backups work again.",
+      "A backup fails, none is made for a week, or scheduled backups stop, and backups work again.",
     ),
     [ServerAlertSubject.HealthFindings]: translationKey(
       "OneUptime Health finds anything else to fix: once it is found, once a day while it stays, and once it is fixed.",

@@ -263,7 +263,7 @@ Die Einstellungen der Slack-App gehören dem Server. Funktionieren sie nicht meh
 | Slack weist die Client-ID oder das Secret der Slack-App ab | Slack hat eine Verbindung mit `invalid_client_id` oder `bad_client_secret` beantwortet, daher kann kein Projekt Slack verbinden, und niemand kann sich damit anmelden. Kopieren Sie **Client ID** und **Client Secret** erneut (das neue, falls Sie es neu erzeugt haben), setzen Sie `SLACK_APP_CLIENT_ID` und `SLACK_APP_CLIENT_SECRET` und wenden Sie die Konfiguration an. Der Befund verschwindet bei der nächsten Verbindung, die abgeschlossen wird. |
 | Die App Slack ist nur teilweise eingerichtet | Einige der drei Einstellungen sind gesetzt, andere nicht. Setzen Sie alle drei, wie unter [Umgebungsvariablen](#umgebungsvariablen). |
 
-Bis Slack dem Server eine Anfrage sendet, etwa nach einem Klick auf eine Schaltfläche, meldet die Server-Einrichtung, dass die App noch nicht geprüft ist, und eine Änderung ihrer Einstellungen startet die Prüfung neu. Eine Anfrage mit fehlender, fehlerhafter oder veralteter Signatur wird wie bisher abgewiesen und nie gezählt.
+Bis Slack dem Server eine Anfrage sendet, etwa nach einem Klick auf eine Schaltfläche, meldet die Server-Einrichtung, dass die App noch nicht geprüft ist, und eine Änderung ihrer Einstellungen startet die Prüfung neu. Eine Anfrage mit fehlender, fehlerhafter oder veralteter Signatur wird wie bisher abgewiesen und nie gezählt. Eine Anfrage, deren Signatur nicht übereinstimmt, zählt nur, wenn ein Projekt auf diesem Server mit dem Slack-Workspace oder der Organisation verbunden ist, für die sie bestimmt ist: Eine solche Anfrage kann jeder an den Server senden.
 
 ### Weitere Probleme
 

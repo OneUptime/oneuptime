@@ -5,6 +5,7 @@ const fs = require("fs");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { lastAssignmentOf } = require("./EditConfig");
 const { listed, gigabytes } = require("./StartOutput");
+const { writeFileAtomically } = require("./WriteConfig");
 
 /*
  * WHY
@@ -1204,7 +1205,9 @@ const applyMemoryBudget = (options) => {
     result = sizeMemoryBudget(contents, options.memoryBytes, { mode: mode });
 
     if (result.contents !== contents) {
-      fileSystem.writeFileSync(options.path, result.contents);
+      writeFileAtomically(options.path, result.contents, {
+        fileSystem: fileSystem,
+      });
     }
   } catch (error) {
     return {

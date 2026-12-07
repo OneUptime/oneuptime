@@ -51,6 +51,10 @@ const {
 } = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
 const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
+const { USERS, othersConfig, fullDisk } = require("./Utils/ConfigFileSystems");
+
+// root reads every file: only another user can see a file it may not read.
+const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const INSTALL_DIR = path.join(REPO_ROOT, "Scripts", "Install");
@@ -67,6 +71,15 @@ const ADDED_SETTINGS = expect.stringMatching(
   /^ {2}✓ Added \d+ settings config\.example\.env gained to config\.env, each with its default and the comment that explains it: [A-Z0-9_, ]+ and [A-Z0-9_]+\. Your own values stay\.$/,
 );
 
+// The copy of config.env an update that changed it keeps (#13029).
+const BACKUP_KEPT = expect.stringMatching(
+  /^ {2}✓ config\.env as it was before this update: config\.env\.bak-\d{8}-\d{6}(-\d+)?\.$/,
+);
+const backupsIn = (directory) => {
+  return fs.readdirSync(directory).filter((name) => {
+    return name.startsWith("config.env.bak-");
+  });
+};
 const HEAD = "a".repeat(40);
 const LATEST = "b".repeat(40);
 const PIN = "node ./Scripts/Install/ReplaceValueInConfig.js APP_TAG";
@@ -245,9 +258,13 @@ async function runUpdate(directory, options) {
       typeof given.preUpgradeBackup === "function"
         ? given.preUpgradeBackup(git)
         : given.preUpgradeBackup,
-    // npm run upgrade's heading and checks (Upgrade.js, #12894).
+    // npm run upgrade's heading, name and checks (Upgrade.js, #12894).
     heading: given.heading,
+    command: given.command,
     beforeChanges: given.beforeChanges,
+    // A config.env as another user sees it (#13038): a file system and a user of the test's own.
+    fileSystem: given.fileSystem,
+    uid: given.uid,
     argv: given.argv || [],
     env: given.env || {},
     // A release bundle's (#12978): this server's processor, and Docker's load.
@@ -1003,10 +1020,11 @@ describe("run: the release that runs, not the checkout, is where an update start
       expect(commands[commands.length - 1]).toBe(
         `merge --ff-only --quiet ${LATEST}`,
       );
-      expect(result.out.lines.slice(-3)).toEqual([
+      expect(result.out.lines.slice(-4)).toEqual([
         "  ✓ Pre-update PostgreSQL backup completed.",
         "  ✓ Pulled the latest release.",
         ADDED_SETTINGS,
+        BACKUP_KEPT,
       ]);
     });
   });
@@ -2543,6 +2561,253 @@ describe("merging config.env", () => {
 });
 
 /*
+ * #13038: config.env is its owner's alone (mode 600, #12881). Run by another
+ * user, npm run update read it as empty - no APP_TAG, so neither the channel
+ * nor the edition - moved the checkout, then stopped on a raw EACCES at the
+ * merge: the checkout on the new release, config.env on the old one.
+ */
+describe("a config.env this user cannot read (#13038)", () => {
+  const CONFIG = "APP_TAG=enterprise-release\nHOST=oneuptime.example.com\n";
+
+  test("another user's: says whose it is and what to run, before anything is fetched or moved", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: othersConfig(directory),
+        uid: USERS.bob,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines).toEqual([
+        "Updating OneUptime:",
+        "  ✗ config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it. Nothing was updated or restarted, and the checkout is where it was.",
+        "    Run npm run update as alice, or make config.env yours: sudo chown bob config.env",
+      ]);
+      expect(result.git.commands()).toEqual([]);
+      expect(result.backups).toEqual([]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        CONFIG,
+      );
+    });
+  });
+
+  test("npm run upgrade's: names npm run upgrade, under its own heading", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: othersConfig(directory),
+        uid: USERS.bob,
+        heading: false,
+        command: "npm run upgrade",
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines).toEqual([
+        "  ✗ config.env is here, but bob cannot read it: it belongs to alice, with mode 600. It holds OneUptime's passwords and keys, so only its owner reads it. Nothing was updated or restarted, and the checkout is where it was.",
+        "    Run npm run upgrade as alice, or make config.env yours: sudo chown bob config.env",
+      ]);
+      expect(result.git.commands()).toEqual([]);
+    });
+  });
+
+  // root reads it whatever its mode.
+  (IS_ROOT ? test.skip : test)(
+    "this user's own, with a mode that lets nobody read it: says how to read it again",
+    () => {
+      return inWorkspace("18.3.0", CONFIG, async (directory) => {
+        const configPath = path.join(directory, "config.env");
+
+        fs.chmodSync(configPath, 0o000);
+
+        try {
+          const result = await runUpdate(directory, {
+            running: "18.3.0",
+            rules: behindUpstream("18.4.0"),
+          });
+
+          expect(result.code).toBe(1);
+          expect(result.out.lines).toEqual([
+            "Updating OneUptime:",
+            "  ✗ config.env is here, but its mode, 000, lets nobody read it. Nothing was updated or restarted, and the checkout is where it was.",
+            "    Run chmod 600 config.env: then only you can.",
+          ]);
+          expect(moved(result.git)).toEqual([]);
+        } finally {
+          fs.chmodSync(configPath, 0o600);
+        }
+
+        expect(fs.readFileSync(configPath, "utf8")).toBe(CONFIG);
+      });
+    },
+  );
+
+  test("one it can read goes on to move the checkout and merge config.env", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+      });
+
+      expect(result.code).toBe(0);
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+    });
+  });
+});
+
+/*
+ * #13029: npm run update wrote config.env over itself, so a disk that
+ * filled up on the way - or an update stopped halfway - left it cut short,
+ * or empty, with every password and key it held.
+ */
+describe("config.env, written whole or not at all (#13029)", () => {
+  const CONFIG = "APP_TAG=release\nHOST=oneuptime.example.com\n";
+  const RELEASE = {
+    running: "16.0.0",
+    rules: [
+      ["rev-parse --verify", answer(`${"c".repeat(40)}\n`)],
+      ["show", answer(JSON.stringify({ version: "17.3.0" }))],
+    ],
+    env: { ONEUPTIME_UPDATE_TO: "17.3.0", ONEUPTIME_SKIP_BACKUP: "true" },
+  };
+  const leftOver = (directory) => {
+    return fs.readdirSync(directory).filter((name) => {
+      return /^config\.env\.(tmp|bak)-/.test(name);
+    });
+  };
+
+  test("an update that changes it twice, APP_TAG and then the settings, keeps one copy of it as the update found it, private as it is", () => {
+    return inWorkspace("16.0.0", CONFIG, async (directory) => {
+      const configPath = path.join(directory, "config.env");
+
+      fs.chmodSync(configPath, 0o600);
+
+      const result = await runUpdate(directory, RELEASE);
+      const copies = backupsIn(directory);
+      const settings = readSettings(fs.readFileSync(configPath, "utf8"));
+
+      expect(result.code).toBe(0);
+      expect(copies).toHaveLength(1);
+      expect(fs.readFileSync(path.join(directory, copies[0]), "utf8")).toBe(
+        CONFIG,
+      );
+      expect(fs.statSync(path.join(directory, copies[0])).mode & 0o777).toBe(
+        0o600,
+      );
+      expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+      expect(settings.get("APP_TAG")).toBe("17.3.0");
+      expect(settings.get("HOST")).toBe("oneuptime.example.com");
+      expect(settings.get("ONEUPTIME_HTTP_PORT")).toBe("80");
+      expect(result.out.lines.slice(-1)).toEqual([
+        `  ✓ config.env as it was before this update: ${copies[0]}.`,
+      ]);
+    });
+  });
+
+  test("an update that changes nothing in it keeps no copy, so copies do not pile up", () => {
+    return inWorkspace("18.3.0", TEMPLATE, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+      });
+
+      expect(result.code).toBe(0);
+      expect(leftOver(directory)).toEqual([]);
+      expect(result.out.lines).not.toContainEqual(BACKUP_KEPT);
+    });
+  });
+
+  test("a full disk: config.env is as it was, nothing of the write is left, and it says why and what to run", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const disk = fullDisk();
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: disk,
+      });
+
+      expect(result.code).toBe(1);
+      expect(disk.failed).toBe(1);
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+      expect(result.out.lines.slice(-2)).toEqual([
+        "  ✗ config.env could not be changed, so it is as it was: the disk it is on is full (ENOSPC). The checkout has moved, and nothing was pulled or restarted.",
+        "    Free up space on that disk, then run npm run update again.",
+      ]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        CONFIG,
+      );
+      expect(leftOver(directory)).toEqual([]);
+    });
+  });
+
+  test("a disk that fills up after APP_TAG was set: config.env has it, is otherwise as it was, and the copy is kept", () => {
+    return inWorkspace("16.0.0", CONFIG, async (directory) => {
+      const disk = fullDisk({ room: 2 });
+      const result = await runUpdate(
+        directory,
+        Object.assign({}, RELEASE, { fileSystem: disk }),
+      );
+      const copies = backupsIn(directory);
+
+      expect(result.code).toBe(1);
+      expect(disk.failed).toBe(1);
+      expect(result.out.lines.slice(-2)).toEqual([
+        "  ✗ config.env has APP_TAG 17.3.0 now, but could not take the rest of this update's changes, so it is otherwise as it was: the disk it is on is full (ENOSPC). The checkout is at 17.3.0 now, and nothing was pulled or restarted.",
+        "    Free up space on that disk, then run npm run update again.",
+      ]);
+      expect(fs.readFileSync(path.join(directory, "config.env"), "utf8")).toBe(
+        "APP_TAG=17.3.0\nHOST=oneuptime.example.com\n",
+      );
+      expect(copies).toHaveLength(1);
+      expect(fs.readFileSync(path.join(directory, copies[0]), "utf8")).toBe(
+        CONFIG,
+      );
+      expect(leftOver(directory)).toEqual(copies);
+    });
+  });
+
+  test("npm run upgrade's: names npm run upgrade", () => {
+    return inWorkspace("18.3.0", CONFIG, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.3.0",
+        rules: behindUpstream("18.4.0"),
+        fileSystem: fullDisk(),
+        heading: false,
+        command: "npm run upgrade",
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "    Free up space on that disk, then run npm run upgrade again.",
+      ]);
+    });
+  });
+
+  test("without config.env, a release's makes it whole from config.example.env, private, or not at all", () => {
+    return inWorkspace("16.0.0", null, async (directory) => {
+      const result = await runUpdate(
+        directory,
+        Object.assign({}, RELEASE, { fileSystem: fullDisk() }),
+      );
+
+      expect(result.code).toBe(1);
+      expect(fs.existsSync(path.join(directory, "config.env"))).toBe(false);
+      expect(leftOver(directory)).toEqual([]);
+
+      const made = await runUpdate(directory, RELEASE);
+      const configPath = path.join(directory, "config.env");
+
+      expect(made.code).toBe(0);
+      expect(fs.statSync(configPath).mode & 0o077).toBe(0);
+      expect(
+        readSettings(fs.readFileSync(configPath, "utf8")).get("APP_TAG"),
+      ).toBe("17.3.0");
+    });
+  });
+});
+
+/*
  * #12836: config.env is a full copy of an older config.example.env, so a
  * default a release changed on purpose stayed at the old value, as if
  * someone had chosen it, and nothing said so.
@@ -2612,21 +2877,85 @@ describe("defaults a release changed on purpose (#12836)", () => {
     });
   });
 
-  test("a value no release shipped is left as it is, and named where OneUptime reads it as the old default", () => {
+  /*
+   * The merge adds each setting config.env lacks with the comment above it
+   * in config.example.env, so config.env holds nearly every comment of the
+   * template afterwards: one that starts with "npm run update" is no note of
+   * a changed default (#13071). The note is the comment npm run update
+   * writes, which it reads back as isChangedBefore does.
+   */
+  const TEMPLATE_WITH_UPDATE_COMMENT = TEMPLATE.replace(
+    /^ONEUPTIME_COMPOSE_OVERLAY=$/m,
+    "# npm run update and every other npm script add it to docker-compose.yml\nONEUPTIME_COMPOSE_OVERLAY=",
+  );
+
+  const changeNotesOf = (contents, key) => {
+    return contents.split("\n").filter((line) => {
+      return new RegExp(
+        `^\\s*#.*npm run update( to \\S+)? changed ${key} from `,
+      ).test(line);
+    });
+  };
+
+  test("a template comment that starts with npm run update is there to be merged", () => {
+    expect(TEMPLATE_WITH_UPDATE_COMMENT).not.toBe(TEMPLATE);
+  });
+
+  test.each([
+    ["config.example.env", TEMPLATE],
+    [
+      "a config.example.env with a comment that starts with npm run update",
+      TEMPLATE_WITH_UPDATE_COMMENT,
+    ],
+  ])(
+    "a value no release shipped is left as it is, and named where OneUptime reads it as the old default (%s)",
+    (_name, template) => {
+      return inWorkspace(
+        "18.4.0",
+        "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+        (directory) => {
+          const out = logger();
+
+          fs.writeFileSync(
+            path.join(directory, "config.example.env"),
+            template,
+          );
+          mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
+
+          // Its line, with nothing written above it: what the merge added comes after.
+          expect(
+            contentsIn(directory).startsWith(
+              "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+            ),
+          ).toBe(true);
+          expect(
+            changeNotesOf(
+              contentsIn(directory),
+              "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+            ),
+          ).toEqual([]);
+          expect(out.lines.slice(-1)).toEqual([
+            "  ! TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To take the new default, set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+          ]);
+        },
+      );
+    },
+  );
+
+  test("the note the check looks for is the one npm run update writes", () => {
     return inWorkspace(
       "18.4.0",
-      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
+      "HOST=oneuptime.example.com\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
       (directory) => {
-        const out = logger();
+        mergeConfig({ cwd: directory, log: () => {}, release: "18.4.0" });
 
-        mergeConfig({ cwd: directory, log: out.log, release: "18.4.0" });
-
-        expect(contentsIn(directory)).toContain(
-          "\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=0\n",
-        );
-        expect(contentsIn(directory)).not.toContain("# npm run update");
-        expect(out.lines.slice(-1)).toEqual([
-          "  ! TELEMETRY_WAIT_FOR_ASYNC_INSERT in config.env is 0, which OneUptime reads as false, the default up to OneUptime 18.0.0. OneUptime ships true now: ClickHouse acknowledges telemetry, audit log entries and metrics once it has stored them, so a write it refuses is retried, not lost. To take the new default, set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in config.env. To keep 0, add ONEUPTIME_KEEP_OLD_DEFAULTS=TELEMETRY_WAIT_FOR_ASYNC_INSERT to config.env.",
+        expect(
+          changeNotesOf(
+            contentsIn(directory),
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+          ),
+        ).toEqual([
+          "# npm run update to 18.4.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:",
         ]);
       },
     );

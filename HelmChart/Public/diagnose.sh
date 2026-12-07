@@ -1430,6 +1430,17 @@ MIGRATE_JOB_STATE=""
 MIGRATE_JOB_LINE=""
 MIGRATE_JOB_LAST=""
 
+# From the same log: "yes" when the Job refused the upgrade as it skips a
+# major version (#12864), and the major versions its refusal says to take
+# in turn ("v16 -> v17 -> v18"), when it says them. Run again, the same
+# upgrade is refused again.
+MIGRATE_JOB_REFUSED=""
+MIGRATE_JOB_MAJOR_STEPS=""
+
+# How the migrate Job's refusal of such an upgrade starts
+# (packages/Common/Server/Utils/Database/MigratedVersion.ts).
+MAJOR_SKIP_REFUSAL_WORDS='Refusing to skip multiple major versions'
+
 # What OneUptime's pods log while they wait for the migrations of their
 # release (SchemaMigrationWait, ClickhouseSchemaSyncWait), and when they give
 # up waiting.
@@ -1473,6 +1484,15 @@ migrate_rerun_words() {
   printf '%s' "$(kubectl_words) -n $NAMESPACE delete $jobs, then helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $(chart_version_of "${1:-}") --reset-then-reuse-values${KUBE_CONTEXT:+ --kube-context $KUBE_CONTEXT}. Under Argo CD, delete the Job and sync."
 }
 
+# What to do about an upgrade the migrate Job refused as it skips a major
+# version (#12864), as OneUptime Health says it (#13116): the same upgrade
+# is refused again, so the major versions are taken in turn, each with the
+# latest chart of its own. $1 = the major versions the Job's log names, or
+# empty.
+major_steps_words() {
+  printf '%s' "Upgrade one major version at a time${1:+ ($1)}, with the latest chart of each in turn: helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version <chart version> --reset-then-reuse-values${KUBE_CONTEXT:+ --kube-context $KUBE_CONTEXT}, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade."
+}
+
 check_rollout() {
   section "Upgrade rollout"
   check_migrate_job
@@ -1483,11 +1503,14 @@ check_rollout() {
 # pods in phase $2, when given - printed under its finding. The line that
 # says why it failed, the last of its error lines that is more than a
 # heading ("Migrate failed:"), goes in MIGRATE_JOB_LINE, and its last line
-# in MIGRATE_JOB_LAST.
+# in MIGRATE_JOB_LAST. A refusal to skip a major version sets
+# MIGRATE_JOB_REFUSED and MIGRATE_JOB_MAJOR_STEPS.
 migrate_job_log() {
-  local job="$1" phase="${2:-}" pods pod log
+  local job="$1" phase="${2:-}" pods pod log refusal
   MIGRATE_JOB_LINE=""
   MIGRATE_JOB_LAST=""
+  MIGRATE_JOB_REFUSED=""
+  MIGRATE_JOB_MAJOR_STEPS=""
   pods=$(kc get pods -l "job-name=$job" \
     -o jsonpath='{range .items[*]}{.metadata.creationTimestamp}|{.metadata.name}|{.status.phase}{"\n"}{end}' \
     2>/dev/null)
@@ -1520,6 +1543,11 @@ migrate_job_log() {
   MIGRATE_JOB_LINE=$(printf '%s\n' "$log" | strip_log_prefix | grep -iE "$ERROR_WORDS" \
     | grep -vE '^[[:space:]]+at |:[[:space:]]*$' | tail -n 1 | log_message)
   MIGRATE_JOB_LAST=$(printf '%s\n' "$log" | strip_log_prefix | tail -n 1 | log_message)
+  refusal=$(printf '%s\n' "$log" | grep -F -- "$MAJOR_SKIP_REFUSAL_WORDS" | tail -n 1)
+  if [ -n "$refusal" ]; then
+    MIGRATE_JOB_REFUSED="yes"
+    MIGRATE_JOB_MAJOR_STEPS=$(printf '%s\n' "$refusal" | sed -n -E 's/.*one major version at a time \((v[0-9]+( -> v[0-9]+)+)\).*/\1/p' | head -n 1)
+  fi
 }
 
 # The newest migrate Job (app=<release>-migrate), which applies the
@@ -1530,6 +1558,8 @@ check_migrate_job() {
   local jobs newest
   MIGRATE_JOB_NAME=""
   MIGRATE_JOB_STATE=""
+  MIGRATE_JOB_REFUSED=""
+  MIGRATE_JOB_MAJOR_STEPS=""
   if ! jobs=$(kc get jobs -l "app=${RELEASE}-migrate" \
       -o jsonpath='{range .items[*]}{.metadata.creationTimestamp}|{.metadata.name}|{.status.startTime}|{.status.completionTime}|{.status.failed}|{.metadata.annotations.helm\.sh/hook}|{.spec.template.spec.containers[0].image}|{range .status.conditions[?(@.status=="True")]}{.type}={.reason};{end}{"\n"}{end}' \
       2>"$KUBE_ERR_FILE"); then
@@ -1572,7 +1602,9 @@ check_migrate_job() {
       reason=$(printf '%s\n' ";$conditions" | sed -n -e 's/.*;Failed=\([^;]*\);.*/\1/p' -e 's/.*;FailureTarget=\([^;]*\);.*/\1/p' | head -n 1)
       crit "The migrate Job $job failed${reason:+ ($reason)}: the upgrade stopped at its migrations"
       migrate_job_log "$job"
-      local fix="Fix what the migration's error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job."
+      # A refusal to skip a major version is kept as well (#13116); an
+      # error the Job could not write to PostgreSQL is in its log alone.
+      local fix="Fix what the error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job, unless the Job could not reach PostgreSQL."
       if [ "$reason" = "DeadlineExceeded" ]; then
         fix="It ran longer than migrate.activeDeadlineSeconds lets it: raise that, or take it out of your values."
       fi
@@ -1582,9 +1614,16 @@ check_migrate_job() {
       if [ -n "$hook" ]; then
         stopped="so helm stopped the upgrade at its migrations (a $hook hook, migrate.hook: true), before the new release's pods rolled out"
       fi
+      # Refused as it skips a major version (#12864): run again, the same
+      # upgrade is refused again, so its fix takes the major versions in turn.
+      local action
+      action="$fix Then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$image" "$job")"
+      if [ -n "$MIGRATE_JOB_REFUSED" ]; then
+        action="It refused the upgrade before it migrated anything, as it skips a major version, and refuses it again each time it runs. $(major_steps_words "$MIGRATE_JOB_MAJOR_STEPS")"
+      fi
       add_finding "CRIT" "migrate-job-failed" "job/$job" \
         "The migrate Job $job failed${reason:+ ($reason)}, $stopped${MIGRATE_JOB_LINE:+. Its log says: $MIGRATE_JOB_LINE}" \
-        "$fix Then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$image" "$job")"
+        "$action"
       ;;
     *";Complete="*)
       MIGRATE_JOB_STATE="Complete"
@@ -1606,9 +1645,14 @@ check_migrate_job() {
       elif [ "$failed" -gt 0 ]; then
         warn "A pod of the migrate Job $job failed ($tries), and the Job tries again"
         migrate_job_log "$job" "Failed"
+        local action
+        action="Each try runs the migrations that are left, up to migrate.backoffLimit tries. An error that comes back the same way each time will not go away by itself: fix what it names, then run the migrate Job again: $(migrate_rerun_words "$image" "$job")"
+        if [ -n "$MIGRATE_JOB_REFUSED" ]; then
+          action="It refuses the upgrade before it migrates anything, as it skips a major version, and each of its tries, up to migrate.backoffLimit, refuses it again. $(major_steps_words "$MIGRATE_JOB_MAJOR_STEPS")"
+        fi
         add_finding "WARN" "migrate-job-retrying" "job/$job" \
           "The migrate Job $job is trying its migrations again: its pods failed $tries${MIGRATE_JOB_LINE:+. Its log says: $MIGRATE_JOB_LINE}" \
-          "Each try runs the migrations that are left, up to migrate.backoffLimit tries. An error that comes back the same way each time will not go away by itself: fix what it names, then run the migrate Job again: $(migrate_rerun_words "$image" "$job")"
+          "$action"
       else
         if [ -n "$ran" ]; then
           info "The migrate Job $job has run for $(span_words "$ran"): the new release's pods wait for its migrations."
@@ -1767,13 +1811,16 @@ check_deployment_rollouts() {
     fi
 
     severity="CRIT"
-    if [ "$MIGRATE_JOB_STATE" = "Running" ]; then
+    if [ -n "$MIGRATE_JOB_REFUSED" ]; then
+      # Whether it failed or tries again, it refuses the same upgrade (#12864).
+      action="The migrate Job $MIGRATE_JOB_NAME refused this upgrade, as it skips a major version, so the migrations these pods wait for never run: take the major versions in turn, as its finding says."
+    elif [ "$MIGRATE_JOB_STATE" = "Running" ]; then
       severity="WARN"
       action="The new pods start once the migrate Job $MIGRATE_JOB_NAME has applied the migrations they wait for, and the old ones serve until then. Follow it: $(kubectl_words) -n $NAMESPACE logs -f job/$MIGRATE_JOB_NAME"
     elif [ "$MIGRATE_JOB_STATE" = "Failed" ]; then
       action="The migrate Job $MIGRATE_JOB_NAME failed (its finding says why): fix what its error names, then run it again as that finding says. The new pods start once the migrations they wait for are applied."
     elif [ -n "$wait_line" ]; then
-      action="The new pods wait for migrations, and no migrate Job is running to apply them. See OneUptime Health > Migrations for a migration that failed, then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$new_image")"
+      action="The new pods wait for migrations, and no migrate Job is running to apply them. See OneUptime Health > Migrations for a migration that failed, then run the migrate Job again (restarting pods does not): $(migrate_rerun_words "$new_image") If it says the migrate Job refused the upgrade as it skips a major version, take the major versions in turn instead: the same upgrade is refused again."
     else
       if [ -n "$stalled_pod" ]; then
         action="Read why the new pods are not ready: $(kubectl_words) -n $NAMESPACE describe pod $stalled_pod, and its log."

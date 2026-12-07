@@ -52,10 +52,22 @@ describe("FixProductionCheckHelper.forTaskType", () => {
     ).toBe(FixProductionCheck.TelemetryLeak);
   });
 
+  test("a frontend RUM UX fix is watched as RumUx (#13208)", () => {
+    expect(FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixRumUx)).toBe(
+      FixProductionCheck.RumUx,
+    );
+  });
+
   test("a FinOps-to-Code right-sizing pull request is watched as a cost optimization (#13211)", () => {
     expect(
       FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixCostOptimization),
     ).toBe(FixProductionCheck.CostOptimization);
+  });
+
+  test("an AI app golden-eval and prompt/tool/routing fix pull request is watched as an LLM quality check (#13210)", () => {
+    expect(
+      FixProductionCheckHelper.forTaskType(CodeFixTaskType.FixLlmQuality),
+    ).toBe(FixProductionCheck.LlmQuality);
   });
 
   test("the rest are not watched", () => {
@@ -68,7 +80,9 @@ describe("FixProductionCheckHelper.forTaskType", () => {
       CodeFixTaskType.ImproveTracing,
       CodeFixTaskType.FixInfrastructureCode,
       CodeFixTaskType.FixSensitiveDataInTelemetry,
+      CodeFixTaskType.FixRumUx,
       CodeFixTaskType.FixCostOptimization,
+      CodeFixTaskType.FixLlmQuality,
     ];
 
     for (const taskType of Object.values(CodeFixTaskType)) {
@@ -125,7 +139,9 @@ describe("FixProductionCheckHelper.fromDatabaseValue", () => {
       "Profile",
       "LogPattern",
       "MetricHealth",
+      "RumUx",
       "CostOptimization",
+      "LlmQuality",
     ]);
   });
 });
@@ -188,6 +204,26 @@ describe("FixProductionCheckHelper.forInsightType", () => {
     ]) {
       expect(FixProductionCheckHelper.forInsightType(metricType)).toBe(
         FixProductionCheck.MetricHealth,
+      );
+    }
+
+    for (const llmType of [
+      AIInsightType.LlmBadAnswerSpike,
+      AIInsightType.LlmToolLoop,
+      AIInsightType.LlmCostRegression,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(llmType)).toBe(
+        FixProductionCheck.LlmQuality,
+      );
+    }
+
+    for (const rumUxType of [
+      AIInsightType.RumFrustrationSpike,
+      AIInsightType.RumWebVitalsRegression,
+      AIInsightType.ProductFunnelDrop,
+    ]) {
+      expect(FixProductionCheckHelper.forInsightType(rumUxType)).toBe(
+        FixProductionCheck.RumUx,
       );
     }
   });

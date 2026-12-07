@@ -1,0 +1,135 @@
+# 에어갭 환경 SMS 및 통화
+
+아웃바운드 인터넷 연결이 전혀 없는 에어갭, 기밀 또는 제한된 프라이빗 네트워크 안에서 온콜 SMS, 호출기, 대화형 음성 통화 알림을 운영하세요. OneUptime에는 온프레미스 셀룰러 모뎀, 통신사 SMSC, 병원 호출기, 로컬 SIP PBX를 위한 네이티브 프로토콜이 내장되어 있습니다.
+
+:::cards
+- [아키텍처](#아키텍처): 클라우드 API 없이 오프라인 SMS와 음성 통화가 온콜 담당자에게 전달되는 방식.
+- [하드웨어 SMS 게이트웨이](#하드웨어-sms-게이트웨이): SMSEagle 또는 Teltonika RUTOS 셀룰러 라우터를 통해 SMS와 통화를 보냅니다.
+- [네이티브 SMPP v3.4](#네이티브-smpp-v34): TCP 또는 TLS로 내부 또는 통신사 SMSC에 직접 연결합니다.
+- [네이티브 SNPP 호출기](#네이티브-snpp-호출기): RFC 1861 온프레미스 호출 단말기를 통해 담당자를 호출합니다.
+- [오프라인 SIP Voice Gateway](#오프라인-sip-voice-gateway): Wazo Platform, Asterisk, FreePBX, Cisco CUCM 또는 Avaya를 통해 대화형 DTMF 통화를 겁니다.
+:::
+
+## 아키텍처
+
+에어갭 네트워크에서 OneUptime은 오프라인 SMS 또는 호출기 전송 방식과 독립형 **SIP Voice Gateway** 컨테이너(`oneuptime/sip-voice-gateway`)를 결합합니다. 모든 네트워크 홉은 프라이빗 LAN 또는 VPC 내부에 머물며, 모든 음성 합성은 Piper ONNX 또는 eSpeak-NG로 로컬에서 실행됩니다.
+
+```mermaid title="에어갭 환경 SMS 및 음성 알림"
+flowchart TB
+    App["OneUptime 앱"]
+    Smpp["SMPP SMSC 또는<br/>SMSEagle 모뎀"]
+    SipGw["SIP 음성 게이트웨이<br/>오프라인 Piper TTS"]
+    Pbx["온프레미스 SIP PBX<br/>Asterisk 또는 CUCM"]
+    Phone["온콜 전화<br/>SMS 및 음성"]
+    App -->|"SMPP 또는 HTTP"| Smpp
+    App -->|"서명된 HTTP"| SipGw
+    SipGw -->|"SIP 및 G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## 하드웨어 SMS 게이트웨이
+
+**HTTP 템플릿** 공급자를 사용하면 HTTP 또는 프라이빗 CA 기반 HTTPS를 통해 온프레미스 셀룰러 하드웨어 게이트웨이와 직접 통신할 수 있습니다.
+
+- **SMSEagle**(NXS, MHD, LXS 어플라이언스): `SMSEagle` 프리셋을 선택하고 어플라이언스 URL(예: `https://10.0.0.25`)과 API 액세스 토큰을 입력합니다. SMS(`api/v2/messages/sms`)와 TTS/벨소리 음성 통화(`api/v2/calls/tts`)를 모두 지원합니다.
+- **Teltonika RUTOS**(RUT241, RUT956, RUTX11 셀룰러 라우터): `Teltonika` 프리셋을 선택하고 라우터 주소와 라우터 자격 증명을 입력합니다.
+- **사용자 지정 HTTP / REST 어플라이언스**: `{{to}}`, `{{message}}`, `{{from}}`, `{{acknowledgeUrl}}`, `{{escalateUrl}}`, `{{resolveUrl}}` 변수를 사용해 자체 URL, 헤더, 메서드, JSON 또는 폼 본문 템플릿을 정의할 수 있습니다.
+
+내부 자체 서명 인증서의 경우 내부 CA 인증서를 **사용자 지정 CA 인증서**(`customCaPem`)에 붙여 넣으세요. 모든 요청은 OneUptime의 DNS 고정 프라이빗 HTTP 클라이언트를 통해 프라이빗 네트워크 내부에만 머뭅니다.
+
+## 네이티브 SMPP v3.4
+
+OneUptime의 순수 Node SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터프라이즈 SMSC, 프라이빗 LTE/5G 코어 또는 통신사 MPLS 바인드에 직접 연결하세요.
+
+- 사용자 지정 내부 CA PEM 검증을 포함한 TCP(기본 포트 `2775`) 및 TLS(기본 포트 `2776`)를 지원합니다.
+- GSM-7 및 UCS-2 유니코드 인코딩을 자동으로 협상하고 긴 알림을 멀티파트 UDH 연결 세그먼트로 분할합니다.
+- `enquire_link` 킵얼라이브로 지속적인 풀링 바인드를 유지하고 실시간 `deliver_sm` 전달 영수증(DLR)을 파싱해 `SmsLog`와 온콜 타임라인을 업데이트합니다.
+
+**Admin Dashboard > 설정 > 통화 및 SMS**에서 **SMPP**를 선택하고 `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber`, 그리고 선택 사항인 `customCaPem`을 입력해 구성하세요.
+
+## 네이티브 SNPP 호출기
+
+온프레미스 호출 단말기(Spok, Amcom, PageGate)를 운영하는 병원, 제조 현장, 발전·유틸리티 시설에서는 **SMS 공급자** 카드에서 **SNPP(호출기)** 옵션을 선택하세요.
+
+- TCP(포트 `444`) 또는 TLS에서 RFC 1861 Level 1/2(`PAGE`, `MESS`, `SEND`, `QUIT` 및 선택적 `LOGI` 인증과 `LEVE` 우선순위)를 구현합니다.
+- 각 담당자의 알림 전화번호에 구성된 숫자 또는 영숫자 호출기 ID로 라우팅합니다.
+
+## 오프라인 SIP Voice Gateway
+
+독립형 **SIP Voice Gateway**(`packages/SipVoiceGateway`)는 클라우드 TTS나 CPaaS 호출 없이 모든 온프레미스 SIP PBX(Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio)를 완전한 대화형 OneUptime 음성 공급자로 바꿔 줍니다.
+
+- **신호:** RFC 2617 MD5 및 RFC 7616 SHA-256 다이제스트 인증을 지원하는 UDP, TCP 또는 TLS 기반 RFC 3261 SIP.
+- **미디어:** RFC 3550 8 kHz G.711 PCMU(`PT 0`) 및 PCMA(`PT 8`) RTP 스트리밍.
+- **대화형 DTMF:** RFC 4733 `telephone-event` 패킷과 인밴드 Goertzel 오디오 톤을 모두 감지하며 재생 중 즉시 인터럽트(바지인)를 지원합니다(`1` 인지, `2` 에스컬레이션, `3` 해결).
+- **오프라인 음성 합성:** `/voices`에 마운트된 로컬 Piper ONNX 뉴럴 음성 모델이 있으면 이를 사용하고, 없으면 내장된 eSpeak-NG 다국어 음성 합성으로 자동 폴백합니다.
+- **인증:** 모든 `/call`, `/test`, 액션 링크, 통화 상태 웹훅 요청은 HMAC-SHA256(`X-OneUptime-Signature`)으로 서명됩니다.
+
+### SIP Voice Gateway 배포
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> SIP PBX가 Kubernetes 클러스터 외부에서 실행되며 NAT 없이 직접 양방향 UDP RTP 미디어가 필요한 경우 `sipVoiceGateway.rtp.hostNetwork: true`로 설정하고 `sipVoiceGateway.sip.localIp`를 PBX에서 도달 가능한 노드 IP로 설정하세요.
+
+### 오프라인 Piper 뉴럴 음성 설치
+
+컨테이너 이미지에는 **eSpeak-NG**가 사전 설치되어 있어 추가 파일 없이 바로 음성 통화가 작동합니다. 오프라인에서 자연스러운 뉴럴 음성을 사용하려면 Piper `.onnx` 모델 파일과 짝이 되는 `.onnx.json` 메타데이터 파일을 `/voices` 볼륨에 넣으세요(예: `en_US-lessac-medium.onnx`). 게이트웨이 컨테이너에 `GET /voices`를 요청해 인식된 모델을 확인할 수 있습니다.
+
+## 다음 단계
+
+:::cards
+- [SMS 및 통화 공급자](/docs/self-hosted/sms-and-call-providers): 13개 클라우드 및 자체 호스팅 공급자와 조합 라우팅을 비교합니다.
+- [에어갭 설치](/docs/installation/air-gapped): OneUptime 컨테이너 이미지를 오프라인 환경으로 번들링하고 미러링합니다.
+- [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access): 내부 엔드포인트를 위한 허용 목록과 사용자 지정 CA를 구성합니다.
+- [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway): 필요 시 사용자 지정 JSON 웹훅 어댑터를 구축합니다.
+:::

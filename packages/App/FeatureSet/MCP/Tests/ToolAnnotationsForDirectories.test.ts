@@ -130,6 +130,7 @@ const OUTSIDE_SYSTEM_WORKFLOW_TOOLS: Array<string> = [
   "trigger_runbook",
   "trigger_workflow",
   "start_code_task",
+  "watch_pull_request_in_production",
 ];
 
 // The longest tool name the Claude Connectors Directory accepts.

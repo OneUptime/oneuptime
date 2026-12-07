@@ -84,7 +84,7 @@ Accepting puts them in the project straight away, with their team's permissions 
 | --- | --- |
 | **User** | Their name and email address. Until they accept, the name you typed for them, if any. |
 | **Teams** | Every team of the project they are in, or invited to. |
-| **Status** | **Member** once they have joined, with a count of any invitations to other teams they have not accepted yet. **Invitation Sent** until then, or **Email Not Sent** when the mail service refused their latest invitation email. On a self-hosted server that cannot send email yet, **Invited** instead: the invitation is created, but no email goes out. |
+| **Status** | **Member** once they have joined, with a count of any invitations to other teams they have not accepted yet. **Invitation Sent** until then, **Email Not Sent** when the mail service refused their latest invitation email, or **Email Bounced** when their own mail server refused it. On a self-hosted server that cannot send email yet, **Invited** instead: the invitation is created, but no email goes out. |
 
 Filter the list by **User**, **Status** or **Team**. Click a row to open the person's page:
 
@@ -162,6 +162,10 @@ On a self-hosted server that cannot send email yet, signing up cannot email them
 
 :::details A person shows Email Not Sent
 The mail service refused their latest invitation email, so nothing reached them. Point at **Email Not Sent**, or tap it, to see why, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then, once email works, open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. On a self-hosted server, the server's admin can send them their invitation link instead: a master admin clicks **Get Invitation Link** in the same menu.
+:::
+
+:::details A person shows Email Bounced
+The mail service sent their latest invitation email, and their own mail server refused it for good, as it does for an address that does not exist or a mailbox that is closed. Point at **Email Bounced**, or tap it, to see that server's answer, as the **Email** tab of the project's **Notification Logs** says it. Check the address you invited, then open the person's row menu on **Users**, **⋯**, and click **Resend Invitation**: they show as **Invitation Sent** again once it goes out. If the address is wrong, click **Remove from Project** in the same menu, and invite the right address.
 :::
 
 :::details Invite User says users are managed by SCIM Push Groups

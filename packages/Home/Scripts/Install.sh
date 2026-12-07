@@ -449,20 +449,79 @@ can_ask() {
     (: < /dev/tty) 2>/dev/null
 }
 
+# config.env is written whole or not at all (#13235), as npm start's scripts
+# write it (Scripts/Install/WriteConfig.js): its new text goes to a draft
+# beside it, which is then renamed over it. A rename replaces config.env
+# whole, so a write stopped partway (Ctrl-C, a dropped SSH session) or that
+# fails (a full disk) leaves it as it was. Rewritten in place, it was emptied
+# first, and could be left cut short or empty: run again on an install,
+# without the ENCRYPTION_SECRET OneUptime's stored credentials are read with.
+
+# config.env, or the file it is a link to: renamed over, the link would be
+# replaced rather than the file it points to.
+config_env_file() {
+    local file="config.env"
+    local link
+    local hops=0
+
+    while [ -L "$file" ] && [ "$hops" -lt 40 ]; do
+        link=$(readlink "$file")
+        case "$link" in
+            /*) file="$link" ;;
+            *) file="$(dirname "$file")/$link" ;;
+        esac
+        hops=$((hops + 1))
+    done
+
+    printf '%s' "$file"
+}
+
+# Stops, saying config.env is as it was, once the draft ($1) is gone.
+config_env_not_written() {
+    rm -f "$1"
+    fail "config.env could not be written, so it is as it was: the error above says why. Free up space on its disk, or run this as the user that owns config.env and its folder, then run this again."
+}
+
+# Prints the name of a new draft beside config.env, with config.env's mode
+# and, where this user may give it, its owner: renamed over it, the draft
+# keeps a config.env only its owner reads so (#12881). With no config.env
+# yet, mktemp's mode: its owner's alone.
+config_env_draft() {
+    local file
+    local draft
+
+    file=$(config_env_file)
+    # One this user may not write stays as it is, as it did rewritten in place.
+    if [ -e "$file" ] && [ ! -w "$file" ]; then
+        fail "config.env could not be written, so it is as it was: this user may not write it. Run this again as the user that owns config.env."
+    fi
+    draft=$(mktemp "$(dirname "$file")/config.env.tmp-XXXXXX") || fail "config.env could not be written, so it is as it was: the error above says why. Free up space on its disk, or run this as the user that owns its folder, then run this again."
+    if [ -e "$file" ]; then
+        # Where its owner cannot be kept (root, on a file system without
+        # owners), its mode alone is mktemp's.
+        cp -p "$file" "$draft" 2>/dev/null || cp "$file" "$draft" || config_env_not_written "$draft"
+    fi
+
+    printf '%s' "$draft"
+}
+
+# Puts the draft ($1) in config.env's place, whole.
+replace_config_env() {
+    mv -f "$1" "$(config_env_file)" || config_env_not_written "$1"
+}
+
 set_config_value() {
     local key="$1"
     local value="$2"
-    local temporary
+    local draft
 
-    temporary=$(mktemp "config.env.XXXXXX")
+    draft=$(config_env_draft) || exit 1
     if grep -Eq "^${key}=" config.env; then
-        sed "s#^${key}=.*#${key}=${value}#" config.env > "$temporary"
+        sed "s#^${key}=.*#${key}=${value}#" config.env > "$draft" || config_env_not_written "$draft"
     else
-        cat config.env > "$temporary"
-        printf '\n%s=%s\n' "$key" "$value" >> "$temporary"
+        { cat config.env && printf '\n%s=%s\n' "$key" "$value"; } > "$draft" || config_env_not_written "$draft"
     fi
-    cat "$temporary" > config.env
-    rm -f "$temporary"
+    replace_config_env "$draft"
 }
 
 set_host() {
@@ -518,30 +577,37 @@ point_cname_records_at() {
     done
 }
 
-# Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
-# set_config_value's sed does not do for every character: for a password.
-set_config_literal() {
+# config.env's text with KEY ($1) set to VALUE ($2) exactly as given. Each
+# step is checked: run where a failure does not stop the script, a write cut
+# short must not pass for the whole text.
+config_env_with_literal() {
     local key="$1"
     local value="$2"
-    local temporary
     local line
     local found="false"
 
-    temporary=$(mktemp "config.env.XXXXXX")
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             "${key}="*)
-                printf '%s=%s\n' "$key" "$value" >> "$temporary"
+                printf '%s=%s\n' "$key" "$value" || return 1
                 found="true"
                 ;;
-            *) printf '%s\n' "$line" >> "$temporary" ;;
+            *) printf '%s\n' "$line" || return 1 ;;
         esac
-    done < config.env
+    done < config.env || return 1
     if [ "$found" != "true" ]; then
-        printf '%s=%s\n' "$key" "$value" >> "$temporary"
+        printf '%s=%s\n' "$key" "$value" || return 1
     fi
-    cat "$temporary" > config.env
-    rm -f "$temporary"
+}
+
+# Sets KEY ($1) to VALUE ($2) in config.env exactly as given, which
+# set_config_value's sed does not do for every character: for a password.
+set_config_literal() {
+    local draft
+
+    draft=$(config_env_draft) || exit 1
+    config_env_with_literal "$1" "$2" > "$draft" || config_env_not_written "$draft"
+    replace_config_env "$draft"
 }
 
 # Reads one line from the open interactive input descriptor (fd 3), returning
@@ -793,9 +859,14 @@ configure_reverse_proxy() {
 
 configure_host() {
     if [ ! -f config.env ]; then
-        cp config.example.env config.env
-        # It holds every password and key: readable by this user alone, as npm start makes it.
-        chmod 600 config.env
+        local draft
+
+        # It holds every password and key: readable by this user alone, as
+        # npm start makes it. Made whole beside it first (#13235), as a copy
+        # cut short would pass for config.env at the next run.
+        draft=$(config_env_draft) || exit 1
+        { cat config.example.env > "$draft" && chmod 600 "$draft"; } || config_env_not_written "$draft"
+        replace_config_env "$draft"
         done_line "Created config.env from config.example.env"
     fi
 

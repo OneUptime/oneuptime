@@ -1,0 +1,135 @@
+# Air-gapped SMS og opkald
+
+Kør vagtalarmering via SMS, personsøger og interaktive taleopkald i air-gapped, klassificerede eller begrænsede private netværk helt uden udgående internetforbindelse. OneUptime indeholder indbyggede protokoller til lokale mobilmodemer, tele-SMSC'er, hospitalspersonsøgere og lokale SIP-PBX'er.
+
+:::cards
+- [Arkitektur](#arkitektur): Sådan når offline SMS og tale frem til vagthavende uden cloud-API'er.
+- [Hardware-SMS-gateways](#hardware-sms-gateways): Send SMS og opkald via SMSEagle eller Teltonika RUTOS-mobilroutere.
+- [Indbygget SMPP v3.4](#indbygget-smpp-v34): Opret direkte forbindelse til en intern eller operatørbaseret SMSC over TCP eller TLS.
+- [Indbyggede SNPP-personsøgere](#indbyggede-snpp-personsøgere): Tilkald vagthavende via lokale RFC 1861-personsøgerterminaler.
+- [Offline SIP Voice Gateway](#offline-sip-voice-gateway): Foretag interaktive DTMF-opkald via Wazo Platform, Asterisk, FreePBX, Cisco CUCM eller Avaya.
+:::
+
+## Arkitektur
+
+I et air-gapped netværk kombinerer OneUptime en offline SMS- eller personsøgertransport med den selvstændige container **SIP Voice Gateway** (`oneuptime/sip-voice-gateway`). Hvert netværkshop forbliver i dit private LAN eller VPC, og al talesyntese kører lokalt med Piper ONNX eller eSpeak-NG.
+
+```mermaid title="Air-gapped SMS- og talealarmering"
+flowchart TB
+    App["OneUptime-app"]
+    Smpp["SMPP-SMSC eller<br/>SMSEagle-modem"]
+    SipGw["SIP Voice Gateway<br/>Offline Piper TTS"]
+    Pbx["Lokal SIP-PBX<br/>Asterisk eller CUCM"]
+    Phone["Vagttelefon<br/>SMS og tale"]
+    App -->|"SMPP eller HTTP"| Smpp
+    App -->|"Signeret HTTP"| SipGw
+    SipGw -->|"SIP og G.711 RTP"| Pbx
+    Smpp --> Phone
+    Pbx --> Phone
+```
+
+## Hardware-SMS-gateways
+
+Brug udbyderen **HTTP-skabelon** til at kommunikere direkte med lokale mobilbaserede hardwaregateways over HTTP eller HTTPS med privat CA:
+
+- **SMSEagle** (NXS-, MHD- og LXS-enheder): Vælg forudindstillingen `SMSEagle`, indtast enhedens URL (f.eks. `https://10.0.0.25`), og angiv dit API-adgangstoken. Understøtter både SMS (`api/v2/messages/sms`) og TTS-/ringeopkald (`api/v2/calls/tts`).
+- **Teltonika RUTOS** (RUT241-, RUT956- og RUTX11-mobilroutere): Vælg forudindstillingen `Teltonika`, indtast routerens adresse, og angiv routerens legitimationsoplysninger.
+- **Brugerdefinerede HTTP- / REST-enheder**: Definer din egen URL, headers, metode samt skabeloner til JSON- eller formularbody med variablerne `{{to}}`, `{{message}}`, `{{from}}`, `{{acknowledgeUrl}}`, `{{escalateUrl}}` og `{{resolveUrl}}`.
+
+Ved interne selvsignerede certifikater skal du indsætte dit interne CA-certifikat i **Brugerdefineret CA-certifikat** (`customCaPem`). Alle anmodninger forbliver på dit private netværk via OneUptimes DNS-låste private HTTP-klient.
+
+## Indbygget SMPP v3.4
+
+Opret direkte forbindelse til en intern virksomheds-SMSC, et privat LTE/5G-kernenetværk eller en operatør-MPLS-forbindelse med OneUptimes rene Node SMPP v3.4-transceiverklient:
+
+- Understøtter TCP (standardport `2775`) og TLS (standardport `2776`) med brugerdefineret intern CA-PEM-verifikation.
+- Forhandler automatisk GSM-7- og UCS-2-Unicode-kodning og opdeler lange alarmer i flerdelte UDH-sammenkædede segmenter.
+- Vedligeholder vedvarende puljede forbindelser med `enquire_link`-keep-alives og parser `deliver_sm`-leveringskvitteringer (DLR'er) i realtid for at opdatere `SmsLog` og vagttidslinjer.
+
+Konfigurer dette under **Admin Dashboard > Indstillinger > Opkald og SMS** ved at vælge **SMPP** og angive `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber` og valgfrit `customCaPem`.
+
+## Indbyggede SNPP-personsøgere
+
+Til hospitaler, produktionsgulve og forsyningsanlæg, der driver lokale personsøgerterminaler (Spok, Amcom, PageGate), skal du vælge **SNPP (Personsøger)** på kortet **SMS-udbyder**:
+
+- Implementerer RFC 1861 Level 1/2 (`PAGE`, `MESS`, `SEND`, `QUIT` samt valgfri `LOGI`-godkendelse og `LEVE`-prioritet) over TCP (port `444`) eller TLS.
+- Router til numeriske eller alfanumeriske personsøger-ID'er, der er konfigureret på hver vagthavendes notifikationstelefonnummer.
+
+## Offline SIP Voice Gateway
+
+Den selvstændige **SIP Voice Gateway** (`packages/SipVoiceGateway`) gør enhver lokal SIP-PBX (Wazo Platform, Asterisk, FreePBX, Cisco CUCM, Avaya Aura, 3CX, FreeSWITCH, Kamailio) til en fuldt interaktiv OneUptime-taleudbyder helt uden cloud-TTS- eller CPaaS-kald:
+
+- **Signalering:** RFC 3261 SIP over UDP, TCP eller TLS med RFC 2617 MD5- og RFC 7616 SHA-256 Digest-godkendelse.
+- **Medier:** RFC 3550 8 kHz G.711 PCMU (`PT 0`) og PCMA (`PT 8`) RTP-streaming.
+- **Interaktiv DTMF:** Registrerer både RFC 4733 `telephone-event`-pakker og in-band Goertzel-lydtoner med øjeblikkelig afbrydelse af afspilning (`1` Bekræft, `2` Eskalér, `3` Løs).
+- **Offline talesyntese:** Bruger lokale neurale Piper ONNX-stemmemodeller monteret på `/voices`, når de er til stede, og falder automatisk tilbage på indbygget flersproget eSpeak-NG-syntese.
+- **Godkendelse:** Alle anmodninger til `/call`, `/test`, handlingslinks og webhooks for opkaldsstatus signeres med HMAC-SHA256 (`X-OneUptime-Signature`).
+
+### Udrul SIP Voice Gateway
+
+:::tabs
+@tab Docker Compose
+```bash title="config.env"
+COMPOSE_PROFILES=sip-voice-gateway
+
+# SIP Voice Gateway container settings
+SIP_VOICE_GATEWAY_SECRET=replace-with-random-hmac-secret
+SIP_PBX_HOST=10.0.0.10
+SIP_PBX_PORT=5060
+SIP_TRANSPORT=udp
+SIP_USERNAME=oneuptime-trunk
+SIP_PASSWORD=replace-with-sip-password
+SIP_FROM_NUMBER=+14155550100
+
+# Route OneUptime voice calls to the sidecar
+GLOBAL_CALL_PROVIDER=sip-voice-gateway
+GLOBAL_CALL_PROVIDER_CONFIG_JSON='{"gatewayUrl":"http://sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+GLOBAL_CALL_PROVIDER_SECRETS_JSON='{"sharedSecret":"replace-with-random-hmac-secret"}'
+```
+@tab Kubernetes
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  existingSecret:
+    name: oneuptime-sip-gateway-secret
+    gatewaySecretKey: gatewaySecret
+    sipPasswordKey: sipPassword
+  sip:
+    pbxHost: "10.0.0.10"
+    pbxPort: 5060
+    transport: udp
+    username: "oneuptime-trunk"
+    fromNumber: "+14155550100"
+  tts:
+    engine: auto
+    # Optional PVC containing offline Piper .onnx voice models mounted at /voices
+    voicesPvcName: ""
+  rtp:
+    portMin: 10000
+    portMax: 10200
+    hostNetwork: false
+
+callProvider:
+  provider: "sip-voice-gateway"
+  configJson: '{"gatewayUrl":"http://oneuptime-sip-voice-gateway:3500","fromNumber":"+14155550100"}'
+  existingSecret:
+    name: oneuptime-call-provider-secret
+    secretsKey: secretsJson
+```
+:::
+
+> [!TIP]
+> Hvis din SIP-PBX kører uden for Kubernetes-klyngen og kræver direkte tovejs UDP RTP-medier uden NAT, skal du sætte `sipVoiceGateway.rtp.hostNetwork: true` og sætte `sipVoiceGateway.sip.localIp` til den node-IP, som PBX'en kan nå.
+
+### Installer offline neurale Piper-stemmer
+
+Containerimaget leveres med **eSpeak-NG** forudinstalleret, så taleopkald virker med det samme uden ekstra filer. For naturlig neural tale offline placerer du en Piper `.onnx`-modelfil og den tilhørende `.onnx.json`-metadatafil i volumenet `/voices` (for eksempel `en_US-lessac-medium.onnx`). Bekræft de fundne modeller ved at sende `GET /voices` til gatewaycontaineren.
+
+## Næste trin
+
+:::cards
+- [SMS- og opkaldsudbydere](/docs/self-hosted/sms-and-call-providers): Sammenlign alle 13 cloud- og self-hosted udbydere samt kombineret routing.
+- [Air-gapped installation](/docs/installation/air-gapped): Pak og spejl OneUptime-containerimages til et offline miljø.
+- [Adgang til privat netværk](/docs/self-hosted/private-network-access): Konfigurer tilladelseslister og brugerdefinerede CA'er til interne endpoints.
+- [SMS- og opkaldsgateway](/docs/self-hosted/sms-and-call-gateway): Byg en brugerdefineret JSON-webhookadapter efter behov.
+:::

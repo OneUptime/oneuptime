@@ -607,4 +607,28 @@ describe("a subject that stops", () => {
       event_action: "resolve",
     });
   });
+
+  test("working again five minutes after it stopped resolves PagerDuty's incident on the next run, not an hour later (#13065)", async () => {
+    destinations(PAGERDUTY);
+
+    await runAt(NOW);
+    await runAt(
+      later(5),
+      standing({ [ServerSendingChannel.SMS]: ServerSendingState.Failing }),
+    );
+
+    expect(postedTo("events.pagerduty.com")[0]!.body).toMatchObject({
+      event_action: "trigger",
+      dedup_key: "oneuptime:oneuptime.acme.io:outage:sms",
+    });
+
+    posted = [];
+    await runAt(later(10));
+
+    expect(postedTo("events.pagerduty.com")).toHaveLength(1);
+    expect(postedTo("events.pagerduty.com")[0]!.body).toMatchObject({
+      event_action: "resolve",
+      dedup_key: "oneuptime:oneuptime.acme.io:outage:sms",
+    });
+  });
 });

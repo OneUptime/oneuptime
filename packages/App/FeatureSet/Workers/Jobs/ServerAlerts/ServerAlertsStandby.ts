@@ -27,7 +27,11 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
  * finishes is recorded like the job's, so the others stand by again.
  *
  * Nothing is run while the time the job last ran cannot be read: that is
- * Valkey not answering, and the lease the look needs is in Valkey too.
+ * no Valkey answering, and the lease the look needs is in Valkey too. With
+ * the queues on a Valkey of their own, both are kept in it and in the cache
+ * Valkey (QueueValkeyCache, #13051), so the timer reads them through an
+ * outage of either: of the cache Valkey, when the queue job still runs and
+ * should, and of the queue Valkey, when it cannot.
  */
 
 export const SERVER_ALERTS_STANDBY_JOB_NAME: string = "ServerAlerts:Standby";

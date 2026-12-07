@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import { EVERY_HOUR } from "Common/Utils/CronTime";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import OversizedStoredChecks, {
@@ -28,10 +29,29 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: TRIM_TIME_BUDGET_MS + 2 * 60 * 1000,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
       const summary: OversizedStoredChecksSummary =
         await OversizedStoredChecks.run({ deadline: deadline });
+
+      /*
+       * A table or a row that failed is tried again next run, and the run
+       * ends as failed once the rest was worked on (#13052). Each is logged
+       * where it failed.
+       */
+      report.partial({
+        failed: summary.failedTables,
+        done: summary.tables - summary.failedTables,
+        what: "tables",
+      });
+      report.partial({
+        failed: summary.failedRows,
+        done: summary.rowsTrimmed + summary.rowsReplacedByMarkers,
+        what: "stored checks",
+      });
 
       const rowsWritten: number =
         summary.rowsTrimmed + summary.rowsReplacedByMarkers;

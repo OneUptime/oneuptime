@@ -33,6 +33,37 @@ const channel: (code: string) => WorkspacePostRefusal = (
   return { scope: WorkspacePostRefusalScope.Channel, code: code };
 };
 
+const serverApp: (code: string) => WorkspacePostRefusal = (
+  code: string,
+): WorkspacePostRefusal => {
+  return { scope: WorkspacePostRefusalScope.App, code: code };
+};
+
+/*
+ * What the Bot Framework's connector throws for a refused call
+ * (@azure/core-rest-pipeline's RestError): an Error named "RestError",
+ * with the status and code of its own, or the code in the parsed body.
+ */
+function botFrameworkRefusal(data: {
+  statusCode: number;
+  code?: string | undefined;
+  bodyCode?: string | undefined;
+  message: string;
+}): Error {
+  const error: Error = new Error(data.message);
+  error.name = "RestError";
+
+  Object.assign(error, {
+    statusCode: data.statusCode,
+    ...(data.code ? { code: data.code } : {}),
+    ...(data.bodyCode
+      ? { details: { error: { code: data.bodyCode, message: data.message } } }
+      : {}),
+  });
+
+  return error;
+}
+
 describe("a Slack refusal", () => {
   test.each([
     "token_revoked",
@@ -135,14 +166,69 @@ describe("a Slack refusal", () => {
 });
 
 describe("a Microsoft Teams refusal", () => {
-  test("a 401 is the connection's", () => {
+  test("a 401 that is not the Bot Framework's - Microsoft Graph's, with the project's own token - is the connection's", () => {
     expect(
       WorkspacePostRefusalUtil.ofMicrosoftTeams({
         statusCode: 401,
-        code: "Unauthorized",
-        message: "Authorization has been denied for this request.",
+        code: "InvalidAuthenticationToken",
+        message: "Access token has expired or is not yet valid.",
       }),
-    ).toEqual(connection("401 Unauthorized"));
+    ).toEqual(connection("401 InvalidAuthenticationToken"));
+  });
+
+  /*
+   * Every project posts as the one bot the server's settings name: the Bot
+   * Framework refusing it is the server's to put right, and reconnecting a
+   * project cannot help (#13054).
+   */
+  test("the Bot Framework refusing the bot itself - a 401, BotNotRegistered - is the server's app's, never a project's connection", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMicrosoftTeams(
+        botFrameworkRefusal({
+          statusCode: 401,
+          code: "Unauthorized",
+          message: "Authorization has been denied for this request.",
+        }),
+      ),
+    ).toEqual(serverApp("401 Unauthorized"));
+    expect(
+      WorkspacePostRefusalUtil.ofMicrosoftTeams(
+        botFrameworkRefusal({
+          statusCode: 403,
+          bodyCode: "BotNotRegistered",
+          message: "The bot is not registered.",
+        }),
+      ),
+    ).toEqual(serverApp("403 BotNotRegistered"));
+    expect(
+      WorkspacePostRefusalUtil.ofMicrosoftTeams(
+        botFrameworkRefusal({
+          statusCode: 401,
+          message: "Authorization has been denied for this request.",
+        }),
+      )?.scope,
+    ).toBe(WorkspacePostRefusalScope.App);
+  });
+
+  test("the Bot Framework's refusals of one tenant or one conversation stay theirs", () => {
+    expect(
+      WorkspacePostRefusalUtil.ofMicrosoftTeams(
+        botFrameworkRefusal({
+          statusCode: 403,
+          code: "BotDisabledByAdmin",
+          message: "The bot is disabled by the tenant admin.",
+        }),
+      ),
+    ).toEqual(connection("403 BotDisabledByAdmin"));
+    expect(
+      WorkspacePostRefusalUtil.ofMicrosoftTeams(
+        botFrameworkRefusal({
+          statusCode: 404,
+          code: "ConversationNotFound",
+          message: "Conversation not found.",
+        }),
+      ),
+    ).toEqual(channel("404 ConversationNotFound"));
   });
 
   test("a 403 from a Teams admin turning the app off is the connection's", () => {

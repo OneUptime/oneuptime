@@ -234,6 +234,7 @@ const WhatsAppTemplatesModal: FunctionComponent<WhatsAppTemplatesModalProps> = (
               setSearchQuery(value);
             }}
             dataTestId="whatsapp-templates-search-input"
+            isSearchOrFilter={true}
           />
 
           <div className="flex flex-wrap items-center gap-2">

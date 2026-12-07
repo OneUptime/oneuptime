@@ -291,13 +291,13 @@ export default class WhatsAppService {
     try {
       if (!message.to) {
         throw new BadDataException(
-          "WhatsApp recipient phone number is required",
+          "The WhatsApp message was not sent because it has no recipient phone number. Add the recipient's WhatsApp number, then send it again.",
         );
       }
 
       if (!message.body && !message.templateKey) {
         throw new BadDataException(
-          "Either WhatsApp message body or template key must be provided",
+          "The WhatsApp message was not sent because it has no message template and no text. Send it with an approved message template.",
         );
       }
 
@@ -510,7 +510,9 @@ export default class WhatsAppService {
       } as JSONObject;
 
       if (!message.templateKey) {
-        throw new BadDataException("WhatsApp message template key is required");
+        throw new BadDataException(
+          "The WhatsApp message was not sent because a template key is required: Meta delivers a business-initiated WhatsApp message only from an approved message template. Send it with an approved template's key.",
+        );
       }
 
       if (message.templateKey) {
@@ -935,7 +937,7 @@ export default class WhatsAppService {
     } catch (err: unknown) {
       const raw: string = err instanceof Error ? err.message : String(err);
       throw new BadDataException(
-        `Could not reach Meta Graph API: ${redactMetaWhatsAppSecrets(raw, [accessToken])}`,
+        `Could not reach Meta Graph API to check these credentials (${redactMetaWhatsAppSecrets(raw, [accessToken])}). Check that this server can connect to graph.facebook.com over HTTPS, then try again.`,
       );
     }
 
@@ -1039,7 +1041,7 @@ export default class WhatsAppService {
       } catch (err: unknown) {
         const raw: string = err instanceof Error ? err.message : String(err);
         throw new BadDataException(
-          `Could not fetch templates from Meta Graph API: ${redactMetaWhatsAppSecrets(raw, [accessToken])}`,
+          `Could not reach Meta Graph API to check template approval status (${redactMetaWhatsAppSecrets(raw, [accessToken])}). Check that this server can connect to graph.facebook.com over HTTPS, then try again.`,
         );
       }
 

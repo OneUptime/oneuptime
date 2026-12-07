@@ -24,7 +24,9 @@ import FixCostOptimizationTaskHandler from "../../TaskHandlers/FixCostOptimizati
 import FixExceptionTaskHandler from "../../TaskHandlers/FixExceptionTaskHandler";
 import FixFromIncidentTaskHandler from "../../TaskHandlers/FixFromIncidentTaskHandler";
 import FixInfrastructureCodeTaskHandler from "../../TaskHandlers/FixInfrastructureCodeTaskHandler";
+import FixLlmQualityTaskHandler from "../../TaskHandlers/FixLlmQualityTaskHandler";
 import FixPerformanceTaskHandler from "../../TaskHandlers/FixPerformanceTaskHandler";
+import FixRumUxTaskHandler from "../../TaskHandlers/FixRumUxTaskHandler";
 import FixSensitiveDataInTelemetryTaskHandler from "../../TaskHandlers/FixSensitiveDataInTelemetryTaskHandler";
 import ImproveExceptionHandlingTaskHandler from "../../TaskHandlers/ImproveExceptionHandlingTaskHandler";
 import ImproveInstrumentationTaskHandler from "../../TaskHandlers/ImproveInstrumentationTaskHandler";
@@ -34,12 +36,17 @@ import SubjectPullRequestTaskHandler from "../../TaskHandlers/SubjectPullRequest
 import WriteRegressionTestTaskHandler from "../../TaskHandlers/WriteRegressionTestTaskHandler";
 import PullRequestCreator from "../../Utils/PullRequestCreator";
 import { ExceptionDetails, SubjectTaskDetails } from "../../Utils/BackendAPI";
-import { CostOptimizationTargetKind } from "Common/Types/AI/CodeFixTaskContext";
+import {
+  CostOptimizationTargetKind,
+  LlmQualityFailureMode,
+  LlmQualityFixCategory,
+} from "Common/Types/AI/CodeFixTaskContext";
 import {
   TelemetryLeakFixStrategy,
   TelemetryLeakHandling,
   TelemetryLeakSignal,
 } from "Common/Types/DataSecurity/TelemetryLeakFix";
+import { RumUxFixKind } from "Common/Types/AI/FixProductionBaseline";
 import fs from "fs";
 import path from "path";
 
@@ -172,6 +179,30 @@ const telemetryLeakFixDetails: SubjectTaskDetails = {
   },
 };
 
+const rumUxFixDetails: SubjectTaskDetails = {
+  ...subjectDetails,
+  subjectType: "rum",
+  subjectTitle: "Rage clicks spiking on /checkout",
+  analysisMarkdown: "Rage clicks jumped on /checkout Pay Now button.",
+  serviceName: "storefront-web",
+  rumUxFix: {
+    kind: RumUxFixKind.Frustration,
+    rumApplicationId: "9f1a0b50-0000-4000-8000-000000000002",
+    rumApplicationName: "storefront-web",
+    title: "Rage clicks spiking on /checkout",
+    route: "/checkout",
+    failingSelector: "button#pay-now",
+    frustration: {
+      dominantSignal: "rageClick",
+      recentSessionCount: 120,
+      recentFrustratedSessionCount: 36,
+      recentFrustrationEventCount: 60,
+      recentFrustrationRatePerSession: 0.5,
+    },
+    insightUrl: "https://oneuptime.example/dashboard/p/ai-insights/ux-1",
+  },
+};
+
 const costOptimizationFixDetails: SubjectTaskDetails = {
   ...subjectDetails,
   subjectType: "infrastructure",
@@ -207,6 +238,52 @@ const costOptimizationFixDetails: SubjectTaskDetails = {
     expectedSavingsPercent: 45,
     currency: "USD",
     recommendationUrl: "https://oneuptime.example/dashboard/p/kubernetes/costs",
+  },
+};
+
+const llmQualityFixDetails: SubjectTaskDetails = {
+  ...subjectDetails,
+  subjectType: "service",
+  subjectTitle: "Fix LLM bad-answer spike (CutOff) for chat on gpt-4o",
+  analysisMarkdown:
+    "Synthesize a deterministic golden eval regression test and raise max_tokens for chat on gpt-4o.",
+  serviceName: "support-copilot",
+  llmQualityFix: {
+    title: "Fix LLM bad-answer spike (CutOff) for chat on gpt-4o",
+    request:
+      "Synthesize a deterministic golden eval regression test and raise max_tokens for chat on gpt-4o.",
+    primaryFailureMode: LlmQualityFailureMode.BadAnswerSpike,
+    serviceId: "33333333-3333-4333-8333-333333333333",
+    serviceName: "support-copilot",
+    model: "gpt-4o",
+    operationName: "chat",
+    provider: "openai",
+    clusters: [
+      {
+        clusterId: "llm-cluster:bad-answer:123456789abc",
+        failureMode: LlmQualityFailureMode.BadAnswerSpike,
+        insightType: "LlmBadAnswerSpike",
+        model: "gpt-4o",
+        operationName: "chat",
+        callCount: 120,
+        badAnswerCount: 30,
+        badAnswerRatePercent: 25,
+        baselineBadAnswerRatePercent: 3,
+        topIssue: "CutOff",
+        finishReasons: [{ reason: "length", count: 25 }],
+        recommendedFixCategories: [
+          LlmQualityFixCategory.MaxTokensAdjustment,
+          LlmQualityFixCategory.PromptRefinement,
+        ],
+      },
+    ],
+    recommendedFixCategories: [
+      LlmQualityFixCategory.MaxTokensAdjustment,
+      LlmQualityFixCategory.PromptRefinement,
+    ],
+    insightUrl:
+      "https://oneuptime.example/dashboard/p/ai/insights/55555555-5555-4555-8555-555555555551",
+    privacyRedacted: true,
   },
 };
 
@@ -295,11 +372,19 @@ const BODIES: Array<{ recipe: string; body: string }> = [
     ),
   },
   {
+    recipe: "FixRumUx",
+    body: subjectBody(new FixRumUxTaskHandler(), rumUxFixDetails),
+  },
+  {
     recipe: "FixCostOptimization",
     body: subjectBody(
       new FixCostOptimizationTaskHandler(),
       costOptimizationFixDetails,
     ),
+  },
+  {
+    recipe: "FixLlmQuality",
+    body: subjectBody(new FixLlmQualityTaskHandler(), llmQualityFixDetails),
   },
   {
     recipe: "PullRequestCreator.generatePRBody",

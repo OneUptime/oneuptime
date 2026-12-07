@@ -365,6 +365,7 @@ const EVERYTHING = {
   testServer: { enabled: true },
   pgbouncer: { enabled: true },
   clamav: { enabled: true },
+  sipVoiceGateway: { enabled: true },
   vllm: { enabled: true },
   keda: { enabled: true },
   cronJobs: { cleanup: { enabled: false }, e2e: { enabled: true } },

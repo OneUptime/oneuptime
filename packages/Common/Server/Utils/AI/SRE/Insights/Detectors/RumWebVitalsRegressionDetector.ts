@@ -25,6 +25,7 @@ import {
 } from "../../../../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../../../../AnalyticsDatabase/Statement";
 import logger from "../../../../Logger";
+import { primaryEntityTypeIs } from "../../../../Telemetry/PrimaryEntityTypeCondition";
 import {
   InsightCandidate,
   InsightDetector,
@@ -236,7 +237,8 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
     if (rule.unit === "score") {
       return value.toFixed(3);
     }
-    return `${Math.round(value)} ms`;
+    // The insight's title shows it: a no-break space keeps "ms" on its figure's line.
+    return `${Math.round(value)}\u00A0ms`;
   }
 
   /*
@@ -336,10 +338,11 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
       type: TableColumnType.ObjectID,
       value: data.projectId,
     }}
-      AND primaryEntityType = ${{
-        type: TableColumnType.Text,
-        value: ServiceType.RealUserMonitor,
-      }}
+      AND `;
+
+    statement.append(primaryEntityTypeIs(ServiceType.RealUserMonitor));
+    statement.append(
+      SQL`
       AND primaryEntityId IN (${{
         type: TableColumnType.ObjectID,
         value: new Includes(data.rumApplicationIds),
@@ -365,7 +368,8 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
     LIMIT ${{
       type: TableColumnType.Number,
       value: RUM_WEB_VITALS_QUERY_ROW_LIMIT,
-    }}`;
+    }}`,
+    );
 
     statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
     return statement;
@@ -518,7 +522,7 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
       const deltaText: string =
         rule.unit === "score"
           ? `+${absoluteDelta.toFixed(3)}`
-          : `+${Math.round(absoluteDelta)} ms`;
+          : `+${Math.round(absoluteDelta)}\u00A0ms`;
       const pctText: string =
         row.baselineP75 > 0 ? ` (+${Math.round(relativeChangePercent)}%)` : "";
       reasons.push(

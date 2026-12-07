@@ -60,6 +60,7 @@ import ServiceService from "Common/Server/Services/ServiceService";
 import TeamMemberService from "Common/Server/Services/TeamMemberService";
 import UserService from "Common/Server/Services/UserService";
 import AIRunOutputReadFilter from "Common/Server/Utils/AI/AIRunOutputReadFilter";
+import ExternalPullRequestWatch from "Common/Server/Utils/AI/CodeFix/ExternalPullRequestWatch";
 import CodeTaskAccess from "Common/Server/Utils/AI/CodeTask/CodeTaskAccess";
 import CodeTaskContextBuilder from "Common/Server/Utils/AI/CodeTask/CodeTaskContextBuilder";
 import CodeTaskGate from "Common/Server/Utils/AI/CodeTask/CodeTaskGate";
@@ -92,6 +93,10 @@ import {
   CodeTaskState,
   CodeTaskSummaryJSON,
 } from "Common/Types/AI/CodeTask";
+import { ExternalPullRequestWatchMode } from "Common/Types/AI/FixProductionBaseline";
+import FixProductionCheck from "Common/Types/AI/FixProductionCheck";
+import FixProductionStatus from "Common/Types/AI/FixProductionStatus";
+import PullRequestState from "Common/Types/CodeRepository/PullRequestState";
 import AutoRemediationExecutionMode from "Common/Types/AutoRemediation/AutoRemediationExecutionMode";
 import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import AutoRemediationSuggestionType from "Common/Types/AutoRemediation/AutoRemediationSuggestionType";
@@ -388,6 +393,7 @@ describe("Closed-Loop AI SRE & Automation MCP Tools", () => {
         "list_code_tasks",
         "list_auto_remediation_suggestions",
         "get_ai_outcomes",
+        "get_pull_request_production_verdict",
       ]);
       expect(CLOSED_LOOP_WRITE_TOOL_NAMES).toEqual([
         "record_deployment",
@@ -395,6 +401,7 @@ describe("Closed-Loop AI SRE & Automation MCP Tools", () => {
         "trigger_workflow",
         "confirm_or_dismiss_insight",
         "start_code_task",
+        "watch_pull_request_in_production",
       ]);
     });
 
@@ -457,6 +464,18 @@ describe("Closed-Loop AI SRE & Automation MCP Tools", () => {
       ).toBe(false);
       expect(
         byName.get("confirm_or_dismiss_insight")?.annotations?.idempotentHint,
+      ).toBe(true);
+      expect(
+        byName.get("watch_pull_request_in_production")?.annotations
+          ?.openWorldHint,
+      ).toBe(true);
+      expect(
+        byName.get("watch_pull_request_in_production")?.annotations
+          ?.idempotentHint,
+      ).toBe(true);
+      expect(
+        byName.get("get_pull_request_production_verdict")?.annotations
+          ?.readOnlyHint,
       ).toBe(true);
     });
 
@@ -2130,6 +2149,184 @@ describe("Closed-Loop AI SRE & Automation MCP Tools", () => {
             repositoryId: REPO_ID.toString(),
             message: "Fix bug",
           },
+          McpCredentialUtil.none(),
+          { ctx },
+        ),
+      ).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it("watch_pull_request_in_production gates ProductKey.Code, forwards tenant context, and respects MCP_READ_ONLY", async () => {
+      const ctx: ClosedLoopToolContext = makeScopedContext();
+      const prRowId: string = "99999999-9999-4999-8999-999999999999";
+
+      const productSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(ServerProducts, "assertProductIsOn")
+        .mockResolvedValue(undefined);
+      const watchSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(ExternalPullRequestWatch, "watchPullRequest")
+        .mockResolvedValue({
+          pullRequestId: prRowId,
+          codeRepositoryId: REPO_ID.toString(),
+          pullRequestNumber: 482,
+          pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+          pullRequestState: PullRequestState.Merged,
+          status: "WaitingForDeploy",
+          productionStatus: FixProductionStatus.AwaitingDeploy,
+          productionCheck: FixProductionCheck.Telemetry,
+          watchMode: ExternalPullRequestWatchMode.DeployGuardrail,
+          postVerdictComment: true,
+          alreadyRegistered: false,
+          productionSummary:
+            "Merged. Waiting for a recorded deploy of the service that contains the fix.",
+        });
+
+      const res: JSONObject = await executeClosedLoopTool(
+        "watch_pull_request_in_production",
+        {
+          pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+          serviceId: SERVICE_ID.toString(),
+          guardrailWatchHours: 4,
+          source: "cursor",
+        },
+        McpCredentialUtil.none(),
+        { ctx, dashboardBaseUrl: DASHBOARD_BASE },
+      );
+
+      expect(productSpy).toHaveBeenCalledWith(ProductKey.Code);
+      expect(watchSpy).toHaveBeenCalledWith({
+        projectId: PROJECT_A_ID,
+        props: ctx.props,
+        input: {
+          pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+          serviceId: SERVICE_ID.toString(),
+          guardrailWatchHours: 4,
+          source: "cursor",
+        },
+      });
+      expect(res["success"]).toBe(true);
+      expect(res["tool"]).toBe("watch_pull_request_in_production");
+      expect(res["pullRequestId"]).toBe(prRowId);
+      expect(res["status"]).toBe("WaitingForDeploy");
+      expect(res["watchMode"]).toBe(
+        ExternalPullRequestWatchMode.DeployGuardrail,
+      );
+
+      // Refuses when ProductKey.Code is off
+      watchSpy.mockClear();
+      productSpy.mockRejectedValueOnce(
+        new ProductSwitchedOffException({
+          product: ProductKey.Code,
+          reason: ServerProductOffReason.SwitchedOff,
+        }),
+      );
+      await expect(
+        executeClosedLoopTool(
+          "watch_pull_request_in_production",
+          {
+            pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+            serviceId: SERVICE_ID.toString(),
+          },
+          McpCredentialUtil.none(),
+          { ctx },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      expect(watchSpy).not.toHaveBeenCalled();
+
+      // Refuses when MCP_READ_ONLY=true
+      process.env["MCP_READ_ONLY"] = "true";
+      await expect(
+        executeClosedLoopTool(
+          "watch_pull_request_in_production",
+          {
+            pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+            serviceId: SERVICE_ID.toString(),
+          },
+          McpCredentialUtil.none(),
+          { ctx },
+        ),
+      ).rejects.toMatchObject({ statusCode: 403 });
+      delete process.env["MCP_READ_ONLY"];
+
+      // Rejects unexpected projectId injection in args (additionalProperties: false)
+      await expect(
+        executeClosedLoopTool(
+          "watch_pull_request_in_production",
+          {
+            pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+            serviceId: SERVICE_ID.toString(),
+            projectId: PROJECT_B_ID.toString(),
+          },
+          McpCredentialUtil.none(),
+          { ctx },
+        ),
+      ).rejects.toMatchObject({ statusCode: 400 });
+    });
+
+    it("get_pull_request_production_verdict remains available under MCP_READ_ONLY and returns structured verdict", async () => {
+      const ctx: ClosedLoopToolContext = makeScopedContext({
+        isReadOnlyCredential: true,
+      });
+      const prRowId: string = "99999999-9999-4999-8999-999999999999";
+
+      const verdictSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(ExternalPullRequestWatch, "getPullRequestVerdict")
+        .mockResolvedValue({
+          pullRequestId: prRowId,
+          codeRepositoryId: REPO_ID.toString(),
+          pullRequestNumber: 482,
+          pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+          pullRequestState: PullRequestState.Merged,
+          status: "Verified",
+          productionStatus: FixProductionStatus.Verified,
+          productionCheck: FixProductionCheck.Exception,
+          watchMode: ExternalPullRequestWatchMode.TargetCheck,
+          productionSummary:
+            "No occurrence in the 24 hours since version v2.3.0 shipped the fix.",
+          deployedAt: "2026-12-06T12:00:00.000Z",
+          deployedVersion: "v2.3.0",
+          productionCheckedAt: "2026-12-07T12:00:00.000Z",
+          verdictCommentUrl:
+            "https://github.com/acme/checkout/pull/482#issuecomment-12",
+          isFinal: true,
+        });
+
+      process.env["MCP_READ_ONLY"] = "true";
+      const res: JSONObject = await executeClosedLoopTool(
+        "get_pull_request_production_verdict",
+        {
+          pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+        },
+        McpCredentialUtil.none(),
+        { ctx, dashboardBaseUrl: DASHBOARD_BASE },
+      );
+
+      expect(verdictSpy).toHaveBeenCalledWith({
+        projectId: PROJECT_A_ID,
+        props: expect.objectContaining({
+          tenantId: PROJECT_A_ID,
+          isReadOnlyCredential: true,
+        }),
+        input: {
+          pullRequestUrl: "https://github.com/acme/checkout/pull/482",
+        },
+      });
+      expect(res["success"]).toBe(true);
+      expect(res["tool"]).toBe("get_pull_request_production_verdict");
+      expect(res["status"]).toBe("Verified");
+      expect(res["deployedVersion"]).toBe("v2.3.0");
+      expect(res["isFinal"]).toBe(true);
+      expect(res["verdictCommentUrl"]).toBe(
+        "https://github.com/acme/checkout/pull/482#issuecomment-12",
+      );
+
+      // Maps NotFoundException cleanly to 404
+      verdictSpy.mockRejectedValueOnce(
+        new NotFoundException("Tracked pull request not found."),
+      );
+      await expect(
+        executeClosedLoopTool(
+          "get_pull_request_production_verdict",
+          { pullRequestId: prRowId },
           McpCredentialUtil.none(),
           { ctx },
         ),

@@ -5,6 +5,7 @@ import SubscriptionStatusReconciliation, {
   ValkeySubscriptionStatusPassStore,
 } from "../../../../Server/Billing/SubscriptionStatusReconciliation";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import CronRunReport from "App/FeatureSet/Workers/Utils/CronRunReport";
 import logger from "Common/Server/Utils/Logger";
 import { EVERY_HOUR } from "Common/Utils/CronTime";
 import { beforeEach, describe, expect, test } from "@jest/globals";
@@ -20,7 +21,10 @@ import { beforeEach, describe, expect, test } from "@jest/globals";
  * in Valkey, and its deadline.
  */
 
-type CronRunFunction = (deadline?: JobDeadline) => Promise<void>;
+type CronRunFunction = (
+  deadline?: JobDeadline,
+  report?: CronRunReport,
+) => Promise<void>;
 
 const mockCron: {
   name: string | null;
@@ -183,5 +187,27 @@ describe("PaymentProvider:CheckSubscriptionStatus", () => {
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining("the next run carries the pass on"),
     );
+  });
+
+  /*
+   * A subscription whose status could not be read or written is left for
+   * the next pass, and the run used to end as one that went fine, with the
+   * failure only in the log (#13052).
+   */
+  test("a subscription whose status could not be brought up to date fails the run, once the others were", async () => {
+    run.mockResolvedValue({ ...SUMMARY, failed: 2 });
+    const report: CronRunReport = new CronRunReport();
+
+    await mockCron.run!(JobDeadline.none(), report);
+
+    expect(report.getFailure()?.message).toBe("2 of 300 subscriptions failed");
+  });
+
+  test("a run in which every subscription was read has nothing to report", async () => {
+    const report: CronRunReport = new CronRunReport();
+
+    await mockCron.run!(JobDeadline.none(), report);
+
+    expect(report.hasFailed()).toBe(false);
   });
 });

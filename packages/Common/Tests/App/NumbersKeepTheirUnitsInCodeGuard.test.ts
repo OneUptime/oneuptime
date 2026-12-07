@@ -104,6 +104,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
   // That a process waits for its turn at the schema migrations (#12890).
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunnerLock.ts":
     SERVER_LOG,
+  // That a process waits for its turn at the data or startup migrations, or gave up waiting (#13032).
+  "packages/Common/Server/Utils/Database/PostgresAdvisoryLock.ts": SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
   // That a new pod waits for its release's ClickHouse schema sync, or gave up waiting (#12891).
@@ -151,6 +153,13 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an LLM provider's failure, logged and stored on the provider",
   "packages/Common/Server/Utils/AI/Mcp/McpHttpTransport.ts":
     "an external MCP server's failure, stored on the server and read by the AI agent",
+  /*
+   * The same failure reached through a project's Runner (#13206): an answer
+   * larger than OneUptime reads, worded as McpHttpTransport words it, and
+   * McpRunnerProxyClient tells it apart by its words.
+   */
+  "packages/Common/Types/AI/ExternalMcpServer/McpRunnerProxy.ts":
+    "an external MCP server's failure through a Runner, stored on the server and read by the AI agent",
   "packages/Common/Server/Types/AnalyticsDatabase/AggregateBy.ts": SQL,
   "packages/Common/Server/Types/Database/QueryHelper.ts": SQL,
   "packages/Common/Server/Utils/Monitor/CountWindowBaseline.ts": SQL,
@@ -176,6 +185,13 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a detection rule's last error, stored on the rule",
   "packages/Common/Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer.ts":
     "a production review posted as Markdown on the code host's pull request",
+  /*
+   * A regressed deploy's alert on the pull requests it shipped, its figures
+   * written as the production review's above (formatDuration, formatCount),
+   * and the evidence its Git revert task hands OneUptime AI (#13282).
+   */
+  "packages/Common/Server/Utils/AI/SRE/Insights/DeployRegressionResponder.ts":
+    "a deploy regression's alert posted as Markdown on the code host's pull request, and its Git revert task's evidence for OneUptime AI",
   "packages/Common/Server/Services/TelemetrySourceMapService.ts":
     "the source map upload API's answer to the tool that sent it",
   "packages/Common/Utils/AI/PromptText.ts": "a prompt for OneUptime AI",

@@ -356,6 +356,7 @@ import DatastoreVersionHealthUtil, {
   InstallationHealthDatastoreVersions,
 } from "./DatastoreVersionHealth";
 import { Datastore } from "../Datastore/SupportedVersions";
+import ColumnLength from "../Database/ColumnLength";
 
 /*
  * WHAT IS WRONG WITH THIS INSTALLATION, AND THE FIX FOR EACH (#6826).
@@ -4370,6 +4371,15 @@ const isObject: (value: unknown) => value is Record<string, unknown> = (
 ): value is Record<string, unknown> => {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 };
+
+/*
+ * The longest finding id an answer is read with, and the record of what
+ * needed attention keeps (#13110): its key column's length. An id that
+ * names a domain (253 characters at most) or a host the install chose
+ * fits whole, so its open period is found and no two share one id.
+ */
+export const INSTALLATION_HEALTH_FINDING_ID_MAX_LENGTH: number =
+  ColumnLength.LongText;
 
 const readText: (value: unknown, limit?: number) => string | null = (
   value: unknown,
@@ -10333,7 +10343,16 @@ export default class InstallationHealthUtil {
         continue;
       }
 
-      const id: string | null = readText(row["id"], 100);
+      /*
+       * Whole, up to the length the record of what needed attention keeps
+       * an id at (InstallationHealthHistory's toStoredKey, #13110): an id
+       * names a domain or a host the install chose, and one cut shorter
+       * found no open period, or shared its start with another's.
+       */
+      const id: string | null = readText(
+        row["id"],
+        INSTALLATION_HEALTH_FINDING_ID_MAX_LENGTH,
+      );
       const title: string | null = readText(row["title"], 200);
       const words: string | null = readText(row["words"]);
       const level: InstallationHealthLevel | null = Object.values(
