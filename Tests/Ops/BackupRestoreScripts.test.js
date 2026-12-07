@@ -648,7 +648,7 @@ function runScript(scriptPath, options) {
         '        if [ -d "$entry" ]; then printf \'%s/\\n\' "${entry##*/}"; fi',
         "      done",
         '    elif [ -d "$found" ] && [ "$recursive" = "true" ]; then',
-        '      (cd "$found" && find . -type f | sed \'s|^\\./||\' | sort) | while IFS= read -r file; do',
+        "      (cd \"$found\" && find . -type f | sed 's|^\\./||' | sort) | while IFS= read -r file; do",
         '        if [ "$format" = "ps" ]; then printf \'%s;%s\\n\' "$file" "$(wc -c < "$found/$file" | tr -d \' \')"; else printf \'%s\\n\' "$file"; fi',
         "      done",
         '    elif [ -d "$found" ]; then',
