@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 क्या आप पहले से कोई रिवर्स प्रॉक्सी चलाते हैं, जैसे Caddy, Nginx या लोड बैलेंसर? `PROVISION_SSL=false` रखें, `HTTP_PROTOCOL=https` और `TRUSTED_PROXY_HOPS=2` सेट करें, और देखें [अपनी ख़ुद की रिवर्स प्रॉक्सी इस्तेमाल करें](/docs/installation/docker-compose#अपनी-ख़ुद-की-रिवर्स-प्रॉक्सी-इस्तेमाल-करें)।
 
-क्या आपके पास पहले से कोई प्रमाणपत्र है, अपने खुद के प्रमाणपत्र प्राधिकरण का, वाइल्डकार्ड या खरीदा हुआ? `PROVISION_SSL=false` रखें, और देखें [अपना खुद का प्रमाणपत्र इस्तेमाल करें](/docs/installation/docker-compose#use-your-own-certificate)।
+क्या आपके पास पहले से कोई प्रमाणपत्र है, अपने खुद के प्रमाणपत्र प्राधिकरण का, वाइल्डकार्ड या खरीदा हुआ? `PROVISION_SSL=false` रखें, और देखें [अपना खुद का प्रमाणपत्र इस्तेमाल करें](/docs/installation/docker-compose#अपना-ख़ुद-का-सर्टिफ़िकेट-इस्तेमाल-करें)।
 @tab Kubernetes
 ये मान `values.yaml` में सेट करें, फिर उन्हें लागू करें:
 
