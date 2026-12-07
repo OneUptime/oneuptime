@@ -150,7 +150,7 @@ Sondens DNS-server kender ikke værtsnavnet. Tjek navnet, eller angiv i stedet I
 :::details Pakketab og jitter er tomme
 Sonden, der kørte tjekket, kan ikke sende ping, så den tjekkede i stedet TCP-port `80`, som ikke måler nogen af dem. Kør monitoren på en sonde, der må sende ICMP.
 
-Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping.
+Tjekkets resultat siger det under **Tjekket med** med sondens begrundelse. For at give en [brugerdefineret sonde](/docs/probe/custom-probe) sine ping tilbage skal du give dens container `CAP_NET_RAW` eller sætte `net.ipv4.ping_group_range` og derefter genstarte den; hvor dens netværk blokerer ICMP, så tillad udgående ICMP fra den. Sondens side viser under **Selvtjek**, om den kan sende ping. En global sonde køres af den, der driver din OneUptime-server, ikke af dit projekt, så dens resultat giver ingen begrundelse: vælg en anden sonde under **Konfiguration → Sonder og interval**, f.eks. en brugerdefineret sonde, der kan sende ping.
 :::
 
 ## Næste skridt

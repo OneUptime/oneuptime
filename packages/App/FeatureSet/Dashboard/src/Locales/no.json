@@ -69567,6 +69567,7 @@
   "MCP proxy": "MCP-proxy",
   "Their mail server refused their invitation email.": "E-postserveren deres avviste invitasjonsmeldingen.",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} har da bare numre igjen der de siste vakttilkallingene ikke ble levert, så vakttilkallinger når kanskje ikke frem til vedkommende før en annen metode er lagt til.",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "Dette er en global sonde, som operatøren av denne OneUptime-serveren kjører, ikke prosjektet ditt: Bare operatøren kan gi den pingene tilbake. For en vert som bare svarer på ping, velger du en annen sonde under Sonder og intervall, for eksempel en av dine egne egendefinerte sonder som kan sende ping.",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} varsles bare på numre der de siste vakttilkallingene ikke ble levert.",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "E-postserveren deres avviste invitasjonsmeldingen til {{email}}. Sjekk e-postadressen deres. Er den riktig, kopier denne lenken og send den til dem selv. Den virker én gang, bare for denne adressen, i 7 dager.",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "E-postserveren deres avviste invitasjonsmeldingen til {{email}}. Sjekk e-postadressen deres. De har allerede en konto og er nå medlem: send dem denne lenken for å logge på.",
@@ -69620,5 +69621,9 @@
   "Use TLS": "Bruk TLS",
   "Voice Application Key": "Taleapplikasjonsnøkkel",
   "Voice Application Secret": "Taleapplikasjonshemmelighet",
-  "Webhook Public Key": "Offentlig webhook-nøkkel"
+  "Webhook Public Key": "Offentlig webhook-nøkkel",
+  "AI quality fixes verified": "AI-kvalitetsrettinger verifisert",
+  "AI quality improved in production": "AI-kvalitet forbedret i produksjon",
+  "AI quality or latency regressed": "AI-kvalitet eller latens forverret",
+  "Fix AI Quality and Eval Regression": "Rett AI-kvalitets- og evalueringsregresjon"
 }

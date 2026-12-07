@@ -69567,6 +69567,7 @@
   "MCP proxy": "پراکسی MCP",
   "Their mail server refused their invitation email.": "سرور ایمیلش ایمیل دعوت را رد کرد.",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "تنها روش‌هایی که برای {{name}} باقی می‌ماند شماره‌هایی است که آخرین فراخوانی‌هایشان تحویل داده نشد، پس تا وقتی روش دیگری اضافه نکند ممکن است فراخوانی‌ها به او نرسد.",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "این یک پراب سراسری است که گردانندهٔ این سرور OneUptime آن را اجرا می‌کند، نه پروژهٔ شما: فقط او می‌تواند پینگ‌هایش را به آن برگرداند. برای میزبانی که فقط به پینگ پاسخ می‌دهد، در پراب‌ها و بازه پراب دیگری انتخاب کنید، مثلاً یکی از پراب‌های سفارشی خودتان که بتواند پینگ بفرستد.",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} فقط روی شماره‌هایی فراخوانده می‌شود که آخرین فراخوانی‌هایشان تحویل داده نشد.",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "سرور ایمیلش ایمیل دعوت به {{email}} را رد کرد. نشانی ایمیلش را بررسی کنید. اگر درست است، این پیوند را کپی کنید و خودتان برایشان بفرستید. فقط یک بار، فقط برای همین نشانی و تا ۷ روز کار می‌کند.",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "سرور ایمیلش ایمیل دعوت به {{email}} را رد کرد. نشانی ایمیلش را بررسی کنید. آن‌ها از قبل حساب دارند و اکنون عضو هستند: این پیوند را برای ورود برایشان بفرستید.",
@@ -69620,5 +69621,9 @@
   "Use TLS": "استفاده از TLS",
   "Voice Application Key": "کلید برنامه صوتی",
   "Voice Application Secret": "رمز برنامه صوتی",
-  "Webhook Public Key": "کلید عمومی وب‌هوک"
+  "Webhook Public Key": "کلید عمومی وب‌هوک",
+  "AI quality fixes verified": "اصلاح‌های کیفیت هوش مصنوعی تایید شد",
+  "AI quality improved in production": "کیفیت هوش مصنوعی در محیط تولید بهبود یافت",
+  "AI quality or latency regressed": "کیفیت یا تأخیر هوش مصنوعی افت کرد",
+  "Fix AI Quality and Eval Regression": "رفع افت کیفیت و ارزیابی هوش مصنوعی"
 }

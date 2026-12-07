@@ -69567,6 +69567,7 @@
   "MCP proxy": "MCP प्रॉक्सी",
   "Their mail server refused their invitation email.": "उनके मेल सर्वर ने आमंत्रण ईमेल अस्वीकार कर दिया।",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} के पास सिर्फ़ ऐसे नंबर बचेंगे जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए, इसलिए जब तक वे कोई और विधि नहीं जोड़ते, पेज शायद उन तक न पहुँचें।",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "यह एक ग्लोबल प्रोब है, जिसे आपका प्रोजेक्ट नहीं, बल्कि इस OneUptime सर्वर का ऑपरेटर चलाता है: सिर्फ़ वही इसके पिंग वापस ला सकता है। जो होस्ट सिर्फ़ पिंग का जवाब देता है, उसके लिए प्रोब और अंतराल में कोई दूसरा प्रोब चुनें, जैसे आपका अपना कोई कस्टम प्रोब जो पिंग भेज सकता हो।",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} को सिर्फ़ उन नंबरों पर पेज किया जाता है जिन पर भेजे गए पिछले पेज डिलीवर नहीं हुए।",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "उनके मेल सर्वर ने {{email}} को भेजा गया आमंत्रण ईमेल अस्वीकार कर दिया। उनका ईमेल पता जाँचें। अगर वह सही है, तो यह लिंक कॉपी करें और खुद उन्हें भेजें। यह केवल इसी पते के लिए, 7 दिनों तक, एक बार काम करता है।",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "उनके मेल सर्वर ने {{email}} को भेजा गया आमंत्रण ईमेल अस्वीकार कर दिया। उनका ईमेल पता जाँचें। उनका पहले से खाता है और अब वे सदस्य हैं: साइन इन करने के लिए उन्हें यह लिंक भेजें।",
@@ -69620,5 +69621,9 @@
   "Use TLS": "TLS का उपयोग करें",
   "Voice Application Key": "वॉइस एप्लिकेशन कुंजी",
   "Voice Application Secret": "वॉइस एप्लिकेशन सीक्रेट",
-  "Webhook Public Key": "वेबहुक सार्वजनिक कुंजी"
+  "Webhook Public Key": "वेबहुक सार्वजनिक कुंजी",
+  "AI quality fixes verified": "AI गुणवत्ता सुधार सत्यापित",
+  "AI quality improved in production": "प्रोडक्शन में AI गुणवत्ता में सुधार हुआ",
+  "AI quality or latency regressed": "AI गुणवत्ता या लेटेंसी में गिरावट आई",
+  "Fix AI Quality and Eval Regression": "AI गुणवत्ता और मूल्यांकन प्रतिगमन ठीक करें"
 }

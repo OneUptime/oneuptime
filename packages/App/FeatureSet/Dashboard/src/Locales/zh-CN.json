@@ -69567,6 +69567,7 @@
   "MCP proxy": "MCP 代理",
   "Their mail server refused their invitation email.": "对方的邮件服务器拒收了邀请邮件。",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} 剩下的方式将只有最近的呼叫没有送达的号码，因此在其添加其他方式之前，呼叫可能无法到达此人。",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "这是全局探测器，由此 OneUptime 服务器的运维人员运行，而不是你的项目：只有他们才能让它恢复发送 ping。对于只响应 ping 的主机，请在“探测器与间隔”中选择另一个探测器，例如你自己的、能发送 ping 的自定义探测器。",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} 只会通过最近的呼叫没有送达的号码被呼叫。",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "对方的邮件服务器拒收了发给 {{email}} 的邀请邮件。请核对对方的邮箱地址。如果地址无误，请复制此链接并自行发送给对方。该链接仅限此地址使用一次，有效期 7 天。",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "对方的邮件服务器拒收了发给 {{email}} 的邀请邮件。请核对对方的邮箱地址。对方已有账号，现在已是成员：请发送此链接让其登录。",
@@ -69620,5 +69621,9 @@
   "Use TLS": "使用 TLS",
   "Voice Application Key": "语音应用密钥",
   "Voice Application Secret": "语音应用密文",
-  "Webhook Public Key": "Webhook 公钥"
+  "Webhook Public Key": "Webhook 公钥",
+  "AI quality fixes verified": "已验证 AI 质量修复",
+  "AI quality improved in production": "已在生产环境改善 AI 质量",
+  "AI quality or latency regressed": "AI 质量或延迟出现回退",
+  "Fix AI Quality and Eval Regression": "修复 AI 质量和评估回归"
 }

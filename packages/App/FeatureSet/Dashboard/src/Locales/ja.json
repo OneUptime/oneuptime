@@ -69567,6 +69567,7 @@
   "MCP proxy": "MCP プロキシ",
   "Their mail server refused their invitation email.": "相手のメールサーバーが招待メールを拒否しました。",
   "The only methods {{name}} will have left are numbers whose last pages were not delivered, so pages may not reach them until they add another method.": "{{name}} に残る方法は最近の呼び出しが配信されなかった番号だけになるため、別の方法を追加するまで呼び出しが届かない可能性があります。",
+  "This is a global probe, run by the operator of this OneUptime server, not by your project: only they can give it back its pings. For a host that answers only pings, pick another probe under Probes & Interval, such as a custom probe of your own that can send pings.": "これはグローバルプローブで、プロジェクトではなく、この OneUptime サーバーの運用者が運用しています。再び ping を送信できるようにできるのは運用者だけです。ping にしか応答しないホストには、「プローブと間隔」で別のプローブを選んでください。たとえば、ping を送信できる独自のカスタムプローブです。",
   "{{name}} is paged only on numbers whose last pages were not delivered.": "{{name}} は、最近の呼び出しが配信されなかった番号でしか呼び出されません。",
   "Their mail server refused the invitation email to {{email}}. Check their email address. If it is right, copy this link and send it yourself. It works once, only for this address, for 7 days.": "相手のメールサーバーが {{email}} への招待メールを拒否しました。メールアドレスを確認してください。正しければ、このリンクをコピーして、ご自身で送ってください。このアドレス専用で、7 日以内に 1 回だけ使えます。",
   "Their mail server refused the invitation email to {{email}}. Check their email address. They already have an account and are a member now: send them this link to sign in.": "相手のメールサーバーが {{email}} への招待メールを拒否しました。メールアドレスを確認してください。すでにアカウントをお持ちで、メンバーになっています。このリンクを送ってサインインしてもらってください。",
@@ -69620,5 +69621,9 @@
   "Use TLS": "TLSを使用",
   "Voice Application Key": "音声アプリケーションキー",
   "Voice Application Secret": "音声アプリケーションシークレット",
-  "Webhook Public Key": "Webhook公開鍵"
+  "Webhook Public Key": "Webhook公開鍵",
+  "AI quality fixes verified": "AI の品質修正を検証済み",
+  "AI quality improved in production": "本番環境で AI の品質が改善",
+  "AI quality or latency regressed": "AI の品質またはレイテンシが悪化",
+  "Fix AI Quality and Eval Regression": "AI の品質と評価のリグレッションを修正"
 }

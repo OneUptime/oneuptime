@@ -1,5 +1,6 @@
 import MigratedVersion, {
   MajorVersionJump,
+  MajorVersionRefusal,
   MajorVersionSkipError,
   UPGRADING_DOCS_URL,
 } from "../../../../Server/Utils/Database/MigratedVersion";
@@ -301,6 +302,127 @@ describe("the migrate Job's check, before it migrates anything", () => {
       }),
     ).resolves.toBeUndefined();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #13116: a refusal is handed over before it is thrown, with a
+   * connection of its own - no pool is connected yet - for the Job's run
+   * to keep it where OneUptime Health reads it.
+   */
+  describe("a refusal, kept for OneUptime Health (#13116)", () => {
+    let events: Array<string>;
+    let opened: Array<Record<string, unknown>>;
+    let failOpen: Error | null;
+
+    beforeEach(() => {
+      events = [];
+      opened = [];
+      failOpen = null;
+
+      jest
+        .spyOn(DataSource.prototype, "initialize")
+        .mockImplementation(async function (this: DataSource) {
+          opened.push(this.options as unknown as Record<string, unknown>);
+          events.push("open");
+          if (failOpen) {
+            throw failOpen;
+          }
+          Object.assign(this, { isInitialized: true });
+          return this;
+        });
+      jest
+        .spyOn(DataSource.prototype, "destroy")
+        .mockImplementation(async function (this: DataSource) {
+          events.push("close");
+          Object.assign(this, { isInitialized: false });
+        });
+    });
+
+    test("is handed over on a connection of its own, closed again, before it is thrown", async () => {
+      readsAs("16.2.0");
+
+      const handedOver: Array<MajorVersionRefusal> = [];
+      const refusal: Promise<void> = MigratedVersion.refuseMajorVersionSkip({
+        options: OPTIONS,
+        targetVersion: "18.3.0",
+        allowMajorSkip: false,
+        onRefused: async (data: MajorVersionRefusal): Promise<void> => {
+          expect(data.dataSource.isInitialized).toBe(true);
+          events.push("write");
+          handedOver.push(data);
+        },
+      });
+
+      await expect(refusal).rejects.toBeInstanceOf(MajorVersionSkipError);
+      expect(events).toEqual(["open", "write", "close"]);
+      expect(opened[0]).toMatchObject({
+        entities: [],
+        migrations: [],
+        migrationsRun: false,
+        extra: { max: 1 },
+      });
+      // What is written is what is thrown.
+      expect(handedOver).toHaveLength(1);
+      await expect(refusal).rejects.toBe(handedOver[0]!.error);
+      expect(handedOver[0]!.error.message).toContain(
+        "Upgrade one major version at a time (v16 -> v17 -> v18)",
+      );
+    });
+
+    test("a write that fails, or a connection that does not open, never stands in the way of the refusal", async () => {
+      readsAs("16.2.0");
+
+      await expect(
+        MigratedVersion.refuseMajorVersionSkip({
+          options: OPTIONS,
+          targetVersion: "18.3.0",
+          allowMajorSkip: false,
+          onRefused: async (): Promise<void> => {
+            throw new Error('relation "MigrationRun" does not exist');
+          },
+        }),
+      ).rejects.toBeInstanceOf(MajorVersionSkipError);
+      expect(events).toEqual(["open", "close"]);
+
+      failOpen = new Error("ECONNRESET");
+
+      await expect(
+        MigratedVersion.refuseMajorVersionSkip({
+          options: OPTIONS,
+          targetVersion: "18.3.0",
+          allowMajorSkip: false,
+          onRefused: async (): Promise<void> => {
+            events.push("write");
+          },
+        }),
+      ).rejects.toBeInstanceOf(MajorVersionSkipError);
+      expect(events).toEqual(["open", "close", "open"]);
+      expect(warned()).toEqual([
+        'Could not keep this refusal where OneUptime Health reads it, so only this log says it: relation "MigrationRun" does not exist',
+        "Could not keep this refusal where OneUptime Health reads it, so only this log says it: ECONNRESET",
+      ]);
+    });
+
+    test("an upgrade let through hands nothing over, and opens nothing more", async () => {
+      readsAs("17.9.2");
+
+      const onRefused: () => Promise<void> = jest.fn(
+        async (): Promise<void> => {
+          return undefined;
+        },
+      );
+
+      await expect(
+        MigratedVersion.refuseMajorVersionSkip({
+          options: OPTIONS,
+          targetVersion: "18.3.0",
+          allowMajorSkip: false,
+          onRefused: onRefused,
+        }),
+      ).resolves.toBeUndefined();
+      expect(onRefused).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+    });
   });
 });
 

@@ -1806,7 +1806,7 @@ export default class AdaptiveAutonomyPolicy {
     const summaryText: string =
       `Rule "${safeRuleName}" is eligible for promotion from ${evaluation.currentMode} to ${evaluation.recommendedMode}: ` +
       `${approvalLabel} human approval (${evaluation.approvedCount}/${evaluation.decidedCount}) and ` +
-      `${verifiedLabel} verified-fixed (${evaluation.verifiedCount}/${evaluation.settledRuns}) over the last ${evaluation.lookbackWindowDays} days ` +
+      `${verifiedLabel} verified-fixed (${evaluation.verifiedCount}/${evaluation.settledRuns}) over the last ${evaluation.lookbackWindowDays}\u00A0days ` +
       `with ${evaluation.recentVerifiedStreak} consecutive recent verified recoveries.`;
 
     const auditMarkdown: string = [

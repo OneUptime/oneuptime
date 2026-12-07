@@ -236,7 +236,8 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
     if (rule.unit === "score") {
       return value.toFixed(3);
     }
-    return `${Math.round(value)} ms`;
+    // The insight's title shows it: a no-break space keeps "ms" on its figure's line.
+    return `${Math.round(value)}\u00A0ms`;
   }
 
   /*
@@ -518,7 +519,7 @@ export default class RumWebVitalsRegressionDetector implements InsightDetector {
       const deltaText: string =
         rule.unit === "score"
           ? `+${absoluteDelta.toFixed(3)}`
-          : `+${Math.round(absoluteDelta)} ms`;
+          : `+${Math.round(absoluteDelta)}\u00A0ms`;
       const pctText: string =
         row.baselineP75 > 0 ? ` (+${Math.round(relativeChangePercent)}%)` : "";
       reasons.push(

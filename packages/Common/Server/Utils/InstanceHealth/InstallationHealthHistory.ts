@@ -4,9 +4,9 @@ import InstanceHealthCheckRunService, {
 import InstanceHealthFindingPeriodService from "../../Services/InstanceHealthFindingPeriodService";
 import InstanceChangeEventService from "../../Services/InstanceChangeEventService";
 import { readInstanceChanges } from "./InstanceChangeReader";
-import ColumnLength from "../../../Types/Database/ColumnLength";
 import OneUptimeDate from "../../../Types/Date";
 import {
+  INSTALLATION_HEALTH_FINDING_ID_MAX_LENGTH,
   InstallationHealthAnswer,
   InstallationHealthFinding,
   InstallationHealthLevel,
@@ -45,12 +45,16 @@ import { InstanceChange } from "../../../Types/InstallationHealth/InstanceChange
  * its transitions, after the record has them.
  */
 
-// A key longer than its column is kept by its start: no finding id comes near.
+/*
+ * A key longer than its column is kept by its start: no finding id comes
+ * near. An answer is read back with ids of the same length (#13110), so a
+ * reader finds the period of every finding it lists.
+ */
 const toStoredKey: (findingKey: string) => string = (
   findingKey: string,
 ): string => {
-  return findingKey.length > ColumnLength.LongText
-    ? findingKey.slice(0, ColumnLength.LongText)
+  return findingKey.length > INSTALLATION_HEALTH_FINDING_ID_MAX_LENGTH
+    ? findingKey.slice(0, INSTALLATION_HEALTH_FINDING_ID_MAX_LENGTH)
     : findingKey;
 };
 

@@ -531,7 +531,7 @@ export default class ProductFunnelDropDetector implements InsightDetector {
         correlation.recentNetworkP95Ms = roundTo(recentP95, 1);
         correlation.baselineNetworkP95Ms = roundTo(baselineP95, 1);
         reasons.push(
-          `browser network p95 latency rose from ${Math.round(baselineP95)} ms to ${Math.round(recentP95)} ms`,
+          `browser network p95 latency rose from ${Math.round(baselineP95)}\u00A0ms to ${Math.round(recentP95)}\u00A0ms`,
         );
       }
 
