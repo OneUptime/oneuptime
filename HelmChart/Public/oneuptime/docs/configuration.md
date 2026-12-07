@@ -291,13 +291,13 @@ gitops: argocd
     When a claim cannot grow, the sync stops before anything changes, and the
     Job's log says what to do;
   - when the data volume template of the built-in PostgreSQL, ClickHouse or
-    Valkey StatefulSet changes (its size, its storage class, or Valkey's
-    `persistence.enabled`), it deletes that StatefulSet with
-    `--cascade=orphan`, and the sync creates it again with the new template.
-    Its pod keeps running and its claim keeps its data; a claim that exists
-    keeps its size and storage class, and the new template applies to claims
-    made from then on. It deletes no pod and no claim, and no StatefulSet
-    whose template stays the same.
+    Valkey StatefulSet, ClickHouse Keeper's or vLLM's changes (its size, its
+    storage class, or Valkey's or vLLM's `persistence.enabled`), it deletes
+    that StatefulSet with `--cascade=orphan`, and the sync creates it again
+    with the new template. Its pods keep running and their claims keep their
+    data; a claim that exists keeps its size and storage class, and the new
+    template applies to claims made from then on. It deletes no pod and no
+    claim, and no StatefulSet whose template stays the same.
 
 The Jobs run the chart's `kubectl` image, the release's Runner image, which
 carries a pinned kubectl (`image.overrides.kubectl` replaces it). The keys Job

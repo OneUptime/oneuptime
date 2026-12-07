@@ -19,6 +19,8 @@ templates:
   - templates/clickhouse-statefulset.yaml
   - templates/clickhouse-configmap.yaml
   - templates/valkey-statefulset.yaml
+  - templates/clickhouse-keeper.yaml
+  - templates/vllm.yaml
 release:
   name: ou
   namespace: oneuptime
@@ -124,7 +126,7 @@ tests:
                 - ou-clickhouse-altinity
               verbs: ["get"]
 
-  - it: with the operators on, reads the built-in StatefulSets for the layout guard, and deletes only Valkey's
+  - it: with the operators on, reads the built-in StatefulSets for the layout guard, and deletes only Valkey's and ClickHouse Keeper's
     template: templates/storage-sync-job.yaml
     set:
       gitops: argocd
@@ -141,6 +143,7 @@ tests:
               resources: ["statefulsets"]
               resourceNames:
                 - ou-valkey
+                - ou-clickhouse-keeper
                 - ou-postgresql
                 - ou-clickhouse-shard0
               verbs: ["get"]
@@ -148,7 +151,16 @@ tests:
               resources: ["statefulsets"]
               resourceNames:
                 - ou-valkey
+                - ou-clickhouse-keeper
               verbs: ["delete"]
+            # Each of the Keeper's three replicas has a claim of its own (#13033).
+            - apiGroups: [""]
+              resources: ["persistentvolumeclaims"]
+              resourceNames:
+                - data-ou-clickhouse-keeper-0
+                - data-ou-clickhouse-keeper-1
+                - data-ou-clickhouse-keeper-2
+              verbs: ["get", "patch"]
             - apiGroups: ["postgresql.cnpg.io"]
               resources: ["clusters"]
               resourceNames:
@@ -201,6 +213,91 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: (?m)^check_template 'ou-valkey' false '' false '' '' ''$
+
+  # ClickHouse Keeper's and vLLM's StatefulSets have a data volume template too,
+  # and one claim a replica (#13033): changing global.storageClass or their
+  # size failed the sync the same way.
+  - it: grows every replica's claim of ClickHouse Keeper and vLLM, and compares their StatefulSets' templates too
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      global.storageClass: fast
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.keeper.persistence.size: 20Gi
+      vllm.enabled: true
+      vllm.replicaCount: 2
+    asserts:
+      - documentSelector:
+          path: kind
+          value: Role
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["persistentvolumeclaims"]
+            resourceNames:
+              - data-ou-postgresql-0
+              - data-ou-clickhouse-keeper-0
+              - data-ou-clickhouse-keeper-1
+              - data-ou-clickhouse-keeper-2
+              - data-ou-vllm-0
+              - data-ou-vllm-1
+            verbs: ["get", "patch"]
+      - documentSelector:
+          path: kind
+          value: Role
+        contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["statefulsets"]
+            resourceNames:
+              - ou-postgresql
+              - ou-valkey
+              - ou-clickhouse-keeper
+              - ou-vllm
+            verbs: ["delete"]
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^grow 'data-ou-clickhouse-keeper-2' '20Gi' 'clickhouseOperator\.altinity\.keeper\.persistence\.size' true$
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^grow 'data-ou-vllm-1' '50Gi' 'vllm\.persistence\.size' false$
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^check_template 'ou-clickhouse-keeper' true '20Gi' true 'fast' '\{"app\.kubernetes\.io/component":"clickhouse-keeper",
+      - documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^check_template 'ou-vllm' true '50Gi' true 'fast' '\{"app":"ou-vllm",
+
+  - it: compares vLLM's StatefulSet without a data volume when its persistence is off, so the sync can take the volume away
+    template: templates/storage-sync-job.yaml
+    set:
+      gitops: argocd
+      vllm.enabled: true
+      vllm.persistence.enabled: false
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: (?m)^check_template 'ou-vllm' false '' false '' '' ''$
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: data-ou-vllm
 
   - it: passes a scale profile's size as not set explicitly, so it grows no claim
     template: templates/storage-sync-job.yaml

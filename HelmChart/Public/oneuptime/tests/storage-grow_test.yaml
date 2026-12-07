@@ -15,6 +15,8 @@ templates:
   - templates/postgresql-primary-hba-configmap.yaml
   - templates/storage-grow.yaml
   - templates/NOTES.txt
+  - templates/clickhouse-keeper.yaml
+  - templates/vllm.yaml
 # An upgrade: the StatefulSets below are already there.
 release:
   name: ou
@@ -253,3 +255,223 @@ tests:
     asserts:
       - notMatchRegexRaw:
           pattern: "volume grows to|A profile sizes new volumes only|A volume cannot shrink"
+
+  # --- ClickHouse Keeper and vLLM (#13033) --------------------------------------
+  # Their StatefulSets run several pods, each with a claim of its own. Their own
+  # release names, without the suite's built-in ClickHouse, whose data would
+  # stop the database-layout guard with the Altinity operator on.
+  - it: keeps the keeper's template size, and grows every replica's claim, when its size is raised by hand
+    release:
+      name: keeper
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: keeper-clickhouse-keeper
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 10Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-keeper-clickhouse-keeper-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 10Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-keeper-clickhouse-keeper-1
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 10Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-keeper-clickhouse-keeper-2
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 10Gi
+    set:
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.keeper.persistence.size: 20Gi
+    asserts:
+      - template: templates/clickhouse-keeper.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 10Gi
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Role
+        equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["persistentvolumeclaims"]
+              resourceNames:
+                - data-keeper-clickhouse-keeper-0
+                - data-keeper-clickhouse-keeper-1
+                - data-keeper-clickhouse-keeper-2
+              verbs: ["get", "patch"]
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-keeper-clickhouse-keeper-2" "20Gi" "clickhouseOperator\.altinity\.keeper\.persistence\.size" "10Gi"'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "Storage: clickhouse-keeper's volume grows to 20Gi \\(clickhouseOperator\\.altinity\\.keeper\\.persistence\\.size\\): this upgrade asked for data-keeper-clickhouse-keeper-0, data-keeper-clickhouse-keeper-1, data-keeper-clickhouse-keeper-2 to grow, in place\\."
+
+  - it: grows vLLM's cache claims the same way, and keeps its template's size
+    release:
+      name: cache
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: cache-vllm
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 50Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-cache-vllm-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 50Gi
+    set:
+      vllm.enabled: true
+      vllm.persistence.size: 100Gi
+    asserts:
+      - template: templates/vllm.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 50Gi
+      - template: templates/storage-grow.yaml
+        documentSelector:
+          path: kind
+          value: Job
+        matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-cache-vllm-0" "100Gi" "vllm\.persistence\.size" "50Gi"'
+
+  - it: does not try to shrink vLLM's cache volume, and says so
+    release:
+      name: cache
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: cache-vllm
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 50Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-cache-vllm-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 50Gi
+    set:
+      vllm.enabled: true
+      vllm.persistence.size: 20Gi
+    asserts:
+      - template: templates/vllm.yaml
+        documentSelector:
+          path: kind
+          value: StatefulSet
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 50Gi
+      - template: templates/storage-grow.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "Note: vllm\\.persistence\\.size is 20Gi, below the 50Gi vllm's volume already has\\. A volume cannot shrink, so it stays 50Gi\\."

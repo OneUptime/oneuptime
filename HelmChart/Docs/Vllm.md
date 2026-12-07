@@ -108,18 +108,16 @@ Each replica has its own PVC (named `data-oneuptime-vllm-<ordinal>`) holding mod
 kubectl delete pvc --namespace default data-oneuptime-vllm-0
 ```
 
-Kubernetes forbids changing a StatefulSet's `volumeClaimTemplates`, so editing `vllm.persistence.size` (or `.storageClass`, or toggling `.enabled`) after install makes the API server reject the StatefulSet update and the `helm upgrade` fail. To resize:
+Kubernetes forbids changing a StatefulSet's `volumeClaimTemplates`, so once installed the chart keeps the StatefulSet's volume template as it was: the storage class and size its PVCs were created with. To resize, raise `vllm.persistence.size` and run `helm upgrade`. A hook that runs before the upgrade applies anything grows each replica's PVC in place, which the storage class allows when it has `allowVolumeExpansion: true`; when it does not, the upgrade stops before changing anything, and the hook's log says what to do. A size below the current one is ignored, and the install notes say so. Changing `global.storageClass` or `vllm.persistence.storageClass` leaves the existing PVCs on the class they have. With Argo CD (`gitops: argocd`), a hook does the same before the sync applies anything (see [Growing a data volume](../Public/oneuptime/docs/databases.md#growing-a-data-volume)).
+
+Turning `vllm.persistence.enabled` on or off after install still changes the template, so delete the StatefulSet alone first, which leaves its pods and PVCs running, then upgrade. With `gitops: argocd`, the hook does this for you.
 
 ```bash
-# 1. Expand each existing PVC directly (the storage class must have allowVolumeExpansion):
-kubectl patch pvc --namespace default data-oneuptime-vllm-0 \
-  -p '{"spec":{"resources":{"requests":{"storage":"100Gi"}}}}'
-
-# 2. Set vllm.persistence.size to the same value in your Helm values, then
-#    recreate the StatefulSet without deleting pods or PVCs, and upgrade:
 kubectl delete statefulset --namespace default oneuptime-vllm --cascade=orphan
 helm upgrade ...
 ```
+
+To move the cache to a smaller volume or another storage class, do the same, and delete each replica's PVC once its pod is gone: the weights download again on the next start.
 
 Also note that rotating `vllm.apiKey` or `vllm.huggingFace.token` via `helm upgrade` restarts the pods automatically (the pod template carries a checksum of the chart-managed secret), but rotating a key inside an externally managed secret (`existingApiKeySecret`/`huggingFace.existingSecret`) does not — run `kubectl rollout restart statefulset oneuptime-vllm` after rotating those.
 

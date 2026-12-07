@@ -4,7 +4,8 @@
 
   A StatefulSet's volumeClaimTemplates cannot change once it exists, so raising
   postgresql.primary.persistence.size, clickhouse.persistence.size or
-  valkey.master.persistence.size used to fail the upgrade with "updates to
+  valkey.master.persistence.size (or ClickHouse Keeper's or vLLM's size, whose
+  StatefulSets run a claim per replica, #13033) used to fail the upgrade with "updates to
   statefulset spec ... are forbidden", and growing a disk took an orphan delete
   of the StatefulSet plus a patch of each claim by hand. Now the StatefulSet
   keeps the size it was created with in its template

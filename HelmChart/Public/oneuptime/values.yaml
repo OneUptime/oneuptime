@@ -1785,6 +1785,10 @@ clickhouseOperator:
         # Keep Keeper aligned with the ClickHouse server version pinned above.
         tag: "26.7.38.18-alpine"
         pullPolicy: IfNotPresent
+      # Each replica's volume. Once installed, the StatefulSet keeps the
+      # storage class and size its volumes were created with: a bigger size
+      # grows each replica's claim in place on helm upgrade, and a claim
+      # keeps the storage class it was made with (#13033).
       persistence:
         size: 10Gi
         storageClass: ""
@@ -4965,10 +4969,14 @@ vllm:
   # (VLLM_CACHE_ROOT). One PVC per replica; size it to ~2-3x the total model
   # weights. When disabled, a node-disk emptyDir capped at `size` is used
   # instead and weights re-download on every pod restart.
-  # NOTE: changing size/storageClass/enabled after install requires recreating
-  # the StatefulSet (kubectl delete statefulset <release>-vllm --cascade=orphan)
-  # because volumeClaimTemplates are immutable; a plain helm upgrade will fail.
-  # See HelmChart/Docs/Vllm.md for the resize procedure.
+  # Once installed, the StatefulSet keeps the storage class and size its
+  # volumes were created with, since Kubernetes does not let its
+  # volumeClaimTemplates change: a bigger size grows each replica's claim in
+  # place on helm upgrade (where its storage class allows expansion), and a
+  # claim keeps the storage class it was made with (#13033). Turning enabled
+  # on or off after install needs the StatefulSet deleted first
+  # (kubectl delete statefulset <release>-vllm --cascade=orphan); with
+  # gitops: argocd, the storage-sync hook does that. See HelmChart/Docs/Vllm.md.
   persistence:
     enabled: true
     size: 50Gi

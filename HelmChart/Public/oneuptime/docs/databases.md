@@ -701,13 +701,17 @@ Raise the size and run `helm upgrade`:
 | Built-in Valkey (with persistence on) | `valkey.master.persistence.size` |
 | CloudNativePG | `postgresOperator.cnpg.persistence.size` (the operator resizes its own volumes) |
 | Altinity ClickHouse | `clickhouseOperator.altinity.persistence.size` (likewise) |
+| ClickHouse Keeper (with the Altinity operator) | `clickhouseOperator.altinity.keeper.persistence.size` (each replica's) |
+| vLLM's model cache (with persistence on) | `vllm.persistence.size` (each replica's) |
 
 Kubernetes does not let a StatefulSet's volume template change once it exists,
-so for the built-in databases the chart keeps the template as it was and grows
-the existing claims in place, from a hook that runs before the upgrade applies
-anything (`templates/storage-grow.yaml`). The storage driver then grows the
-disk, online with most drivers. `kubectl get pvc` shows the new capacity once
-it is done.
+so for the built-in databases, ClickHouse Keeper and vLLM the chart keeps the
+template as it was, with the size and storage class its volumes were created
+with, and grows the existing claims in place, from a hook that runs before the
+upgrade applies anything (`templates/storage-grow.yaml`). The storage driver
+then grows the disk, online with most drivers. `kubectl get pvc` shows the new
+capacity once it is done. A change to `global.storageClass`, or to a volume's
+own storage class, leaves the claims that exist on the class they have.
 
 With Argo CD (`gitops: argocd`), raise the size in the application's values
 and sync. A hook that runs before the sync applies anything grows the claims

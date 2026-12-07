@@ -831,9 +831,14 @@ when they set nothing, oneuptime.stockResources.
 
 {{/*
 The data volumes of the chart's own StatefulSets that this render creates, as
-YAML: volumes, a list of statefulSet, service, configured, stockDefault and
-sizeKey. Read by oneuptime.persistence.state, templates/storage-grow.yaml and
-NOTES.txt.
+YAML: volumes, a list of statefulSet, service, configured, stockDefault,
+sizeKey and replicas (the pods the StatefulSet runs, each with a claim of its
+own: one for the databases). Read by oneuptime.persistence.state,
+templates/storage-grow.yaml, oneuptime.storageSync.plan and NOTES.txt.
+
+ClickHouse Keeper's and vLLM's are here too (#13033): their StatefulSets keep
+the data volume template they were created with like the databases', so
+changing global.storageClass or their size no longer fails the upgrade.
 */}}
 {{- define "oneuptime.persistence.volumes" -}}
 {{- $volumes := list -}}
@@ -850,6 +855,15 @@ NOTES.txt.
 {{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
 {{- if and $queueValkey.enabled (($queueValkey.master).persistence).enabled -}}
 {{- $volumes = append $volumes (dict "service" "valkey-queue" "statefulSet" (printf "%s-valkey-queue" .Release.Name) "configured" (toString $queueValkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.queue.master.persistence.size") -}}
+{{- end -}}
+{{- /* As templates/clickhouse-keeper.yaml renders it: with the Altinity operator, and no ZooKeeper of your own. */ -}}
+{{- $altinity := .Values.clickhouseOperator.altinity -}}
+{{- $keeper := $altinity.keeper -}}
+{{- if and (include "oneuptime.altinity.on" .) $keeper.enabled (not ($altinity.zookeeper.nodes | default list)) -}}
+{{- $volumes = append $volumes (dict "service" "clickhouse-keeper" "statefulSet" (printf "%s-clickhouse-keeper" .Release.Name) "configured" (toString ($keeper.persistence.size | default "10Gi")) "stockDefault" "10Gi" "sizeKey" "clickhouseOperator.altinity.keeper.persistence.size" "replicas" (int ($keeper.replicas | default 3))) -}}
+{{- end -}}
+{{- if and .Values.vllm.enabled .Values.vllm.persistence.enabled -}}
+{{- $volumes = append $volumes (dict "service" "vllm" "statefulSet" (printf "%s-vllm" .Release.Name) "configured" (toString .Values.vllm.persistence.size) "stockDefault" "50Gi" "sizeKey" "vllm.persistence.size" "replicas" (int .Values.vllm.replicaCount)) -}}
 {{- end -}}
 {{- toYaml (dict "volumes" $volumes) -}}
 {{- end -}}
