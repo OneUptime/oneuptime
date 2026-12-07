@@ -85,7 +85,7 @@
       "type": "string"
     },
     "exitCode": {
-      "description": "The code the doctor exits with, the same as without --json: 0 when nothing is to fix, 1 when something is, 2 when its checks could not run (or the doctor itself could not).",
+      "description": "The code the doctor exits with, the same as without --json: 0 when nothing is to fix, 1 when something is, 2 when the doctor itself could not finish. diagnose.sh and oneuptime doctor --kubernetes exit 2 also when nothing is to fix and a check could not run, theirs or OneUptime's own (each is in skipped); npm run doctor does not.",
       "enum": [0, 1, 2]
     }
   },

@@ -190,6 +190,17 @@ the file. The passwords of the built-in databases stay in the chart's Secrets,
 which the databases read. See the
 [Hardening Guide](https://oneuptime.com/docs/self-hosted/hardening#kubernetes).
 
+With `ONEUPTIME_SECRET_FILE`, the chart's own pods that present the cluster key
+read it from the same file: `helm test`, the doctor CronJob and the
+CloudNativePG backup report. Of the top-level extras, each takes only that
+entry of `extraEnv` and the `extraVolumeMounts` that hold its path, at the file
+or a folder above it, with their `extraVolumes`; all of the mounts when the
+path comes from `valueFrom`. The
+doctor and the backup report run as service accounts of their own,
+`<release>-doctor` and `<release>-postgresql-cnpg-backup-report`, and
+`helm test` as the namespace's default one: a secret store that lets service
+accounts in by name must let these in too, or their pods wait for the volume.
+
 ### Probe and Runner identity keys
 
 `PROBE_KEY` and the bundled global Runner's key (`GLOBAL_RUNNER_KEY`) are not

@@ -62,7 +62,12 @@ export interface DatastoreWaitStatus {
   datastore: Datastore;
   name: string;
   target: string;
-  // Why the last round failed, or "connecting" before the first has.
+  /*
+   * Why the last round failed, while the wait pauses before the next;
+   * "connecting" while a round is under way, so a failed round's reason is
+   * not kept once a later round has connected and what follows the connect
+   * - such as the wait for the schema migrations - runs in it (#13078).
+   */
   reason: string;
   since: Date;
 }
@@ -165,6 +170,8 @@ export default class DatastoreWait {
 
     try {
       for (;;) {
+        status.reason = "connecting";
+
         try {
           const result: T = await request.attempt();
 

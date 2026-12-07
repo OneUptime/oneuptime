@@ -1791,10 +1791,11 @@ function problemsOfTool(
     }
   }
 
-  if (keyExpression.getText(sourceFile) !== entry.key) {
-    problems.push(
-      `it reads the key as ${keyExpression.getText(sourceFile)}, not ${entry.key}`,
-    );
+  // On one line: Prettier wraps a key expression too long for its line.
+  const keyText: string = oneLine(keyExpression.getText(sourceFile));
+
+  if (keyText !== entry.key) {
+    problems.push(`it reads the key as ${keyText}, not ${entry.key}`);
   }
 
   if (keyReads.length !== 1 || !isWithin(keyReads[0]!, keyExpression)) {

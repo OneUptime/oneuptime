@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### ENCRYPTION_SECRET auf diesen Wert zurücksetzen
 
-Mit Docker Compose tragen Sie ihn in `config.env` ein und führen `npm start` aus. Mit Kubernetes setzen Sie `encryptionSecret` (oder das Secret, das Sie dem Chart geben) auf ihn und führen `helm upgrade` aus.
+Mit Docker Compose tragen Sie ihn in `config.env` ein und führen `npm start` aus. Mit Kubernetes setzen Sie `encryptionSecret` (oder das Secret, das Sie dem Chart geben) auf ihn und führen `helm upgrade` aus. Wenn `ENCRYPTION_SECRET_FILE` eine Datei nennt, liest OneUptime den Schlüssel stattdessen aus dieser Datei, und nur beim Start: Tragen Sie den Wert in diese Datei ein, oder in den Secret Manager, aus dem sie stammt, und starten Sie OneUptime dann neu (`npm start` oder `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Ohne diesen Wert lassen sich die gespeicherten Anmeldedaten nicht zurücklesen. Um OneUptime trotzdem mit dem Schlüssel zu starten, den es hat, setzen Sie `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: mit Docker Compose in `config.env`, mit Kubernetes in `extraEnv` des Charts:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Liegt der Schlüssel in einer Datei, die `ENCRYPTION_SECRET_FILE` nennt, nehmen Sie den Wert stattdessen aus dem Secret Manager dieser Datei.
+
 ### Die Pods mit beiden Schlüsseln ausführen
 
 Setzen Sie den neuen Schlüssel (`encryptionSecret` oder das Secret, das `externalSecrets.encryptionSecret` nennt), nennen Sie den alten und führen Sie das Upgrade aus:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Warten Sie, bis jeder Pod das neue Release ausführt: Ein Pod, der noch nur mit dem alten Schlüssel läuft, schreibt Werte, die die Rotation erneut finden muss.
+
+Liegt der Schlüssel in einer Datei, die Vorrang vor `encryptionSecret` hat, lassen Sie `encryptionSecret`, wie es ist: Nennen Sie den alten Schlüssel, führen Sie das Upgrade aus und warten Sie, bis jeder Pod das neue Release ausführt. Tragen Sie dann den neuen Schlüssel in den Secret Manager der Datei ein und starten Sie die Pods neu, denn sie lesen die Datei nur beim Start: `kubectl rollout restart deployment -n <namespace>`. Der Rotations-Job liest dieselbe Datei.
 
 ### Den Rotations-Job ausführen
 

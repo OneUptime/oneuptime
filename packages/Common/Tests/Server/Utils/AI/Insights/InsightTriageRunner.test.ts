@@ -1842,4 +1842,76 @@ describe("InsightTriageRunner.executeTriage - DeployRegression findings", () => 
     // Already deterministically routed at scan time: triage must not route a duplicate.
     expect(routeFix).not.toHaveBeenCalled();
   });
+
+  test("renders privacy-safe LLM quality, tool-loop, and cost regression framing and evidence", async () => {
+    const llmInsight: AIInsight = makeInsight({
+      insightType: AIInsightType.LlmBadAnswerSpike,
+      title: "AI bad-answer rate jumped 4.0x on gpt-4o chat in support-copilot",
+      summary: "Refusals jumped from 5% to 20% over the last hour.",
+      evidence: {
+        llmBadAnswer: {
+          serviceId: ObjectID.generate().toString(),
+          serviceName: "support-copilot",
+          model: "gpt-4o",
+          operationName: "chat",
+          windowStartTime: "2026-12-07T14:00:00.000Z",
+          windowEndTime: "2026-12-07T15:00:00.000Z",
+          baselineStartTime: "2026-12-06T14:00:00.000Z",
+          baselineEndTime: "2026-12-07T14:00:00.000Z",
+          recentCallCount: 100,
+          recentBadAnswerCount: 20,
+          recentBadAnswerRatePercent: 20,
+          baselineCallCount: 500,
+          baselineBadAnswerCount: 25,
+          baselineBadAnswerRatePercent: 5,
+          rateMultiplier: 4,
+          rateDeltaPercentagePoints: 15,
+          topIssue: "refused",
+          issueBreakdown: {
+            failed: 0,
+            refused: 18,
+            cutOff: 2,
+            empty: 0,
+            flagged: 0,
+          },
+        },
+      },
+    });
+    llmInsight.status = AIInsightStatus.ActionRequired;
+
+    jest.spyOn(AIInsightService, "findOneById").mockResolvedValue(llmInsight);
+    jest.spyOn(ProjectService, "findOneById").mockResolvedValue({
+      id: projectId,
+      enableAi: true,
+      enableInsightFixTasks: false,
+    } as unknown as Project);
+    jest.spyOn(AIInsightService, "updateOneById").mockResolvedValue(1);
+
+    let capturedSummary: string = "";
+    jest
+      .spyOn(AIInvestigationEngine, "executeRun")
+      .mockImplementation(
+        async (data: {
+          aiRunId: ObjectID;
+          projectId: ObjectID;
+          attemptCount: number;
+          request: InvestigationRequest;
+        }): Promise<void> => {
+          capturedSummary = data.request.contextSummary;
+        },
+      );
+
+    await InsightTriageRunner.executeTriage({
+      aiRunId,
+      projectId,
+      sentinelInsightId,
+      attemptCount: 1,
+    });
+
+    expect(capturedSummary).toContain("- llmBadAnswer:");
+    expect(capturedSummary).toContain('"topIssue":"refused"');
+    expect(capturedSummary).toContain(
+      "never quote raw end-user prompts, completions, or PII",
+    );
+  });
 });
