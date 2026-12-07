@@ -158,7 +158,6 @@ import ServedCertificate from "Common/Server/Utils/InstanceHealth/ServedCertific
 import { ServedCertificateFact } from "Common/Types/InstallationHealth/ServedCertificate";
 import UploadedCertificateExpiry, {
   UploadedCertificateOfDomain,
-  UploadedCertificatesOfProject,
 } from "Common/Server/Utils/CustomDomain/UploadedCertificateExpiry";
 import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
@@ -279,8 +278,6 @@ import InstallationHealthUtil, {
   InstallationHealthRuntimeConfig,
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
-  InstallationHealthUploadedCertificates,
-  UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS,
   InstallationHealthValkeySnapshot,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationHealthSetupReason from "Common/Types/InstallationHealth/InstallationHealthSetupReason";
@@ -324,8 +321,9 @@ import {
 } from "./AdminHealthNetwork";
 import { answerAddressCheck } from "./AdminHealthAddress";
 import CustomDomainCounts from "Common/Server/Utils/CustomDomain/CustomDomainCounts";
-import {
+import NetworkPageUtil, {
   NetworkPageAnswer,
+  NetworkPageCustomDomainCertificates,
   NetworkPageCustomDomainCounts,
   NetworkPageVisitors,
 } from "Common/Types/InstallationHealth/NetworkPage";
@@ -2149,7 +2147,6 @@ export interface InstallationHealthReaders
   runtimeConfig?: () => Promise<InstallationHealthRuntimeConfig | null>;
   tlsCertificateIssues?: () => Promise<Array<InstallationHealthTlsCertificateIssue> | null>;
   servedCertificate?: () => Promise<ServedCertificateFact | null>;
-  uploadedCertificatesExpiring?: () => Promise<Array<InstallationHealthUploadedCertificates> | null>;
   enterpriseLicense?: () => Promise<InstallationHealthEnterpriseLicense | null>;
   extendedSendingChannels?: () => Promise<Array<InstallationHealthExtendedSendingChannel> | null>;
   /*
@@ -2764,6 +2761,38 @@ async function readTlsCertificateExpirySummary(): Promise<TlsCertificateExpirySu
   }
 
   return await GreenlockUtil.getTlsCertificateExpirySummary();
+}
+
+/*
+ * Every project's custom domains' certificates, counted for Admin > Health
+ * > Network & domains (#12982): read from every certificate OneUptime got,
+ * never from HOST's alone, with the uploaded ones that expire within the
+ * same days. Counts only: each domain is its project's, whose Setup health
+ * says what is wrong with it (#13012). Null when they cannot be read.
+ */
+export async function readCustomDomainCertificateCounts(): Promise<NetworkPageCustomDomainCertificates | null> {
+  const summary: TlsCertificateExpirySummary | null =
+    await readTlsCertificateExpirySummary();
+
+  if (!summary) {
+    return null;
+  }
+
+  const uploadedExpiring: Array<UploadedCertificateOfDomain> =
+    await UploadedCertificateExpiry.findExpiringBy(
+      new Date(
+        summary.checkedAt.getTime() + summary.warningThresholdDays * MS_PER_DAY,
+      ),
+    );
+
+  return NetworkPageUtil.countCustomDomainCertificates({
+    certificates: [
+      ...summary.expired,
+      ...summary.repeatedFailures,
+      ...summary.expiringSoon,
+    ],
+    uploadedExpiring: uploadedExpiring.length,
+  });
 }
 
 /*
@@ -3444,33 +3473,6 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   servedCertificate: async (): Promise<ServedCertificateFact | null> => {
     return await ServedCertificate.check();
   },
-  // Uploaded certificates expiring within two weeks, by project (#12972).
-  uploadedCertificatesExpiring:
-    async (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-      const projects: Array<UploadedCertificatesOfProject> =
-        await UploadedCertificateExpiry.findExpiringByProject(
-          new Date(
-            OneUptimeDate.getCurrentDate().getTime() +
-              UPLOADED_CERTIFICATE_ADMIN_WARNING_DAYS * MS_PER_DAY,
-          ),
-        );
-
-      return projects.map(
-        (
-          project: UploadedCertificatesOfProject,
-        ): InstallationHealthUploadedCertificates => {
-          return {
-            projectId: project.projectId,
-            projectName: project.projectName,
-            domains: project.certificates.map(
-              (certificate: UploadedCertificateOfDomain): string => {
-                return certificate.domain;
-              },
-            ),
-          };
-        },
-      );
-    },
   enterpriseLicense:
     async (): Promise<InstallationHealthEnterpriseLicense | null> => {
       if (!EnterpriseEdition.isLoaded()) {
@@ -3539,8 +3541,9 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
 /*
  * What Admin > Health > Network & domains reads besides the Network check
  * (#12982): the readers What needs attention reads with, so the page says
- * what it says, and every project's custom domains counted. Each reads what
- * was last found; none runs a check.
+ * what it says (HOST's certificate alone, #13012), and every project's
+ * custom domains counted from all their certificates. Each reads what was
+ * last found; none runs a check.
  */
 export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   addressCheck: (): Promise<AddressCheckResult | null> => {
@@ -3573,13 +3576,13 @@ export const NETWORK_PAGE_READERS: NetworkPageReaders = {
   customDomainCounts: (): Promise<NetworkPageCustomDomainCounts | null> => {
     return CustomDomainCounts.read();
   },
+  customDomainCertificates:
+    (): Promise<NetworkPageCustomDomainCertificates | null> => {
+      return readCustomDomainCertificateCounts();
+    },
   tlsCertificateIssues:
     (): Promise<Array<InstallationHealthTlsCertificateIssue> | null> => {
       return DEFAULT_INSTALLATION_HEALTH_READERS.tlsCertificateIssues!();
-    },
-  uploadedCertificatesExpiring:
-    (): Promise<Array<InstallationHealthUploadedCertificates> | null> => {
-      return DEFAULT_INSTALLATION_HEALTH_READERS.uploadedCertificatesExpiring!();
     },
 };
 
@@ -3958,7 +3961,6 @@ export async function getInstallationHealthFacts(
     runtimeConfig,
     tlsCertificateIssues,
     servedCertificate,
-    uploadedCertificatesExpiring,
     enterpriseLicense,
     extendedSendingChannels,
     ownChecks,
@@ -4111,21 +4113,14 @@ export async function getInstallationHealthFacts(
       needs: [postgres],
     }),
     /*
-     * The certificate people get at HOST (#12969), which asks no datastore,
-     * and the uploaded ones near their end (#12972): parts of the TLS check.
+     * The certificate people get at HOST (#12969), which asks no datastore:
+     * part of the TLS check.
      */
     reads.ask<ServedCertificateFact | null>({
       check: InstallationHealthCheck.TlsCertificates,
       what: "the certificate people get at HOST",
       read: readers.servedCertificate,
       fallback: null,
-    }),
-    reads.ask<Array<InstallationHealthUploadedCertificates> | null>({
-      check: InstallationHealthCheck.TlsCertificates,
-      what: "uploaded certificates",
-      read: readers.uploadedCertificatesExpiring,
-      fallback: null,
-      needs: [postgres],
     }),
     reads.ask<InstallationHealthEnterpriseLicense | null>({
       check: InstallationHealthCheck.EnterpriseLicense,
@@ -4453,7 +4448,6 @@ export async function getInstallationHealthFacts(
     runtimeConfig: runtimeConfig,
     tlsCertificateIssues: tlsCertificateIssues,
     servedCertificate: servedCertificate,
-    uploadedCertificatesExpiring: uploadedCertificatesExpiring,
     enterpriseLicense: enterpriseLicense,
     extendedSendingChannels: extendedSendingChannels,
     twilioCallbacks: await twilioCallbacksRead,

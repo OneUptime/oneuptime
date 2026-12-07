@@ -10,10 +10,11 @@ import PositiveNumber from "../../../Types/PositiveNumber";
  * Admin > Health > Network & domains counts the custom domains of every
  * status page, dashboard and form: all of them, those whose CNAME record
  * was found pointing here, those served with a free certificate OneUptime
- * got, and those served with one their owner uploaded. Counts only: the
- * certificates that fail or expire are read where Admin Health reads them
- * (the TLS and uploaded certificate readers), with their domains and
- * projects. Four counts a kind of page, at once.
+ * got, and those served with one their owner uploaded. The certificates
+ * that fail or expire are counted from the certificates themselves
+ * (AdminHealth's readCustomDomainCertificateCounts). Counts only: each
+ * domain is its project's, whose Setup health says what is wrong with it
+ * (#13012). Four counts a kind of page, at once.
  */
 
 // What each count asks of a domain's row.

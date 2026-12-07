@@ -4,11 +4,12 @@
  * Every failed Let's Encrypt order is recorded with the sentence its domain's
  * Status column shows (CertificateOrderFailures), and with one of these: what
  * OneUptime read in Let's Encrypt's answer, or in the failure that kept the
- * order from reaching Let's Encrypt (CertificateOrderError). Admin Health
- * and the emails to a project's owners (#12983) go by it: a cause only the
- * domain's owner can fix - its DNS records, its CAA record - is not the
- * admin's to fix, and a cause on the server's side - port 80, the way out to
- * Let's Encrypt, the installation's own account - is not a project's.
+ * order from reaching Let's Encrypt (CertificateOrderError). HOST's finding
+ * in OneUptime Health picks its fix by it, and the emails to a project's
+ * owners (#12983) go by it: a cause only the domain's owner can fix - its
+ * DNS records, its CAA record - is not the admin's to fix, and a cause on
+ * the server's side - port 80, the way out to Let's Encrypt, the
+ * installation's own account - is not a project's.
  */
 export enum CertificateOrderFailureCause {
   // The domain's DNS: no record for the name, or nameservers that fail.

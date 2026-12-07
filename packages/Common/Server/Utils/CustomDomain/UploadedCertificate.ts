@@ -39,11 +39,12 @@ import crypto from "crypto";
  *     Browsers refuse it otherwise, the day the domain goes live.
  *
  * And the write keeps when the certificate expires with it
- * (customCertificateExpiresAt), so Setup health, the Custom Domains page,
- * Admin Health and the emails to the project's owners (#12983) can say so
- * before it does. A row saved before that was kept is read by a data
- * migration (AddCustomCertificateExpiresAt); one whose certificate cannot
- * be read keeps none, and keeps serving as before.
+ * (customCertificateExpiresAt), so Setup health, the Custom Domains page
+ * and the emails to the project's owners (#12983) can say so before it
+ * does; Admin Health's Network & domains only counts it (#13012). A row
+ * saved before that was kept is read by a data migration
+ * (AddCustomCertificateExpiresAt); one whose certificate cannot be read
+ * keeps none, and keeps serving as before.
  *
  * Each refusal says which half is wrong and how to fix it, in words that
  * never quote what was pasted. Nothing here logs either half. The words are

@@ -10,7 +10,7 @@ OneUptime controleert zichzelf elke 5 minuten: zijn databases, zijn achtergrondt
 - [ClickHouse-status](#clickhouse-status): Geweigerde inserts, mutaties, parts, de schijf en het schema.
 - [Telemetrie en klokken](#telemetrie-en-klokken): Geweigerde telemetrie, en klokken die van elkaar afwijken.
 - [Sondes](#sondes): Batching, pings, de synthetische browser en replica's.
-- [Adres en certificaten](#adres-en-certificaten): Adressen van bezoekers, live-updates, de proxy vóór OneUptime, TLS, uw eigen certificeringsinstantie en de certificaten van aangepaste domeinen.
+- [Adres en certificaten](#adres-en-certificaten): Adressen van bezoekers, live-updates, de proxy vóór OneUptime, TLS en uw eigen certificeringsinstantie.
 - [Instellingen, licentie en berichten](#instellingen-licentie-en-berichten): Omgevingsvariabelen, opstartmigraties, tweefactorauthenticatie voor hoofdbeheerders, de Enterprise-licentie, berichtenkanalen en aangepaste kanalen, en Slack en Microsoft Teams.
 - [Gezien vanaf de host en vanuit het cluster](#gezien-vanaf-de-host-en-vanuit-het-cluster): Wat de geplande doctor op de server of in het cluster vond, en wanneer zijn rapporten uitblijven.
 - [Controles die niet konden worden uitgevoerd](#controles-die-niet-konden-worden-uitgevoerd): Wanneer OneUptime niet kon lezen wat het controleert.
@@ -941,7 +941,7 @@ Start haar daarna opnieuw met `kubectl rollout restart deploy/my-oneuptime-probe
 
 ## Adres en certificaten
 
-**Netwerk en domeinen**, onder **OneUptime-gezondheid** in het Admin Dashboard, toont op één pagina wat deze sectie controleert, met de oplossing voor elk onderdeel dat faalt: uw adres geopend zoals bezoekers het openen (de naam, de hostnaam en HTTPS waarmee het OneUptime bereikt, WebSockets, verzoeken van 50 MB, OTLP via gRPC, HSTS en het certificaat dat mensen krijgen), hoe OneUptime de adressen van bezoekers uit elkaar houdt, de aangepaste domeinen van elk project en waarom hun certificaten niet worden vernieuwd, en elke dienst buiten de server die de instellingen gebruiken, rechtstreeks bereikt of via uw uitgaande proxy. Het vraagt alleen de hosts die uw instellingen noemen. Het openen van de pagina toont wat de controles het laatst vonden, en voert ze uit wanneer er in de afgelopen dag geen is uitgevoerd; **Opnieuw uitvoeren** voert ze nu uit. **Kopiëren voor support** kopieert alles, en het Ondersteuningspakket bevat hetzelfde in `networkAndDomains`.
+**Netwerk en domeinen**, onder **OneUptime-gezondheid** in het Admin Dashboard, toont op één pagina wat deze sectie controleert, met de oplossing voor elk onderdeel dat faalt: uw adres geopend zoals bezoekers het openen (de naam, de hostnaam en HTTPS waarmee het OneUptime bereikt, WebSockets, verzoeken van 50 MB, OTLP via gRPC, HSTS en het certificaat dat mensen krijgen), hoe OneUptime de adressen van bezoekers uit elkaar houdt, hoeveel aangepaste domeinen de projecten hebben, hoeveel van hun certificaten niet worden vernieuwd of verlopen, en waarom, en elke dienst buiten de server die de instellingen gebruiken, rechtstreeks bereikt of via uw uitgaande proxy. Het vraagt alleen de hosts die uw instellingen noemen. Het telt de aangepaste domeinen zonder er één te noemen: elk hoort bij zijn project, waarvan de **Inrichtingsstatus** zegt wat er mis is. Het openen van de pagina toont wat de controles het laatst vonden, en voert ze uit wanneer er in de afgelopen dag geen is uitgevoerd; **Opnieuw uitvoeren** voert ze nu uit. **Kopiëren voor support** kopieert alles, en het Ondersteuningspakket bevat hetzelfde in `networkAndDomains`.
 
 ### Gedeeld bezoekersadres
 
@@ -1069,32 +1069,6 @@ De laatste opdracht somt de certificaten in de bundel op: voor elk de vervaldatu
 :::
 
 [Uw eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen) beschrijft elke stap.
-
-### Certificaten van aangepaste domeinen
-
-OneUptime bestelt bij Let's Encrypt een certificaat voor elk aangepast domein dat projecten toevoegen, en vernieuwt het zelf. Blijven de bestellingen voor een domein mislukken, dan noemt de bevinding het, ingedeeld naar de kant waar de oorzaak ligt:
-
-- Een oorzaak die alleen het project van het domein kan oplossen, zoals het DNS- of CAA-record ervan: op deze server verandert niets. De **Status** van het domein, op de pagina **Aangepaste domeinen** van zijn project, zegt waarom, en OneUptime blijft het proberen.
-- Een oorzaak aan de kant van deze server, zoals poort 80 die Let's Encrypt niet kan bereiken, of Let's Encrypt dat vanaf hier onbereikbaar is: elke bestelling logt de reden van Let's Encrypt naast het domein. Los het op, en OneUptime vernieuwt ze zelf.
-
-Een certificaat dat een project heeft geüpload, wordt alleen door het project vernieuwd: het uploadt het vernieuwde certificaat op zijn pagina **Aangepaste domeinen**.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lees ook `npm run logs --services=worker` wanneer de containers `worker` draaien. Open poort 80 van deze server naar het internet, en laat de server Let's Encrypt bereiken.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-Lees met `worker.enabled` ook `kubectl logs deploy/my-oneuptime-worker`. Laat Let's Encrypt poort 80 bereiken via uw load balancer of ingress, en de pods Let's Encrypt.
-:::
 
 ## Instellingen, licentie en berichten
 

@@ -10,7 +10,7 @@ OneUptime은 5분마다 데이터베이스, 백그라운드 작업, 프로브, �
 - [ClickHouse 상태](#clickhouse-상태): 거부된 삽입, 뮤테이션, 파트, 디스크, 스키마.
 - [텔레메트리와 시계](#텔레메트리와-시계): 거부된 텔레메트리와 서로 맞지 않는 시계.
 - [프로브](#프로브): 배치, 핑, 합성 브라우저, 레플리카.
-- [주소와 인증서](#주소와-인증서): 방문자 주소, 실시간 업데이트, OneUptime 앞의 프록시, TLS, 자체 인증 기관, 사용자 정의 도메인의 인증서.
+- [주소와 인증서](#주소와-인증서): 방문자 주소, 실시간 업데이트, OneUptime 앞의 프록시, TLS, 자체 인증 기관.
 - [설정, 라이선스, 메시징](#설정-라이선스-메시징): 환경 변수, 시작 마이그레이션, 마스터 관리자의 2단계 인증, Enterprise 라이선스, 메시징과 사용자 지정 채널, Slack과 Microsoft Teams.
 - [호스트와 클러스터에서 본 결과](#호스트와-클러스터에서-본-결과): 예약된 doctor가 서버나 클러스터에서 찾은 것, 그리고 보고가 멈출 때.
 - [실행할 수 없었던 검사](#실행할-수-없었던-검사): OneUptime이 검사 대상을 읽을 수 없었을 때.
@@ -941,7 +941,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ## 주소와 인증서
 
-Admin Dashboard의 **OneUptime 상태** 아래에 있는 **네트워크 및 도메인**은 이 섹션이 검사하는 것을 한 페이지에 보여 주며, 실패한 각 항목의 해결 방법도 함께 보여 줍니다. 방문자가 여는 방식으로 연 주소(그 이름, OneUptime에 도달할 때의 호스트 이름과 HTTPS, WebSocket, 50 MB 요청, gRPC 기반 OTLP, HSTS, 사람들이 받는 인증서), OneUptime이 방문자의 주소를 구별하는 방법, 모든 프로젝트의 사용자 정의 도메인과 그 인증서의 갱신이 실패하는 이유, 그리고 설정이 사용하는 서버 밖의 각 서비스(직접 연결하거나 아웃바운드 프록시를 통해 연결)입니다. 설정에 지정된 호스트에만 묻습니다. 페이지를 열면 검사가 마지막으로 찾은 것이 표시되며, 지난 하루 동안 실행된 검사가 없으면 검사를 실행합니다. **다시 실행**은 지금 검사를 실행합니다. **지원용으로 복사**는 이 모든 내용을 복사하며, 지원 번들의 `networkAndDomains`에도 같은 내용이 들어 있습니다.
+Admin Dashboard의 **OneUptime 상태** 아래에 있는 **네트워크 및 도메인**은 이 섹션이 검사하는 것을 한 페이지에 보여 주며, 실패한 각 항목의 해결 방법도 함께 보여 줍니다. 방문자가 여는 방식으로 연 주소(그 이름, OneUptime에 도달할 때의 호스트 이름과 HTTPS, WebSocket, 50 MB 요청, gRPC 기반 OTLP, HSTS, 사람들이 받는 인증서), OneUptime이 방문자의 주소를 구별하는 방법, 프로젝트들의 사용자 정의 도메인 수와 그중 인증서 갱신에 실패하거나 만료되는 도메인 수 및 그 이유, 그리고 설정이 사용하는 서버 밖의 각 서비스(직접 연결하거나 아웃바운드 프록시를 통해 연결)입니다. 설정에 지정된 호스트에만 묻습니다. 사용자 정의 도메인은 어느 것의 이름도 밝히지 않고 개수만 세며, 각 도메인은 해당 프로젝트의 것이므로 무엇이 잘못되었는지는 그 프로젝트의 **설정 상태**가 알려 줍니다. 페이지를 열면 검사가 마지막으로 찾은 것이 표시되며, 지난 하루 동안 실행된 검사가 없으면 검사를 실행합니다. **다시 실행**은 지금 검사를 실행합니다. **지원용으로 복사**는 이 모든 내용을 복사하며, 지원 번들의 `networkAndDomains`에도 같은 내용이 들어 있습니다.
 
 ### 공유 방문자 주소
 
@@ -1069,32 +1069,6 @@ openssl crl2pkcs7 -nocrl -certfile ca.pem | openssl pkcs7 -print_certs -text -no
 :::
 
 각 단계는 [자체 인증 기관 신뢰하기](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기)에 나와 있습니다.
-
-### 사용자 정의 도메인 인증서
-
-OneUptime은 프로젝트가 추가하는 각 사용자 정의 도메인에 대해 Let's Encrypt에 인증서를 주문하고 스스로 갱신합니다. 도메인의 주문이 계속 실패하면 발견 사항이 원인이 어느 쪽에 있는지에 따라 그 도메인을 알려 줍니다:
-
-- DNS나 CAA 레코드처럼 도메인의 프로젝트만 고칠 수 있는 원인: 이 서버에서는 바꿀 것이 없습니다. 프로젝트의 **사용자 정의 도메인** 페이지에 있는 도메인의 **상태**에 이유가 나오며, OneUptime은 계속 시도합니다.
-- Let's Encrypt가 연결할 수 없는 포트 80이나, 여기서 연결할 수 없는 Let's Encrypt처럼 이 서버 쪽에 있는 원인: 각 주문이 도메인 옆에 Let's Encrypt가 밝힌 이유를 로그로 남깁니다. 원인을 고치면 OneUptime이 스스로 인증서를 갱신합니다.
-
-프로젝트가 업로드한 인증서는 그 프로젝트만 갱신할 수 있습니다. 프로젝트가 **사용자 정의 도메인** 페이지에서 갱신된 인증서를 업로드합니다.
-
-:::tabs
-@tab Docker Compose
-```bash
-npm run logs --services=app | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker` 컨테이너가 실행 중이라면 `npm run logs --services=worker`도 읽으세요. 이 서버의 포트 80을 인터넷에 열고, 서버가 Let's Encrypt에 연결할 수 있게 하세요.
-@tab Kubernetes
-```bash
-kubectl logs deploy/my-oneuptime-app --tail=2000 | grep "Cannot order cert for domain"
-echo | openssl s_client -connect <domain>:443 -servername <domain> 2>/dev/null | openssl x509 -noout -issuer -dates
-```
-
-`worker.enabled`이면 `kubectl logs deploy/my-oneuptime-worker`도 읽으세요. Let's Encrypt가 로드 밸런서나 인그레스를 통해 포트 80에 연결할 수 있게 하고, 파드가 Let's Encrypt에 연결할 수 있게 하세요.
-:::
 
 ## 설정, 라이선스, 메시징
 
