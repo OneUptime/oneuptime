@@ -187,6 +187,7 @@ spec:
 */}}
 {{- include "oneuptime.cnpg.validateSynchronous" . }}
 {{- include "oneuptime.cnpg.validateRecovery" . }}
+{{- include "oneuptime.cnpg.validateImage" . }}
 {{- $cnpgCluster := "" }}
 {{- if include "oneuptime.cnpg.clusterRendered" . }}
 {{- $cnpgCluster = include "oneuptime.cnpg.cluster" . }}

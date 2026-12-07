@@ -49,9 +49,59 @@ spec:
       {{- if not (kindIs "invalid" .Values.postgresql.primary.terminationGracePeriodSeconds) }}
       terminationGracePeriodSeconds: {{ .Values.postgresql.primary.terminationGracePeriodSeconds }}
       {{- end }}
+      {{- $pgImage := include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) }}
+      {{- $pgInitResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" .Values.postgresql.primary.resources) | fromYaml }}
+      initContainers:
+      # PostgreSQL does not start on data that another major version made: it
+      # stops with "database files are incompatible with server", and the pod
+      # restarts until someone reads its log (#13040). An install that began on
+      # postgres:latest (the chart from 8.0.5124 until 18.1.0) has data of 17
+      # or 18, which the 15 the chart names since cannot run. This reads the
+      # data's version first and, when the image's major version is another,
+      # stops with the value to set: kubectl get pod shows Init:Error, and
+      # kubectl describe pod, the init container's log and diagnose.sh (which
+      # quotes a FATAL line) say what to do. An empty volume, or an image whose
+      # version it cannot read, goes on.
+      - name: check-data-version
+        image: {{ $pgImage | quote }}
+        imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.postgresql.primary.containerSecurityContext "Indent" 8) }}
+        terminationMessagePolicy: FallbackToLogsOnError
+        command:
+          - sh
+          - -c
+          - |
+            [ -f "$PGDATA/PG_VERSION" ] || exit 0
+            data=$(cat "$PGDATA/PG_VERSION")
+            image="${PG_MAJOR:-}"
+            if [ -z "$image" ] && command -v postgres >/dev/null 2>&1; then
+              image=$(postgres --version | sed -n 's/^[^0-9]*\([0-9][0-9]*\).*/\1/p')
+            fi
+            if [ -z "$image" ]; then
+              echo "Could not tell which PostgreSQL version this image runs, so the version of the data (PostgreSQL ${data}) is not checked."
+              exit 0
+            fi
+            [ "$data" = "$image" ] && exit 0
+            if [ "${data%%.*}" -gt "$image" ] 2>/dev/null; then
+              echo "FATAL: the data on this volume was made by PostgreSQL ${data}, and this pod runs PostgreSQL ${image}, which does not start on data a newer major version made. Set postgresql.image.tag: \"${data}\" in your values and run helm upgrade again: nothing changed in the data. An install that ran postgres:latest before OneUptime 18.1.0 keeps the version it began with: https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810" >&2
+            else
+              echo "FATAL: the data on this volume was made by PostgreSQL ${data}, and this pod runs PostgreSQL ${image}, which does not start on data another major version made: moving it to ${image} takes a dump and a restore. Set postgresql.image.tag: \"${data}\" in your values and run helm upgrade again to start it as it was: nothing changed in the data. https://oneuptime.com/docs/installation/upgrading#datastore-versions" >&2
+            fi
+            exit 1
+        env:
+        - name: PGDATA
+          value: "/var/lib/postgresql/data/data"
+        {{- if $pgInitResources }}
+        resources:
+          {{- toYaml $pgInitResources | nindent 10 }}
+        {{- end }}
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+          readOnly: true
       containers:
       - name: postgresql
-        image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) | quote }}
+        image: {{ $pgImage | quote }}
         imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
         args:
           - "-c"

@@ -19,6 +19,48 @@ nothing. Tested in tests/cnpg-synchronous-replicas_test.yaml.
 {{- end -}}
 
 {{/*
+The PostgreSQL major version an image's tag names, "17" for
+ghcr.io/cloudnative-pg/postgresql:17.2-bookworm, or "" when the tag names
+none (latest, a digest, no tag).
+*/}}
+{{- define "oneuptime.postgres.imageMajor" -}}
+{{- $reference := toString . -}}
+{{- if not (contains "@" $reference) -}}
+{{- $tag := regexFind `:[^:/]+$` $reference | trimPrefix ":" -}}
+{{- regexFind `^[0-9]+` $tag -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses a CloudNativePG cluster image of an older PostgreSQL major version
+than the cluster runs (#13040): PostgreSQL does not start on data a newer
+major version made. Until 18.1.0 the chart ran
+ghcr.io/cloudnative-pg/postgresql:latest, so a cluster that began then holds
+the data of the PostgreSQL that was newest at the time, and 18.1.0's :17
+asked it to run an older one. The version the cluster runs is
+status.pgDataImageInfo.majorVersion (CloudNativePG 1.26 and later), else the
+one its imageName names. A newer image is let through: CloudNativePG upgrades
+the data itself. Against a real cluster only, where lookup finds the cluster.
+Renders nothing. Tested in tests/cnpg-image-version_test.yaml.
+*/}}
+{{- define "oneuptime.cnpg.validateImage" -}}
+{{- if include "oneuptime.cnpg.on" . -}}
+{{- $live := include "oneuptime.cnpg.liveCluster" . | fromYaml -}}
+{{- if $live -}}
+{{- $running := toString (default "" ((($live).status).pgDataImageInfo).majorVersion) -}}
+{{- if not (regexMatch `^[0-9]+$` $running) -}}
+{{- $running = include "oneuptime.postgres.imageMajor" (default "" (($live).spec).imageName) -}}
+{{- end -}}
+{{- $imageName := .Values.postgresOperator.cnpg.imageName | default "ghcr.io/cloudnative-pg/postgresql:17" -}}
+{{- $wanted := include "oneuptime.postgres.imageMajor" $imageName -}}
+{{- if and $running $wanted (lt (atoi $wanted) (atoi $running)) -}}
+{{- fail (printf "postgresOperator.cnpg.imageName is %s, PostgreSQL %s, but the CloudNativePG cluster %s-postgresql-cnpg runs PostgreSQL %s, whose data PostgreSQL %s cannot start on. Keep the version the cluster runs: set postgresOperator.cnpg.imageName to ghcr.io/cloudnative-pg/postgresql:%s (or your registry's copy of it) and run helm upgrade again. Nothing was changed. An install that ran :latest before OneUptime 18.1.0 keeps the version it began with: https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810" $imageName $wanted .Release.Name $running $wanted $running) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 postgresOperator.cnpg.instances as a message says it: "postgresOperator.cnpg.instances
 is 3", or, when the scale profile or highAvailability set it,
 "postgresOperator.cnpg.instances is 1, which scale: medium makes 3".
