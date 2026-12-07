@@ -99,11 +99,11 @@ Telegram no informa de nada después de aceptar un mensaje, así que el estado *
 
 ## Correo, push, webhooks y espacios de trabajo
 
-These tabs say **Success** or **Error**, and an email can say more, as below. **Success** means the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked, and a push notification changes to **Error** if the push service reports later that it was not delivered.
+Estas pestañas dicen **Éxito** o **Error**, y un correo puede decir más, como se ve abajo. **Éxito** significa que el servidor de correo aceptó el correo, que el servicio push aceptó la notificación, que la dirección del webhook respondió que recibió la solicitud o que el espacio de trabajo hizo lo que se pidió, y una notificación push cambia a **Error** si el servicio push informa más tarde de que no se entregó.
 
-Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
+Donde el servidor lee los rebotes y las quejas de spam de su servicio de correo (consulta [Leer los rebotes y las quejas de spam](/docs/emails/email-providers#read-bounces-and-spam-complaints)), un correo enviado con los ajustes del propio servidor pasa de **Éxito** a **Entregados** en cuanto el servidor de correo del destinatario lo acepta, a **Rebotado** si ese servidor lo rechazó de forma definitiva, o a **Marcado como spam** si el destinatario lo marcó así. En los demás casos, y para un correo enviado a través del servidor de correo propio de tu proyecto, **Éxito** es su último estado.
 
-**View Status Message** says why a message is **Error** or **Bounced**, as **Reason** does on the **Workspace** tab.
+**Ver mensaje de estado** indica por qué un mensaje está en **Error** o **Rebotado**, como hace **Motivo** en la pestaña **Espacio de trabajo**.
 
 ## Cuando un SMS se queda en Enviado
 
