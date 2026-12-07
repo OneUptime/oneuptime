@@ -66,6 +66,7 @@ import AIAgentCodeTaskAPI from "Common/Server/API/AIAgentCodeTaskAPI";
 import AIAgentTelemetryAPI from "Common/Server/API/AIAgentTelemetryAPI";
 import CodeTaskAPI from "Common/Server/API/CodeTaskAPI";
 import CodeRepositoryConnectionAPI from "Common/Server/API/CodeRepositoryConnectionAPI";
+import CodeHostWebhookAPI from "Common/Server/API/CodeHostWebhookAPI";
 import CodeFixRunAPI from "Common/Server/API/CodeFixRunAPI";
 import LlmProviderAPI from "Common/Server/API/LlmProviderAPI";
 import DataSourceAPI from "Common/Server/API/DataSourceAPI";
@@ -8116,6 +8117,12 @@ const BaseAPIFeatureSet: FeatureSet = {
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
       new CodeRepositoryConnectionAPI().getRouter(),
+    );
+
+    // Code: webhooks for GitLab, Forgejo, and Gitea repositories.
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new CodeHostWebhookAPI().getRouter(),
     );
 
     // Code Fix Runs (dashboard reads of CodeFix AIRuns + their event trails)

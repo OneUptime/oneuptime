@@ -452,10 +452,19 @@ export const LARGE_REQUEST_BODY_ROUTES: ReadonlyArray<RequestBodyRoute> = [
       "An identity provider provisions a group with all of its members in one request.",
   },
   {
-    paths: ["/api/github/webhook", "/api/billing/webhook"],
+    paths: [
+      "/api/github/webhook",
+      "/api/gitlab/webhook",
+      "/api/gitlab/webhook/:codeRepositoryId",
+      "/api/forgejo/webhook",
+      "/api/forgejo/webhook/:codeRepositoryId",
+      "/api/gitea/webhook",
+      "/api/gitea/webhook/:codeRepositoryId",
+      "/api/billing/webhook",
+    ],
     limit: LARGE_REQUEST_BODY_LIMIT,
     reason:
-      "GitHub sends webhook payloads of up to 25 MB, and Stripe states no limit for an event: one refused is retried for three days, then lost.",
+      "GitHub, GitLab, Forgejo, and Gitea send webhook payloads of up to 25 MB, and Stripe states no limit for an event: one refused is retried for days, then lost.",
   },
 ];
 
