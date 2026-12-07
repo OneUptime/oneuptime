@@ -986,7 +986,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 Docker के बाहर, 1024 से नीचे के पोर्ट के लिए ऊँचे विशेषाधिकार चाहिए: प्रोब को उनके साथ चलाएँ, या `PROBE_SNMP_TRAP_RECEIVER_PORT` को 1024 से ऊपर के पोर्ट पर सेट करें और अपने डिवाइसों के ट्रैप वहाँ भेजें। विफल बाइंड लॉग होता है और पोलिंग पर कभी असर नहीं डालता।
 
-`probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
+`probe-1`, वह प्रोब जिसे सेल्फ-होस्टेड OneUptime Docker Compose के साथ चलाता है, सर्वर के अपने नेटवर्क का उपयोग करता है और उसके पास पोर्ट 162 का विशेषाधिकार नहीं है। `config.env` में `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` सेट करें, `npm start` चलाएँ, और अपने डिवाइसों के ट्रैप पोर्ट 1162 पर भेजें। `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` इसका ट्रैप रिसीवर बंद कर देता है।
 
 फिर अपने डिवाइसों का ट्रैप गंतव्य प्रोब पर सेट करें; उदाहरण के लिए Cisco IOS पर:
 

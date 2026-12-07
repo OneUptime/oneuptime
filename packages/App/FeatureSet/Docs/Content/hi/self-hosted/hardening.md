@@ -47,7 +47,7 @@ Two containers start as root, on purpose:
 ## Encrypt traffic in transit
 
 - Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority).
+- `ssl.skipVerification` बंद रहने दें। यह इंस्टॉलेशन की हर कॉल के लिए प्रमाणपत्र जाँच बंद कर देता है; इसके बजाय `ssl.trustedCaBundle` से अपने आंतरिक प्रमाणपत्र प्राधिकरण पर भरोसा करें। देखें [अपने खुद के प्रमाणपत्र प्राधिकरण पर भरोसा करें](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority)।
 - Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#ssl-प्रमाणपत्र).
 
 ## Hold up under a crowd
@@ -226,7 +226,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 
 ### Turn HTTP/2 off until you can upgrade
 
-The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
+गेटवे आपके इंस्टॉलेशन के अपने पते के HTTPS पोर्ट पर HTTP/2 का उपयोग तभी करता है जब वह उस पते के लिए TLS खुद समाप्त करता है, Let's Encrypt प्रमाणपत्र के साथ (Docker Compose पर `PROVISION_SSL=true`, Kubernetes पर `ssl.provision: true`) या आपके अपने प्रमाणपत्र के साथ (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), और अपने gRPC पर OTLP वाले पोर्ट, 4317, पर बिना TLS के। जब आपका अपना कोई लोड बैलेंसर या इनग्रेस उसके आगे TLS समाप्त करता है, तो गेटवे HTTPS पोर्ट पर केवल HTTP/1.1 का उपयोग करता है।
 
 So when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime yet, turn HTTP/2 off on a gateway that terminates TLS. Upgrading is the fix, and this setting closes HTTP/2 until you can. For example, nginx 1.30.7 fixed CVE-2026-123007 and CVE-2026-123633, which let anyone who can reach the gateway crash its worker processes, and possibly run code in them. A gateway on an older nginx has both, and comes from a release that does not have this setting yet: upgrade it.
 
