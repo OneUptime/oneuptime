@@ -1125,4 +1125,98 @@ describe("InsightCorrelator — unified evidence summary construction, capping &
       }),
     ).toBe(true);
   });
+
+  test("correlates co-occurring LLM quality, tool-loop, and post-deploy cost insights on the same service", () => {
+    const serviceId: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const result: InsightCorrelationResult = InsightCorrelator.correlate([
+      {
+        insightType: AIInsightType.LlmBadAnswerSpike,
+        fingerprint: `llm-bad-answer:${serviceId}:gpt-4o:chat`,
+        title: "AI bad-answer rate jumped 4.0x on gpt-4o chat",
+        severity: AIInsightSeverity.High,
+        evidence: {
+          llmBadAnswer: {
+            serviceId,
+            serviceName: "support-copilot",
+            model: "gpt-4o",
+            operationName: "chat",
+            windowStartTime: "2026-12-07T14:00:00.000Z",
+            windowEndTime: "2026-12-07T15:00:00.000Z",
+            baselineStartTime: "2026-12-06T14:00:00.000Z",
+            baselineEndTime: "2026-12-07T14:00:00.000Z",
+            recentCallCount: 100,
+            recentBadAnswerCount: 24,
+            recentBadAnswerRatePercent: 24,
+            baselineCallCount: 500,
+            baselineBadAnswerCount: 30,
+            baselineBadAnswerRatePercent: 6,
+            rateMultiplier: 4,
+            rateDeltaPercentagePoints: 18,
+            topIssue: "refused",
+            issueBreakdown: {
+              failed: 0,
+              refused: 20,
+              cutOff: 2,
+              empty: 2,
+              flagged: 0,
+            },
+          },
+        },
+        detectedAt: new Date("2026-12-07T15:00:00.000Z"),
+      },
+      {
+        insightType: AIInsightType.LlmCostRegression,
+        fingerprint: `llm-cost-regression:${serviceId}:gpt-4o:chat`,
+        title: "AI cost per call jumped 2.5x on gpt-4o chat",
+        severity: AIInsightSeverity.Medium,
+        evidence: {
+          llmCostRegression: {
+            serviceId,
+            serviceName: "support-copilot",
+            model: "gpt-4o",
+            operationName: "chat",
+            regressionDriver: "cost_per_call",
+            baselineKind: "post_deploy",
+            windowStartTime: "2026-12-07T14:00:00.000Z",
+            windowEndTime: "2026-12-07T15:00:00.000Z",
+            baselineStartTime: "2026-12-06T14:00:00.000Z",
+            baselineEndTime: "2026-12-07T14:00:00.000Z",
+            recentCallCount: 100,
+            baselineCallCount: 1000,
+            recentTotalCostUsd: 3.0,
+            baselineTotalCostUsd: 12.0,
+            recentAvgCostPerCallUsd: 0.03,
+            baselineAvgCostPerCallUsd: 0.012,
+            costPerCallMultiplier: 2.5,
+            recentAvgTokensPerCall: 3000,
+            baselineAvgTokensPerCall: 1200,
+            tokensPerCallMultiplier: 2.5,
+            recentAvgInputTokensPerCall: 2400,
+            recentAvgOutputTokensPerCall: 600,
+            baselineAvgInputTokensPerCall: 900,
+            baselineAvgOutputTokensPerCall: 300,
+            deployVersion: "2.4.0",
+            deployCommitSha: "9f8e7d6",
+          },
+        },
+        detectedAt: new Date("2026-12-07T15:01:00.000Z"),
+      },
+    ]);
+
+    expect(result.episodes).toHaveLength(1);
+    expect(result.episodes[0]!.primary.fingerprint).toBe(
+      `llm-bad-answer:${serviceId}:gpt-4o:chat`,
+    );
+    expect(result.episodes[0]!.members).toHaveLength(2);
+    expect(
+      InsightCorrelator.getPrimaryTypeRank(AIInsightType.LlmBadAnswerSpike),
+    ).toBeLessThan(
+      InsightCorrelator.getPrimaryTypeRank(AIInsightType.LlmToolLoop),
+    );
+    expect(
+      InsightCorrelator.getPrimaryTypeRank(AIInsightType.LlmToolLoop),
+    ).toBeLessThan(
+      InsightCorrelator.getPrimaryTypeRank(AIInsightType.LlmCostRegression),
+    );
+  });
 });

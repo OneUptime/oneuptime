@@ -55,6 +55,14 @@ export interface CodeAgentTask {
    * and returns structured FixReproductionEvidence (issue #13198).
    */
   reproduceBeforeFixing?: boolean;
+  /*
+   * Compact, budgeted, untrusted-fenced episodic memory brief assembled
+   * server-side (issue #13191): top repository PR lessons, past Verified /
+   * Regressed fix outcomes, service team notes, and recurring failure modes /
+   * postmortem prevention takeaways. Injected as a clearly fenced
+   * reference-only section inside the code agent's system prompt.
+   */
+  memoryBrief?: string;
 }
 
 // Result from the code agent execution

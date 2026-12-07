@@ -33,6 +33,7 @@ import ScheduledMaintenanceService from "../../Services/ScheduledMaintenanceServ
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import SloBudgetPolicyCheck from "./SloBudgetPolicyCheck";
 
 const MAX_RETAINED_AUDIT_RECORDS_PER_PROJECT: number = 500;
 const MAX_TRACKED_PROJECTS: number = 1000;
@@ -174,6 +175,12 @@ function summarizeTarget(
   }
   if (target.serviceId) {
     summary["serviceId"] = target.serviceId;
+  }
+  if (Array.isArray(target.serviceIds) && target.serviceIds.length > 0) {
+    summary["serviceIds"] = target.serviceIds.slice(0, MAX_AUDIT_FILE_PATHS);
+  }
+  if (target.codeRepositoryId) {
+    summary["codeRepositoryId"] = target.codeRepositoryId;
   }
 
   return Object.keys(summary).length > 0 ? summary : undefined;
@@ -530,13 +537,29 @@ export default class PolicyGatewayService {
     const registeredFreezeWindows: Array<PolicyChangeFreezeWindow> =
       this.projectFreezeWindows.get(projectKey) || [];
 
+    const shouldUseDefaultSloProvider: boolean =
+      !this.errorBudgetFreezeProvider &&
+      !this.contextLoader &&
+      callerContext.errorBudgetFreeze === undefined &&
+      (options.requireLiveContext === true ||
+        PostgresAppInstance.isConnected()) &&
+      SloBudgetPolicyCheck.hasPolicyRequestTarget(request);
+
     const providerErrorBudgetFreeze: PolicyErrorBudgetFreezeStatus | undefined =
       this.errorBudgetFreezeProvider
         ? await this.errorBudgetFreezeProvider({
             projectId: request.projectId,
             request,
           })
-        : undefined;
+        : shouldUseDefaultSloProvider
+          ? await SloBudgetPolicyCheck.checkForPolicyRequest({
+              projectId: request.projectId,
+              request,
+              options: {
+                skipConnectionCheck: options.requireLiveContext === true,
+              },
+            })
+          : undefined;
 
     const mergedRules: Array<PolicyRule> = [
       ...(loadedContext.rules || []),

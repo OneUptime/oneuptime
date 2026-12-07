@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Sätt tillbaka ENCRYPTION_SECRET till det
 
-Med Docker Compose lägger du in det i `config.env` och kör `npm start`. Med Kubernetes sätter du `encryptionSecret` (eller den Secret du ger chartet) till det och kör `helm upgrade`.
+Med Docker Compose lägger du in det i `config.env` och kör `npm start`. Med Kubernetes sätter du `encryptionSecret` (eller den Secret du ger chartet) till det och kör `helm upgrade`. När `ENCRYPTION_SECRET_FILE` namnger en fil läser OneUptime nyckeln från den filen i stället, och bara vid start: lägg värdet i den filen, eller i det hemlighetslager den kommer från, och starta sedan om OneUptime (`npm start`, eller `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Utan det värdet går de lagrade inloggningsuppgifterna inte att läsa tillbaka. För att ändå starta OneUptime med den nyckel den har sätter du `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: i `config.env` med Docker Compose, eller i chartets `extraEnv` med Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Ligger nyckeln i en fil som `ENCRYPTION_SECRET_FILE` namnger tar du i stället värdet från filens hemlighetslager.
+
 ### Kör poddarna med båda nycklarna
 
 Ange den nya nyckeln (`encryptionSecret`, eller den Secret som `externalSecrets.encryptionSecret` namnger), namnge den gamla och uppgradera:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Vänta tills varje podd kör den nya releasen: en podd som fortfarande körs med bara den gamla nyckeln skriver värden som rotationen måste hitta igen.
+
+Ligger nyckeln i en fil, som går före `encryptionSecret`, låter du `encryptionSecret` vara som det är: namnge den gamla nyckeln, uppgradera och vänta tills varje podd kör den nya releasen. Lägg sedan den nya nyckeln i filens hemlighetslager och starta om poddarna, eftersom de bara läser filen vid start: `kubectl rollout restart deployment -n <namespace>`. Rotationens Job läser samma fil.
 
 ### Kör rotationens Job
 

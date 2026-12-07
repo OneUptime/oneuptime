@@ -2046,7 +2046,7 @@ export default class GitLabApi {
   }
 
   // One commit's changed files with unified diff patches.
-  public async getCommitWithPatches(data: {
+  public async getCommitFilesWithPatches(data: {
     project: string;
     sha: string;
   }): Promise<Array<CodeHostChangedFile>> {

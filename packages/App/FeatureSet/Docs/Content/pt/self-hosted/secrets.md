@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### Volte o ENCRYPTION_SECRET para esse valor
 
-Com o Docker Compose, coloque-o no `config.env` e execute `npm start`. Com o Kubernetes, defina `encryptionSecret` (ou o Secret que você dá ao chart) com ele e execute `helm upgrade`.
+Com o Docker Compose, coloque-o no `config.env` e execute `npm start`. Com o Kubernetes, defina `encryptionSecret` (ou o Secret que você dá ao chart) com ele e execute `helm upgrade`. Quando `ENCRYPTION_SECRET_FILE` nomeia um arquivo, o OneUptime lê a chave desse arquivo em vez disso, e só ao iniciar: coloque o valor nesse arquivo, ou no cofre de segredos de onde ele vem, e depois reinicie o OneUptime (`npm start`, ou `kubectl rollout restart deployment -n <namespace>`).
 :::
 
 Sem esse valor, as credenciais armazenadas não podem ser lidas de volta. Para iniciar o OneUptime mesmo assim, com a chave que ele tem, defina `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: no `config.env` com o Docker Compose, ou no `extraEnv` do chart com o Kubernetes:
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+Com a chave em um arquivo que `ENCRYPTION_SECRET_FILE` nomeia, pegue o valor do cofre de segredos desse arquivo em vez disso.
+
 ### Execute os pods com as duas chaves
 
 Defina a chave nova (`encryptionSecret`, ou o Secret que `externalSecrets.encryptionSecret` nomeia), nomeie a antiga e faça o upgrade:
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 Espere cada pod executar o novo release: um pod que ainda roda só com a chave antiga grava valores que a rotação precisa encontrar de novo.
+
+Com a chave em um arquivo, que prevalece sobre `encryptionSecret`, deixe `encryptionSecret` como está: nomeie a chave antiga, faça o upgrade e espere cada pod executar o novo release. Depois coloque a chave nova no cofre de segredos do arquivo e reinicie os pods, que só leem o arquivo ao iniciar: `kubectl rollout restart deployment -n <namespace>`. O Job de rotação lê o mesmo arquivo.
 
 ### Execute o Job de rotação
 

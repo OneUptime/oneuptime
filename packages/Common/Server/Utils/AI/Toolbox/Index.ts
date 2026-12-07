@@ -110,6 +110,7 @@ import {
 import { GetChangeDetailsTool } from "./ChangeTools";
 import { BaselineAnomalyTool, QueryMetricsTool } from "./MetricTools";
 import { GetTraceTool, QueryTracesTool } from "./TraceTools";
+import { QueryFeatureFlagImpactTool } from "./FeatureFlagTools";
 import {
   CompareProfilesTool,
   GetProfileFunctionTool,
@@ -304,6 +305,7 @@ function buildTools(): Array<ObservabilityTool> {
     BaselineAnomalyTool,
     QueryTracesTool,
     GetTraceTool,
+    QueryFeatureFlagImpactTool,
     /*
      * Continuous profiling: where a service spends its CPU time and memory,
      * what got slower around a deploy, and one function's callers and

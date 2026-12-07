@@ -940,6 +940,14 @@ export interface CodeTaskAgentDetails {
   conversation: Array<CodeTaskAgentTurn>;
   // Earlier turns left out to keep the conversation short.
   omittedTurns: number;
+  /*
+   * Compact, budgeted, untrusted-fenced episodic memory brief for this
+   * repository and its linked service(s) (Issue #13191): top repository PR
+   * lessons, past Verified/Regressed fix outcomes, service team notes, and
+   * recurring service failure modes & postmortem takeaways. Absent when no
+   * relevant memory exists (or from older servers).
+   */
+  memoryBrief?: string | undefined;
 }
 
 const TRACE_ID_PATTERN: RegExp = /^[0-9a-f]{16}(?:[0-9a-f]{16})?$/;
