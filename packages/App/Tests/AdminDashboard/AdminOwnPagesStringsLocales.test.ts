@@ -309,6 +309,10 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Plan",
+    // Swedish's Dashboard writes these as English too (Dashboard/i18n/Progress/sv.json).
+    "Webhook",
+    "OK",
+    "{{count}} monitor",
   ],
   ru: [
     "Twilio Account SID",
@@ -319,7 +323,12 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   ja: ["App ID", "Enterprise", "Webhook"],
   ko: ["Enterprise"],
-  "zh-CN": ["Bot Token", "Facebook App Secret"],
+  "zh-CN": [
+    "Bot Token",
+    "Facebook App Secret",
+    // Where outage notifications go: the zh-CN Dashboard writes Webhook too.
+    "Webhook",
+  ],
   "zh-TW": [
     "OAuth Client ID",
     "OAuth Scope",
