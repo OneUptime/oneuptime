@@ -80,7 +80,7 @@ LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@yourdomain.com
 
 Kjører du allerede en reverse proxy, som Caddy, Nginx eller en lastbalanserer? Behold `PROVISION_SSL=false`, sett `HTTP_PROTOCOL=https` og `TRUSTED_PROXY_HOPS=2`, og se [Bruk din egen reverse proxy](/docs/installation/docker-compose#bruk-din-egen-reverse-proxy).
 
-Har du allerede et sertifikat, fra din egen sertifikatutsteder, et wildcard-sertifikat eller et du har kjøpt? Behold `PROVISION_SSL=false`, og se [Bruk ditt eget sertifikat](/docs/installation/docker-compose#use-your-own-certificate).
+Har du allerede et sertifikat, fra din egen sertifikatutsteder, et wildcard-sertifikat eller et du har kjøpt? Behold `PROVISION_SSL=false`, og se [Bruk ditt eget sertifikat](/docs/installation/docker-compose#bruk-ditt-eget-sertifikat).
 @tab Kubernetes
 Sett disse verdiene i `values.yaml`, og bruk dem deretter:
 
