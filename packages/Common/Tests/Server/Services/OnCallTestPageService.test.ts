@@ -1300,6 +1300,61 @@ describe("what a test will send, before it is sent", () => {
       expect(Object.keys(methods[0]!).includes("isUndelivered")).toBe(false);
     });
 
+    // An email address whose last emails bounced is marked so too (#13086).
+    test("an email address among them is marked, by its id, whether the rule names it or the fallback's row does", () => {
+      const EMAIL_ID: ObjectID = new ObjectID(
+        "7e5ae000-0000-4000-8000-0000000005a4",
+      );
+      const bounced: ReadonlySet<string> = new Set<string>([
+        EMAIL_ID.toString().toLowerCase(),
+      ]);
+
+      for (const rule of [
+        {
+          notifyAfterMinutes: 0,
+          userEmailId: new ObjectID(EMAIL_ID.toString().toUpperCase()),
+          userEmail: { email: new Email("ana@example.com"), isVerified: true },
+        },
+        {
+          notifyAfterMinutes: 0,
+          userEmail: {
+            id: EMAIL_ID,
+            email: new Email("ana@example.com"),
+            isVerified: true,
+          },
+        },
+      ]) {
+        expect(
+          getPreviewMethodsOfRule({
+            rule: rule as unknown as UserNotificationRule,
+            showAddresses: false,
+            undeliveredMethodIds: bounced,
+          }),
+        ).toEqual([
+          expect.objectContaining({
+            channel: OnCallPageChannel.Email,
+            isUndelivered: true,
+          }),
+        ]);
+      }
+
+      // Another address of theirs is not.
+      expect(
+        getPreviewMethodsOfRule({
+          rule: {
+            notifyAfterMinutes: 0,
+            userEmailId: ObjectID.generate(),
+            userEmail: {
+              email: new Email("ana@example.org"),
+              isVerified: true,
+            },
+          } as unknown as UserNotificationRule,
+          showAddresses: false,
+          undeliveredMethodIds: bounced,
+        })[0]!.isUndelivered,
+      ).toBeUndefined();
+    });
+
     test("another number of theirs is not marked", () => {
       expect(
         getPreviewMethodsOfRule({
@@ -1364,6 +1419,7 @@ describe("what a test will send, before it is sent", () => {
 
       expect(select["userSmsId"]).toBe(true);
       expect(select["userWhatsAppId"]).toBe(true);
+      expect(select["userEmailId"]).toBe(true);
 
       // No rule: the fallback's one paid pick is a number not delivered.
       rulesRead.mockResolvedValue([] as never);

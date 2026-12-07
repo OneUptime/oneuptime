@@ -164,6 +164,31 @@ describe("StructuredOutput JSON Schema parsing, extraction & validation", () => 
       ).toBe(false);
     });
 
+    test("runs a schema's pattern on the linear-time matcher: a look-ahead runs, a back-reference is refused with why", () => {
+      const backReference: ReturnType<typeof parseOutputJsonSchema> =
+        parseOutputJsonSchema({ type: "string", pattern: "^(a)\\1$" });
+      expect(backReference.valid).toBe(false);
+      expect(backReference.valid ? "" : backReference.error).toContain(
+        "refers back to what an earlier group matched",
+      );
+
+      const lookAhead: ReturnType<typeof parseOutputJsonSchema> =
+        parseOutputJsonSchema({
+          type: "string",
+          pattern: "^(?=.*\\d)[a-z0-9]+$",
+        });
+      expect(lookAhead.valid).toBe(true);
+
+      const schema: JSONObject = lookAhead.valid ? lookAhead.schema : {};
+      expect(validateAgainstJsonSchema("abc1", schema).valid).toBe(true);
+      expect(validateAgainstJsonSchema("abc", schema).errors).toEqual([
+        {
+          path: "$",
+          message: "string does not match pattern /^(?=.*\\d)[a-z0-9]+$/",
+        },
+      ]);
+    });
+
     test("rejects schemas exceeding size limit or maximum nesting depth", () => {
       const huge: JSONObject = {
         type: "object",

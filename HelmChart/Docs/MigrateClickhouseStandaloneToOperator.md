@@ -80,8 +80,10 @@ helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-
 This takes the installation into the release and stops the standalone. Helm
 takes the installation over as it runs, without changing it, and records the
 values of this upgrade as what it has; so keep `clickhouseOperator.altinity` as
-it was in step 2 here, and change it in a later upgrade. The standalone's volume
-stays until you delete it, which the chart never does:
+it was in step 2 here, and change it in a later upgrade. An upgrade that changes
+the shards, the replicas, the image or the volume's size here is refused, naming
+each value, and changes nothing. The standalone's volume stays until you delete
+it, which the chart never does:
 
 ```bash
 kubectl delete pvc --namespace <namespace> data-<release>-clickhouse-shard0-0
@@ -273,13 +275,16 @@ helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --reset-then-
   --set allowDatabaseLayoutChange=true
 ```
 
-This works only where the cluster already serves the Altinity operator's API
-(`kubectl get crd clickhouseinstallations.clickhouse.altinity.com`): Helm maps
-every object of an upgrade before any of its hooks run, and the operator's CRDs
-arrive in a hook, so the upgrade cannot map the `ClickHouseInstallation` it
-brings. Run step 1 of the chart's switch first otherwise. The standalone stops
-in this upgrade, so [Option B](#option-b--remote-insertselect-over-the-network)
-needs it running again from its volume first.
+On a cluster that does not serve the Altinity operator's API yet
+(`kubectl get crd clickhouseinstallations.clickhouse.altinity.com` finds
+nothing), the operator's CRDs arrive in a hook of this upgrade, after Helm has
+mapped its objects. So in exactly that upgrade the chart applies the
+`ClickHouseInstallation` in a `post-upgrade` hook, once the API serves it, and
+the next upgrade takes it into the release. With `migrate.hook: true` the
+migrate Job runs after the upgrade too, as the ClickHouse it waits for comes
+with it. The standalone stops in this upgrade, so
+[Option B](#option-b--remote-insertselect-over-the-network) needs it running
+again from its volume first.
 
 ---
 

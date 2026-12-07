@@ -69,7 +69,7 @@ Cada método que você verificar depois recebe as mesmas regras: uma regra para 
 
 | Seção | O que ela verifica |
 | --- | --- |
-| **So we can reach you** | Você tem um método, cada método adicionado está verificado, pelo menos um deles está em um canal que o projeto ativou, e nenhum é um número cujos últimos acionamentos não foram entregues |
+| **So we can reach you** | Você tem um método, cada método adicionado está verificado, pelo menos um deles está em um canal que o projeto ativou, e nenhum é um número ou endereço de e-mail cujos últimos acionamentos não foram entregues |
 | **How you want to be paged** | Cada gravidade tem uma regra, em cada uma das quatro abas de **Como me contatar** |
 | **Staying informed** | Você fica sabendo quando um turno começa, e cada canal que você ativou em **Configurações de notificação** tem um método verificado por trás |
 | **Nice to have** | Um número para chamadas recebidas, as suas contas do Slack e do Microsoft Teams, um link de calendário e os seus campos de perfil |
@@ -82,7 +82,7 @@ Cada método que você verificar depois recebe as mesmas regras: uma regra para 
 | --- | --- |
 | **Tudo pronto** | Os acionamentos chegam até você, e não falta nada |
 | **Algumas coisas ainda precisam ser configuradas** | Uma gravidade não tem regra, ou um passo ainda não foi feito |
-| **Ainda não há como entrar em contato com você** | Nenhum dos seus métodos pode ser usado: nenhum está verificado, ou cada um verificado está em um canal que este projeto desativou ou é um número cujos últimos acionamentos não foram entregues |
+| **Ainda não há como entrar em contato com você** | Nenhum dos seus métodos pode ser usado: nenhum está verificado, ou cada um verificado está em um canal que este projeto desativou ou é um número ou endereço de e-mail cujos últimos acionamentos não foram entregues |
 | **Você está configurado e não está de plantão agora** | Tudo está pronto para o dia em que uma política nomear você |
 
 Enquanto restar um passo, as **Configurações do usuário** abrem nesta lista, e em **Métodos de notificação** quando não restar nada essencial. Um link para qualquer outra página das **Configurações do usuário** continua abrindo essa página.

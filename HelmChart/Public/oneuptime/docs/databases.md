@@ -131,6 +131,14 @@ postgresql:
     #   effective_cache_size = 3GB
 ```
 
+PostgreSQL does not start on data another major version made, so the pod
+checks the data's version first: an install that began on `postgres:latest`
+(8.0.5124 until 18.1.0) holds the data of 17 or 18, not the 15 the chart pins.
+Its init container `check-data-version` then stops the pod in `Init:Error`,
+names the `postgresql.image.tag` to set in
+`kubectl logs <pod> -c check-data-version`, and leaves the data as it was. See
+[PostgreSQL on Helm before 18.1.0](https://oneuptime.com/docs/installation/upgrading#postgresql-on-helm-before-1810).
+
 ### External
 
 To use a PostgreSQL database you manage, disable the built-in one and point
@@ -203,6 +211,12 @@ When `postgresOperator.cnpg.enabled` is `true`, the built-in `postgresql`
 StatefulSet/Service/ConfigMaps are not rendered, and OneUptime connects (as the
 `postgres` superuser) to the cluster's read-write service
 `<release>-postgresql-cnpg-rw`.
+
+`helm upgrade` refuses an `imageName` of an older PostgreSQL major version than
+the cluster runs, which could not start on its data, and names the image to
+keep: a cluster that began on `:latest`, before 18.1.0, runs 17 or 18. A newer
+major version goes through, and CloudNativePG 1.26 or later, as the chart
+installs, upgrades the data to it.
 
 **Replication** is controlled by `instances`:
 
@@ -639,6 +653,13 @@ OneUptime also checks that the certificate names the host it connects to
 (`host`): connect by a name the certificate holds, not by an address it does
 not.
 
+ClickHouse's and Valkey's certificates are always checked: no setting accepts
+one that does not pass. When one does not, give the CA that signed it, unless a
+public CA did; set `host` to a name the certificate holds (`openssl s_client
+-connect <host>:<port> -servername <host> </dev/null | openssl x509 -noout -ext
+subjectAltName` prints them); or give the server a certificate for the name
+OneUptime connects by, which cert-manager can issue from a CA of your own.
+
 ### Check PostgreSQL's certificate
 
 ClickHouse's and Valkey's certificates are always checked. PostgreSQL's is
@@ -656,10 +677,17 @@ externalPostgres:
     verify: true
 ```
 
-Left empty, `verify` is `true` when you give no CA, client certificate or key,
-and `false` when you give one, as before: the connection is encrypted, but
-whoever can get between OneUptime and PostgreSQL can pose as the database.
-`helm install` and **OneUptime Health** say so until you set it.
+Left empty, `verify` is `true` when you give no CA, client certificate or key.
+When you give one, `helm install` checks the certificate as well, and an
+install that runs already keeps what it does, so that no upgrade cuts off one
+whose certificate does not pass: one that checks goes on checking (the
+ConfigMap `<release>-external-postgres-tls` keeps that for the next upgrade),
+and one from before checking became the default goes on connecting without
+checking. `helm template` (Argo CD) cannot tell a new install from one of
+those, and checks with a CA only when `verify` says so. Unchecked, the
+connection is encrypted, but whoever can get between OneUptime and PostgreSQL
+can pose as the database: `helm install`, the chart's findings and **OneUptime
+Health** say so until you set `verify: true`.
 `externalPostgres.ssl.rejectUnauthorized` is its other name, after
 `DATABASE_SSL_REJECT_UNAUTHORIZED`, which it sets: set one of them.
 
@@ -687,6 +715,14 @@ externalPostgres:
 `externalClickhouse.tls.existingSecret` and `externalValkey.tls.existingSecret`
 read the same keys. Set the Secret, or `ca`, `cert` and `key`, not both: the
 chart refuses both.
+
+With PgBouncer in front of PostgreSQL (`pgbouncer.enabled`, or a `scale`
+profile that turns it on), OneUptime's pods reach PostgreSQL through it.
+PgBouncer checks the certificate as OneUptime does, with the same CA, and
+presents the same client certificate and key to a server that asks for one,
+such as Cloud SQL with trusted client certificates required, or
+`clientcert=verify-full` in `pg_hba.conf`. The migrate Job connects directly,
+with the same.
 
 ---
 

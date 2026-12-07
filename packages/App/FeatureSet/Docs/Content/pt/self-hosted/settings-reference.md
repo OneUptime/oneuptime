@@ -287,7 +287,7 @@ No Kubernetes, uma configuração definida de forma diferente para partes difere
 | `PGBOUNCER_MAX_DB_CONNECTIONS` |  | a whole number |  | `pgbouncer.maxDbConnections` | npm start / helm upgrade |
 | `PGBOUNCER_SERVER_IDLE_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.serverIdleTimeoutSeconds` | npm start / helm upgrade |
 | `PGBOUNCER_QUERY_WAIT_TIMEOUT` |  | a whole number of milliseconds |  | `pgbouncer.queryWaitTimeoutSeconds` | npm start / helm upgrade |
-| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Whether PostgreSQL's certificate is checked. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one. | true or false |  | `externalPostgres.ssl.verify`, `externalPostgres.ssl.rejectUnauthorized` | npm start / helm upgrade |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | Whether PostgreSQL's certificate is checked. config.example.env sets it to true, and the Helm chart checks it on a new install. Unset, it is checked when TLS has no CA, certificate or key, and not when it has one, as before. | true or false |  | `externalPostgres.ssl.verify`, `externalPostgres.ssl.rejectUnauthorized` | npm start / helm upgrade |
 | `DATABASE_SSL_CA` |  | a secret |  | `externalPostgres.ssl.ca` | npm start / helm upgrade |
 | `DATABASE_SSL_KEY` |  | a secret |  | `externalPostgres.ssl.key` | npm start / helm upgrade |
 | `DATABASE_SSL_CERT` |  | a secret |  | `externalPostgres.ssl.cert` | npm start / helm upgrade |

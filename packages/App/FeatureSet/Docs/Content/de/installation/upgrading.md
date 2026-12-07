@@ -165,6 +165,9 @@ Ihre `config.env` begann als Kopie von `config.example.env` und enthält daher d
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`, bis 18.4.0 | leer | Ist sie leer, stellt `npm run restore` das neueste Backup wieder her und zeigt vor der Rückfrage, wann es erstellt wurde. | Setzt den neuen Standardwert |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` und `1610612736`, bis 18.4.0 | leer | `probe-1` passt seine synthetischen Prüfungen an sein Speicherlimit an, das `npm start` ihm auf einem Server mit weniger als 16 GB gibt, solange beide leer sind. | Sagt es und lässt sie stehen |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` und `1610612736`, bis 18.4.0 | leer | `probe-2` passt seine synthetischen Prüfungen an ein Speicherlimit an, das Sie ihm geben, und läuft ohne eines wie bisher. | Setzt den neuen Standardwert |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, bis 18.4.0 | `true` | Über TLS akzeptiert OneUptime nur ein Zertifikat, das die CA in `DATABASE_SSL_CA` oder eine öffentliche CA für `DATABASE_HOST` ausgestellt hat. | Setzt den neuen Standardwert, außer wenn `config.env` TLS zu PostgreSQL einschaltet: dann sagt es das und lässt sie stehen |
+
+The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#den-schnellstart-aktualisieren) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 Um einen alten Standardwert zu behalten, nennen Sie seine Einstellung in `ONEUPTIME_KEEP_OLD_DEFAULTS` in `config.env`, mehrere durch Kommas getrennt, wie in `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`, oder setzen Sie sie auf `true`, um jeden zu behalten. `npm run update` lässt diese Einstellungen dann stehen, und `npm run doctor` listet sie nicht mehr auf. Um für ein einzelnes Update jeden zu behalten, führen Sie `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update` aus.
 
@@ -216,7 +219,9 @@ postgresql:
     tag: "17"
 ```
 
-Mit CloudNativePG nennt `SHOW server_version;` in `psql` auf dem Primary des Clusters die Version, und `postgresOperator.cnpg.imageName` behält sie, wie in `ghcr.io/cloudnative-pg/postgresql:18`. Haben Sie zuerst aktualisiert und PostgreSQL startet nicht, nennt sein Protokoll die Version, die die Daten erstellt hat: Setzen Sie das Tag darauf und führen Sie `helm upgrade` erneut aus. An Daten, auf denen es nicht startet, ändert PostgreSQL nichts.
+Haben Sie zuerst aktualisiert, hält der PostgreSQL-Pod in `Init:Error` an, bevor PostgreSQL startet, und `kubectl logs -n <namespace> my-oneuptime-postgresql-0 -c check-data-version` nennt das Tag, das Sie setzen müssen: Setzen Sie es und führen Sie `helm upgrade` erneut aus. An den Daten ändert sich nichts.
+
+Mit CloudNativePG nennt `SHOW server_version;` in `psql` auf dem Primary des Clusters die Version, und `postgresOperator.cnpg.imageName` behält sie, wie in `ghcr.io/cloudnative-pg/postgresql:18`: `helm upgrade` lehnt eine ältere ab, nennt das Image, das bleiben soll, und ändert nichts.
 
 #### Ihre eigenen Datenspeicher
 

@@ -11,6 +11,7 @@ import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import EmailLogService from "Common/Server/Services/EmailLogService";
 import logger from "Common/Server/Utils/Logger";
 import ServerSendingOutcomes from "Common/Server/Utils/ServerSending/ServerSendingOutcomes";
+import { recordProviderReport } from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
@@ -27,8 +28,10 @@ import MailStatus from "Common/Types/Mail/MailStatus";
 import NotificationDeliveryReason, {
   NotificationDeliveryReasonSource,
 } from "Common/Types/NotificationDelivery/NotificationDeliveryReason";
+import { getProviderDeliveryStatusMessage } from "Common/Types/OnCallDutyPolicy/OnCallSentLine";
 import { ServerDeliveryFailureKind } from "Common/Types/ServerSending/ServerDeliveryHealth";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
+import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import crypto from "crypto";
 
 /*
@@ -53,7 +56,17 @@ import crypto from "crypto";
  *     warns of;
  *   - a bounce keeps the address with the recipients the server's mail
  *     service refused (ServerSendingOutcomes, #9217), and a delivery takes
- *     it off.
+ *     it off;
+ *   - a bounce of an email sent for an on-call page is written onto the
+ *     page's notification its row names (EmailLog.userOnCallLogTimelineId,
+ *     #13086) as not delivered, with what the recipient's mail server
+ *     answered, as a carrier's report of an SMS is: over Sent or Sending
+ *     only (OnCallNotificationStatus). The notification's update hook
+ *     then looks at the page's escalation level again
+ *     (OnCallUndeliveredLevel), and On-Call Readiness reads the code back
+ *     (OnCallMethodDelivery). Written last, and by the mail service's next
+ *     try when it could not be: a row bounced already is written onto its
+ *     page again - which changes nothing once it was - and not counted.
  *
  * An email with no row - one of the server's own, of no project, or one
  * sent before the ids were kept - is counted, and its address kept, by
@@ -150,6 +163,51 @@ export default class EmailEventRecorder {
   }
 
   /*
+   * The line a bounced on-call email's notification is left with: what
+   * the recipient's mail server answered, as a carrier's report of an SMS
+   * says it (OnCallSentLine), where On-Call Readiness reads its code back
+   * (OnCallMethodDelivery) and a person's On-Call Logs word it. On one
+   * line, and cut to fit its column whole - a line cut at its end reads as
+   * no report at all:
+   *
+   *   "Delivery status: Bounced. Provider error code: 5.1.1. Provider
+   *   error: 550 5.1.1 The email account that you tried to reach does not
+   *   exist."
+   */
+  public static getPageBounceMessage(event: EmailDeliveryEvent): string {
+    const code: string | undefined =
+      event.code && /^\S+$/.test(event.code) ? event.code : undefined;
+    let answer: string = (event.detail || "").replace(/\s+/g, " ").trim();
+
+    // Its own full stop off: the line ends with one.
+    while (answer.endsWith(".")) {
+      answer = answer.slice(0, -1).trimEnd();
+    }
+
+    const line: (providerError: string | undefined) => string = (
+      providerError: string | undefined,
+    ): string => {
+      return getProviderDeliveryStatusMessage({
+        status: MailStatus.Bounced,
+        errorCode: code,
+        providerError: providerError,
+      });
+    };
+
+    const whole: string = line(answer || undefined);
+
+    if (!answer || whole.length <= MAX_EMAIL_STATUS_MESSAGE_LENGTH) {
+      return whole;
+    }
+
+    // The room the answer has beside the rest of the line.
+    const room: number =
+      MAX_EMAIL_STATUS_MESSAGE_LENGTH - (whole.length - answer.length);
+
+    return line(clipText(answer, room) || undefined);
+  }
+
+  /*
    * What the row says once the event moved it. A bounce: what the
    * recipient's mail server answered. A delivery or a complaint: what the
    * row said of the send, less its note that delivery is not tracked - it
@@ -242,6 +300,7 @@ export default class EmailEventRecorder {
         projectId: true,
         toEmail: true,
         createdAt: true,
+        userOnCallLogTimelineId: true,
       },
       props: {
         isRoot: true,
@@ -259,6 +318,14 @@ export default class EmailEventRecorder {
 
     for (let tries: number = 1; row; tries++) {
       if (!row.id || !row.status || !next.from.includes(row.status)) {
+        /*
+         * Bounced already: by this event, on a try whose write onto the
+         * page failed - written now - or by another of its email.
+         */
+        if (row.status === MailStatus.Bounced) {
+          await EmailEventRecorder.writeOntoPage(event, row);
+        }
+
         return EmailEventRecordOutcome.Unchanged;
       }
 
@@ -310,23 +377,53 @@ export default class EmailEventRecorder {
       });
     }
 
+    // Last: when it fails, the mail service's next try writes it (above).
+    await EmailEventRecorder.writeOntoPage(event, row);
+
     return EmailEventRecordOutcome.Recorded;
+  }
+
+  /*
+   * A bounce, onto the on-call page's notification its email was sent for
+   * (#13086): not delivered, with what the recipient's mail server
+   * answered - over Sent or Sending only, so never over the person's
+   * acknowledgement, an escalation from it, or a report written already
+   * (recordProviderReport). Nothing for any other event, or for an email
+   * sent for no page.
+   */
+  private static async writeOntoPage(
+    event: EmailDeliveryEvent,
+    row: EmailLog | null,
+  ): Promise<void> {
+    if (
+      event.kind !== EmailEventKind.HardBounce ||
+      !row?.userOnCallLogTimelineId
+    ) {
+      return;
+    }
+
+    await recordProviderReport({
+      userOnCallLogTimelineId: row.userOnCallLogTimelineId,
+      status: UserNotificationStatus.Error,
+      statusMessage: EmailEventRecorder.getPageBounceMessage(event),
+    });
   }
 
   /*
    * Counted as an email of the server's own settings: only theirs keep the
    * mail service's id (MailService), and only their mail service's events
-   * are read. Not as an on-call page: the row does not say whether it was
-   * one.
+   * are read. As an on-call page when its row names the page's
+   * notification (#13086), as its send was counted.
    */
   private static count(event: EmailDeliveryEvent, row: EmailLog | null): void {
     const projectId: string | undefined = row?.projectId?.toString();
+    const isOnCallPage: boolean = Boolean(row?.userOnCallLogTimelineId);
 
     if (event.kind === EmailEventKind.Complaint) {
       NotificationDeliveryMetrics.recordComplaint({
         channel: NotificationDeliveryChannel.Email,
         providerConfig: NotificationProviderConfig.Global,
-        isOnCallPage: false,
+        isOnCallPage: isOnCallPage,
         projectId: projectId,
       });
       return;
@@ -345,7 +442,7 @@ export default class EmailEventRecorder {
         [EmailEventProvider.Resend]: NotificationDeliveryProvider.Resend,
       }[event.provider],
       providerConfig: NotificationProviderConfig.Global,
-      isOnCallPage: false,
+      isOnCallPage: isOnCallPage,
       status:
         event.kind === EmailEventKind.Delivered
           ? NotificationDeliveryStatus.Delivered

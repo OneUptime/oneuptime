@@ -14,13 +14,18 @@ import {
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { readCommonSource, readDashboardSource } from "./DocsDashboardMenus";
 import { describe, expect, it } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * A LEVEL NONE OF WHOSE PAGES WAS DELIVERED IS PASSED AT ONCE, AND THE DOCS
  * SAY SO (#12945).
  *
- * When the carrier or the push service reports every page a level sent
- * undelivered, and its people have nothing left to send, the policy pages
+ * When the carrier, the push service or the mail service reports every
+ * page a level sent undelivered - an email that bounced counts once the
+ * server's own mail service reports it (#13086), and one sent through a
+ * project's own SMTP server never is - and its people have nothing left to
+ * send, the policy pages
  * the next level at once rather than wait out the level's wait
  * (OnCallUndeliveredLevel). The escalation rules page says when it does,
  * and when the level still waits; the on-call policies page names the
@@ -37,11 +42,15 @@ const EMPTY_LEVEL_PARAGRAPH_START: string =
   "A level that has nobody to page when it is reached is passed at once:";
 
 const NOT_DELIVERED_PARAGRAPH: string =
-  "A level none of whose pages was delivered is passed at once too. When the carrier or the push service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:";
+  "A level none of whose pages was delivered is passed at once too. When the carrier, the push service or the mail service reports that every page a level sent failed (an SMS undelivered, a call that failed, a push notification the phone never got, an email that bounced) and the people it paged have nothing left to send, the next level is paged straight away, without waiting out the level's wait. The incident's or alert's feed says so. The level waits as before when any of its pages may still reach somebody:";
+
+// Where the server's mail service is set up to report bounces (#13086).
+const BOUNCES_TARGET: string =
+  "/docs/emails/email-providers#read-bounces-and-spam-complaints";
 
 const STILL_WAITS: Array<string> = [
   "- a page not reported yet, or still being sent;",
-  "- an email the mail server accepted: OneUptime cannot tell whether it arrived, so it counts as delivered;",
+  `- an email the mail server accepted, unless the server's own mail service reports that it bounced, which it does once it is set up to: see [Read bounces and spam complaints](${BOUNCES_TARGET}). An email sent through a project's own SMTP server is never reported on, so it counts as delivered;`,
   "- a call that rang but was not answered: it reached the phone;",
   "- a person whose rules still have something to send, such as a call after 5 minutes, or a notification that repeats until acknowledged.",
 ];
@@ -61,8 +70,19 @@ const LEVELS_TARGET: string =
 
 const LEVELS_LINK: string = `(${LEVELS_TARGET})`;
 
+const EMAIL_EVENT_RECORDER: string =
+  "FeatureSet/Notification/Services/EmailEvents/EmailEventRecorder.ts";
+const MAIL_SERVICE: string = "FeatureSet/Notification/Services/MailService.ts";
+
 function lines(language: string, page: string): Array<string> {
   return readPage(language, page).split("\n");
+}
+
+// A source file of the App package, its whitespace collapsed, as the Common reader gives it.
+function readAppSource(file: string): string {
+  return fs
+    .readFileSync(path.resolve(__dirname, "../../..", file), "utf8")
+    .replace(/\s+/g, " ");
 }
 
 // One person's page at a level: done, not answered, its line saying it went out.
@@ -93,7 +113,7 @@ describe("the engine the pages describe", () => {
   });
 
   it("waits as before for each page the list says may still reach somebody", () => {
-    // Not reported yet, or still being sent; an email the mail server took is Sent.
+    // Not reported yet, or still being sent; an email the mail server took is Sent until it is reported bounced.
     expect(
       isOnCallLevelNotDelivered([
         page([UNDELIVERED]),
@@ -117,6 +137,20 @@ describe("the engine the pages describe", () => {
         page([UNDELIVERED], UserNotificationExecutionStatus.Executing),
       ]),
     ).toBe(false);
+  });
+
+  it("counts an email the server's own mail service reports bounced as not delivered, and only that one (#13086)", () => {
+    // The bounce is written onto the page's notification as an Error, as a carrier's report is.
+    expect(isOnCallLevelNotDelivered([page([UNDELIVERED, UNDELIVERED])])).toBe(
+      true,
+    );
+    expect(readAppSource(EMAIL_EVENT_RECORDER)).toContain(
+      "status: UserNotificationStatus.Error, statusMessage: EmailEventRecorder.getPageBounceMessage(event),",
+    );
+    // Only the server's own mail service's emails keep the id its events name them by.
+    expect(readAppSource(MAIL_SERVICE)).toContain(
+      "providerMessageId: providerConfig === NotificationProviderConfig.Global ? providerMessageId : null,",
+    );
   });
 
   it("lets the last level wait out its wait", () => {
@@ -213,6 +247,12 @@ describe.each(TRANSLATED_LANGUAGES)("in %s", (language: string) => {
       expect(line.startsWith("- ")).toBe(true);
       expect(line).not.toBe(item);
     });
+
+    // The email's item links where its bounces are set up, in the language's copy of the page.
+    expect(page[index + 3]).toContain(
+      `(${localizedDocsLink(language, BOUNCES_TARGET)})`,
+    );
+    expect(page[index + 3]).toContain("SMTP");
 
     const last: string = page[index + 3 + STILL_WAITS.length]!;
 

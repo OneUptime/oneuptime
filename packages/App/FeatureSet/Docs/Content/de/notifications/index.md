@@ -69,7 +69,7 @@ Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel
 
 | Abschnitt | Was er prüft |
 | --- | --- |
-| **Damit wir Sie erreichen können** | Sie haben eine Methode, jede hinzugefügte Methode ist verifiziert, mindestens eine davon läuft über einen Kanal, den das Projekt eingeschaltet hat, und keine ist eine Nummer, deren letzte Alarmierungen nicht zugestellt wurden |
+| **Damit wir Sie erreichen können** | Sie haben eine Methode, jede hinzugefügte Methode ist verifiziert, mindestens eine davon läuft über einen Kanal, den das Projekt eingeschaltet hat, und keine ist eine Nummer oder E-Mail-Adresse, deren letzte Alarmierungen nicht zugestellt wurden |
 | **Wie Sie alarmiert werden möchten** | Jeder Schweregrad hat eine Regel, auf jedem der vier Tabs der **Wie ich erreichbar bin** |
 | **Auf dem Laufenden bleiben** | Sie erfahren, wann eine Schicht beginnt, und hinter jedem Kanal, den Sie in den **Benachrichtigungseinstellungen** eingeschaltet haben, steht eine verifizierte Methode |
 | **Wünschenswert** | Eine Nummer für eingehende Anrufe, Ihre Slack- und Microsoft Teams-Konten, ein Kalender-Link und Ihre Profilfelder |
@@ -82,7 +82,7 @@ Jede Methode, die Sie später verifizieren, erhält dieselben Regeln: eine Regel
 | --- | --- |
 | **Alles ist eingerichtet** | Alarme erreichen Sie, und es ist nichts mehr zu tun |
 | **Ein paar Dinge müssen noch eingerichtet werden** | Ein Schweregrad hat keine Regel, oder ein Schritt ist noch nicht erledigt |
-| **Noch kann Sie nichts erreichen** | Keine Ihrer Methoden kann genutzt werden: Keine ist verifiziert, oder jede verifizierte läuft über einen Kanal, den dieses Projekt abgeschaltet hat, oder ist eine Nummer, deren letzte Alarmierungen nicht zugestellt wurden |
+| **Noch kann Sie nichts erreichen** | Keine Ihrer Methoden kann genutzt werden: Keine ist verifiziert, oder jede verifizierte läuft über einen Kanal, den dieses Projekt abgeschaltet hat, oder ist eine Nummer oder E-Mail-Adresse, deren letzte Alarmierungen nicht zugestellt wurden |
 | **Sie sind eingerichtet und haben gerade keine Bereitschaft** | Alles ist bereit für den Tag, an dem eine Richtlinie Sie nennt |
 
 Solange ein Schritt offen ist, öffnen sich die **Benutzereinstellungen** auf dieser Checkliste, und auf **Benachrichtigungsmethoden**, sobald nichts Wesentliches mehr offen ist. Ein Link zu einer anderen Seite der **Benutzereinstellungen** öffnet weiterhin diese Seite.

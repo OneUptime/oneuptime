@@ -262,7 +262,9 @@ export class RedisWorkflowApprovalStorageBackend
     const client: ClientType | null = Redis.getClient();
 
     if (!client || !Redis.isConnected()) {
-      throw new DatabaseNotConnectedException("Cache is not connected");
+      throw new DatabaseNotConnectedException(
+        "Workflow approvals cannot be saved right now: OneUptime's cache is not connected. Try again in a minute.",
+      );
     }
 
     const fullKey: string = `${WORKFLOW_APPROVAL_CACHE_NAMESPACE}-${buildScopedRecordKey(

@@ -239,6 +239,7 @@ A mail service taking an email is not the email arriving: a mailbox deleted afte
 - The email's row in its project's **Email Log** moves from **Success** to **Delivered**, **Bounced**, with what the recipient's mail server answered, or **Marked as Spam**.
 - A bounced address joins **Addresses the mail server refused** on **Settings > Notifications > Emails**, and leaves it once an email to it is delivered.
 - **OneUptime Health > Delivery** counts each bounce as an email that was not delivered, with its SMTP reply code.
+- An on-call page's email that bounced is written on the page as not delivered: the on-call policy can then page its next level at once, and an address whose last pages bounced no longer counts as reaching its person. See [How the levels page people](/docs/on-call/escalation-rules#how-the-levels-page-people).
 - The **Bounces and Spam Complaints** card on **Settings > Notifications > Emails** shows the last 24 hours' bounce and complaint rates. OneUptime Health warns when the complaint rate passes 0.1% or the bounce rate reaches 5% (at least five bounces), the rates Amazon SES reviews an account at, and says to fix it at 0.5% and 10%, where SES may pause the account and every email fails.
 
 Only the server's own mail service is read. An email sent through a project's own mail server, through Microsoft Graph, or before this was set up keeps **Success**. A soft bounce, such as a full mailbox, is not read: the mail service tries again.

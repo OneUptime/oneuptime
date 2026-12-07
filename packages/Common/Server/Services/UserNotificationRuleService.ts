@@ -585,10 +585,10 @@ export interface CoverageLossCell {
  * left over — a user whose surviving methods are all on the four paid channels
  * — depends on project settings this preview does not read, and says so.
  *
- * A survivor that readiness marks isUndelivered — an SMS or WhatsApp number
- * whose last pages were not delivered (#12946) — reaches nobody, as readiness
- * counts it (#13085): with only such numbers left, the user is unreachable
- * too, though verified methods survive.
+ * A survivor that readiness marks isUndelivered — an SMS or WhatsApp number,
+ * or an email address, whose last pages were not delivered (#12946, #13086)
+ * — reaches nobody, as readiness counts it (#13085): with only such methods
+ * left, the user is unreachable too, though verified methods survive.
  */
 export enum PostDeletionReachability {
   /** A verified method on a channel no project setting can disable survives. */
@@ -603,10 +603,10 @@ export enum PostDeletionReachability {
   DependsOnProjectSettings = "DependsOnProjectSettings",
 
   /**
-   * Nothing verified survives, or nothing but numbers whose last pages were not
+   * Nothing verified survives, or nothing but methods whose last pages were not
    * delivered (#13085). This deletion is the one that takes away the last way
    * of reaching this person — no rule, and no fallback either, since the
-   * fallback needs a verified method too, and can only page such a number.
+   * fallback needs a verified method too, and can only page such a method.
    */
   NotReachable = "NotReachable",
 
@@ -653,7 +653,7 @@ export interface NotificationDeletionImpact {
 
   /**
    * Verified methods that would remain. Zero makes NotReachable true, and so
-   * does every one of them being a number whose last pages were not
+   * does every one of them being a method whose last pages were not
    * delivered (#13085): NotReachable with a count above zero says that.
    */
   verifiedMethodCountAfterDeletion: number;
@@ -10754,11 +10754,12 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * A number whose last pages were not delivered reaches nobody, as
-     * readiness marks it (isUndelivered, #12946) - its verdict, never worked
-     * out again here (#13085). Pages are still sent to it, but with only such
-     * numbers left nothing is known to reach this user: deleting their email
-     * beside one said they were still reachable, and warned of nothing.
+     * A number or an email address whose last pages were not delivered
+     * reaches nobody, as readiness marks it (isUndelivered, #12946, #13086) -
+     * its verdict, never worked out again here (#13085). Pages are still sent
+     * to it, but with only such methods left nothing is known to reach this
+     * user: deleting their email beside one said they were still reachable,
+     * and warned of nothing.
      */
     const isAnyLeftDelivered: boolean = remainingVerifiedMethods.some(
       (method: ReadinessMethod): boolean => {
@@ -10831,17 +10832,17 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * Verified methods are left, and every one of them is a number whose last
-     * pages were not delivered (#13085): "the last verified method" would not
-     * be true, and saying nothing would be the false green this preview is
-     * for.
+     * Verified methods are left, and every one of them is a number or an
+     * email address whose last pages were not delivered (#13085, #13086):
+     * "the last verified method" would not be true, and saying nothing would
+     * be the false green this preview is for.
      */
     if (
       data.reachability === PostDeletionReachability.NotReachable &&
       data.remainingVerifiedMethods.length > 0
     ) {
       warnings.push(
-        "After this, the only verified methods left on this account are numbers whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those numbers.",
+        "After this, the only verified methods left on this account are ones whose last pages were not delivered - nothing left is known to reach this user, and the on-call fallback can only fall back to those.",
       );
     }
 

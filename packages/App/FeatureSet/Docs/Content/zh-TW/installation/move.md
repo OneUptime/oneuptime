@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-當你的供應商要求 TLS 設定時，請設定 `DATABASE_SSL_CA`、`DATABASE_SSL_CERT` 和 `DATABASE_SSL_KEY`：只填入它需要的部分。
+當你的供應商要求 TLS 時，請設定 `DATABASE_SSL_ENABLED=true` 和 `DATABASE_SSL_REJECT_UNAUTHORIZED=true`，讓 OneUptime 驗證資料庫的憑證。請將簽發該憑證的 CA 設定在 `DATABASE_SSL_CA` 中，除非它由公開 CA 簽發，例如 Azure Database for PostgreSQL：Amazon RDS 和 Google Cloud SQL 有自己的 CA（[各供應商需要的 CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)）。只有在它要求用戶端憑證時，才設定 `DATABASE_SSL_CERT` 和 `DATABASE_SSL_KEY`。
 @tab Kubernetes
 在發行所使用的 `values.yaml` 中，關閉 chart 的 PostgreSQL，並指定你的 PostgreSQL：
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-當你的供應商要求 TLS 時，請設定 `externalPostgres.ssl.enabled: true`，並在 `externalPostgres.ssl.ca` 中設定它的憑證授權單位。
+當你的供應商要求 TLS 時，請設定 `externalPostgres.ssl.enabled: true` 和 `externalPostgres.ssl.verify: true`，讓 OneUptime 驗證資料庫的憑證，並在 `externalPostgres.ssl.ca` 中設定簽發該憑證的 CA，除非它由公開 CA 簽發（[各供應商需要的 CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)）。只有在它要求用戶端憑證時，才設定 `externalPostgres.ssl.cert` 和 `externalPostgres.ssl.key`。
 :::
 
 ### 還原到代管的 PostgreSQL
@@ -454,10 +454,12 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`，或 `externalPostgres.password` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
+| `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
 | `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`，或 `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
 | `VALKEY_PASSWORD` | `valkey.auth.password`，或 `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
+| `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | Enterprise Edition 的 `APP_TAG`，或 `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |
 | `PROVISION_SSL`, `LETS_ENCRYPT_NOTIFICATION_EMAIL`, `LETS_ENCRYPT_ACCOUNT_KEY` | `ssl.provision`, `letsEncrypt.email`, `letsEncrypt.accountKey` |
 | `GLOBAL_EMAIL_*` | `email.*` |
