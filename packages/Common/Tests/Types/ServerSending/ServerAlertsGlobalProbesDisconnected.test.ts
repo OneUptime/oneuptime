@@ -33,7 +33,8 @@ import { describe, expect, test } from "@jest/globals";
  *
  * By the rules of every subject - a change, one already failing at the
  * first look (#12787), and a reminder a day on while it fails (#12788), at
- * most once an hour, through push, SMS and the Admin Notification Email -
+ * most once an hour but for the all-clear, on the next look (#13065),
+ * through push, SMS and the Admin Notification Email -
  * and each probe told of once: the one that stops is named, another that
  * stops while it is down is named too, and all of them reporting again is
  * told once. While none reports, the existing "No global probe is
@@ -286,34 +287,42 @@ describe("Probe-2 stops while Probe-1 reports", () => {
     expect(look.messages).toEqual([]);
   });
 
-  test("back within the hour of its message: told once the hour allows, as every subject is", () => {
+  test("back within the hour of its message: told on the next look, as every subject is (#13065)", () => {
     let look: { state: ServerAlertState; messages: Array<ServerAlertMessage> } =
       lookAt({}, probes([]), minutesFromNow(-60));
 
     look = lookAt(look.state, probes([PROBE_2]), NOW);
     expect(look.messages).toHaveLength(1);
 
-    // Back ten minutes on: kept, not yet said.
+    // Back ten minutes on: said now, naming it.
     look = lookAt(look.state, probes([]), minutesFromNow(10));
-    expect(look.messages).toEqual([]);
-    expect(subjectState(look.state).about).toEqual([PROBE_2]);
-
-    look = lookAt(
-      look.state,
-      probes([]),
-      new Date(NOW.getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
-    );
     expect(
       look.messages.map((message: ServerAlertMessage): string => {
         return `${message.condition} ${(message.about || []).join(",")}`;
       }),
     ).toEqual([`${ServerAlertCondition.Working} ${PROBE_2}`]);
+    expect(subjectState(look.state).told).toBe(ServerAlertCondition.Working);
+
+    // Stopped again five minutes later: within the hour of that, it waits.
+    look = lookAt(look.state, probes([PROBE_2]), minutesFromNow(15));
+    expect(look.messages).toEqual([]);
+
+    look = lookAt(
+      look.state,
+      probes([PROBE_2]),
+      new Date(minutesFromNow(10).getTime() + SERVER_ALERT_MIN_INTERVAL_MS),
+    );
+    expect(
+      look.messages.map((message: ServerAlertMessage): string => {
+        return `${message.condition} ${(message.about || []).join(",")}`;
+      }),
+    ).toEqual([`${ServerAlertCondition.Failing} ${PROBE_2}`]);
   });
 
-  test("one that keeps stopping and starting is told of once", () => {
+  test("one that keeps stopping and starting is told of at most twice an hour: when it stops, and when it is back", () => {
     let look: { state: ServerAlertState; messages: Array<ServerAlertMessage> } =
       lookAt({}, probes([]), minutesFromNow(-60));
-    let count: number = 0;
+    const told: Array<string> = [];
 
     // Down five minutes, up five, for fifty minutes.
     for (let minute: number = 0; minute <= 50; minute += 5) {
@@ -322,10 +331,15 @@ describe("Probe-2 stops while Probe-1 reports", () => {
         probes(minute % 10 === 0 ? [PROBE_2] : []),
         minutesFromNow(minute),
       );
-      count += look.messages.length;
+      for (const message of look.messages) {
+        told.push(`${minute} ${message.condition}`);
+      }
     }
 
-    expect(count).toBe(1);
+    expect(told).toEqual([
+      `0 ${ServerAlertCondition.Failing}`,
+      `5 ${ServerAlertCondition.Working}`,
+    ]);
   });
 
   test("another that stops while Probe-2 is down is named too, once the hour allows", () => {

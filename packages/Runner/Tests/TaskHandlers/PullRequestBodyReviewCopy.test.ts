@@ -25,6 +25,7 @@ import FixExceptionTaskHandler from "../../TaskHandlers/FixExceptionTaskHandler"
 import FixFromIncidentTaskHandler from "../../TaskHandlers/FixFromIncidentTaskHandler";
 import FixInfrastructureCodeTaskHandler from "../../TaskHandlers/FixInfrastructureCodeTaskHandler";
 import FixPerformanceTaskHandler from "../../TaskHandlers/FixPerformanceTaskHandler";
+import FixRumUxTaskHandler from "../../TaskHandlers/FixRumUxTaskHandler";
 import FixSensitiveDataInTelemetryTaskHandler from "../../TaskHandlers/FixSensitiveDataInTelemetryTaskHandler";
 import ImproveExceptionHandlingTaskHandler from "../../TaskHandlers/ImproveExceptionHandlingTaskHandler";
 import ImproveInstrumentationTaskHandler from "../../TaskHandlers/ImproveInstrumentationTaskHandler";
@@ -40,6 +41,7 @@ import {
   TelemetryLeakHandling,
   TelemetryLeakSignal,
 } from "Common/Types/DataSecurity/TelemetryLeakFix";
+import { RumUxFixKind } from "Common/Types/AI/FixProductionBaseline";
 import fs from "fs";
 import path from "path";
 
@@ -172,6 +174,30 @@ const telemetryLeakFixDetails: SubjectTaskDetails = {
   },
 };
 
+const rumUxFixDetails: SubjectTaskDetails = {
+  ...subjectDetails,
+  subjectType: "rum",
+  subjectTitle: "Rage clicks spiking on /checkout",
+  analysisMarkdown: "Rage clicks jumped on /checkout Pay Now button.",
+  serviceName: "storefront-web",
+  rumUxFix: {
+    kind: RumUxFixKind.Frustration,
+    rumApplicationId: "9f1a0b50-0000-4000-8000-000000000002",
+    rumApplicationName: "storefront-web",
+    title: "Rage clicks spiking on /checkout",
+    route: "/checkout",
+    failingSelector: "button#pay-now",
+    frustration: {
+      dominantSignal: "rageClick",
+      recentSessionCount: 120,
+      recentFrustratedSessionCount: 36,
+      recentFrustrationEventCount: 60,
+      recentFrustrationRatePerSession: 0.5,
+    },
+    insightUrl: "https://oneuptime.example/dashboard/p/ai-insights/ux-1",
+  },
+};
+
 const costOptimizationFixDetails: SubjectTaskDetails = {
   ...subjectDetails,
   subjectType: "infrastructure",
@@ -293,6 +319,10 @@ const BODIES: Array<{ recipe: string; body: string }> = [
       new FixSensitiveDataInTelemetryTaskHandler(),
       telemetryLeakFixDetails,
     ),
+  },
+  {
+    recipe: "FixRumUx",
+    body: subjectBody(new FixRumUxTaskHandler(), rumUxFixDetails),
   },
   {
     recipe: "FixCostOptimization",

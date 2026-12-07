@@ -150,7 +150,7 @@ Le serveur DNS de la sonde ne connaît pas le nom d'hôte. Vérifiez le nom, ou 
 :::details La perte de paquets et la gigue sont vides
 La sonde qui a exécuté la vérification ne peut pas envoyer de pings, donc elle a vérifié à la place le port TCP `80`, qui ne mesure ni l'une ni l'autre. Exécutez le moniteur sur une sonde autorisée à envoyer de l'ICMP.
 
-Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings.
+Le résultat de la vérification l'indique sous **Vérifié avec**, avec la raison donnée par la sonde. Pour rendre ses pings à une [sonde personnalisée](/docs/probe/custom-probe), accordez à son conteneur `CAP_NET_RAW` ou définissez `net.ipv4.ping_group_range`, puis redémarrez-la ; là où son réseau bloque l'ICMP, autorisez l'ICMP sortant depuis celle-ci. La page de la sonde indique sous **Auto-vérifications** si elle peut envoyer des pings. Une sonde globale est exploitée par la personne qui gère votre serveur OneUptime, et non par votre projet, si bien que son résultat ne donne aucune raison : choisissez une autre sonde sous **Configuration → Sondes et intervalle**, par exemple une sonde personnalisée qui peut envoyer des pings.
 :::
 
 ## Étapes suivantes

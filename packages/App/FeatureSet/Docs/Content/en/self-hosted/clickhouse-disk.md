@@ -26,7 +26,7 @@ The fullest disk counts: on a cluster, that is the fullest disk of any shard or 
 | 5 points under the threshold (75%) | Healthy again. The next time the disk fills, you are told again. |
 | Under 85% after an outage notification | An outage notification says the disk has room again. |
 
-Each email goes out once. An outage notification goes out at most once an hour.
+Each email goes out once. The outage notification that the disk has room again goes out within 5 minutes, and any other at most once an hour.
 
 This is on for every server, new or upgraded. A server upgraded from a release that had it off turns it on: see [Upgrading](/docs/installation/upgrading#other-changes-in-18).
 

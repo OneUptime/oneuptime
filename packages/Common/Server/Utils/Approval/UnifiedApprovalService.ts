@@ -150,6 +150,7 @@ import SecurityPlaybookRunDecision from "../SecurityPlaybook/SecurityPlaybookRun
 import ServerProducts from "../ServerProducts/ServerProducts";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import WorkspacePublicNoteApproval from "../Workspace/WorkspacePublicNoteApproval";
+import WorkflowApprovalAdapter from "./WorkflowApprovalAdapter";
 
 /*
  * UNIFIED APPROVAL INBOX SERVICE (Issue #13219).
@@ -2491,6 +2492,7 @@ export class UnifiedApprovalServiceClass {
         new SecurityPlaybookApprovalAdapter(),
         new PublicNoteApprovalAdapter(),
         new AskAiApprovalAdapter(),
+        new WorkflowApprovalAdapter(),
       ];
 
     for (const adapter of defaults) {

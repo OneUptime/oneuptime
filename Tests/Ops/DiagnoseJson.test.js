@@ -167,6 +167,13 @@ describe("diagnose.sh --json (#12821)", () => {
     ["a critical finding", () => withEvictions(healthyCluster()), [], {}, 1],
     ["a run that cannot start", healthyCluster, [], { kubectl: false }, 2],
     [
+      "a check of OneUptime's own that could not run (#13101)",
+      () => withAnUncheckedCheck(healthyCluster()),
+      [],
+      {},
+      2,
+    ],
+    [
       "--exit-zero and a critical finding",
       () => withEvictions(healthyCluster()),
       ["--exit-zero"],
@@ -238,6 +245,35 @@ describe("diagnose.sh --json (#12821)", () => {
         fix: null,
       },
     ]);
+  });
+
+  // #13101: a run that could not tell whether the queues have workers is no clean pass.
+  test("a check of OneUptime's own that could not run, and nothing wrong: skipped, counted, and exit 2", () => {
+    const result = runDiagnose(withAnUncheckedCheck(healthyCluster()), [
+      "--json",
+    ]);
+    const report = reportOf(result);
+
+    expect(result.status).toBe(2);
+    expect(report.findings).toEqual([]);
+    expect(report.skipped).toEqual([
+      {
+        id: "queue-workers",
+        source: "server",
+        component: "Queue workers",
+        title: "Could not be checked: Valkey did not list its connections.",
+        fix: null,
+      },
+    ]);
+    expect(report.summary).toBe(
+      "0 critical, 0 warnings, 1 could not check, 0 info.",
+    );
+    expect(report.exitCode).toBe(2);
+    // The report lists it under COULD NOT CHECK, and says what that means.
+    expect(result.report).toContain("-- COULD NOT CHECK (1) --");
+    expect(result.report).toContain(
+      "5. The checks under COULD NOT CHECK did not run",
+    );
   });
 
   test("the address check's findings keep their ids", () => {
@@ -432,14 +468,22 @@ describe("diagnose.sh --quiet (#12821)", () => {
     );
   });
 
+  // #13101: and exits 2, as for a check of its own that could not run.
   test("names the checks of OneUptime's own that could not run, which are no pass", () => {
     const result = runDiagnose(withAnUncheckedCheck(healthyCluster()), [
       "--quiet",
     ]);
 
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain(
-      "  info  [Queue workers] Could not be checked: Valkey did not list its connections.\n",
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe(
+      [
+        "What needs attention in OneUptime in namespace oneuptime:",
+        "  SKIP  [Queue workers] Could not be checked: Valkey did not list its connections.",
+        "        action: See Admin > OneUptime Health, and read the app pod's log: kubectl -n oneuptime logs deploy/oneuptime-app --tail=200",
+        "",
+        "0 critical, 0 warnings, 1 could not check, 0 info.",
+        "",
+      ].join("\n"),
     );
   });
 

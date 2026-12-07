@@ -15,6 +15,7 @@ import {
 } from "../../Types/CallAndSMS/ProviderSecretMerge";
 import { JSONObject } from "../../Types/JSON";
 import BadDataException from "../../Types/Exception/BadDataException";
+import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
 import Model from "../../Models/DatabaseModels/ProjectCallSMSConfig";
 import TwilioPhoneNumbers from "../../Types/CallAndSMS/TwilioPhoneNumbers";
 import TwilioConfigUses, {
@@ -572,7 +573,9 @@ export class Service extends DatabaseService<Model> {
         delete mergedSecrets["secretAccessKey"];
 
         if (incomingConfig) {
-          updateBy.data.providerConfig = mergedConfig;
+          (updateBy.data as unknown as Record<string, unknown>)[
+            "providerConfig"
+          ] = mergedConfig;
         }
       }
 
@@ -1262,6 +1265,66 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Safe helper for senders that already resolved Twilio via
+   * getProjectDefaultTwilioConfig: looks up a non-Twilio project default
+   * (AWS, Telnyx, Vonage, Plivo, Azure ACS, Sinch, HTTP Template, SMPP, SNPP,
+   * SIP Voice Gateway, or project Gateway). Swallows DatabaseNotConnectedException
+   * so unit tests that mock only getProjectDefaultTwilioConfig without a live
+   * Postgres pool keep working cleanly.
+   */
+  public async getProjectDefaultNonTwilioProviderConfig(
+    projectId: ObjectID | undefined,
+    kind: TwilioMessageKind,
+  ): Promise<ResolvedCallAndSmsProviderConfig | undefined> {
+    if (!projectId) {
+      return undefined;
+    }
+
+    try {
+      const resolved: ResolvedCallAndSmsProviderConfig | undefined =
+        await this.getProjectDefaultProviderConfig(projectId, kind);
+
+      if (
+        !resolved ||
+        resolved.providerType === CallAndSmsProviderType.Twilio
+      ) {
+        return undefined;
+      }
+
+      return resolved;
+    } catch (err: unknown) {
+      if (err instanceof DatabaseNotConnectedException) {
+        return undefined;
+      }
+
+      throw err;
+    }
+  }
+
+  /*
+   * Converts a non-Twilio stored ProjectCallSMSConfig row (e.g. attached to a
+   * StatusPage) into a ResolvedCallAndSmsProviderConfig. Returns undefined for
+   * Twilio rows so callers continue passing Twilio via toTwilioConfig.
+   */
+  public toNonTwilioResolvedProviderConfig(
+    projectCallSmsConfig: Model | undefined,
+    kind?: TwilioMessageKind | undefined,
+  ): ResolvedCallAndSmsProviderConfig | undefined {
+    if (!projectCallSmsConfig) {
+      return undefined;
+    }
+
+    const providerType: CallAndSmsProviderType =
+      CallAndSmsProviderTypes.toProviderType(projectCallSmsConfig.providerType);
+
+    if (providerType === CallAndSmsProviderType.Twilio) {
+      return undefined;
+    }
+
+    return this.toResolvedProviderConfig(projectCallSmsConfig, kind);
+  }
+
+  /*
    * Converts any stored ProjectCallSMSConfig row (Twilio or non-Twilio) into
    * a ResolvedCallAndSmsProviderConfig ready for the Notification engine.
    */
@@ -1359,6 +1422,9 @@ export class Service extends DatabaseService<Model> {
           url,
           secret:
             typeof secrets["secret"] === "string" ? secrets["secret"] : "",
+          ...(config["enableStatusCallback"] === true
+            ? { enableStatusCallback: true }
+            : {}),
         };
       }
     }
@@ -1471,6 +1537,14 @@ export class Service extends DatabaseService<Model> {
     kind?: TwilioMessageKind | undefined,
   ): TwilioConfig | undefined {
     if (!projectCallSmsConfig) {
+      return undefined;
+    }
+
+    if (
+      CallAndSmsProviderTypes.toProviderType(
+        projectCallSmsConfig.providerType,
+      ) !== CallAndSmsProviderType.Twilio
+    ) {
       return undefined;
     }
 

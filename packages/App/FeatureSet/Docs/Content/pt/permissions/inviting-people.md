@@ -84,7 +84,7 @@ Ao aceitar, a pessoa entra no projeto na hora, com as permissões da equipe dela
 | --- | --- |
 | **Usuário** | O nome e o endereço de e-mail dela. Até ela aceitar, o nome que você digitou para ela, se houver. |
 | **Equipes** | Cada equipe do projeto de que ela participa, ou para a qual foi convidada. |
-| **Status** | **Membro** depois que ela entrou, com o número de convites para outras equipes que ainda não aceitou. **Convite enviado** até lá, ou **E-mail não enviado** quando o serviço de e-mail recusou o último e-mail de convite dela. Em um servidor auto-hospedado que ainda não consegue enviar e-mails, **Convidado** no lugar: o convite é criado, mas nenhum e-mail é enviado. |
+| **Status** | **Membro** depois que ela entrou, com o número de convites para outras equipes que ainda não aceitou. **Convite enviado** até lá, **E-mail não enviado** quando o serviço de e-mail recusou o último e-mail de convite dela, ou **E-mail devolvido** quando o próprio servidor de e-mail dela o recusou. Em um servidor auto-hospedado que ainda não consegue enviar e-mails, **Convidado** no lugar: o convite é criado, mas nenhum e-mail é enviado. |
 
 Filtre a lista por **Usuário**, **Status** ou **Equipe**. Clique em uma linha para abrir a página da pessoa:
 
@@ -162,6 +162,10 @@ Em um servidor auto-hospedado que ainda não consegue enviar e-mails, o cadastro
 
 :::details Uma pessoa mostra E-mail não enviado
 O serviço de e-mail recusou o último e-mail de convite dela, então nada chegou até ela. Aponte para **E-mail não enviado**, ou toque nele, para ver o motivo, como a guia **E-mail** dos **Logs de notificação** do projeto o mostra. Confira o endereço convidado e, quando o e-mail funcionar, abra o menu da linha da pessoa em **Usuários**, **⋯**, e clique em **Reenviar convite**: ela volta a aparecer como **Convite enviado** assim que ele sai. Em um servidor auto-hospedado, o administrador do servidor pode enviar a ela o link de convite em vez disso: um administrador mestre clica em **Obter link de convite** no mesmo menu.
+:::
+
+:::details Uma pessoa mostra E-mail devolvido
+O serviço de e-mail enviou o último e-mail de convite dela, e o próprio servidor de e-mail dela o recusou de vez, como faz com um endereço que não existe ou uma caixa de correio fechada. Aponte para **E-mail devolvido**, ou toque nele, para ver a resposta desse servidor, como a guia **E-mail** dos **Logs de notificação** do projeto a mostra. Confira o endereço convidado e depois abra o menu da linha da pessoa em **Usuários**, **⋯**, e clique em **Reenviar convite**: ela volta a aparecer como **Convite enviado** assim que ele sai. Se o endereço estiver errado, clique em **Remover do Projeto** no mesmo menu e convide o endereço certo.
 :::
 
 :::details Convidar Usuário diz que os usuários são gerenciados pelo SCIM Push Groups

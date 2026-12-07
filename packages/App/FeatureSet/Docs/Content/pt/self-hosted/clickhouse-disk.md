@@ -26,7 +26,7 @@ Conta o disco mais cheio: num cluster, é o disco mais cheio de qualquer shard o
 | 5 pontos abaixo do limite (75%) | Saudável de novo. Na próxima vez que o disco encher, você é avisado de novo. |
 | Abaixo de 85% depois de uma notificação de interrupção | Uma notificação de interrupção diz que o disco tem espaço de novo. |
 
-Cada e-mail é enviado uma vez. Uma notificação de interrupção é enviada no máximo uma vez por hora.
+Cada e-mail é enviado uma vez. A notificação de interrupção que diz que o disco tem espaço de novo é enviada em até 5 minutos, e qualquer outra no máximo uma vez por hora.
 
 Isso vale para todo servidor, novo ou atualizado. Um servidor atualizado a partir de uma versão que tinha isso desativado passa a tê-lo ativado: veja [Atualização](/docs/installation/upgrading#outras-mudanças-na-18).
 

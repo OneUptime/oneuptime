@@ -51,7 +51,7 @@ kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encrypti
 
 ### 把 ENCRYPTION_SECRET 设回该值
 
-在 Docker Compose 上，把它写入 `config.env` 并运行 `npm start`。在 Kubernetes 上，把 `encryptionSecret`（或你提供给 chart 的 Secret）设为该值，然后运行 `helm upgrade`。
+在 Docker Compose 上，把它写入 `config.env` 并运行 `npm start`。在 Kubernetes 上，把 `encryptionSecret`（或你提供给 chart 的 Secret）设为该值，然后运行 `helm upgrade`。当 `ENCRYPTION_SECRET_FILE` 指定了一个文件时，OneUptime 会改为从该文件读取密钥，而且只在启动时读取：把该值放进那个文件，或放进该文件所来自的密钥存储，然后重启 OneUptime（`npm start`，或 `kubectl rollout restart deployment -n <namespace>`）。
 :::
 
 没有该值，存储的凭据就无法读回。如果仍要用现有的密钥启动 OneUptime，请设置 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`：在 Docker Compose 上写入 `config.env`，在 Kubernetes 上写入 chart 的 `extraEnv`：
@@ -113,6 +113,8 @@ kubectl create secret generic oneuptime-encryption-secret-previous -n <namespace
   --from-literal=encryption-secret="$(kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d)"
 ```
 
+如果密钥保存在 `ENCRYPTION_SECRET_FILE` 指定的文件中，请改为从该文件的密钥存储中取得这个值。
+
 ### 用两个密钥运行 Pod
 
 设置新密钥（`encryptionSecret`，或 `externalSecrets.encryptionSecret` 所指定的 Secret），指定旧密钥，然后升级：
@@ -127,6 +129,8 @@ encryptionSecretRotation:
 ```
 
 等待每个 Pod 都运行新的 release：仍然只用旧密钥运行的 Pod 写入的值，轮换必须重新找出来。
+
+如果密钥保存在文件中，而该文件优先于 `encryptionSecret`，请保持 `encryptionSecret` 不变：指定旧密钥，升级，并等待每个 Pod 都运行新的 release。然后把新密钥放进该文件的密钥存储，并重启这些 Pod，因为它们只在启动时读取该文件：`kubectl rollout restart deployment -n <namespace>`。轮换 Job 也读取同一个文件。
 
 ### 运行轮换 Job
 

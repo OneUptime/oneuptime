@@ -249,11 +249,11 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
   test("tells each kind of fix apart, the exception fixes being what the others leave", async () => {
     mockCounts({
       open: 0,
-      merged: 44,
+      merged: 48,
       closed: 0,
-      verifiedInProduction: 20,
-      regressedInProduction: 9,
-      unverifiableInProduction: 13,
+      verifiedInProduction: 22,
+      regressedInProduction: 10,
+      unverifiableInProduction: 14,
       byCheck: {
         [FixProductionCheck.Performance]: {
           [FixProductionStatus.Verified]: 3,
@@ -289,6 +289,12 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         },
         [FixProductionCheck.MetricHealth]: {
           [FixProductionStatus.Verified]: 1,
+          [FixProductionStatus.Regressed]: 1,
+          [FixProductionStatus.Unverifiable]: 1,
+        },
+        // RUM UX regression checks (#13208).
+        [FixProductionCheck.RumUx]: {
+          [FixProductionStatus.Verified]: 2,
           [FixProductionStatus.Regressed]: 1,
           [FixProductionStatus.Unverifiable]: 1,
         },
@@ -353,14 +359,19 @@ describe("AIAgentTaskPullRequestService.getOutcomeStats", () => {
         regressed: 1,
         unverifiable: 1,
       },
+      [FixProductionCheck.RumUx]: {
+        verified: 2,
+        regressed: 1,
+        unverifiable: 1,
+      },
       [FixProductionCheck.CostOptimization]: {
         verified: 2,
         regressed: 1,
         unverifiable: 1,
       },
     });
-    expect(stats.verifiedInProduction).toBe(20);
-    expect(stats.regressedInProduction).toBe(9);
+    expect(stats.verifiedInProduction).toBe(22);
+    expect(stats.regressedInProduction).toBe(10);
   });
 
   test("throws without a tenant", async () => {

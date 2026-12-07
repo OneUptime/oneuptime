@@ -5,6 +5,7 @@ import TwilioConfigUses, {
   TWILIO_CONFIG_USES,
   TwilioConfigUse,
 } from "Common/Types/CallAndSMS/TwilioConfigUse";
+import CallAndSmsProviderTypes from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
@@ -49,6 +50,9 @@ export const getIncomingCallTwilioConfigQuery: () => Query<ProjectCallSMSConfig>
   (): Query<ProjectCallSMSConfig> => {
     return {
       usedFor: new Includes([...INCOMING_CALL_TWILIO_CONFIG_USES]),
+      providerType: new Includes([
+        ...CallAndSmsProviderTypes.getIncomingCallProviders(),
+      ]),
     };
   };
 

@@ -48,6 +48,7 @@ import GitHubConversation, {
   GitHubReviewComment,
 } from "../Utils/CodeRepository/GitHub/GitHubConversation";
 import GitHubInstallationBinding from "../Utils/CodeRepository/GitHub/GitHubInstallationBinding";
+import CodeAgentMemoryContextBuilder from "../Utils/AI/CodeFix/CodeAgentMemoryContextBuilder";
 import ToolResultSerializer from "../Utils/AI/Toolbox/Serializer";
 
 /*
@@ -177,6 +178,24 @@ export default class AIAgentGitHubAPI {
               },
             );
 
+            const ciRepairMemoryBrief: string =
+              run.projectId && codeRepository.id
+                ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                    projectId: run.projectId,
+                    codeRepositoryId: codeRepository.id,
+                    repositoryName:
+                      codeRepository.repositoryName ||
+                      codeRepository.name ||
+                      undefined,
+                    candidateFilePaths: changedFiles.files.map(
+                      (file: CodeHostChangedFile): string => {
+                        return file.filename;
+                      },
+                    ),
+                    excludeRunId: run.id || undefined,
+                  })
+                : "";
+
             return Response.sendJsonObjectResponse(req, res, {
               taskType: CodeFixTaskTypeHelper.fromDatabaseValue(
                 run.codeFixTaskType,
@@ -249,6 +268,9 @@ export default class AIAgentGitHubAPI {
                   ciRepair.failureSummary,
                 ),
               },
+              ...(ciRepairMemoryBrief
+                ? { memoryBrief: ciRepairMemoryBrief }
+                : {}),
             } as JSONObject);
           }
 
@@ -317,6 +339,25 @@ export default class AIAgentGitHubAPI {
            */
           const headRefName: string | null =
             github.pullRequestHeadRefName || null;
+
+          const gitHubMemoryBrief: string =
+            run.projectId && codeRepository.id
+              ? await CodeAgentMemoryContextBuilder.buildForCodeFixTask({
+                  projectId: run.projectId,
+                  codeRepositoryId: codeRepository.id,
+                  repositoryName:
+                    github.repositoryName ||
+                    codeRepository.repositoryName ||
+                    codeRepository.name ||
+                    undefined,
+                  candidateFilePaths: files.map(
+                    (file: GitHubPullRequestFile): string => {
+                      return file.filename;
+                    },
+                  ),
+                  excludeRunId: run.id || undefined,
+                })
+              : "";
 
           return Response.sendJsonObjectResponse(req, res, {
             taskType: CodeFixTaskTypeHelper.fromDatabaseValue(
@@ -397,6 +438,7 @@ export default class AIAgentGitHubAPI {
                   ),
                 }
               : null,
+            ...(gitHubMemoryBrief ? { memoryBrief: gitHubMemoryBrief } : {}),
           } as JSONObject);
         } catch (err) {
           next(err);

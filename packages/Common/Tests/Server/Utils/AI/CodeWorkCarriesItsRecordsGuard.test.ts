@@ -206,6 +206,14 @@ const WRITERS: Record<string, Classification> = {
     kind: "namesItsRun",
     mustContain: ["pullRequest.aiRunId = data.aiRunId;"],
   },
+  "packages/Common/Server/Utils/AI/CodeFix/ExternalPullRequestWatch.ts": {
+    kind: "namesWhatItCarries",
+    mustContain: [
+      "CarriedRecords.of({",
+      "CarriedRecords.merge( CarriedRecords.ofRow(existing), carries, );",
+      "CarriedRecords.writeTo(row, carries);",
+    ],
+  },
   "packages/Common/Server/Utils/AI/CodeFix/GitRevertPullRequest.ts": {
     kind: "namesWhatItCarries",
     mustContain: [

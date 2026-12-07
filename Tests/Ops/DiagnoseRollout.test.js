@@ -380,7 +380,7 @@ describe("diagnose.sh's migrate Job check", () => {
         component: `job/${JOB}`,
         message: `The migrate Job ${JOB} failed (BackoffLimitExceeded), so the upgrade stopped: the new release's pods wait for its migrations while the old ones keep serving. Its log says: QueryFailedError: column "isArchived" of relation "Monitor" already exists`,
         // As OneUptime Health's fix of a failed migration says it (#12889).
-        action: `Fix what the migration's error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job. Then run the migrate Job again (restarting pods does not): ${rerun("18.5.0")}`,
+        action: `Fix what the error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job, unless the Job could not reach PostgreSQL. Then run the migrate Job again (restarting pods does not): ${rerun("18.5.0")}`,
       },
     ]);
     // The newest pod's log, its last 30 lines alone.

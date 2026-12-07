@@ -195,6 +195,7 @@ describe("Project Settings > Call and SMS", () => {
       ),
     ).toEqual([
       "Name",
+      "Provider",
       "Used For",
       "Phone Numbers",
       "Project Default",

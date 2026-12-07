@@ -2,9 +2,12 @@ import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
 import {
   getInstallationHealthAnswerAgeInSeconds,
   getInstallationHealthAnswerForReader,
+  INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS,
   readStoredInstallationHealthAnswer,
   storeInstallationHealthAnswer,
 } from "../../../../Server/Utils/InstanceHealth/StoredInstallationHealthAnswer";
+import { readInstallationHealthCounts } from "../../../../Server/Utils/InstanceHealth/InstallationHealthCounts";
+import { ServerHealthFindingCounts } from "../../../../Types/ServerSending/ServerSendingStatus";
 import {
   InstallationHealthAnswer,
   InstallationHealthCheck,
@@ -299,5 +302,122 @@ describe("the answer the Admin Dashboard's GET serves", () => {
       ask({ isLiveAsked: false, checkLive: checkLive }),
     ).rejects.toThrow("PostgreSQL went away");
     expect(await ask({ isLiveAsked: false, checkLive: checkLive })).toBe(live);
+  });
+});
+
+/*
+ * #13111: a Valkey that keeps its connection but does not answer -
+ * stalled, paused, behind a dropped route - holds each command for its
+ * client's command timeout, 10 seconds by default and none at all when set
+ * to 0. The kept answer is read and written within 2 seconds of its own: a
+ * read past them is none, and nobody waits for a write.
+ */
+describe("a Valkey that keeps its connection but does not answer (#13111)", () => {
+  const live: InstallationHealthAnswer = answerCheckedAt(NOW.toISOString());
+
+  // Lets the promises settled so far run (fake timers leave microtasks alone).
+  const settle: () => Promise<void> = async (): Promise<void> => {
+    for (let round: number = 0; round < 20; round++) {
+      await Promise.resolve();
+    }
+  };
+
+  // A command that never answers.
+  const never: <T>() => Promise<T> = <T>(): Promise<T> => {
+    return new Promise<T>(() => {
+      // Never settles.
+    });
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    getString.mockImplementation((): Promise<string | null> => {
+      return never<string | null>();
+    });
+    setString.mockImplementation((): Promise<void> => {
+      return never<void>();
+    });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test("the GET reads no kept answer past 2 seconds, checks live, and serves it without waiting for it to be kept", async () => {
+    const checkLive: Mock<() => Promise<InstallationHealthAnswer>> = jest.fn(
+      async (): Promise<InstallationHealthAnswer> => {
+        return live;
+      },
+    );
+    const read: { answer?: InstallationHealthAnswer } = {};
+    const asked: Promise<void> = getInstallationHealthAnswerForReader({
+      isLiveAsked: false,
+      checkLive: checkLive,
+      now: (): Date => {
+        return NOW;
+      },
+    }).then((answer: InstallationHealthAnswer): void => {
+      read.answer = answer;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(
+      INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS - 1,
+    );
+    await settle();
+    expect(read.answer).toBeUndefined();
+    expect(checkLive).not.toHaveBeenCalled();
+
+    // Past the deadline: none kept, so it checks live...
+    jest.advanceTimersByTime(1);
+    await settle();
+
+    // ...and answers at once, the write to Valkey still waiting.
+    expect(read.answer).toBe(live);
+    expect(checkLive).toHaveBeenCalledTimes(1);
+    expect(setString).toHaveBeenCalledTimes(1);
+    await asked;
+  });
+
+  test("the banner's counts are none past 2 seconds, as when none are kept", async () => {
+    const read: { counts?: ServerHealthFindingCounts | null } = {};
+    const asked: Promise<void> = readInstallationHealthCounts(NOW).then(
+      (counts: ServerHealthFindingCounts | null): void => {
+        read.counts = counts;
+      },
+    );
+
+    await settle();
+    jest.advanceTimersByTime(
+      INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS - 1,
+    );
+    await settle();
+    expect(read.counts).toBeUndefined();
+
+    jest.advanceTimersByTime(1);
+    await asked;
+
+    expect(read.counts).toBeNull();
+  });
+
+  test("the Workers' write is given up after 2 seconds, and never fails their check", async () => {
+    const written: { isDone?: boolean } = {};
+    const keeping: Promise<void> = storeInstallationHealthAnswer(
+      answerCheckedAt(secondsBefore(10)),
+    ).then((): void => {
+      written.isDone = true;
+    });
+
+    await settle();
+    jest.advanceTimersByTime(
+      INSTALLATION_HEALTH_STORED_ANSWER_DEADLINE_IN_MS - 1,
+    );
+    await settle();
+    expect(written.isDone).toBeUndefined();
+
+    jest.advanceTimersByTime(1);
+    await keeping;
+
+    expect(written.isDone).toBe(true);
   });
 });

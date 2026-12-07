@@ -6,6 +6,7 @@ import WorkspaceAppHealthUtil, {
   MICROSOFT_TEAMS_CHECK_INTERVAL_MS,
   MICROSOFT_TEAMS_RECHECK_INTERVAL_MS,
   MicrosoftTeamsAppHealthEntry,
+  MicrosoftTeamsPostOutcome,
   SLACK_REFUSALS_FAILING_AFTER_MS,
   SlackAppHealthEntry,
   WORKSPACE_APP_GUIDES,
@@ -25,6 +26,7 @@ import {
   fillTemplate,
   getTemplatePlaceholders,
 } from "../../../Types/Translator";
+import { JSONObject } from "../../../Types/JSON";
 
 /*
  * THE SLACK AND MICROSOFT TEAMS APPS A SERVER RUNS WITH, AND WHEN THEY STOP
@@ -351,6 +353,134 @@ describe("Slack's requests and the signing secret", () => {
       lastExchangedAt: iso(0),
     });
     expect(slackStatus(rotated).state).toBe(WorkspaceAppState.Working);
+  });
+});
+
+describe("which refused requests count (#13058)", () => {
+  const CONNECTED: ReadonlySet<string> = new Set<string>([
+    "T0CONNECTED",
+    "E0ORGANIZATION",
+  ]);
+
+  test("a request's Slack ids are read as Slack writes them, each once, a few at most", () => {
+    expect(
+      WorkspaceAppHealthUtil.readSlackWorkspaceIds([
+        "T0123ABCD",
+        "E0123ABCD",
+        "T0123ABCD",
+        "  T999  ",
+        "",
+        42,
+        null,
+        "t0lowercase",
+        "<T0123ABCD>",
+        "T" + "1".repeat(40),
+      ]),
+    ).toEqual(["T0123ABCD", "E0123ABCD", "T999"]);
+    expect(
+      WorkspaceAppHealthUtil.readSlackWorkspaceIds([
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+      ]),
+    ).toEqual(["T1", "T2", "T3", "T4"]);
+    expect(WorkspaceAppHealthUtil.readSlackWorkspaceIds("T0123ABCD")).toEqual(
+      [],
+    );
+    expect(WorkspaceAppHealthUtil.readSlackWorkspaceIds(undefined)).toEqual([]);
+  });
+
+  test.each([
+    ["the connected workspace", ["T0CONNECTED"], true],
+    [
+      "a workspace of the connected organization",
+      ["T0MEMBER", "E0ORGANIZATION"],
+      true,
+    ],
+    ["a workspace no project here is connected to", ["T0STRANGER"], false],
+    ["no workspace", [], false],
+    ["nothing", undefined, false],
+    [
+      "the connected workspace, as no Slack id is written",
+      ["t0connected"],
+      false,
+    ],
+  ])(
+    "a refusal of a request naming %s counts: %s",
+    (_label: string, workspaceIds: unknown, isCounted: boolean) => {
+      expect(
+        WorkspaceAppHealthUtil.isRefusalCounted({
+          workspaceIds: workspaceIds,
+          connectedWorkspaceIds: CONNECTED,
+        }),
+      ).toBe(isCounted);
+    },
+  );
+
+  test("no project connected to Slack: no refusal counts", () => {
+    expect(
+      WorkspaceAppHealthUtil.isRefusalCounted({
+        workspaceIds: ["T0CONNECTED"],
+        connectedWorkspaceIds: new Set<string>(),
+      }),
+    ).toBe(false);
+  });
+
+  test("a run of refusals is marked as one of counted requests, and read only when it is", () => {
+    const failing: SlackAppHealthEntry = slackAfter(refusedEveryMinute(0, 10));
+
+    expect(failing.refusalsOfConnectedWorkspaces).toBe(true);
+
+    const kept: JSONObject = WorkspaceAppHealthUtil.toJSON(failing);
+
+    expect(
+      WorkspaceAppHealthUtil.isSigningSecretRefused(
+        WorkspaceAppHealthUtil.readSlackEntry(kept),
+      ),
+    ).toBe(true);
+
+    // The same run, as a server before #13058 kept it.
+    const before: JSONObject = { ...kept };
+    delete before["refusalsOfConnectedWorkspaces"];
+
+    expect(WorkspaceAppHealthUtil.readSlackEntry(before)).toMatchObject({
+      refusedSince: null,
+      lastRefusedAt: null,
+      refusedCount: 0,
+      refusalsOfConnectedWorkspaces: false,
+      lastAcceptedAt: failing.lastAcceptedAt,
+      signingSecretFingerprint: failing.signingSecretFingerprint,
+    });
+    expect(
+      slackStatus(WorkspaceAppHealthUtil.readSlackEntry(before)).state,
+    ).toBe(WorkspaceAppState.Untested);
+
+    // The next refusal that counts starts a run of its own.
+    const again: SlackAppHealthEntry = slackAfter(
+      [{ offset: HOUR, isAccepted: false }],
+      WorkspaceAppHealthUtil.readSlackEntry(before),
+    );
+
+    expect(again).toMatchObject({
+      refusedSince: iso(HOUR),
+      refusedCount: 1,
+      refusalsOfConnectedWorkspaces: true,
+    });
+  });
+
+  test("a request accepted ends the run, and its mark", () => {
+    const accepted: SlackAppHealthEntry = slackAfter([
+      ...refusedEveryMinute(0, 3),
+      { offset: 4 * MINUTE, isAccepted: true },
+    ]);
+
+    expect(accepted).toMatchObject({
+      refusedSince: null,
+      refusedCount: 0,
+      refusalsOfConnectedWorkspaces: false,
+    });
   });
 });
 
@@ -709,6 +839,192 @@ describe("the Teams bot's sign-ins", () => {
     ).toEqual({
       ...WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(null),
       fingerprint: "teams-2",
+    });
+  });
+});
+
+describe("the Bot Framework refusing the Teams bot (#13054)", () => {
+  const BOT_REFUSED: MicrosoftTeamsPostOutcome = {
+    isPosted: false,
+    refusal: "401 Unauthorized",
+  };
+
+  function signedIn(): MicrosoftTeamsAppHealthEntry {
+    return WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+      emptyTeams(),
+      { isSignedIn: true },
+      at(0),
+    );
+  }
+
+  test("fails the Teams app from the first refusal, with the Bot Framework's answer; a post that goes out clears it", () => {
+    const refusedOnce: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        signedIn(),
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+    const refusedAgain: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        refusedOnce,
+        BOT_REFUSED,
+        at(2 * HOUR),
+      );
+
+    expect(teamsStatus(refusedAgain)).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.BotRefused,
+          since: iso(MINUTE),
+          code: "401 Unauthorized",
+          error: null,
+          setting: null,
+        },
+      ],
+    });
+
+    const posted: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        refusedAgain,
+        { isPosted: true },
+        at(3 * HOUR),
+      );
+
+    expect(teamsStatus(posted)).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+    });
+  });
+
+  test("Entra signing the bot in says nothing of the Bot Framework taking it", () => {
+    const refused: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        signedIn(),
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+
+    expect(
+      teamsStatus(
+        WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+          refused,
+          { isSignedIn: true },
+          at(HOUR),
+        ),
+      ).failures.map((failure: { problem: WorkspaceAppProblem }) => {
+        return failure.problem;
+      }),
+    ).toEqual([WorkspaceAppProblem.BotRefused]);
+  });
+
+  test("news: the first refusal, another answer, the same an hour later; a post only while the bot is refused", () => {
+    const fine: MicrosoftTeamsAppHealthEntry = signedIn();
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        fine,
+        { isPosted: true },
+        at(MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        fine,
+        BOT_REFUSED,
+        at(MINUTE),
+      ),
+    ).toBe(true);
+
+    const refused: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        fine,
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        BOT_REFUSED,
+        at(30 * MINUTE),
+      ),
+    ).toBe(false);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        { isPosted: false, refusal: "403 BotNotRegistered" },
+        at(30 * MINUTE),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        BOT_REFUSED,
+        at(MINUTE + HOUR),
+      ),
+    ).toBe(true);
+    expect(
+      WorkspaceAppHealthUtil.isMicrosoftTeamsPostNews(
+        refused,
+        { isPosted: true },
+        at(30 * MINUTE),
+      ),
+    ).toBe(true);
+  });
+
+  test("OneUptime Health's finding: since when, the Bot Framework's answer, and a fix that names the Azure Bot's settings", () => {
+    const findings: Array<WorkspaceAppFinding> =
+      WorkspaceAppHealthUtil.getFindings([
+        teamsStatus(
+          WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+            signedIn(),
+            BOT_REFUSED,
+            at(MINUTE),
+          ),
+        ),
+      ]);
+
+    expect(findings).toEqual([
+      {
+        app: WorkspaceApp.MicrosoftTeams,
+        problem: WorkspaceAppProblem.BotRefused,
+        title: "Microsoft Teams",
+        words:
+          WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.BotRefused].words,
+        fix: WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.BotRefused].fix,
+        values: {
+          app: "Microsoft Teams",
+          code: "401 Unauthorized",
+          error: "401 Unauthorized",
+        },
+        times: { since: iso(MINUTE) },
+        guidePath: WORKSPACE_APP_GUIDES[WorkspaceApp.MicrosoftTeams].fix,
+      },
+    ]);
+    expect(findings[0]!.fix).toContain("MICROSOFT_TEAMS_APP_CLIENT_ID");
+    expect(findings[0]!.fix).toContain("Azure Bot");
+  });
+
+  test("is kept, read back whole, and forgotten with the settings", () => {
+    const refused: MicrosoftTeamsAppHealthEntry =
+      WorkspaceAppHealthUtil.withMicrosoftTeamsPost(
+        signedIn(),
+        BOT_REFUSED,
+        at(MINUTE),
+      );
+
+    expect(
+      WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(
+        WorkspaceAppHealthUtil.toJSON(refused),
+      ),
+    ).toEqual(refused);
+    expect(
+      WorkspaceAppHealthUtil.getCurrentMicrosoftTeamsEntry(refused, "teams-2"),
+    ).toMatchObject({
+      botRefusedSince: null,
+      lastBotRefusedAt: null,
+      botRefusal: null,
     });
   });
 });
@@ -1143,6 +1459,17 @@ describe("the guides", () => {
           found: true,
         });
       }
+    }
+  });
+
+  test("the Bot Framework refusing the bot is in the Teams guide, with its fix (#13054)", () => {
+    const markdown: string = fs.readFileSync(
+      path.join(DOCS, "self-hosted/microsoft-teams-integration.md"),
+      "utf8",
+    );
+
+    for (const words of ["`BotNotRegistered`", "**App Tenant ID**"]) {
+      expect(markdown).toContain(words);
     }
   });
 

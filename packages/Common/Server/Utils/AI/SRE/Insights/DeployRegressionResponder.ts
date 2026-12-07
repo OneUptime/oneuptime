@@ -75,6 +75,7 @@ import ProductionReviewHosts, {
   ProductionReviewHost,
 } from "../../../CodeRepository/ProductionReview/ProductionReviewHost";
 import logger from "../../../Logger";
+import McpEventBroadcaster from "../../../Mcp/McpEventBroadcaster";
 import ProductBrandingText from "../../../ProductBrandingText";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
 import FixRunBudget, { FixRunBudgetDecision } from "../../CodeFix/FixRunBudget";
@@ -882,6 +883,45 @@ export default class DeployRegressionResponder {
         insight,
         evidence,
         response,
+      });
+
+      const primaryOffendingPr:
+        | DeployRegressionOffendingPullRequest
+        | undefined = prResolution.offendingPullRequests[0];
+
+      void McpEventBroadcaster.publishDeployRegression({
+        projectId,
+        insightId: insight.id,
+        changeId: evidence.changeId,
+        ...(insight.telemetryServiceId
+          ? { serviceId: insight.telemetryServiceId }
+          : {}),
+        ...(insight.serviceName ? { serviceName: insight.serviceName } : {}),
+        ...(repository?.id ? { codeRepositoryId: repository.id } : {}),
+        ...(repositoryFullName ? { repositoryFullName } : {}),
+        ...(primaryOffendingPr
+          ? {
+              pullRequestNumber: primaryOffendingPr.number,
+              ...(primaryOffendingPr.url
+                ? { pullRequestUrl: primaryOffendingPr.url }
+                : {}),
+            }
+          : {}),
+        ...(insight.severity ? { severity: insight.severity } : {}),
+        ...(insight.title ? { title: insight.title } : {}),
+        reasons: evidence.reasons,
+        ...(deployContext.commitSha
+          ? { commitSha: deployContext.commitSha }
+          : {}),
+        ...(evidence.version ? { version: evidence.version } : {}),
+        ...(evidence.previousVersion
+          ? { previousVersion: evidence.previousVersion }
+          : {}),
+        ...(evidence.environment ? { environment: evidence.environment } : {}),
+        deepLinkUrl: buildDeployRegressionInsightUrl({
+          projectId,
+          insightId: insight.id,
+        }),
       });
 
       return {

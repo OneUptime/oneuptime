@@ -5,6 +5,7 @@ import Service from "../../../../Models/DatabaseModels/Service";
 import { LogInsightEvidence } from "../../../../Types/AI/AIInsightEvidence";
 import AIInsightType from "../../../../Types/AI/AIInsightType";
 import {
+  ExternalPullRequestWatchMetadata,
   LogPatternFixBaseline,
   LogPatternFixKind,
 } from "../../../../Types/AI/FixProductionBaseline";
@@ -54,7 +55,7 @@ interface LogTarget {
   pattern?: string | undefined;
   searchText?: string | undefined;
   operationName?: string | undefined;
-  insightId: ObjectID;
+  insightId?: ObjectID | undefined;
 }
 
 export default class LogFixWatch {
@@ -107,7 +108,7 @@ export default class LogFixWatch {
       baseline = {
         kind: target.kind,
         ...(target.serviceId ? { serviceId: target.serviceId.toString() } : {}),
-        insightId: target.insightId.toString(),
+        ...(target.insightId ? { insightId: target.insightId.toString() } : {}),
         ...(target.pattern ? { pattern: target.pattern } : {}),
         ...(target.searchText ? { searchText: target.searchText } : {}),
         ...(target.operationName
@@ -353,8 +354,84 @@ export default class LogFixWatch {
     fix: AIAgentTaskPullRequest,
   ): Promise<LogTarget | FixProductionVerdict> {
     const aiRun: AIRun | null = await FixProductionVerifier.readRun(fix);
+    const externalWatch: ExternalPullRequestWatchMetadata | undefined =
+      fix.productionBaseline?.externalWatch;
 
-    if (!aiRun) {
+    if (!aiRun && externalWatch && !externalWatch.targetInsightId) {
+      const kind: LogPatternFixKind =
+        externalWatch.targetLogKind ||
+        (externalWatch.targetLogPattern || externalWatch.targetLogSearchText
+          ? LogPatternFixKind.ErrorPattern
+          : externalWatch.targetSpanName
+            ? LogPatternFixKind.SilentFailures
+            : LogPatternFixKind.ErrorLogSpike);
+      const serviceId: ObjectID | undefined =
+        externalWatch.targetServiceId &&
+        ObjectID.isValidUUID(externalWatch.targetServiceId)
+          ? new ObjectID(externalWatch.targetServiceId)
+          : undefined;
+      const service: Service | null = serviceId
+        ? await ServiceService.findOneBy({
+            query: { _id: serviceId.toString(), projectId: fix.projectId! },
+            select: { _id: true, name: true },
+            props: { isRoot: true },
+          })
+        : null;
+
+      if (
+        (kind === LogPatternFixKind.NoisyPattern ||
+          kind === LogPatternFixKind.NoTraceContext ||
+          kind === LogPatternFixKind.SilentFailures) &&
+        !serviceId
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no service for the requested log check.",
+        };
+      }
+
+      if (
+        (kind === LogPatternFixKind.ErrorPattern ||
+          kind === LogPatternFixKind.NoisyPattern) &&
+        !externalWatch.targetLogPattern &&
+        !externalWatch.targetLogSearchText
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no log pattern or search text to watch in production.",
+        };
+      }
+
+      if (
+        kind === LogPatternFixKind.SilentFailures &&
+        !externalWatch.targetSpanName
+      ) {
+        return {
+          status: FixProductionStatus.Unverifiable,
+          summary:
+            "This watched pull request names no operation for silent-failure log verification.",
+        };
+      }
+
+      return {
+        kind,
+        ...(serviceId ? { serviceId } : {}),
+        ...(service?.name ? { serviceName: service.name } : {}),
+        ...(externalWatch.targetLogPattern
+          ? { pattern: externalWatch.targetLogPattern }
+          : {}),
+        ...(externalWatch.targetLogSearchText
+          ? { searchText: externalWatch.targetLogSearchText }
+          : {}),
+        ...(externalWatch.targetSpanName
+          ? { operationName: externalWatch.targetSpanName }
+          : {}),
+      };
+    }
+
+    if (!aiRun && !externalWatch) {
       return {
         status: FixProductionStatus.Unverifiable,
         summary:
@@ -362,7 +439,14 @@ export default class LogFixWatch {
       };
     }
 
-    if (!aiRun.triggeredByAiInsightId) {
+    const insightId: ObjectID | undefined =
+      aiRun?.triggeredByAiInsightId ||
+      (externalWatch?.targetInsightId &&
+      ObjectID.isValidUUID(externalWatch.targetInsightId)
+        ? new ObjectID(externalWatch.targetInsightId)
+        : undefined);
+
+    if (!insightId) {
       return {
         status: FixProductionStatus.Unverifiable,
         summary:
@@ -372,7 +456,7 @@ export default class LogFixWatch {
 
     const insight: AIInsight | null = await AIInsightService.findOneBy({
       query: {
-        _id: aiRun.triggeredByAiInsightId.toString(),
+        _id: insightId.toString(),
         projectId: fix.projectId!,
       },
       select: {

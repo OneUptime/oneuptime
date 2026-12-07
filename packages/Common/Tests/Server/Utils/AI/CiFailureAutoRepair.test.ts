@@ -51,6 +51,7 @@ import GitHubWebhookHandler, {
   GitHubWebhookHandlingResult,
 } from "../../../../Server/Utils/CodeRepository/GitHub/GitHubWebhookHandler";
 import logger from "../../../../Server/Utils/Logger";
+import McpEventBroadcaster from "../../../../Server/Utils/Mcp/McpEventBroadcaster";
 import AIRunStatus from "../../../../Types/AI/AIRunStatus";
 import AIRunType from "../../../../Types/AI/AIRunType";
 import {
@@ -974,6 +975,10 @@ describe("CiFailureAutoRepair orchestration (webhooks & polling)", () => {
   });
 
   test("onGitHubCheckRunEvent enqueues attempt 1 with redacted failure summary and pins PR head branch", async () => {
+    const publishCiFailureSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      McpEventBroadcaster,
+      "publishCiFailure",
+    );
     const incidentId: ObjectID = ObjectID.generate();
     jest
       .spyOn(AIRunService, "findOneById")
@@ -1027,6 +1032,14 @@ describe("CiFailureAutoRepair orchestration (webhooks & polling)", () => {
       failingCheckNames: ["Unit Tests"],
     });
     expect(AIRunEventService.appendEventToRun).toHaveBeenCalledTimes(1);
+    expect(publishCiFailureSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestNumber: 42,
+        repositoryFullName: `${ORG}/${REPO}`,
+        failingCheckNames: ["Unit Tests"],
+        attemptNumber: 1,
+      }),
+    );
   });
 
   test("a repair carries every record the pull request it revises is read by: its record's, its run's, and the task that run replied in (#9186)", async () => {

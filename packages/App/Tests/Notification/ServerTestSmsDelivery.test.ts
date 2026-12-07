@@ -128,13 +128,41 @@ describe("a test SMS Twilio took", () => {
     });
     expect(twilio.looks()).toBe(3);
 
-    // The server's SMS channel is told, as a status callback would tell it.
+    /*
+     * The server's SMS channel is told, as a status callback would tell it:
+     * with where it was going, as US carriers refused it (#13031).
+     */
     expect(outcomes).toEqual([
       {
         channel: ServerSendingChannel.SMS,
         succeeded: false,
         reason:
           "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require.",
+        delivery: {
+          kind: ServerDeliveryFailureKind.Sender,
+          path: FROM,
+          destination: "+1",
+        },
+        recipient: TO,
+      },
+    ]);
+  });
+
+  test("refused for the sending number as a whole: told with no calling code, as any SMS delivered from it ends it (#13031)", async () => {
+    await ServerTestSmsDelivery.answer({
+      answer: ACCEPTED,
+      accepted: twilioSays({ status: "undelivered", errorCode: 30001 })
+        .accepted,
+      sleep: sleep,
+    });
+
+    expect(outcomes).toEqual([
+      {
+        channel: ServerSendingChannel.SMS,
+        succeeded: false,
+        reason: expect.stringMatching(
+          /^Twilio error 30001/,
+        ) as unknown as string,
         delivery: { kind: ServerDeliveryFailureKind.Sender, path: FROM },
         recipient: TO,
       },
@@ -171,7 +199,7 @@ describe("a test SMS Twilio took", () => {
       {
         channel: ServerSendingChannel.SMS,
         succeeded: true,
-        delivery: { path: FROM },
+        delivery: { path: FROM, destination: "+1" },
         recipient: TO,
       },
     ]);

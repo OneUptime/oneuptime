@@ -1,4 +1,8 @@
 import { AppVersion } from "../../EnvironmentConfig";
+import MigrationWaitStatus, {
+  MigrationWait,
+  MigrationWaitPhase,
+} from "../../Utils/Database/MigrationWaitStatus";
 import logger, { OPERATOR_NOTICE } from "../../Utils/Logger";
 import {
   MIGRATION_RUN_STOPPED_AFTER_MS,
@@ -33,7 +37,8 @@ import { DataSource } from "typeorm";
  * process waits only on evidence that a Job of its release is under way:
  * with no such run - no migrate Job (Docker Compose, where the app syncs as
  * it starts), a run that failed or stopped reporting, runs deleted after 30
- * days, a release before MigrationRun - it starts as it did.
+ * days, a release before MigrationRun - it starts as it did. While it
+ * waits, its /status/ready says so (MigrationWaitStatus, BootStatus; #13078).
  *
  * BOUNDED, AND NEVER FATAL
  *
@@ -83,67 +88,80 @@ export default class ClickhouseSchemaSyncWait {
     const startedAt: number = Date.now();
     let loggedAt: number | null = null;
 
-    for (;;) {
-      let state: ClickhouseSchemaSyncState;
+    // What /status/ready says while this waits (BootStatus, #13078).
+    const status: MigrationWait = {
+      phase: MigrationWaitPhase.ClickhouseSchema,
+      appVersion: appVersion,
+      since: new Date(startedAt),
+    };
 
-      try {
-        state = await this.getSyncState(dataSource, appVersion);
-      } catch (error) {
-        logger.warn(
-          `Could not read whether the migrate Job has synced ClickHouse's schema for ${appVersion}: ${
-            error instanceof Error ? error.message : String(error)
-          }. Starting without waiting for it.`,
-          OPERATOR_NOTICE,
-        );
-        return;
-      }
+    try {
+      for (;;) {
+        let state: ClickhouseSchemaSyncState;
 
-      const waitedInMs: number = Date.now() - startedAt;
-
-      if (state !== ClickhouseSchemaSyncState.Pending) {
-        if (loggedAt !== null) {
-          logger.info(
-            `The migrate Job synced ClickHouse's schema for ${appVersion}, after ${Math.round(
-              waitedInMs / 1000,
-            )} s of waiting; continuing to start.`,
+        try {
+          state = await this.getSyncState(dataSource, appVersion);
+        } catch (error) {
+          logger.warn(
+            `Could not read whether the migrate Job has synced ClickHouse's schema for ${appVersion}: ${
+              error instanceof Error ? error.message : String(error)
+            }. Starting without waiting for it.`,
             OPERATOR_NOTICE,
           );
+          return;
         }
-        return;
-      }
 
-      const remainingInMs: number = policy.timeoutInMs - waitedInMs;
+        const waitedInMs: number = Date.now() - startedAt;
 
-      if (remainingInMs <= 0) {
-        logger.warn(
-          `${
-            policy.timeoutInMs > 0
-              ? `Gave up after ${Math.round(waitedInMs / 1000)} s waiting for`
-              : "Not waiting for"
-          } the migrate Job to sync ClickHouse's schema for ${appVersion}: starting anyway. Until it is synced, what this release adds to ClickHouse - a table, a column - fails. OneUptime Health and the Migrations page say how the Job goes.`,
-          OPERATOR_NOTICE,
-        );
-        return;
-      }
-
-      if (
-        loggedAt === null ||
-        Date.now() - loggedAt >= policy.logIntervalInMs
-      ) {
-        logger.info(
-          loggedAt === null
-            ? `The Postgres schema is up to date. Waiting for the migrate Job to sync ClickHouse's schema for ${appVersion}, which it does next, before starting: what this release adds to ClickHouse fails until then. Waiting at most ${Math.round(
-                remainingInMs / 1000,
-              )} s more.`
-            : `Still waiting, after ${Math.round(
+        if (state !== ClickhouseSchemaSyncState.Pending) {
+          if (loggedAt !== null) {
+            logger.info(
+              `The migrate Job synced ClickHouse's schema for ${appVersion}, after ${Math.round(
                 waitedInMs / 1000,
-              )} s, for the migrate Job to sync ClickHouse's schema for ${appVersion}.`,
-          OPERATOR_NOTICE,
-        );
-        loggedAt = Date.now();
-      }
+              )} s of waiting; continuing to start.`,
+              OPERATOR_NOTICE,
+            );
+          }
+          return;
+        }
 
-      await Sleep.sleep(Math.min(policy.pollIntervalInMs, remainingInMs));
+        const remainingInMs: number = policy.timeoutInMs - waitedInMs;
+
+        if (remainingInMs <= 0) {
+          logger.warn(
+            `${
+              policy.timeoutInMs > 0
+                ? `Gave up after ${Math.round(waitedInMs / 1000)} s waiting for`
+                : "Not waiting for"
+            } the migrate Job to sync ClickHouse's schema for ${appVersion}: starting anyway. Until it is synced, what this release adds to ClickHouse - a table, a column - fails. OneUptime Health and the Migrations page say how the Job goes.`,
+            OPERATOR_NOTICE,
+          );
+          return;
+        }
+
+        if (
+          loggedAt === null ||
+          Date.now() - loggedAt >= policy.logIntervalInMs
+        ) {
+          logger.info(
+            loggedAt === null
+              ? `The Postgres schema is up to date. Waiting for the migrate Job to sync ClickHouse's schema for ${appVersion}, which it does next, before starting: what this release adds to ClickHouse fails until then. Waiting at most ${Math.round(
+                  remainingInMs / 1000,
+                )} s more.`
+              : `Still waiting, after ${Math.round(
+                  waitedInMs / 1000,
+                )} s, for the migrate Job to sync ClickHouse's schema for ${appVersion}.`,
+            OPERATOR_NOTICE,
+          );
+          loggedAt = Date.now();
+        }
+
+        MigrationWaitStatus.set(status);
+
+        await Sleep.sleep(Math.min(policy.pollIntervalInMs, remainingInMs));
+      }
+    } finally {
+      MigrationWaitStatus.clear(status);
     }
   }
 

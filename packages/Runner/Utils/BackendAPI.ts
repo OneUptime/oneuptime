@@ -12,10 +12,12 @@ import {
   CostOptimizationFixTaskContext,
   getCostOptimizationFixTaskContext,
   getInfrastructureFixTaskContext,
+  getRumUxFixTaskContext,
   getTelemetryLeakFixTaskContext,
   InfrastructureFixTaskContext,
   ImplicatedSpan,
   PerformanceFinding,
+  RumUxFixTaskContext,
   TelemetryLeakFixTaskContext,
 } from "Common/Types/AI/CodeFixTaskContext";
 import { CodeTaskAgentDetails } from "Common/Types/AI/CodeTask";
@@ -89,6 +91,8 @@ interface CodeRepositoryResponse {
   testCommand?: string | null;
   servicePathInRepository: string | null;
   gitHubAppInstallationId: string | null;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | null;
 }
 
 interface CodeRepositoriesResponse {
@@ -97,7 +101,13 @@ interface CodeRepositoriesResponse {
 }
 
 interface SubjectTaskDetailsResponse {
-  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
+  subjectType:
+    | "incident"
+    | "alert"
+    | "trace"
+    | "service"
+    | "infrastructure"
+    | "rum";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
@@ -115,6 +125,10 @@ interface SubjectTaskDetailsResponse {
   infrastructureFix?: unknown;
   // A service's telemetry leaks fixed in its code (FixSensitiveDataInTelemetry) only.
   telemetryLeakFix?: unknown;
+  // A frontend RUM UX regression fix (FixRumUx) only.
+  rumUxFix?: unknown;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | null;
   // FinOps-to-Code right-sizing PR (FixCostOptimization) only.
   costOptimizationFix?: unknown;
 }
@@ -232,6 +246,8 @@ export interface CodeRepositoryInfo {
   testCommand: string | null;
   servicePathInRepository: string | null;
   gitHubAppInstallationId: string | null;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 /*
@@ -245,7 +261,13 @@ export interface CodeRepositoryInfo {
  * stack trace before the name-match / only-repository fallbacks).
  */
 export interface SubjectTaskDetails {
-  subjectType: "incident" | "alert" | "trace" | "service" | "infrastructure";
+  subjectType:
+    | "incident"
+    | "alert"
+    | "trace"
+    | "service"
+    | "infrastructure"
+    | "rum";
   subjectTitle: string;
   analysisMarkdown: string;
   serviceName: string | null;
@@ -276,6 +298,14 @@ export interface SubjectTaskDetails {
    * every other recipe.
    */
   telemetryLeakFix?: TelemetryLeakFixTaskContext | null | undefined;
+  /*
+   * A frontend RUM UX regression fix (FixRumUx, #13208) only: route, failing
+   * selector/component hint, frustration breakdown, source-mapped JS errors,
+   * network errors, Web Vitals, and funnel evidence. None for other recipes.
+   */
+  rumUxFix?: RumUxFixTaskContext | null | undefined;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
   /*
    * FinOps-to-Code IaC / Kubernetes right-sizing pull request
    * (FixCostOptimization, #13211) only: target sizing, safety headroom floors,
@@ -569,6 +599,8 @@ export interface GitHubTaskDetails {
    * repair failing CI checks on an open AI-authored pull request (#13179).
    */
   ciRepair?: GitHubTaskCiRepair | null | undefined;
+  // Compact episodic memory brief for this repository/service (#13191).
+  memoryBrief?: string | undefined;
 }
 
 export interface GitHubReviewCommentInput {
@@ -818,6 +850,10 @@ export default class BackendAPI {
         testCommand: repo.testCommand || null,
         servicePathInRepository: repo.servicePathInRepository,
         gitHubAppInstallationId: repo.gitHubAppInstallationId,
+        ...(typeof repo.memoryBrief === "string" &&
+        repo.memoryBrief.trim().length > 0
+          ? { memoryBrief: repo.memoryBrief }
+          : {}),
       };
     });
   }
@@ -879,6 +915,10 @@ export default class BackendAPI {
             testCommand: repo.testCommand || null,
             servicePathInRepository: repo.servicePathInRepository,
             gitHubAppInstallationId: repo.gitHubAppInstallationId,
+            ...(typeof repo.memoryBrief === "string" &&
+            repo.memoryBrief.trim().length > 0
+              ? { memoryBrief: repo.memoryBrief }
+              : {}),
           };
         },
       ),
@@ -890,6 +930,11 @@ export default class BackendAPI {
         data.infrastructureFix,
       ),
       telemetryLeakFix: getTelemetryLeakFixTaskContext(data.telemetryLeakFix),
+      rumUxFix: getRumUxFixTaskContext(data.rumUxFix),
+      ...(typeof data.memoryBrief === "string" &&
+      data.memoryBrief.trim().length > 0
+        ? { memoryBrief: data.memoryBrief }
+        : {}),
       costOptimizationFix: getCostOptimizationFixTaskContext(
         data.costOptimizationFix,
       ),
@@ -1522,6 +1567,10 @@ export default class BackendAPI {
       filesTruncated: Boolean(data.filesTruncated),
       comments: data.comments || [],
       ciRepair: data.ciRepair || null,
+      ...(typeof data.memoryBrief === "string" &&
+      data.memoryBrief.trim().length > 0
+        ? { memoryBrief: data.memoryBrief }
+        : {}),
     };
   }
 
@@ -1562,7 +1611,7 @@ export default class BackendAPI {
       );
     }
 
-    return {
+    const normalized: CodeTaskAgentDetails = {
       ...data,
       workingBranch: data.workingBranch || null,
       pullRequest: data.pullRequest || null,
@@ -1573,6 +1622,15 @@ export default class BackendAPI {
         context: data.request.context || [],
       },
     };
+
+    if (
+      typeof data.memoryBrief !== "string" ||
+      data.memoryBrief.trim().length === 0
+    ) {
+      delete normalized.memoryBrief;
+    }
+
+    return normalized;
   }
 
   /*
